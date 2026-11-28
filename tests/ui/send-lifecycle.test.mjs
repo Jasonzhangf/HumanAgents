@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { submissionView, canContinueSubmission } from '../../docs/ui/send-lifecycle.js'
+import { conversationStatus } from '../../docs/ui/conversation-status.js'
 import { isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
 
 const user = { turnId: 'user:interaction-2', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'same text' }
@@ -203,4 +204,30 @@ test('local receipt fallback preserves terminalPhase across provider-only and fi
   }).turns.find(turn => turn.turnId.startsWith('local-status:'))
   assert.equal(finalSettled.localStatus[0].terminalPhase, 'final')
   assert.equal(isTurnToolActivityFinished(finalSettled), true)
+})
+
+test('official status turn absorbs newer snapshot request steps when durable projection lags behind', () => {
+  const startedAt = '2026-11-28T12:00:00Z'
+  const laggingOfficial = {
+    turnId: 'status:interaction-2',
+    interactionId: 'interaction-2',
+    role: 'jenny',
+    kind: 'status',
+    statusFacts: { state: 'matching', steps: [] },
+  }
+  const newerAttempt = {
+    ...attempt,
+    snapshot: {
+      state: 'matching',
+      steps: [{ kind: 'request.dispatched', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt }],
+    },
+  }
+  const projected = submissionView({ turns: [user, laggingOfficial] }, newerAttempt)
+  assert.equal(projected.turns.filter(turn => turn.kind === 'status').length, 1)
+  const mergedTurn = projected.turns[1]
+  const rows = conversationStatus(mergedTurn.statusFacts)
+  const modelWait = rows.find(row => row.phase === 'model-wait')
+  assert.ok(modelWait)
+  assert.equal(modelWait.label, '等待模型响应')
+  assert.equal(modelWait.startedAt, startedAt)
 })

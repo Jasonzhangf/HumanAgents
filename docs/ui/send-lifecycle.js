@@ -141,13 +141,26 @@ export function submissionView(projection, attempts) {
       const target = turns[officialIndex]
       const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
       const mergedSteps = localSteps.length ? localSteps : target.explicitSteps
-      const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
+      const mergedStatusFacts = target.statusFacts
+        ? {
+            ...target.statusFacts,
+            ...(snapshot?.state && snapshot.state !== 'matching' && target.statusFacts.state === 'matching'
+              ? { state: snapshot.state }
+              : {}),
+            ...(target.statusFacts.steps !== undefined || (localSteps.length > 0)
+              ? { steps: mergeIntakeSteps(target.statusFacts.steps ?? [], localSteps) }
+              : {}),
+            ...(target.statusFacts.error === undefined && snapshot?.error ? { error: snapshot.error } : {}),
+          }
+        : target.statusFacts
+      const baseRows = target.localStatus ?? (mergedStatusFacts ? conversationStatus(mergedStatusFacts) : [])
       const execRow = buildExecutionRow(executionStarted, executionTerminal)
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
       turns[officialIndex] = {
         ...target,
+        ...(mergedStatusFacts ? { statusFacts: mergedStatusFacts } : {}),
         ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
         ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
