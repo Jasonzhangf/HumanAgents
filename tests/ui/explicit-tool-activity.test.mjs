@@ -129,3 +129,30 @@ test('progress detail preserves request, tool, empty-result and missing-result f
     detail.dispose()
   } finally { globalThis.document = previousDocument }
 })
+
+test('progress detail keeps pending execution calls running even when explicit intake is already dispatched', () => {
+  const previousDocument = globalThis.document
+  globalThis.document = { createElement: tag => new Node(tag) }
+  try {
+    const taskId = { scope: 'task', value: 'task-running' }
+    const turn = {
+      turnId: 'turn-dispatched', role: 'jenny', kind: 'status', text: '', taskId,
+      localStatus: [{ key: 'execution-started', phase: 'execution', running: true }],
+      toolEvents: [{
+        kind: 'provider.tool', toolId: 'file.read', callId: 'call-open', seq: 1,
+        taskId, operationId: 'op-1', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-1',
+        arguments: { path: 'package.json' },
+      }],
+      statusFacts: {
+        state: 'dispatched',
+        steps: [{ seq: 1, kind: 'tool.finished', requestId: 'req-intake', turnId: 'turn-dispatched',
+          occurredAt: at(1), tool: { callId: 'skills-1', kind: 'select-skills', status: 'succeeded' } }],
+      },
+    }
+    const detail = renderTurnProgressDetail(turn, { task: { taskId, state: 'running' } })
+    const card = find(detail.content, 'tool-card')
+    assert.equal(card.dataset.status, 'pending')
+    assert.doesNotMatch(nodeText(card), /结果未记录/)
+    detail.dispose()
+  } finally { globalThis.document = previousDocument }
+})

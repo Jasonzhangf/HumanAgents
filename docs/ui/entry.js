@@ -1447,7 +1447,11 @@ function openMainTopicHistoryDetail(trigger, round, turns, host = mainTopicHost)
 }
 
 function openMainTopicProgressDetail(trigger, turn, scope) {
-  const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput })
+  const turnTaskId = turn.taskId?.value ?? turn.taskId
+  const task = turn.dispatchTask ?? (turnTaskId
+    ? scope?.tasks?.find(item => (item.taskId?.value ?? item.taskId) === turnTaskId)
+    : undefined)
+  const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task })
   const { content } = detail
   if (turn.taskId) {
     const link = element('a', '打开完整任务看板', 'button button--sm')

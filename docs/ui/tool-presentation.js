@@ -273,7 +273,7 @@ export function disposeToolBody(host) {
 }
 
 // Keep open results and details through unchanged polling; no execution state.
-export function renderToolBody(host, events, readOutput, { finished = false, hideTransientErrors = false, taskState, statusEvents } = {}) {
+export function renderToolBody(host, events, readOutput, { finished = false, isRowFinished, hideTransientErrors = false, taskState, statusEvents } = {}) {
   const previous = bodies.get(host) ?? new Map()
   const next = new Map()
   const timeline = Array.isArray(statusEvents) && statusEvents.length > 0 ? statusEvents : events
@@ -284,10 +284,11 @@ export function renderToolBody(host, events, readOutput, { finished = false, hid
     return !(hasFailure && isSupersededEvent(superseded, row.result))
   })
   for (const row of rows) {
+    const rowFinished = typeof isRowFinished === 'function' ? isRowFinished(row, finished) : finished
     // Journal events are immutable; arguments need no eager JSON copy to poll.
-    const signature = JSON.stringify([finished, { ...row, call: row.call && { ...row.call, arguments: undefined }, result: row.result && { ...row.result, arguments: undefined } }])
+    const signature = JSON.stringify([rowFinished, { ...row, call: row.call && { ...row.call, arguments: undefined }, result: row.result && { ...row.result, arguments: undefined } }])
     const old = previous.get(row.key)
-    const item = old?.signature === signature && old.reader === readOutput ? old : { signature, reader: readOutput, ...toolCard(row, readOutput, old, finished) }
+    const item = old?.signature === signature && old.reader === readOutput ? old : { signature, reader: readOutput, ...toolCard(row, readOutput, old, rowFinished) }
     next.set(row.key, item)
     const atPosition = host.children[next.size - 1]
     if (atPosition && atPosition !== item.node) host.insertBefore(item.node, atPosition)

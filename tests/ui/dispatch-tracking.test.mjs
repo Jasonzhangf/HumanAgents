@@ -213,9 +213,15 @@ test('renderDispatchCard switches from waiting to executing once execution is ob
   const collectText = node => [node.textContent, ...node.children.map(collectText)].filter(Boolean).join(' ')
   globalThis.document = { createElement: make }
   try {
-    // Allocated operationId while waiting admission without execution events must stay 等待接手.
+    // Allocated operationId while waiting admission or interaction-scoped helper events must stay 等待接手.
     const allocatedWaiting = { ...task, state: 'waiting', operationId: { scope: 'operation', value: 'allocated' } }
-    assert.equal(hasObservedTurnExecution([{ turnId: 't-dispatch', role: 'jenny', kind: 'dispatch', taskId: allocatedWaiting.taskId }], allocatedWaiting.taskId), false)
+    assert.equal(hasObservedTurnExecution([{
+      turnId: 't-dispatch', role: 'jenny', kind: 'dispatch', taskId: allocatedWaiting.taskId,
+      toolEvents: [{
+        kind: 'provider.tool', toolId: 'humanagent.internal.project-snapshot', toolClass: 'internal-helper',
+        taskId: { scope: 'interaction', value: 'interaction-1' }, callId: 'helper-1', seq: 1,
+      }],
+    }], allocatedWaiting.taskId), false)
     const waiting = renderDispatchCard({ role: 'jenny' }, allocatedWaiting, {
       executionObserved: hasObservedTurnExecution([], allocatedWaiting.taskId),
     })

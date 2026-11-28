@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { submissionView, canContinueSubmission } from '../../docs/ui/send-lifecycle.js'
+import { isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
 
 const user = { turnId: 'user:interaction-2', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'same text' }
 const attempt = { key: 'second', rawInput: 'same text', interactionId: 'interaction-2' }
@@ -181,4 +182,25 @@ test('official server status turn deduplicates local in-flight duplicate and mer
     ['op-a', 1, 'provider.tool-result', undefined],
   ])
   assert.equal(projected.turns[1].clarification?.question, '需要确认路径吗？')
+})
+
+test('local receipt fallback preserves terminalPhase across provider-only and final execution settlements', () => {
+  const baseAttempt = {
+    ...attempt,
+    executionStarted: { kind: 'execution.started', occurredAt: '2026-11-28T10:00:00Z' },
+    toolEvents: [{ kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1 }],
+  }
+  const providerSettled = submissionView({ turns: [] }, {
+    ...baseAttempt,
+    executionTerminal: { kind: 'execution.terminal', terminalPhase: 'provider', occurredAt: '2026-11-28T10:00:01Z' },
+  }).turns.find(turn => turn.turnId.startsWith('local-status:'))
+  assert.equal(providerSettled.localStatus[0].terminalPhase, 'provider')
+  assert.equal(isTurnToolActivityFinished(providerSettled), false)
+
+  const finalSettled = submissionView({ turns: [] }, {
+    ...baseAttempt,
+    executionTerminal: { kind: 'execution.terminal', terminalPhase: 'final', occurredAt: '2026-11-28T10:00:02Z' },
+  }).turns.find(turn => turn.turnId.startsWith('local-status:'))
+  assert.equal(finalSettled.localStatus[0].terminalPhase, 'final')
+  assert.equal(isTurnToolActivityFinished(finalSettled), true)
 })

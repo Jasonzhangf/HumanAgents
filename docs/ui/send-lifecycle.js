@@ -58,6 +58,24 @@ function mergeToolEvents(existing = [], live = []) {
   return merged
 }
 
+function buildExecutionRow(executionStarted, executionTerminal) {
+  if (executionTerminal) {
+    return {
+      key: 'execution-terminal', phase: 'execution', running: false,
+      terminalPhase: executionTerminal.terminalPhase,
+      label: executionTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
+      startedAt: executionStarted?.occurredAt, endedAt: executionTerminal.occurredAt, tone: 'success',
+    }
+  }
+  if (executionStarted) {
+    return {
+      key: 'execution-started', phase: 'execution', running: true,
+      label: '任务已开始执行', startedAt: executionStarted.occurredAt, tone: 'warning',
+    }
+  }
+  return undefined
+}
+
 export function submissionView(projection, attempts) {
   const pending = (Array.isArray(attempts) ? attempts : attempts ? [attempts] : []).filter(Boolean)
   if (pending.length === 0) return projection
@@ -124,19 +142,7 @@ export function submissionView(projection, attempts) {
       const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
       const mergedSteps = localSteps.length ? localSteps : target.explicitSteps
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
-      const execRow = executionTerminal
-        ? {
-            key: 'execution-terminal', phase: 'execution', running: false,
-            terminalPhase: executionTerminal.terminalPhase,
-            label: executionTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
-            startedAt: executionStarted?.occurredAt, endedAt: executionTerminal.occurredAt, tone: 'success',
-          }
-        : executionStarted
-          ? {
-              key: 'execution-started', phase: 'execution', running: true,
-              label: '任务已开始执行', startedAt: executionStarted.occurredAt, tone: 'warning',
-            }
-          : undefined
+      const execRow = buildExecutionRow(executionStarted, executionTerminal)
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
@@ -167,16 +173,9 @@ export function submissionView(projection, attempts) {
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,
           ...(canContinue ? { statusLabel: '可按原回执继续本次处理' } : {}) }]
-          : executionTerminal ? [{
-            key: 'execution-terminal', phase: 'execution', running: false,
-            label: executionTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
-            startedAt: executionStarted?.occurredAt, endedAt: executionTerminal.occurredAt, tone: 'success',
-          }]
-          : executionStarted ? [{
-            key: 'execution-started', phase: 'execution', running: true,
-            label: '任务已开始执行', startedAt: executionStarted.occurredAt, tone: 'warning',
-          }]
-          : id && steps.length ? [
+          : buildExecutionRow(executionStarted, executionTerminal)
+            ? [buildExecutionRow(executionStarted, executionTerminal)]
+            : id && steps.length ? [
             { key: 'accepted', phase: 'accepted', label: '服务已接收', running: false, tone: 'success' },
             ...conversationStatus({ state: snapshot?.state || 'matching', steps, error: snapshot?.error }),
           ]

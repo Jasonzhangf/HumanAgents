@@ -112,11 +112,29 @@ export function explicitToolRows(steps = [], finished = false) {
 // The message card and this detail are two views of the same turn. A call is
 // still live only while its own request is received or matching; once the turn
 // has advanced, a recorded call without a result is missing evidence.
+const EXECUTION_TERMINAL_STATES = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+
 export function explicitToolActivityFinished(turn = {}) {
   const state = turn.statusFacts?.state
   return turn.kind === 'error' || turn.kind === 'result'
     || Boolean(turn.statusFacts?.steps && !['received', 'matching'].includes(state))
     || Boolean(turn.localStatus?.some(row => row.error))
+}
+
+export function isTurnToolActivityFinished(turn = {}, task) {
+  const executionRows = (turn.localStatus ?? []).filter((row) => row.phase === 'execution')
+  const finalExecutionTerminal = executionRows.some((row) => row.terminalPhase === 'final' && !row.running)
+  const executionActive = executionRows.some((row) => row.running || (row.terminalPhase && row.terminalPhase !== 'final'))
+  const hasExecutionTools = Boolean(task)
+    || executionRows.length > 0
+    || (turn.toolEvents ?? []).some((event) => event?.toolClass !== 'internal-helper' && event?.taskId?.scope !== 'interaction')
+  if (!hasExecutionTools) return explicitToolActivityFinished(turn)
+  const taskFinished = task
+    ? (EXECUTION_TERMINAL_STATES.has(task.state) || finalExecutionTerminal)
+    : (executionRows.length > 0
+      ? finalExecutionTerminal
+      : (turn.kind === 'error' || turn.kind === 'result' || EXECUTION_TERMINAL_STATES.has(turn.statusFacts?.state)))
+  return !executionActive && taskFinished
 }
 
 const snapshots = new WeakMap()

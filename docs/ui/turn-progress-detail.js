@@ -1,11 +1,11 @@
 import { element, formatTime } from './runtime-api.js'
 import { conversationStatus, conversationStatusTime } from './conversation-status.js'
-import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished } from './explicit-tool-activity.js'
+import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, isTurnToolActivityFinished } from './explicit-tool-activity.js'
 import { sanitizeUserVisibleText } from './step-labels.js'
 import { userFacingErrorReason } from './task-blocker.js'
 import { disposeToolBody, renderToolBody } from './tool-presentation.js'
 
-export function renderTurnProgressDetail(turn, { readOutput } = {}) {
+export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
   const content = element('div', undefined, 'stack progress-detail-body')
   const statusRows = turn.statusFacts && !turn.localStatus?.some(row => row.error)
     ? conversationStatus(turn.statusFacts, { allRequests: true })
@@ -37,7 +37,14 @@ export function renderTurnProgressDetail(turn, { readOutput } = {}) {
   const toolEvents = [...(turn.toolEvents ?? []), ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId)]
   if (toolEvents.length) {
     toolBody = element('div', undefined, 'tool-body')
-    renderToolBody(toolBody, toolEvents, readOutput, { finished: explicitToolActivityFinished(turn) })
+    const execFinished = isTurnToolActivityFinished(turn, task)
+    const intakeFinished = explicitToolActivityFinished(turn)
+    renderToolBody(toolBody, toolEvents, readOutput, {
+      finished: execFinished,
+      isRowFinished: (row) => (row.call?.toolClass ?? row.result?.toolClass) === 'internal-helper'
+        ? intakeFinished
+        : execFinished,
+    })
     content.append(toolBody)
   }
   if (!content.children.length) content.append(element('p', '尚无实际步骤。', 'empty'))

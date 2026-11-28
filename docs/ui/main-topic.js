@@ -3,7 +3,7 @@ import { conversationStatus, createConversationStatusClock } from './conversatio
 import * as callUsageFooter from './call-usage-footer.js'
 import { renderToolBody, disposeToolBody } from './tool-presentation.js'
 import { taskForTurn, taskValue, renderDispatchCard } from './dispatch-tracking.js'
-import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished } from './explicit-tool-activity.js'
+import { explicitRequestMetadata, explicitStepsWithToolEvents, isTurnToolActivityFinished } from './explicit-tool-activity.js'
 import { taskBlocker, userFacingErrorReason } from './task-blocker.js'
 import { disposeMainTopicTaskBar, renderMainTopicTaskBar } from './main-topic-task-bar.js'
 
@@ -298,36 +298,24 @@ function renderClarification(article, bubble, clarification) {
   clarificationControls.set(article, { signature, form })
 }
 
+export { isTurnToolActivityFinished }
+
 const EXECUTION_EVENT_KINDS = new Set([
   'execution.started', 'provider.model', 'provider.output',
   'provider.tool', 'provider.tool-result', 'execution.retry', 'execution.terminal',
 ])
-const EXECUTION_TERMINAL_STATES = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
 
 export function hasObservedTurnExecution(turns = [], taskId) {
   const dispatchTaskId = taskValue(taskId)
   if (!dispatchTaskId) return false
   return turns.some((candidate) => {
     if (taskValue(candidate.taskId) !== dispatchTaskId) return false
-    if ((candidate.toolEvents?.length ?? 0) > 0) return true
+    if ((candidate.toolEvents || []).some((event) =>
+      event?.toolClass !== 'internal-helper' && event?.taskId?.scope !== 'interaction')) return true
     if ((candidate.statusFacts?.events || []).some((event) => EXECUTION_EVENT_KINDS.has(event?.kind))) return true
     if ((candidate.localStatus || []).some((row) => row.phase === 'execution')) return true
     return candidate.kind === 'result'
   })
-}
-
-export function isTurnToolActivityFinished(turn, task) {
-  const executionRows = (turn.localStatus ?? []).filter((row) => row.phase === 'execution')
-  const finalExecutionTerminal = executionRows.some((row) => row.terminalPhase === 'final' && !row.running)
-  const executionActive = executionRows.some((row) => row.running || (row.terminalPhase && row.terminalPhase !== 'final'))
-  const hasExecutionTools = Boolean(task) || executionRows.length > 0 || (turn.toolEvents ?? []).some((event) => event.toolClass !== 'internal-helper')
-  if (!hasExecutionTools) return explicitToolActivityFinished(turn)
-  const taskFinished = task
-    ? (EXECUTION_TERMINAL_STATES.has(task.state) || finalExecutionTerminal)
-    : (executionRows.length > 0
-      ? finalExecutionTerminal
-      : (turn.kind === 'error' || turn.kind === 'result' || EXECUTION_TERMINAL_STATES.has(turn.statusFacts?.state)))
-  return !executionActive && taskFinished
 }
 
 function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, topicState, bindings, readToolOutput, actionTask, removableRound) {
