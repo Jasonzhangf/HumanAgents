@@ -210,37 +210,43 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   const startedAt = '2026-11-28T12:00:00Z'
   const dispatchedStep = { kind: 'request.dispatched', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt }
 
-  // Case 1: finished failed snapshot arrives before durable projection updates; localStatus must reflect merged steps & error.
-  const failedProjection = submissionView({
-    turns: [user, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
-      statusFacts: { state: 'matching', steps: [] } }],
-  }, {
-    ...attempt,
-    snapshot: {
-      state: 'failed',
-      steps: [dispatchedStep],
-      error: { code: 'provider.failed', message: 'Upstream failed' },
-    },
-  })
-  assert.equal(failedProjection.turns.filter(turn => turn.kind === 'status').length, 1)
-  const failedTurn = failedProjection.turns[1]
-  const failedRows = failedTurn.localStatus ?? conversationStatus(failedTurn.statusFacts)
-  assert.equal(failedRows.some(row => row.phase === 'model-wait' && !row.running), true)
-  assert.equal(failedRows.some(row => row.phase === 'terminal' && row.error?.code === 'provider.failed'), true)
+  // Case 1: finished failed snapshot arrives while durable projection is still matching or received; localStatus must reflect merged steps & error.
+  for (const durableState of ['received', 'matching']) {
+    const failedProjection = submissionView({
+      turns: [user, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+        statusFacts: { state: durableState, steps: [] } }],
+    }, {
+      ...attempt,
+      snapshot: {
+        state: 'failed',
+        steps: [dispatchedStep],
+        error: { code: 'provider.failed', message: 'Upstream failed' },
+      },
+    })
+    assert.equal(failedProjection.turns.filter(turn => turn.kind === 'status').length, 1)
+    const failedTurn = failedProjection.turns[1]
+    assert.equal(failedTurn.statusFacts.state, 'failed')
+    const failedRows = failedTurn.localStatus ?? conversationStatus(failedTurn.statusFacts)
+    assert.equal(failedRows.some(row => row.phase === 'model-wait' && !row.running), true)
+    assert.equal(failedRows.some(row => row.phase === 'terminal' && row.error?.code === 'provider.failed'), true)
+  }
 
-  // Case 2: clarification turn resumes into active matching; waitingForUser clears and active model-wait stays running.
+  // Case 2: historical clarification turn alongside resumed official status turn keeps active matching running.
+  const clarificationTurn = { turnId: 'clarification:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'clarification', text: '请补充说明' }
   const resumedProjection = submissionView({
-    turns: [user, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+    turns: [user, clarificationTurn, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
       statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [] } }],
   }, {
     ...attempt,
     snapshot: { state: 'matching', steps: [dispatchedStep] },
   })
-  const resumedTurn = resumedProjection.turns[1]
+  const resumedTurn = resumedProjection.turns[2]
   assert.equal(resumedTurn.statusFacts.state, 'matching')
   assert.equal(resumedTurn.statusFacts.waitingForUser, false)
-  const resumedRows = resumedTurn.localStatus ?? conversationStatus(resumedTurn.statusFacts)
+  assert.equal(resumedTurn.localStatus, undefined)
+  const resumedRows = conversationStatus(resumedTurn.statusFacts)
   assert.equal(resumedRows.some(row => row.label === '等待你的回答'), false)
   assert.equal(resumedRows.find(row => row.phase === 'model-wait')?.running, true)
+  assert.equal(resumedRows.find(row => row.phase === 'total')?.running, true)
   assert.equal(explicitToolActivityFinished(resumedTurn), false)
 })

@@ -76,14 +76,16 @@ function buildExecutionRow(executionStarted, executionTerminal) {
   return undefined
 }
 
+const NON_TERMINAL_INTAKE_STATES = new Set(['received', 'matching', 'awaiting-clarification', 'partial'])
+
 function reconcileStatusFacts(statusFacts, snapshot, mergedSteps) {
   if (!statusFacts) return statusFacts
   const snapshotState = snapshot?.state
-  const resumedFromClarification = statusFacts.state === 'awaiting-clarification'
-    && Boolean(snapshotState && snapshotState !== 'awaiting-clarification')
-  const advancedFromMatching = statusFacts.state === 'matching'
-    && Boolean(snapshotState && snapshotState !== 'matching')
-  const nextState = resumedFromClarification || advancedFromMatching ? snapshotState : statusFacts.state
+  const canAdvanceState = Boolean(snapshotState)
+    && NON_TERMINAL_INTAKE_STATES.has(statusFacts.state)
+    && snapshotState !== statusFacts.state
+    && snapshotState !== 'received'
+  const nextState = canAdvanceState ? snapshotState : statusFacts.state
   const nextWaiting = snapshotState
     ? snapshotState === 'awaiting-clarification'
     : statusFacts.waitingForUser
@@ -134,9 +136,12 @@ export function submissionView(projection, attempts) {
       const index = turns.findIndex(turn => belongs(turn) && turn.kind === 'draft')
       if (index !== -1) turns[index] = { ...turns[index], draftReview }
     }
+    const activeTurnStatus = related.some(turn => turn.statusFacts && !intakeFinished.has(turn.statusFacts.state))
+    const activeMatching = snapshot?.state === 'received' || snapshot?.state === 'matching'
     const finished = intakeFinished.has(snapshot?.state) || related.some(turn =>
-      ['draft', 'clarification', 'result', 'error'].includes(turn.kind)
-      || (turn.role !== 'user' && turn.kind === 'message'))
+      ['draft', 'result', 'error'].includes(turn.kind)
+      || (turn.role !== 'user' && turn.kind === 'message')
+      || (turn.kind === 'clarification' && !activeMatching && !activeTurnStatus))
     if (attempt.error || finished) {
       for (let i = 0; i < turns.length; i++) {
         const turn = turns[i]
