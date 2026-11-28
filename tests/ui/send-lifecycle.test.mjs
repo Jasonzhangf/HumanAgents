@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { submissionView, canContinueSubmission } from '../../docs/ui/send-lifecycle.js'
 import { conversationStatus } from '../../docs/ui/conversation-status.js'
-import { explicitToolActivityFinished, isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
+import { explicitStepsWithToolEvents, explicitToolActivityFinished, isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
 
 const user = { turnId: 'user:interaction-2', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'same text' }
 const attempt = { key: 'second', rawInput: 'same text', interactionId: 'interaction-2' }
@@ -266,4 +266,54 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   assert.equal(cachedRows.find(row => row.phase === 'model-wait')?.running, true)
   assert.equal(cachedRows.find(row => row.phase === 'total')?.running, true)
   assert.equal(explicitToolActivityFinished(cachedTurn), false)
+
+  // Case 4: legitimate second clarification question from newer snapshot surfaces over resumed matching.
+  const secondQuestionProjection = submissionView({
+    turns: [user, clarificationTurn, { turnId: 'clarification-answer:interaction-2:0', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'docs/' },
+      { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+        statusFacts: { state: 'matching', waitingForUser: false, steps: [dispatchedStep] } }],
+  }, {
+    ...attempt,
+    snapshot: {
+      state: 'awaiting-clarification',
+      clarifications: [
+        { question: '请补充说明', answer: 'docs/' },
+        { question: '需要限定哪个扩展名？', options: ['.md', '.ts'] },
+      ],
+    },
+  })
+  const secondTurn = secondQuestionProjection.turns[3]
+  assert.equal(secondTurn.statusFacts.state, 'awaiting-clarification')
+  assert.equal(secondTurn.statusFacts.waitingForUser, true)
+  assert.equal(secondTurn.clarification?.question, '需要限定哪个扩展名？')
+
+  // Case 5: stale matching snapshot cannot overwrite newer durable awaiting-clarification.
+  const staleMatchingProjection = submissionView({
+    turns: [user, clarificationTurn, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+      statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [{ ...dispatchedStep, seq: 1 }] } }],
+  }, {
+    ...attempt,
+    snapshot: { state: 'matching', steps: [{ ...dispatchedStep, seq: 1 }] },
+  })
+  const preservedClarificationTurn = staleMatchingProjection.turns[2]
+  assert.equal(preservedClarificationTurn.statusFacts.state, 'awaiting-clarification')
+  assert.equal(preservedClarificationTurn.statusFacts.waitingForUser, true)
+
+  // Case 6: reconciled durable helper steps survive into explicitSteps alongside older snapshot steps.
+  const durableHelperProjection = submissionView({
+    turns: [user, {
+      turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status', explicitSteps: [],
+      statusFacts: { state: 'matching', steps: [
+        { ...dispatchedStep, seq: 1 },
+        { seq: 2, kind: 'tool.started', turnId: 'turn-2', requestId: 'req-2', occurredAt: startedAt, tool: { kind: 'read-task-result', callId: 'helper-1' } },
+        { seq: 3, kind: 'tool.finished', turnId: 'turn-2', requestId: 'req-2', occurredAt: startedAt, tool: { kind: 'read-task-result', callId: 'helper-1', status: 'succeeded' } },
+      ] },
+    }],
+  }, {
+    ...attempt,
+    snapshot: { state: 'matching', steps: [{ ...dispatchedStep, seq: 1 }] },
+  })
+  const helperTurn = durableHelperProjection.turns[1]
+  assert.deepEqual(helperTurn.explicitSteps.map(s => s.seq), [1, 2, 3])
+  assert.equal(explicitStepsWithToolEvents(helperTurn.explicitSteps, 'interaction-2').length, 2)
 })

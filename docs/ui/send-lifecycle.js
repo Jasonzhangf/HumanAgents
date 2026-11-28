@@ -78,19 +78,43 @@ function buildExecutionRow(executionStarted, executionTerminal) {
 
 const NON_TERMINAL_INTAKE_STATES = new Set(['received', 'matching', 'awaiting-clarification', 'partial'])
 
-function reconcileStatusFacts(statusFacts, snapshot, mergedSteps, { ignoreStaleClarification = false } = {}) {
+function stepWatermark(steps = []) {
+  let maxSeq = 0
+  for (const step of steps) {
+    if (Number.isSafeInteger(step?.seq) && step.seq > maxSeq) maxSeq = step.seq
+  }
+  return { count: steps.length, maxSeq }
+}
+
+function reconcileStatusFacts(statusFacts, snapshot, mergedSteps, {
+  ignoreStaleClarification = false,
+  durableClarificationCount = 0,
+} = {}) {
   if (!statusFacts) return statusFacts
   const snapshotState = ignoreStaleClarification && snapshot?.state === 'awaiting-clarification'
     ? undefined
     : snapshot?.state
+  const snapshotClarifications = snapshot?.clarifications ?? []
+  const snapshotHasAnsweredLatest = snapshotClarifications.length >= durableClarificationCount
+    && (durableClarificationCount === 0 || snapshotClarifications.at(-1)?.answer !== undefined)
+  const durableMark = stepWatermark(statusFacts.steps)
+  const snapshotMark = stepWatermark(mergedSteps)
+  const snapshotHasNewerSteps = snapshotMark.maxSeq > durableMark.maxSeq || snapshotMark.count > durableMark.count
+  const clarificationCanResume = statusFacts.state !== 'awaiting-clarification'
+    || (snapshotState !== 'matching' && snapshotState !== 'received')
+    || snapshotHasAnsweredLatest
+    || snapshotHasNewerSteps
   const canAdvanceState = Boolean(snapshotState)
     && NON_TERMINAL_INTAKE_STATES.has(statusFacts.state)
     && snapshotState !== statusFacts.state
     && snapshotState !== 'received'
+    && clarificationCanResume
   const nextState = canAdvanceState ? snapshotState : statusFacts.state
-  const nextWaiting = snapshotState
-    ? snapshotState === 'awaiting-clarification'
-    : statusFacts.waitingForUser
+  const nextWaiting = nextState === 'awaiting-clarification'
+    ? true
+    : snapshotState && canAdvanceState
+      ? false
+      : statusFacts.waitingForUser
   return {
     ...statusFacts,
     state: nextState,
@@ -116,8 +140,11 @@ export function submissionView(projection, attempts) {
     const steps = mergeIntakeSteps(snapshot?.steps, attempt.steps)
     const localSteps = steps
     const initialRelated = turns.filter(belongs)
+    const durableClarificationCount = initialRelated.filter(turn => turn.kind === 'clarification').length
+    const snapshotClarificationCount = snapshot?.clarifications?.length ?? 0
     const staleClarificationSnapshot = snapshot?.state === 'awaiting-clarification'
-      && initialRelated.some(turn => turn.kind === 'clarification')
+      && durableClarificationCount > 0
+      && snapshotClarificationCount <= durableClarificationCount
       && initialRelated.some(turn => turn.statusFacts?.state === 'matching' && !turn.statusFacts.waitingForUser)
     for (const [index, turn] of turns.entries()) {
       if (!belongs(turn) || !turn.statusFacts) continue
@@ -126,6 +153,7 @@ export function submissionView(projection, attempts) {
           ...turn,
           statusFacts: reconcileStatusFacts(turn.statusFacts, snapshot, localSteps, {
             ignoreStaleClarification: staleClarificationSnapshot,
+            durableClarificationCount,
           }),
         }
       } else if (turn.statusFacts.steps !== undefined && attempt.steps?.length) {
@@ -181,7 +209,9 @@ export function submissionView(projection, attempts) {
     if (officialIndex !== -1 && !attempt.error) {
       const target = turns[officialIndex]
       const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
-      const mergedSteps = localSteps.length ? localSteps : target.explicitSteps
+      const mergedSteps = target.statusFacts?.steps?.length
+        ? target.statusFacts.steps
+        : (localSteps.length ? localSteps : target.explicitSteps)
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
       const execRow = buildExecutionRow(executionStarted, executionTerminal)
       const mergedLocalStatus = execRow
