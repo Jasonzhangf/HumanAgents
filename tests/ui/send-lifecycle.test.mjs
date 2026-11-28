@@ -249,4 +249,21 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   assert.equal(resumedRows.find(row => row.phase === 'model-wait')?.running, true)
   assert.equal(resumedRows.find(row => row.phase === 'total')?.running, true)
   assert.equal(explicitToolActivityFinished(resumedTurn), false)
+
+  // Case 3: cached stale awaiting-clarification snapshot cannot roll back resumed durable matching turn.
+  const staleCacheProjection = submissionView({
+    turns: [user, clarificationTurn, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+      statusFacts: { state: 'matching', waitingForUser: false, steps: [dispatchedStep] } }],
+  }, {
+    ...attempt,
+    snapshot: { state: 'awaiting-clarification', clarifications: [{ question: '已回答的问题？' }] },
+  })
+  const cachedTurn = staleCacheProjection.turns[2]
+  assert.equal(cachedTurn.statusFacts.state, 'matching')
+  assert.equal(cachedTurn.clarification, undefined)
+  assert.equal(cachedTurn.localStatus, undefined)
+  const cachedRows = conversationStatus(cachedTurn.statusFacts)
+  assert.equal(cachedRows.find(row => row.phase === 'model-wait')?.running, true)
+  assert.equal(cachedRows.find(row => row.phase === 'total')?.running, true)
+  assert.equal(explicitToolActivityFinished(cachedTurn), false)
 })

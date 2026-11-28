@@ -78,9 +78,11 @@ function buildExecutionRow(executionStarted, executionTerminal) {
 
 const NON_TERMINAL_INTAKE_STATES = new Set(['received', 'matching', 'awaiting-clarification', 'partial'])
 
-function reconcileStatusFacts(statusFacts, snapshot, mergedSteps) {
+function reconcileStatusFacts(statusFacts, snapshot, mergedSteps, { ignoreStaleClarification = false } = {}) {
   if (!statusFacts) return statusFacts
-  const snapshotState = snapshot?.state
+  const snapshotState = ignoreStaleClarification && snapshot?.state === 'awaiting-clarification'
+    ? undefined
+    : snapshot?.state
   const canAdvanceState = Boolean(snapshotState)
     && NON_TERMINAL_INTAKE_STATES.has(statusFacts.state)
     && snapshotState !== statusFacts.state
@@ -113,10 +115,19 @@ export function submissionView(projection, attempts) {
     const snapshot = attempt.snapshot
     const steps = mergeIntakeSteps(snapshot?.steps, attempt.steps)
     const localSteps = steps
+    const initialRelated = turns.filter(belongs)
+    const staleClarificationSnapshot = snapshot?.state === 'awaiting-clarification'
+      && initialRelated.some(turn => turn.kind === 'clarification')
+      && initialRelated.some(turn => turn.statusFacts?.state === 'matching' && !turn.statusFacts.waitingForUser)
     for (const [index, turn] of turns.entries()) {
       if (!belongs(turn) || !turn.statusFacts) continue
       if (!attempt.error) {
-        turns[index] = { ...turn, statusFacts: reconcileStatusFacts(turn.statusFacts, snapshot, localSteps) }
+        turns[index] = {
+          ...turn,
+          statusFacts: reconcileStatusFacts(turn.statusFacts, snapshot, localSteps, {
+            ignoreStaleClarification: staleClarificationSnapshot,
+          }),
+        }
       } else if (turn.statusFacts.steps !== undefined && attempt.steps?.length) {
         turns[index] = { ...turn, statusFacts: { ...turn.statusFacts, steps: mergeIntakeSteps(turn.statusFacts.steps, attempt.steps) } }
       }
@@ -138,7 +149,7 @@ export function submissionView(projection, attempts) {
     }
     const activeTurnStatus = related.some(turn => turn.statusFacts && !intakeFinished.has(turn.statusFacts.state))
     const activeMatching = snapshot?.state === 'received' || snapshot?.state === 'matching'
-    const finished = intakeFinished.has(snapshot?.state) || related.some(turn =>
+    const finished = (!staleClarificationSnapshot && intakeFinished.has(snapshot?.state)) || related.some(turn =>
       ['draft', 'result', 'error'].includes(turn.kind)
       || (turn.role !== 'user' && turn.kind === 'message')
       || (turn.kind === 'clarification' && !activeMatching && !activeTurnStatus))
@@ -181,7 +192,7 @@ export function submissionView(projection, attempts) {
         ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
         ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
-        ...(snapshot?.state === 'awaiting-clarification' ? { clarification: {
+        ...(snapshot?.state === 'awaiting-clarification' && !staleClarificationSnapshot ? { clarification: {
           question: snapshot.clarifications?.at(-1)?.question || snapshot.reply || '需要澄清',
           options: snapshot.clarifications?.at(-1)?.options ?? [],
           submit: attempt.onAnswer,

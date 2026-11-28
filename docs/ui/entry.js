@@ -1928,6 +1928,8 @@ async function executeSubmission(attempt, clarificationAnswer) {
     if (!clarificationAnswer) return snapshot
     await api.answerExplicitClarification(interactionId, clarificationAnswer)
     snapshot = await api.inspectExplicitInteraction(interactionId)
+    attempt.snapshot = snapshot
+    paintSubmission()
     await refreshMainTopic()
   }
   if (snapshot.state === 'received' || snapshot.state === 'matching') {
