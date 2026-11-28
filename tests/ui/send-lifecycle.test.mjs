@@ -299,6 +299,27 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   assert.equal(preservedClarificationTurn.statusFacts.state, 'awaiting-clarification')
   assert.equal(preservedClarificationTurn.statusFacts.waitingForUser, true)
 
+  // Case 5b: older snapshot with longer step array (unfiltered repeated steps) cannot beat higher durable seq watermark.
+  const olderLongerSnapshotProjection = submissionView({
+    turns: [user, clarificationTurn, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+      statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [
+        { ...dispatchedStep, seq: 1 },
+        { seq: 2, kind: 'response.reasoning', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt },
+        { seq: 5, kind: 'clarification.requested', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt },
+      ] } }],
+  }, {
+    ...attempt,
+    snapshot: { state: 'matching', steps: [
+      { ...dispatchedStep, seq: 1 },
+      { seq: 2, kind: 'response.reasoning', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt },
+      { seq: 3, kind: 'response.reasoning', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt },
+      { seq: 4, kind: 'response.streaming', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt },
+    ] },
+  })
+  const preservedWatermarkTurn = olderLongerSnapshotProjection.turns[2]
+  assert.equal(preservedWatermarkTurn.statusFacts.state, 'awaiting-clarification')
+  assert.equal(preservedWatermarkTurn.statusFacts.waitingForUser, true)
+
   // Case 6: reconciled durable helper steps survive into explicitSteps alongside older snapshot steps.
   const durableHelperProjection = submissionView({
     turns: [user, {
@@ -316,4 +337,22 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   const helperTurn = durableHelperProjection.turns[1]
   assert.deepEqual(helperTurn.explicitSteps.map(s => s.seq), [1, 2, 3])
   assert.equal(explicitStepsWithToolEvents(helperTurn.explicitSteps, 'interaction-2').length, 2)
+
+  // Case 7: stale clarification snapshot cannot attach an answer form to a durable answered reply.
+  const answeredReplyProjection = submissionView({
+    turns: [
+      user,
+      clarificationTurn,
+      { turnId: 'clarification-answer:interaction-2:0', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'docs/' },
+      { turnId: 'reply:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'message', text: '已完成检查',
+        statusFacts: { state: 'answered', waitingForUser: false, steps: [dispatchedStep] } },
+    ],
+  }, {
+    ...attempt,
+    onAnswer: () => { throw new Error('stale clarification submit should not be attached') },
+    snapshot: { state: 'awaiting-clarification', clarifications: [{ question: '已回答的问题？' }] },
+  })
+  const answeredTurn = answeredReplyProjection.turns[3]
+  assert.equal(answeredTurn.statusFacts.state, 'answered')
+  assert.equal(answeredTurn.clarification, undefined)
 })

@@ -80,10 +80,14 @@ const NON_TERMINAL_INTAKE_STATES = new Set(['received', 'matching', 'awaiting-cl
 
 function stepWatermark(steps = []) {
   let maxSeq = 0
+  let hasSeq = false
   for (const step of steps) {
-    if (Number.isSafeInteger(step?.seq) && step.seq > maxSeq) maxSeq = step.seq
+    if (Number.isSafeInteger(step?.seq)) {
+      hasSeq = true
+      if (step.seq > maxSeq) maxSeq = step.seq
+    }
   }
-  return { count: steps.length, maxSeq }
+  return { count: steps.length, maxSeq, hasSeq }
 }
 
 function reconcileStatusFacts(statusFacts, snapshot, mergedSteps, {
@@ -99,7 +103,11 @@ function reconcileStatusFacts(statusFacts, snapshot, mergedSteps, {
     && (durableClarificationCount === 0 || snapshotClarifications.at(-1)?.answer !== undefined)
   const durableMark = stepWatermark(statusFacts.steps)
   const snapshotMark = stepWatermark(mergedSteps)
-  const snapshotHasNewerSteps = snapshotMark.maxSeq > durableMark.maxSeq || snapshotMark.count > durableMark.count
+  const snapshotHasNewerSteps = durableMark.hasSeq
+    ? (snapshotMark.hasSeq && snapshotMark.maxSeq > durableMark.maxSeq)
+    : snapshotMark.hasSeq
+      ? true
+      : snapshotMark.count > durableMark.count
   const clarificationCanResume = statusFacts.state !== 'awaiting-clarification'
     || (snapshotState !== 'matching' && snapshotState !== 'received')
     || snapshotHasAnsweredLatest
@@ -145,7 +153,9 @@ export function submissionView(projection, attempts) {
     const staleClarificationSnapshot = snapshot?.state === 'awaiting-clarification'
       && durableClarificationCount > 0
       && snapshotClarificationCount <= durableClarificationCount
-      && initialRelated.some(turn => turn.statusFacts?.state === 'matching' && !turn.statusFacts.waitingForUser)
+      && initialRelated.some(turn =>
+        (turn.statusFacts?.state === 'matching' && !turn.statusFacts.waitingForUser)
+        || (turn.statusFacts?.state && turn.statusFacts.state !== 'awaiting-clarification' && intakeFinished.has(turn.statusFacts.state)))
     for (const [index, turn] of turns.entries()) {
       if (!belongs(turn) || !turn.statusFacts) continue
       if (!attempt.error) {
@@ -206,6 +216,15 @@ export function submissionView(projection, attempts) {
     // the started clock and the tool card before the next refresh.
     const officialIndex = turns.findIndex(turn => belongs(turn) && turn.statusFacts)
     const canContinue = canContinueSubmission(snapshot, attempt.processError)
+    const latestClarification = snapshot?.clarifications?.at(-1)
+    const hasSettledDurableReply = related.some(turn =>
+      ['draft', 'result', 'error'].includes(turn.kind)
+      || (turn.role !== 'user' && turn.kind === 'message'))
+    const buildClarificationControl = () => ({
+      question: latestClarification?.question || snapshot.reply || '需要澄清',
+      options: latestClarification?.options ?? [],
+      submit: attempt.onAnswer,
+    })
     if (officialIndex !== -1 && !attempt.error) {
       const target = turns[officialIndex]
       const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
@@ -217,30 +236,35 @@ export function submissionView(projection, attempts) {
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
+      const showOfficialClarification = (target.statusFacts?.state === 'awaiting-clarification'
+          || !intakeFinished.has(target.statusFacts?.state))
+        && snapshot?.state === 'awaiting-clarification'
+        && !staleClarificationSnapshot
+        && !hasSettledDurableReply
+        && latestClarification?.answer === undefined
       turns[officialIndex] = {
         ...target,
         ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
         ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
-        ...(snapshot?.state === 'awaiting-clarification' && !staleClarificationSnapshot ? { clarification: {
-          question: snapshot.clarifications?.at(-1)?.question || snapshot.reply || '需要澄清',
-          options: snapshot.clarifications?.at(-1)?.options ?? [],
-          submit: attempt.onAnswer,
-        } } : {}),
+        ...(showOfficialClarification ? { clarification: buildClarificationControl() } : {}),
         ...(canContinue ? { onContinue: attempt.onContinue } : {}),
       }
       continue
     }
     if (finished && related.length > 0 && !attempt.error && liveTools.length === 0
       && !executionStarted && !executionTerminal) continue
+    const showLocalClarification = snapshot?.state === 'awaiting-clarification'
+      && !staleClarificationSnapshot
+      && !hasSettledDurableReply
+      && !executionStarted
+      && !executionTerminal
+      && latestClarification?.answer === undefined
+      && !related.some(turn => turn.statusFacts && turn.statusFacts.state !== 'awaiting-clarification')
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localSteps,
       ...(liveTools.length ? { toolEvents: liveTools } : {}),
-      ...(snapshot?.state === 'awaiting-clarification' ? { clarification: {
-        question: snapshot.clarifications?.at(-1)?.question || snapshot.reply || '需要澄清',
-        options: snapshot.clarifications?.at(-1)?.options ?? [],
-        submit: attempt.onAnswer,
-      } } : {}),
+      ...(showLocalClarification ? { clarification: buildClarificationControl() } : {}),
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,
           ...(canContinue ? { statusLabel: '可按原回执继续本次处理' } : {}) }]
