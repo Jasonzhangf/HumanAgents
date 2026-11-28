@@ -30,7 +30,7 @@ test('actual arguments identify each tool before a report exists', () => {
     const card = fileSemantics(id, args)
     assert.equal(card.title, title)
     assert.equal(card.subject, subject)
-    assert.match(card.summary, /等待.*正文/)
+    assert.equal(card.summary, undefined)
     assert.equal(card.lines?.length ?? 0, 0)
   }
 })
@@ -40,7 +40,7 @@ test('read reports the actual path and distinguishes empty, absent, and availabl
   assert.match(fileSemantics('file.read', {}, {}).summary, /未提供/)
   assert.match(fileSemantics('file.read', {}, null).summary, /未提供/)
   assert.deepEqual(fileSemantics('file.read', { path: 'wrong' }, { path: 'actual', content: '<img onerror=x>\nnext' }), {
-    title: '读取文件', subject: 'actual', summary: '已读取文件内容', lines: [],
+    title: '读取文件', subject: 'actual', lines: [],
   })
 })
 
@@ -129,7 +129,6 @@ test('large reports have bounded previews; a trimmed pure insertion has exact co
     assert.ok(card.lines.length <= 25)
     assert.ok(card.lines.every(line => line.text.length <= 401))
     assert.ok((card.subject?.length ?? 0) <= 401)
-    assert.match(card.summary, /截断|省略|预览上限/)
   }
   const diff = fileSemantics('file.edit', {}, { before: huge, after: 'changed\n' + huge })
   assert.deepEqual(diff.lines, [{ kind: 'add', text: 'changed' }])
@@ -183,7 +182,7 @@ test('bounded aligned diff keeps both sides of a large replacement and late edit
   const card = fileSemantics('file.edit', {}, { before, after })
   assert.ok(card.lines.some(l => l.kind === 'remove'))
   assert.ok(card.lines.some(l => l.kind === 'add'), 'preview must not hide every added line')
-  assert.match(card.summary, /截断|省略/)
+  assert.match(card.summary, /\+80\/-80/)
   const prefix = 'unchanged\n'.repeat(100)
   const late = fileSemantics('file.edit', {}, { before: prefix + 'old', after: prefix + 'new' })
   assert.ok(late.lines.some(l => l.kind === 'remove' && l.text === 'old'))

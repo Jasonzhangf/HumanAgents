@@ -15,7 +15,7 @@ const decisions = { answer: '直接答复', 'status-query': '汇报任务状态'
 const label = (values, key) => Object.hasOwn(values, key) ? values[key] : undefined
 
 function detailText(detail) {
-  if (detail?.kind === 'skills') return detail.skills.map(skill => label(skills, skill)).filter(Boolean).join('、') || '已选择本轮技能'
+  if (detail?.kind === 'skills') return detail.skills.map(skill => label(skills, skill)).filter(Boolean).join('、')
   if (detail?.kind === 'task-result') {
     const publication = detail.publicationState === 'committed'
       ? detail.resultAvailable === true ? '已取得已发布结果' : '暂无可显示的已发布结果'
@@ -34,9 +34,10 @@ export function explicitRequestMetadata(steps = []) {
     && step.turnId === started.turnId && step.requestId === started.requestId
     && step.tool.callId === started.tool.callId)
   const skillsText = finished ? detailText(finished.tool.detail) : undefined
+  if (finished && !skillsText) return undefined
   return {
     key: JSON.stringify([started.turnId, started.requestId, started.tool.callId]),
-    label: finished ? `本轮技能：${skillsText || '已选择'}` : '正在加载本轮技能',
+    label: finished ? `本轮技能：${skillsText}` : '正在加载本轮技能',
     running: !finished,
     startedAt: started.occurredAt,
     ...(finished ? { endedAt: finished.occurredAt } : {}),

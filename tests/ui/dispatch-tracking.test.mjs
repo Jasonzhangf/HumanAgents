@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { taskForTurn, childExecutionIds, dispatchState, observationTools, createDispatchTracking, executionIdentity, workSessionHref, taskWorkSessionReturn, dispatchSummary } from '../../docs/ui/dispatch-tracking.js'
+import { taskForTurn, childExecutionIds, dispatchState, observationTools, createDispatchTracking, executionIdentity, workSessionHref, taskWorkSessionReturn, dispatchSummary, renderDispatchCard } from '../../docs/ui/dispatch-tracking.js'
 import { ownedMainTopicTurns } from '../../docs/ui/main-topic.js'
 import { decodeProductLocation } from '../../docs/ui/product-location.js'
 
@@ -185,4 +185,46 @@ test('in-flight sync reserves one timer and polls only active records in the cur
     await new Promise(resolve => original(resolve, 10))
     assert.deepEqual(scheduled, [0, 4000])
   } finally { release(); tracker.dispose(); globalThis.setTimeout = original }
+})
+
+test('renderDispatchCard switches from waiting to executing once execution is observed and drops stale handoff on completion', () => {
+  const created = []
+  const origDoc = globalThis.document
+  const make = (tag) => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      dataset: {},
+      children: [],
+      textContent: '',
+      listeners: {},
+      append(...items) { for (const item of items) { item.parent = node; node.children.push(item) } },
+      remove() { if (node.parent) node.parent.children = node.parent.children.filter(c => c !== node) },
+      setAttribute() {},
+      addEventListener(name, fn) { node.listeners[name] = fn },
+      querySelectorAll(sel) {
+        const cls = sel.startsWith('.') ? sel.slice(1) : ''
+        return node.children.flatMap(c => [...(c.className.split(' ').includes(cls) ? [c] : []), ...c.querySelectorAll(sel)])
+      },
+    }
+    created.push(node)
+    return node
+  }
+  const collectText = node => [node.textContent, ...node.children.map(collectText)].filter(Boolean).join(' ')
+  globalThis.document = { createElement: make }
+  try {
+    const waiting = renderDispatchCard({ role: 'jenny' }, task, { executionObserved: false })
+    assert.match(collectText(waiting), /等待接手/)
+    const executing = renderDispatchCard({ role: 'jenny' }, task, { executionObserved: true })
+    const executingText = collectText(executing)
+    assert.match(executingText, /编排 Agent 执行中/)
+    assert.doesNotMatch(executingText, /等待接手/)
+    const done = renderDispatchCard({ role: 'jenny' }, { ...task, state: 'succeeded' }, { executionObserved: true })
+    const doneText = collectText(done)
+    assert.equal(done.dataset.result, 'success')
+    assert.doesNotMatch(doneText, /已投递给 编排 Agent|等待接手/)
+  } finally {
+    if (origDoc === undefined) delete globalThis.document
+    else globalThis.document = origDoc
+  }
 })

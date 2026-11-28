@@ -217,18 +217,29 @@ try {
   await page.screenshot({ path: join(evidence, 'desktop-1440-retry-expanded.png'), fullPage: true })
   await page.evaluate(value => window.renderProbe(value), projection({ phase: 'tool' }))
   check('tool phase is semantically named', (await bar.innerText()).includes('读取文件'))
+  check('running main conversation omits per-round inline tool cards', await page.locator('.mt-stream .tool-card').count() === 0
+    && await bar.locator('.jenny-task-bar-detail .tool-card').count() === 0)
+  await page.evaluate(value => window.renderProbe(value), projection({ state: 'completed', phase: 'done' }))
+  check('success is green and readable', await bar.getAttribute('data-tone') === 'success'
+    && (await bar.innerText()).includes('结果已交付') && !(await bar.innerText()).includes('已完成'))
+  const toolDetails = page.locator('.mt-stream details.mt-tool-details')
+  await toolDetails.waitFor()
+  check('completed turn folds execution steps before expansion', await toolDetails.evaluate(node => !node.open))
+  await toolDetails.locator(':scope > summary').click()
   const toolCard = page.locator('.mt-stream .tool-card[data-tool-id="file.read"]')
   await toolCard.waitFor()
-  check('actual tool card remains once in the original timeline', await toolCard.count() === 1
+  check('actual tool card remains once in the folded execution steps and omits status spam', await toolCard.count() === 1
+    && await toolCard.getAttribute('data-status') === 'succeeded'
+    && !(await toolCard.innerText()).includes('执行成功')
     && await bar.locator('.jenny-task-bar-detail .tool-card').count() === 0)
   await toolCard.locator('.tool-read-output').click()
   const toolDialog = toolCard.locator('.tool-result-detail dialog[open]')
   await toolDialog.waitFor()
   await toolDialog.locator('.tool-output').waitFor({ state: 'visible' })
-  const preview = toolCard.locator('.tool-preview')
+  const preview = toolDialog.locator('.tool-output')
   await preview.evaluate(node => { node.scrollTop = 37 })
   receipt.scrollProbe = await preview.evaluate(node => ({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }))
-  await page.evaluate(value => window.renderProbe(value), projection({ phase: 'tool' }))
+  await page.evaluate(value => window.renderProbe(value), projection({ state: 'completed', phase: 'done' }))
   check('unchanged poll retains the same tool card', await toolCard.evaluate(node => node === document.querySelector('.mt-stream .tool-card[data-tool-id="file.read"]')))
   receipt.scrollProbe.afterPoll = await preview.evaluate(node => ({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }))
   check('unchanged poll keeps the open tool result', await toolDialog.evaluate(node => node.open))
@@ -256,9 +267,6 @@ try {
   check('second level opens the existing right drawer', await page.evaluate(() => window.openScriptCount) === 1 && (await drawer.innerText()).includes('完整执行链已打开'))
   await page.keyboard.press('Escape')
   check('drawer returns focus to its task-bar trigger', await openChain.evaluate(node => node === document.activeElement))
-  await page.evaluate(value => window.renderProbe(value), projection({ state: 'completed', phase: 'done' }))
-  check('success is green and readable', await bar.getAttribute('data-tone') === 'success'
-    && (await bar.innerText()).includes('结果已交付') && !(await bar.innerText()).includes('已完成'))
   const blocked = projection({ state: 'blocked', phase: 'done', error: {
     code: 'unknown.event', message: '模型服务返回了无法识别的响应事件', nextAction: 'inspect the runtime error and retry from a new operation',
   } })

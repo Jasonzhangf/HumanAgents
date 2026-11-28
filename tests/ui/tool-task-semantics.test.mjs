@@ -55,8 +55,7 @@ test('workspace inventory explains empty-input start and typed readonly results 
   const started = taskSemantics('workspace.inventory', {})
   assert.equal(started.title, '只读盘点工作区')
   assert.equal(started.subject, '当前授权目录')
-  assert.match(text(started), /尚无结果正文/)
-  assert.doesNotMatch(text(started), /调用参数|\{\}|已返回盘点/)
+  assert.doesNotMatch(text(started), /尚无结果正文|调用参数|\{\}|已返回盘点/)
   const before = JSON.stringify(inventory)
   const view = taskSemantics('workspace.inventory', {}, inventory)
   assert.equal(view.subject, inventoryRoot)
@@ -110,7 +109,7 @@ test('orchestration cards distinguish dispatch, return and adoption without quot
 
 test('goal calls distinguish requested action from returned goal phase and absence', () => {
   assert.match(text(taskSemantics('create_goal', { objective: goal.objective })), /创建目标/)
-  assert.match(text(taskSemantics('create_goal', { objective: goal.objective })), /尚无结果正文/)
+  assert.doesNotMatch(text(taskSemantics('create_goal', { objective: goal.objective })), /尚无结果正文/)
   assert.match(text(taskSemantics('get_goal', {}, { goal: null })), /尚未设置目标/)
   assert.match(text(taskSemantics('get_goal', {}, { goal })), /整理用户需求/)
   assert.match(text(taskSemantics('get_goal', {}, { goal })), /目标进行中/)
@@ -141,7 +140,7 @@ test('todo preview uses returned complete list, labels item states and keeps emp
   assert.match(text(view), /待处理：核对结论/)
   assert.doesNotMatch(text(view), /旧清单|任务已完成/)
   assert.match(text(taskSemantics('todo_write', { todos: [] }, { todos: [], counts: { pending: 0, inProgress: 0, completed: 0 } })), /清单为空/)
-  assert.match(text(taskSemantics('todo_write', { todos })), /尚无结果正文/)
+  assert.doesNotMatch(text(taskSemantics('todo_write', { todos })), /尚无结果正文/)
 })
 
 test('present explains requested files and returned deliverables without claiming publication or task completion', () => {
@@ -192,9 +191,9 @@ test('end preview keeps input question, impact and options visible even with man
   assert.match(text(view), /结束请求已接受/)
 })
 
-test('long pending lists keep missing-body notice and refused ends keep the actual error', () => {
+test('long pending lists stay bounded and refused ends keep the actual error', () => {
   const todos = Array.from({ length: 40 }, (_, i) => ({ content: `行动${i}`, status: 'pending' }))
-  assert.match(text(taskSemantics('todo_write', { todos })), /尚无结果正文/)
+  assert.match(text(taskSemantics('todo_write', { todos })), /更多内容见完整报告/)
   const view = taskSemantics('humanagent_turn_end', {
     ...end, outcome: 'input-required', inputRequest: { question: '哪版？', reason: '未指定', impact: '无法导出', options: ['简版', '完整版'] },
   }, { accepted: false, error: { code: 'invalid', message: '不可用的交付引用' } })
@@ -205,7 +204,7 @@ test('long pending lists keep missing-body notice and refused ends keep the actu
 test('unknown tools preserve useful arguments and raw results conservatively, including falsey bodies', () => {
   const args = { query: '<img src=x onerror=alert(1)>', stage: 'plan' }
   assert.match(text(taskSemantics('new.tool', args)), /new.tool/)
-  assert.match(text(taskSemantics('new.tool', args)), /尚无结果正文/)
+  assert.doesNotMatch(text(taskSemantics('new.tool', args)), /尚无结果正文/)
   for (const report of [null, '', false, 0, [], {}, { status: 'succeeded', message: '工具结果' }, 'literal result']) {
     const view = taskSemantics('new.tool', args, report)
     assert.doesNotMatch(text(view), /尚无结果正文|任务已完成/)

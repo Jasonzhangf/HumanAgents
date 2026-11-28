@@ -179,8 +179,19 @@ export function renderDispatchCard(turn, task, { onOpen, observation, executionO
   card.dataset.dispatchTaskId = taskValue(task.taskId)
   if (task.sourceInteractionId) card.dataset.interactionId = task.sourceInteractionId
   const copy = element('div', undefined, 'dispatch-card-copy')
-  copy.append(element('strong', task.title || '已交办任务'), element('span', '已投递给 编排 Agent', 'dispatch-state'))
+  const state = dispatchState(task, observation, executionObserved)
+  const headerState = state === '完成' || state === '受阻' || state === '已停止'
+    ? null
+    : state === '跟踪中'
+      ? '编排 Agent 执行中'
+      : '已投递给 编排 Agent'
+  copy.append(element('strong', task.title || '已交办任务'))
+  if (headerState) copy.append(element('span', headerState, 'dispatch-state'))
   applyTaskCardResult(copy, task, observation, executionObserved)
+  if (state === '跟踪中') {
+    const trailing = [...copy.querySelectorAll('.dispatch-state')].find(node => node.textContent === '跟踪中')
+    trailing?.remove()
+  }
   card.dataset.result = copy.dataset.result
   const detail = element('button', '查看任务详情', 'button conversation-status-detail')
   detail.type = 'button'

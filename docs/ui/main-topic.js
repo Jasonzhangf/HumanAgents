@@ -416,11 +416,19 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     bubble.append(next)
   }
   bubble.querySelector('.dispatch-card')?.remove()
-  if (turn.dispatchTask) bubble.append(renderDispatchCard(turn, turn.dispatchTask, {
-    onOpen: (trigger, task) => topicState.onOpenDispatch?.(trigger, task, { ...turn, text: turn.documentText }),
-    observation: topicState.dispatchObservation?.(turn.dispatchTask),
-    executionObserved: topicState.dispatchExecutionObserved?.(turn.dispatchTask),
-  }))
+  if (turn.dispatchTask) {
+    const dispatchTaskId = taskValue(turn.dispatchTask.taskId)
+    const turnExecutionObserved = Boolean(turn.dispatchTask.operationId?.value)
+      || (project.turns || []).some((candidate) => taskValue(candidate.taskId) === dispatchTaskId
+        && ((candidate.toolEvents?.length ?? 0) > 0
+          || (candidate.statusFacts?.events?.length ?? 0) > 0
+          || candidate.kind === 'result'))
+    bubble.append(renderDispatchCard(turn, turn.dispatchTask, {
+      onOpen: (trigger, task) => topicState.onOpenDispatch?.(trigger, task, { ...turn, text: turn.documentText }),
+      observation: topicState.dispatchObservation?.(turn.dispatchTask),
+      executionObserved: Boolean(topicState.dispatchExecutionObserved?.(turn.dispatchTask)) || turnExecutionObserved,
+    }))
+  }
   let detailReadError = bubble.querySelector('.mt-detail-read-error')
   if (turn.detailReadError) {
     if (!detailReadError) {
@@ -429,8 +437,8 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     }
     detailReadError.textContent = turn.detailReadError.message
   } else detailReadError?.remove()
-  // A relay question owns the decision, not the task's concurrent tools.
-  // Those remain on the task bar and in the task execution drawer.
+  // Per-round tool calls stay collapsed out of the active main conversation
+  // stream so the conversation keeps its compact status/summary interface.
   const events = turn.kind === 'input-request' ? undefined : [
     ...(turn.toolEvents ?? []), ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId),
   ]
@@ -438,11 +446,13 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   let toolDetails = bubble.querySelector('.mt-tool-details')
   const toolTask = turn.dispatchTask ?? (turn.taskId ? project.tasks?.find(task => taskValue(task.taskId) === taskValue(turn.taskId)) : undefined)
   const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
-  if (events?.length) {
+  const finished = explicitToolActivityFinished(turn)
+    || ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(currentTaskState)
+    || Boolean(turn.localStatus?.some(row => row.key === 'execution-terminal' && !row.running))
+  if (finished && events?.length) {
     if (!tools) {
       tools = element('div', undefined, 'tool-body')
     }
-    const finished = explicitToolActivityFinished(turn)
     renderToolBody(tools, events, readToolOutput, {
       finished,
       hideTransientErrors: true,
@@ -453,20 +463,19 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
       disposeToolBody(tools)
       tools.remove()
       toolDetails?.remove()
-    } else if (finished) {
+    } else {
       if (!toolDetails) {
         toolDetails = element('details', undefined, 'mt-tool-details')
         toolDetails.append(element('summary', '查看执行步骤'))
         bubble.append(toolDetails)
       }
       if (tools.parentElement !== toolDetails) toolDetails.append(tools)
-    } else {
-      if (tools.parentElement !== bubble) bubble.append(tools)
-      toolDetails?.remove()
     }
-  } else if (tools) {
-    disposeToolBody(tools)
-    tools.remove()
+  } else {
+    if (tools) {
+      disposeToolBody(tools)
+      tools.remove()
+    }
     toolDetails?.remove()
   }
   bubble.querySelector('.mt-task-actions')?.remove()

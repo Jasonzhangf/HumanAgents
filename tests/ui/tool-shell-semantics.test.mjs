@@ -28,9 +28,7 @@ test('compound scripts use the supplied action instead of interpreting shell gra
     const before = JSON.stringify(args)
     assert.deepEqual(shellSemantics('bash', args), {
       title: description,
-      subject: '复合脚本，具体步骤见调用参数与证据',
       workdir: '/workspace/repos',
-      summary: '尚无结果正文',
       lines: [],
     }, command)
     assert.equal(JSON.stringify(args), before)
@@ -41,9 +39,8 @@ test('historical scripts without description have bounded honest intent and actu
   const args = { command: 'paths=(\n/repo/one\n/repo/two\n); for p in "${paths[@]}"; do cat "$p"; done', workdir: '/actual/root' }
   assert.deepEqual(shellSemantics('bash', args, report('actual output', { exitCode: 7 })), {
     title: '执行脚本',
-    subject: '复合脚本，具体步骤见调用参数与证据',
     workdir: '/actual/root',
-    summary: '命令序列整体退出码：7；各步骤结果不能由整体退出码确认；部分参数或命令未能静态解析',
+    summary: '退出码：7',
     lines: [{ kind: 'text', text: 'actual output' }],
   })
   const long = shellSemantics('bash', { ...args, description: 'x'.repeat(1000), workdir: 'p'.repeat(1000) })
@@ -55,11 +52,9 @@ test('historical scripts without description have bounded honest intent and actu
 test('a description does not replace understood simple command and pipeline details', () => {
   const args = { command: 'rg -n TODO src | head -20', description: 'Review outstanding work', workdir: '/workspace/project' }
   assert.deepEqual(shellSemantics('bash', args, report('src/a.ts:1:TODO')), {
-    title: '搜索文件内容',
+    title: 'Review outstanding work',
     subject: '在 src 搜索 TODO → 取前 20 行',
-    workSummary: 'Review outstanding work',
     workdir: '/workspace/project',
-    summary: '管道整体退出码：0；各步骤结果不能由整体退出码确认',
     lines: [{ kind: 'text', text: 'src/a.ts:1:TODO' }],
   })
 })
@@ -68,9 +63,9 @@ test('search shows actual hits; reading distinguishes whole file and excerpts', 
   const hits = card('rg -n TODO src', report('src/a.ts:12:TODO fix\n'))
   assert.match(hits.title, /搜索/)
   assert.equal(hits.subject, '在 src 搜索 TODO')
-  assert.match(hits.summary, /搜索命中/)
+  assert.equal(hits.summary, undefined)
   assert.equal(hits.lines[0].text, 'src/a.ts:12:TODO fix')
-  assert.match(card('grep -n TODO src/a.ts', report('', { exitCode: 1 })).summary, /未找到匹配/)
+  assert.match(card('grep -n TODO src/a.ts', report('', { exitCode: 1 })).summary, /无命中/)
   assert.match(card('rg TODO missing', report('', { exitCode: 2 })).summary, /退出码：2/)
   assert.match(card('cat README.md', report('hello')).title, /读取文件/)
   assert.match(card('head -n 20 README.md', report('hello')).title, /文件开头节选/)
@@ -99,27 +94,20 @@ test('quoted metacharacters stay literal and complex syntax keeps a safe executa
   ]) {
     const view = card(command)
     assert.match(view.title, title, command)
-    assert.ok(view.subject, command)
     assert.notEqual(view.title, '执行命令', command)
   }
   const sequence = card('cat a; rm b')
   assert.match(sequence.title, /读取文件/)
   assert.match(sequence.subject, /读取 a.*删除 b/)
-  assert.doesNotMatch(sequence.summary, /删除成功|读取成功/)
+  assert.equal(sequence.summary, undefined)
 })
 
 test('pipeline and output redirection describe intent without verified writes or per-action success', () => {
   const view = card('rg -n TODO src | head -20 > todo.txt', report())
   assert.match(view.title, /搜索/)
   assert.equal(view.subject, '在 src 搜索 TODO → 取前 20 行 → 输出到 todo.txt')
-  assert.match(view.summary, /管道整体.*退出码：0/)
-  assert.match(view.summary, /重定向.*todo.txt.*未验证/)
-  assert.doesNotMatch(text(view), /写入成功|已写入|未找到匹配|搜索命中/)
-  assert.match(card('cat input > output', report()).summary, /未验证/)
-  assert.match(card('rg TODO src | head -20', report()).summary, /各步骤/)
-  // Observed red: the implementation labeled wc's count as file content.
-  // Green requires only the actual pipeline stdout, with no upstream attribution.
-  assert.doesNotMatch(card('cat input | wc -l', report('42')).summary, /文件内容节选/)
+  assert.doesNotMatch(text(view), /退出码：0|写入成功|已写入|未找到匹配|搜索命中|各步骤/)
+  assert.equal(card('cat input | wc -l', report('42')).summary, undefined)
   assert.equal(card('cat input | wc -l', report('42')).lines[0].text, '42')
 })
 
@@ -141,7 +129,7 @@ test('static options describe search intent, lists, input and writes without arg
     ['rg TODO src | head -n 20 >> f', '在 src 搜索 TODO → 取前 20 行 → 追加到 f'],
   ]) assert.equal(card(command, report()).subject, subject, command)
   assert.match(card('rg --files src', report('src/a.ts')).title, /文件名/)
-  assert.doesNotMatch(card('rg --files src', report('src/a.ts')).summary, /搜索命中/)
+  assert.doesNotMatch(card('rg --files src', report('src/a.ts')).summary ?? '', /搜索命中/)
   for (const [command, title] of [
     ['rg --unknown value TODO src', /搜索/],
     ['grep -f patterns src', /搜索/],
@@ -155,8 +143,7 @@ test('static options describe search intent, lists, input and writes without arg
   assert.match(card('cat a 2> err').subject, /读取 a/)
   assert.doesNotMatch(JSON.stringify(card('cat a 2> err')), /输出到 err/)
   const sequence = card('git status && pnpm test', report('actual only', { exitCode: 7 }))
-  assert.match(sequence.summary, /整体.*退出码：7/)
-  assert.match(sequence.summary, /各步骤/)
+  assert.match(sequence.summary, /退出码：7/)
   assert.equal(sequence.lines[0].text, 'actual only')
   assert.doesNotMatch(text(sequence), /测试通过|状态检查成功/)
   assert.equal(shellSemantics('not-bash', { command: 'rg TODO src' }, report('x')).title, '执行工具')
@@ -170,7 +157,7 @@ test('all main-face parameters and both streams are bounded; stderr survives a f
   const before = JSON.stringify(output)
   const view = card(`rg '${'x'.repeat(20000)}' '${'p'.repeat(20000)}' > '${'f'.repeat(20000)}'`, output)
   assert.ok(view.subject.length <= 481)
-  assert.ok(view.summary.length < 1000)
+  assert.ok((view.summary?.length ?? 0) < 1000)
   assert.ok(view.lines.length <= 12)
   assert.ok(view.lines.every((line) => line.text.length <= 241))
   assert.ok(view.lines.some((line) => line.text.includes('failure reason')))
@@ -187,47 +174,39 @@ test('classifies common list, git, build and test commands without treating argu
   assert.equal(shellSemantics('other', { command: 'cat a' }).title, '执行工具')
 })
 
-test('pending, missing, empty, failed and interrupted reports retain their real meaning', () => {
-  assert.match(card('cat a').summary, /尚无结果正文/)
+test('pending, missing, empty, failed and interrupted reports retain their real meaning without zero-info noise', () => {
+  assert.equal(card('cat a').summary, undefined)
   assert.match(card('cat a', {}).summary, /退出码未提供/)
-  assert.match(card('cat a', report()).summary, /输出为空/)
+  assert.equal(card('cat a', report()).summary, undefined)
   const failed = card('cat a', report('partial', { exitCode: 7, stderr: { text: 'denied', truncated: false } }))
   assert.match(failed.summary, /退出码：7/)
   assert.ok(failed.lines.some((line) => line.text.includes('denied')))
   assert.match(card('cat a', report('', { exitCode: null, timedOut: true, aborted: true, signal: 'SIGTERM' })).summary, /超时.*取消.*SIGTERM/)
 })
 
-// Real Journal call call_00_9siGcxN7by370SJ3I51q4840 paired with a succeeded
-// result that has empty outputRefs. Failure mode: the generic card hid both the
-// command intent and the fact that the result body is unavailable.
-test('a real semicolon, echo and fd-redirect command keeps a truthful work summary', () => {
+test('description replaces unexpanded command chains without mechanical placeholder spam', () => {
   const command = 'pwd; ls -a "$(pwd)" | head -50; echo \'---\'; ls -a /Users/fanzhang/.humanagent 2>/dev/null | head -30'
   const view = shellSemantics('bash', {
     command,
     description: '确认工作区根目录与 .humanagent 目录',
     workdir: '/workspace/project',
   }, report())
-  assert.match(view.title, /工作目录/)
-  assert.match(view.subject, /显示当前工作目录/)
-  assert.match(view.subject, /参数无法完整解析|后续.*未展开/)
-  assert.equal(view.workSummary, '确认工作区根目录与 .humanagent 目录')
+  assert.equal(view.title, '确认工作区根目录与 .humanagent 目录')
+  assert.equal(view.subject, undefined)
   assert.equal(view.workdir, '/workspace/project')
-  assert.match(view.summary, /命令序列整体退出码：0/)
-  assert.match(view.summary, /各步骤结果不能由整体退出码确认/)
-  assert.doesNotMatch(JSON.stringify(view), /\/workspace\/project.*\/workspace\/project\/icon|展开为/)
+  assert.equal(view.summary, undefined)
+  assert.doesNotMatch(JSON.stringify(view), /无法完整解析|未展开|整体退出码|不能由整体退出码确认|输出为空/)
 })
 
-test('newlines and safe descriptor redirection are parsed without verified side effects', () => {
+test('newlines and safe descriptor redirection omit mechanical disclaimers', () => {
   const command = 'ls -la /tmp/ha-accept-root.md 2>/dev/null\necho "---"\nls -la /tmp | head -50'
   const view = card(command, report())
   assert.match(view.title, /列出/)
   assert.match(view.subject, /\/tmp\/ha-accept-root\.md/)
   assert.match(view.subject, /输出文本/)
   assert.match(view.subject, /\/tmp.*前 50 行/)
-  assert.match(view.summary, /命令序列整体退出码：0/)
-  assert.match(view.summary, /各步骤结果不能由整体退出码确认/)
+  assert.equal(view.summary, undefined)
   assert.doesNotMatch(view.subject, /2>\/dev\/null/)
-  assert.doesNotMatch(view.summary, /写入成功|执行成功/)
 })
 
 test('preview is bounded, literal, and leaves full report untouched', () => {
@@ -237,7 +216,7 @@ test('preview is bounded, literal, and leaves full report untouched', () => {
   assert.equal(view.lines[0].text, '<img src=x onerror=bad>')
   assert.ok(view.lines.length <= 12)
   assert.ok(view.lines.every((line) => line.text.length <= 241 && line.kind === 'text'))
-  assert.match(view.summary, /预览已节选/)
+  assert.equal(view.summary, undefined)
   assert.equal(JSON.stringify(result), before)
-  assert.match(card('head a', report('hi', { stdout: { text: 'hi', truncated: true } })).summary, /报告已截断/)
+  assert.match(card('head a', report('hi', { stdout: { text: 'hi', truncated: true } })).summary, /输出已截断/)
 })

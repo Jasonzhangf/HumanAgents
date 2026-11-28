@@ -102,10 +102,11 @@ function toolCard(row, readOutput, previous, finished) {
     const value = toolSemantics(toolId, argumentsValue, report)
     if (report === undefined) immediateSemantics = value
     for (const child of [...semantic.children]) child.remove()
-    semantic.append(element('strong', value.title, 'tool-title'))
+    if (value.title) semantic.append(element('strong', value.title, 'tool-title'))
     if (value.subject) semantic.append(element('p', value.subject, 'tool-path'))
-    if (value.workSummary && value.workSummary !== value.subject) semantic.append(element('p', '工作摘要：' + value.workSummary, 'tool-work-summary'))
-    if (value.workdir) semantic.append(element('p', '工作目录：' + value.workdir, 'tool-workdir'))
+    if (value.workSummary && value.workSummary !== value.subject && value.workSummary !== value.title) {
+      semantic.append(element('p', value.workSummary, 'tool-work-summary'))
+    }
     if (value.summary && report !== undefined) semantic.append(element('p', value.summary, 'tool-summary'))
     if (!RAW_TEXT_TOOLS.has(toolId) && value.lines?.length) {
       const diff = DIFF_TOOLS.has(toolId)
@@ -135,12 +136,18 @@ function toolCard(row, readOutput, previous, finished) {
   if (Object.hasOwn(ACTOR, execution?.role)) card.append(element('span', ACTOR[execution.role], 'tool-actor muted'))
   card.append(semantic)
   if (card.dataset.toolClass === 'internal-helper') card.append(element('span', '内部步骤', 'tool-kind-chip'))
+  const status = row.result?.status
   const state = row.result
-    ? toolId === 'bash' && row.result.status === 'succeeded'
-      ? row.outputTarget ? '工具已返回 · 退出码与输出见结果' : '执行成功'
-      : (STATUS[row.result.status] || '结果状态未提供')
-    : finished ? '结果未记录' : '执行工具等待结果'
-  if (!explainedError) card.append(element('p', row.call ? state : `${state} · 结果关联缺失`, 'tool-state'))
+    ? status === 'succeeded'
+      ? undefined
+      : row.result.error
+        ? undefined
+        : (STATUS[status] || '结果状态未提供')
+    : finished ? '结果未记录' : undefined
+  if (!explainedError && state) card.append(element('p', row.call ? state : `${state} · 结果关联缺失`, 'tool-state'))
+  else if (!explainedError && !row.call && row.result && status !== 'succeeded') {
+    card.append(element('p', '结果关联缺失', 'tool-state'))
+  }
   const elapsed = element('time', '', 'tool-elapsed')
   elapsed.hidden = true
   let elapsedTimer
@@ -256,10 +263,6 @@ function toolCard(row, readOutput, previous, finished) {
       observer.observe(card)
     }
     return { node: card, targetKey, stateCache, dispose() { active = false; if (elapsedTimer !== undefined && typeof window !== 'undefined') window.clearInterval(elapsedTimer); observer?.disconnect(); rawDetail.dispose(); reportDetail.dispose(); facts.dispose() } }
-  } else if (row.result?.status === 'succeeded' && !explainsCompletedResult(immediateSemantics ?? {})) {
-    card.append(element('p', '结果正文未提供；历史记录未保存完整结果正文，无法显示退出码与输出节选。', 'tool-read-feedback'))
-  } else if (row.result?.status === 'failed' && !row.result.error) {
-    card.append(element('p', '执行失败 · 历史记录中没有错误原因。', 'tool-read-feedback'))
   }
   return { node: card, targetKey, stateCache, dispose() { active = false; if (elapsedTimer !== undefined && typeof window !== 'undefined') window.clearInterval(elapsedTimer); observer?.disconnect(); facts.dispose() } }
 }

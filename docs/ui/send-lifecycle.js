@@ -21,6 +21,20 @@ function mergeIntakeSteps(recorded = [], live = []) {
   return [...new Map([...live, ...recorded].map(step => [step.seq, step])).values()].sort((a, b) => a.seq - b.seq)
 }
 
+function mergeToolEvents(existing = [], live = []) {
+  if (!live.length) return existing
+  const seen = new Set(existing.map(event => `${event.kind}:${event.callId ?? ''}:${event.seq ?? ''}`))
+  const merged = [...existing]
+  for (const event of live) {
+    const key = `${event.kind}:${event.callId ?? ''}:${event.seq ?? ''}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(event)
+    }
+  }
+  return merged
+}
+
 export function submissionView(projection, attempts) {
   const pending = (Array.isArray(attempts) ? attempts : attempts ? [attempts] : []).filter(Boolean)
   if (pending.length === 0) return projection
@@ -80,9 +94,44 @@ export function submissionView(projection, attempts) {
     // stream is still live. Keep that receipt's execution state visible until
     // the task terminal event arrives; otherwise the durable projection hides
     // the started clock and the tool card before the next refresh.
+    const officialIndex = turns.findIndex(turn => belongs(turn) && turn.statusFacts)
+    const canContinue = canContinueSubmission(snapshot, attempt.processError)
+    if (officialIndex !== -1 && !attempt.error) {
+      const target = turns[officialIndex]
+      const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
+      const mergedSteps = localSteps.length ? localSteps : target.explicitSteps
+      const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
+      const execRow = executionTerminal
+        ? {
+            key: 'execution-terminal', phase: 'execution', running: false,
+            label: executionTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
+            startedAt: executionStarted?.occurredAt, endedAt: executionTerminal.occurredAt, tone: 'success',
+          }
+        : executionStarted
+          ? {
+              key: 'execution-started', phase: 'execution', running: true,
+              label: '任务已开始执行', startedAt: executionStarted.occurredAt, tone: 'warning',
+            }
+          : undefined
+      const mergedLocalStatus = execRow
+        ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
+        : (baseRows.length ? target.localStatus : undefined)
+      turns[officialIndex] = {
+        ...target,
+        ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
+        ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
+        ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
+        ...(snapshot?.state === 'awaiting-clarification' ? { clarification: {
+          question: snapshot.clarifications?.at(-1)?.question || snapshot.reply || '需要澄清',
+          options: snapshot.clarifications?.at(-1)?.options ?? [],
+          submit: attempt.onAnswer,
+        } } : {}),
+        ...(canContinue ? { onContinue: attempt.onContinue } : {}),
+      }
+      continue
+    }
     if (finished && related.length > 0 && !attempt.error && liveTools.length === 0
       && !executionStarted && !executionTerminal) continue
-    const canContinue = canContinueSubmission(snapshot, attempt.processError)
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localSteps,
       ...(liveTools.length ? { toolEvents: liveTools } : {}),

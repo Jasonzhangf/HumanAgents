@@ -130,3 +130,30 @@ test('each running receipt owns started and error state without another receipt\
   assert.equal(rows[0].localStatus[0].error, undefined)
   assert.equal(rows[1].localStatus[0].error.message, 'B 未获接受')
 })
+
+test('official server status turn deduplicates local in-flight duplicate and merges live tool facts', () => {
+  const officialStatus = {
+    turnId: 'status:interaction-2',
+    interactionId: 'interaction-2',
+    role: 'jenny',
+    kind: 'status',
+    statusFacts: { state: 'running', events: [] },
+    toolEvents: [{ kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1 }],
+  }
+  const inFlightAttempt = {
+    ...attempt,
+    executionStarted: { kind: 'execution.started', occurredAt: '2026-11-28T10:00:00Z' },
+    toolEvents: [{ kind: 'provider.tool-result', toolId: 'file.read', callId: 'c1', seq: 2, status: 'succeeded' }],
+    snapshot: {
+      state: 'awaiting-clarification',
+      clarifications: [{ question: '需要确认路径吗？' }],
+    },
+  }
+  const projected = submissionView({ turns: [user, officialStatus] }, inFlightAttempt)
+  assert.equal(projected.turns.filter(turn => turn.kind === 'status').length, 1)
+  assert.equal(projected.turns.some(turn => turn.turnId.startsWith('local-status:')), false)
+  assert.equal(projected.turns[1].turnId, 'status:interaction-2')
+  assert.equal(projected.turns[1].localStatus.at(-1).label, '任务已开始执行')
+  assert.equal(projected.turns[1].toolEvents.length, 2)
+  assert.equal(projected.turns[1].clarification?.question, '需要确认路径吗？')
+})

@@ -193,9 +193,8 @@ export function taskSemantics(toolId, args, report) {
     if (body.error !== undefined) preview('错误', body.error)
     explained = true
   }
-  if (report === undefined) lines.unshift({ kind: 'context', text: '尚无结果正文' })
-  else if (report === null) add('结果正文为空（null）', 'context')
-  else if (!explained) preview('工具返回', report)
+  if (report === null) add('结果正文为空（null）', 'context')
+  else if (report !== undefined && !explained) preview('工具返回', report)
 
   // Preserve an explicit omission marker instead of silently dropping rows.
   const bounded = lines.length > MAX_LINES

@@ -182,53 +182,49 @@ try {
   await page.getByText('任务已开始执行', { exact: false }).waitFor({ timeout: 8000 })
   assert.equal(await page.locator('.tool-card[data-tool-id="bash"]').count(), 0,
     'the started state paints before execution tool facts arrive')
-  const startedTurn = page.locator('[data-turn-id^="local-status:"]', { hasText: '任务已开始执行' }).last()
+  const startedTurn = page.locator('[data-turn-id="turn-live"]', { hasText: '任务已开始执行' })
   await startedTurn.waitFor({ timeout: 8000 })
-  const startedClock = startedTurn.locator('.conversation-status-time').first()
+  assert.equal(await page.locator('[data-turn-id^="local-status:"]').filter({ hasText: '任务已开始执行' }).count(), 0,
+    'official server status turn deduplicates local status turn instead of double-rendering')
+  const startedClock = startedTurn.locator('.conversation-status-row[data-phase="execution"] .conversation-status-time')
   assert.match(await startedClock.innerText(), /\d+ 秒/, 'started turn shows a live clock before tool facts')
   const startedFirst = await startedClock.innerText()
   await page.waitForTimeout(1200)
   assert.notEqual(await startedClock.innerText(), startedFirst, 'execution-started receipt clock advances while tool events are pending')
   await page.evaluate(async () => { await fetch('/fixture/release-tools') })
-  await page.locator('.tool-card[data-tool-id="bash"][data-tool-class="execution"]').waitFor({ timeout: 8000 })
-  await page.locator('.tool-card[data-tool-id="file.read"]').waitFor({ timeout: 8000 })
-  console.log('HELPER_DEBUG', JSON.stringify(await page.evaluate(() => ({
-    helpers: document.querySelectorAll('.tool-card[data-tool-class="internal-helper"]').length,
-    turns: [...document.querySelectorAll('.mt-turn')].map(n => ({ id: n.dataset.turnId, text: n.innerText.slice(0, 160) })),
-  }))))
-  await page.waitForFunction(() => document.querySelectorAll('.tool-card[data-tool-class="internal-helper"]').length === 1)
-  assert.equal(await page.locator('.tool-card[data-tool-id="bash"]').count(), 1, 'duplicate call did not add a card')
-  await page.locator('.tool-card[data-tool-id="bash"]').evaluate(node => { window.__bashCard = node })
-  await page.waitForTimeout(1200)
-  assert.match(await page.locator('.tool-card[data-tool-id="bash"] .tool-elapsed').innerText(), /^\d+ 秒$/)
-  assert.notEqual(await page.locator('.tool-card[data-tool-id="bash"] .tool-elapsed').innerText(), '0 秒')
+  await page.waitForTimeout(500)
+  assert.equal(await page.locator('.mt-stream .tool-card').count(), 0,
+    'active execution rounds keep main conversation compact without rendering inline tool cards')
   assert.equal(await page.locator('textarea[name=rawInput]').isEnabled(), true,
     'a running first input does not lock the composer')
   assert.equal(await page.locator('#entry-form button[type="submit"]').isEnabled(), true)
-  receipt.checks.push('Alex task SSE shows started state and live semantic execution cards from the public shape')
+  receipt.checks.push('Alex task SSE shows single started state and omits inline tool cards during execution rounds')
   await page.screenshot({ path: join(evidence, 'live-tools-running.png'), fullPage: true })
 
-  const firstCard = page.locator('.tool-card[data-tool-id="bash"]')
   await page.locator('textarea[name=rawInput]').fill(sameInput)
   await page.locator('#entry-form button[type="submit"]').click()
   await page.locator('.mt-clarification').waitFor({ timeout: 8000 })
-  assert.match(await page.locator('.mt-clarification').innerText(), /需要补充验收范围/)
+  assert.match(await page.locator('.mt-clarification').innerText(), /请补充验收范围/)
   assert.equal(await page.locator('.mt-turn--user .mt-text').filter({ hasText: sameInput }).count(), 2,
     'the same input text keeps two independent receipts')
   assert.equal(await page.locator('textarea[name=rawInput]').isEnabled(), true,
     'a waiting clarification keeps the next input available')
   assert.equal(await page.locator('#entry-form button[type="submit"]').isEnabled(), true)
-  assert.match(await firstCard.locator('.tool-elapsed').innerText(), /^\d+ 秒$/,
-    'the earlier task card continues after the second receipt arrives')
   receipt.checks.push('second input stays independent while the first task runs and another receipt waits for clarification')
 
   await page.evaluate(async () => { await fetch('/fixture/release-result') })
-  await page.waitForFunction(() => window.__bashCard?.dataset.status === 'succeeded', undefined, { timeout: 8000 })
-  assert.equal(await page.evaluate(() => window.__bashCard === document.querySelector('.tool-card[data-tool-id="bash"]')), true)
-  assert.match(await page.locator('.tool-card[data-tool-id="bash"]').innerText(), /执行成功/)
+  const toolDetails = page.locator('[data-turn-id="turn-live"] details.mt-tool-details')
+  await toolDetails.waitFor({ timeout: 8000 })
+  await toolDetails.locator(':scope > summary').click()
+  const firstBashCard = page.locator('.tool-card[data-tool-id="bash"]').first()
+  await firstBashCard.waitFor({ timeout: 8000 })
+  await page.waitForFunction(() => document.querySelector('.tool-card[data-tool-id="bash"]')?.dataset.status === 'succeeded', undefined, { timeout: 8000 })
+  const bashBorder = await firstBashCard.evaluate(node => getComputedStyle(node).borderTopColor)
+  assert.notEqual(bashBorder, 'rgba(0, 0, 0, 0)')
+  assert.doesNotMatch(await firstBashCard.innerText(), /执行成功/)
   assert.match(await page.locator('.tool-card[data-tool-class="internal-helper"]').innerText(), /读取任务结果.*预算任务/s)
   assert.equal(await page.locator('.tool-card[data-tool-id="humanagent.turn.end"]').count(), 0)
-  const activeBashText = await page.locator('.tool-card[data-tool-id="bash"]').innerText()
+  const activeBashText = await firstBashCard.innerText()
   assert.doesNotMatch(activeBashText, /不同请求的迟到结果|late\.other-request/)
   assert.ok(explicitStreamUrls.length >= 1)
   for (const value of explicitStreamUrls.map(raw => new URL(raw))) {
@@ -243,10 +239,10 @@ try {
     assert.equal(value.searchParams.get('scope'), 'system')
     assert.equal(value.searchParams.has('projectKey'), false)
   }
-  await page.locator('.tool-card[data-tool-id="bash"]').getByRole('button', { name: '读取完整结果' }).click()
+  await firstBashCard.locator('.tool-read-output').click()
   await page.waitForFunction(() => document.querySelector('.tool-card[data-tool-id="bash"] .tool-output')?.textContent.includes('实时工具输出'),
     undefined, { timeout: 8000 })
-  receipt.checks.push('same DOM card settles in place with output; late and turn-end facts do not become cards')
+  receipt.checks.push('settled turn folds execution steps cleanly with border status semantics; late and turn-end facts do not become cards')
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 })

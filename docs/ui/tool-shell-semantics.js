@@ -132,23 +132,23 @@ const targets = (values, fallback) => values.length ? values.map((value) => boun
 function genericAction(name) {
   const label = name.length ? name : '未知'
   const known = {
-    rg: ['搜索文件内容', '搜索文件内容（参数无法完整解析）'],
-    grep: ['搜索文件内容', '搜索文件内容（参数无法完整解析）'],
-    cat: ['读取文件', '读取文件（参数无法完整解析）'],
-    head: ['读取文件开头节选', '读取文件开头节选（参数无法完整解析）'],
-    tail: ['读取文件末尾节选', '读取文件末尾节选（参数无法完整解析）'],
-    ls: ['列出文件与目录', '列出文件与目录（参数无法完整解析）'],
-    find: ['列出文件与目录', '查找文件（参数无法完整解析）'],
-    pwd: ['显示当前工作目录', '显示当前工作目录'],
-    cd: ['切换工作目录', '切换工作目录（目标无法完整解析）'],
-    echo: ['输出文本', '输出文本（内容无法完整解析）'],
-    printf: ['输出文本', '格式化输出文本（参数无法完整解析）'],
-    git: ['执行 Git 命令', '执行 Git 命令（参数无法完整解析）'],
-    rm: ['删除文件', '删除文件（目标无法完整解析）'],
+    rg: '搜索文件内容',
+    grep: '搜索文件内容',
+    cat: '读取文件',
+    head: '读取文件开头节选',
+    tail: '读取文件末尾节选',
+    ls: '列出文件与目录',
+    find: '列出文件与目录',
+    pwd: '显示当前工作目录',
+    cd: '切换工作目录',
+    echo: '输出文本',
+    printf: '输出文本',
+    git: '执行 Git 命令',
+    rm: '删除文件',
   }[name]
   return known
-    ? { title: known[0], subject: known[1], generic: true }
-    : { title: '执行命令', subject: '执行 ' + bounded(label) + ' 命令（参数无法完整解析）', generic: true }
+    ? { title: known, generic: true }
+    : { title: '执行 ' + bounded(label), generic: true }
 }
 
 function search(name, args) {
@@ -250,7 +250,7 @@ function describe(command) {
     if (!stage.words.length && (token.unsafe
       || /^(?:for|while|until|if|then|else|elif|fi|do|done|case|esac|select|function|export)$/.test(token.word)
       || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(token.word))) {
-      return { title: '执行脚本', subject: '复合脚本，具体步骤见调用参数与证据', compound: true, sequence: true, unexpanded: true }
+      return { title: '执行脚本', compound: true, sequence: true, unexpanded: true }
     }
     stage.words.push(token)
   }
@@ -262,6 +262,7 @@ function describe(command) {
   const actions = stages.map((stage) => {
     if (!stage.words.length) { unexpanded = true; return undefined }
     const unsafe = stage.words.some((word) => word.unsafe)
+    if (unsafe) unexpanded = true
     const words = stage.words.map((word) => word.word)
     return unsafe ? genericAction(words[0]) : action(words, stage.input) ?? genericAction(words[0])
   })
@@ -269,20 +270,18 @@ function describe(command) {
   const parts = []
   for (let i = 0; i < stages.length; i++) {
     if (!actions[i]) continue
+    const label = actions[i].subject || actions[i].title
+    if (!label) continue
     const connector = stages[i].connector === '&&' ? '成功后' : stages[i].connector === '||' ? '失败后' : ''
-    parts.push(connector + actions[i].subject)
+    parts.push(connector + label)
     for (const redirect of stages[i].redirects) {
       if (redirect.fd === '2') parts.push('标准错误重定向到 ' + bounded(redirect.target))
       else parts.push((redirect.append ? '追加到 ' : '输出到 ') + bounded(redirect.target))
     }
   }
-  if (unexpanded) {
-    const text = parts.join(' → ')
-    if (!/未展开|无法完整解析/.test(text)) parts.push('后续参数或命令未展开')
-  }
   return {
     ...actions[0],
-    subject: bounded(parts.join(' → '), 480),
+    ...(parts.length ? { subject: bounded(parts.join(' → '), 480) } : {}),
     pipeline,
     sequence,
     redirects: stages.flatMap((stage) => stage.redirects),
@@ -297,64 +296,52 @@ export function shellSemantics(toolId, args, report) {
   const summary = []
   const exit = Number.isInteger(report?.exitCode) ? report.exitCode : undefined
   const interrupted = report?.timedOut === true || report?.aborted === true || typeof report?.signal === 'string'
-  if (report === undefined) summary.push('尚无结果正文')
-  else {
-    summary.push((info.sequence ? '命令序列整体' : info.pipeline ? '管道整体' : '命令') + (exit === undefined ? '退出码未提供' : '退出码：' + exit))
+  if (report !== undefined) {
+    if (exit !== undefined && exit !== 0) summary.push('退出码：' + exit)
+    else if (exit === undefined && !interrupted) summary.push('退出码未提供')
     if (report?.timedOut === true) summary.push('已超时')
     if (report?.aborted === true) summary.push('已取消')
     if (typeof report?.signal === 'string') summary.push('信号：' + bounded(report.signal))
-  }
-  if (report !== undefined && (info.pipeline || info.sequence)) summary.push('各步骤结果不能由整体退出码确认')
-  if (report !== undefined && info.unexpanded) summary.push('部分参数或命令未能静态解析')
-  if (report !== undefined && info.redirects?.length) {
-    const writable = info.redirects.filter((value) => value.fd !== '2')
-    const stderr = info.redirects.filter((value) => value.fd === '2')
-    if (writable.length) summary.push('输出重定向至 ' + writable.map((value) => bounded(value.target)).join('、') + '（写入结果未验证）')
-    if (stderr.length) summary.push('标准错误重定向至 ' + stderr.map((value) => bounded(value.target)).join('、') + '（写入结果未验证）')
   }
 
   const stdout = typeof report?.stdout?.text === 'string' ? report.stdout.text : undefined
   const stderr = typeof report?.stderr?.text === 'string' ? report.stderr.text : undefined
   const truncated = report?.stdout?.truncated === true || report?.stderr?.truncated === true
-  if (truncated) summary.push('报告已截断')
-  if (report !== undefined) {
-    if (info.type === 'search' && !info.pipeline && !info.sequence && !info.redirects?.length && !interrupted) {
-      if (exit === 0 && stdout) summary.push('搜索命中节选')
-      else if (exit === 1 && stdout === '' && stderr === '' && !truncated) summary.push('未找到匹配')
-    } else if (info.type === 'read' && !info.pipeline && !info.sequence && stdout) summary.push('文件内容节选')
-    if (stdout === '' && stderr === '') summary.push('输出为空')
-    else if (stdout === undefined || stderr === undefined) summary.push('部分输出流未提供')
+  if (truncated) summary.push('输出已截断')
+  if (report !== undefined && info.type === 'search' && !info.pipeline && !info.sequence && !info.redirects?.length && !interrupted) {
+    if (exit === 1 && stdout === '' && stderr === '' && !truncated) summary.push('无命中')
   }
 
   const lines = []
-  let shortened = false
   const budget = stdout && stderr ? 6 : 12
   for (const [label, value] of [['', stdout], ['标准错误：', stderr]]) {
     if (!value) continue
     const prefix = value.slice(0, 4096)
     const rows = prefix.split(/\r?\n/)
     if (rows.at(-1) === '') rows.pop()
-    if (prefix.length < value.length) shortened = true
     for (const [index, row] of rows.entries()) {
-      if (index === budget) { shortened = true; break }
+      if (index === budget) break
       const text = label + row
-      if (text.length > 240) shortened = true
       lines.push({ kind: 'text', text: text.length > 240 ? text.slice(0, 240) + '…' : text })
     }
   }
-  if (shortened) summary.push('预览已节选，完整报告见折叠详情')
   const workSummary = typeof args?.description === 'string' && args.description.trim() !== ''
     ? bounded(args.description.trim(), 240)
     : undefined
   const workdir = typeof args?.workdir === 'string' && args.workdir.trim() !== ''
     ? bounded(args.workdir.trim(), 240)
     : undefined
+  const preferDescription = Boolean(workSummary) && (info.compound || info.sequence || info.pipeline || info.unexpanded || info.generic)
+  const title = preferDescription ? workSummary : info.title
+  const subject = preferDescription && (info.compound || info.unexpanded || info.generic)
+    ? undefined
+    : info.subject
   return {
-    title: info.compound && workSummary ? workSummary : info.title,
-    ...(info.subject ? { subject: info.subject } : {}),
-    ...(workSummary && !info.compound ? { workSummary } : {}),
+    title,
+    ...(subject ? { subject } : {}),
+    ...(workSummary && !preferDescription ? { workSummary } : {}),
     ...(workdir ? { workdir } : {}),
-    summary: summary.join('；'),
+    ...(summary.length ? { summary: summary.join('；') } : {}),
     lines,
   }
 }

@@ -526,11 +526,11 @@
 .tool-card[data-status="failed"] .tool-state,
 .tool-card[data-status="blocked"] .tool-state,
 .tool-error { color: var(--danger); }
-.tool-card:is([data-status="failed"], [data-status="blocked"]) { border-color: #e7b7b3; }
+.tool-card:is([data-status="failed"], [data-status="blocked"]) { border: 1.5px solid var(--danger, #a52b27); }
 .tool-card[data-status="unknown"] .tool-state { color: var(--muted); }
 .tool-card .tool-error { margin: 0 0 4px; font-size: .85rem; line-height: 1.35; }
 .tool-kind-chip { display: inline-block; margin-bottom: 6px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .72rem; }
-.tool-card[data-status="succeeded"] { border-color: color-mix(in srgb, var(--success) 42%, var(--line)); }
+.tool-card[data-status="succeeded"] { border: 1.5px solid var(--success, #28623f); }
 .tool-facts { margin-block: 8px; }
 .tool-facts > .detail-disclosure-trigger {
   display: inline-flex;

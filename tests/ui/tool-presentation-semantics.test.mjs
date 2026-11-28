@@ -259,8 +259,7 @@ test('command syntax stays literal, cwd is explicit, unknown tools stay generic'
     assert.equal(find(host, 'tool-command').textContent, command)
     assert.equal(find(host, 'tool-command').parent, find(facts, 'detail-disclosure-content'))
     assert.ok(find(facts, 'tool-arguments'))
-    assert.match(text(host), /工作目录：子目录/)
-    assert.match(text(host), /执行工具等待结果/)
+    assert.match(text(find(facts, 'detail-disclosure-content')), /工作目录：子目录/)
     assert.equal(find(host, 'tool-read-output'), undefined)
   }
   const host = new Node('main')
@@ -308,8 +307,8 @@ test('workspace path refusal has one readable error line above the file search s
   const unpairedHost = new Node('main')
   renderToolBody(unpairedHost, [failed], () => assert.fail('failed result has no readable output target'))
   assert.equal(find(unpairedHost, 'tool-error').textContent, 'tool.argument.invalid · 路径无效；请改用项目工作区内的相对路径。')
-  assert.equal(find(unpairedHost, 'tool-state').textContent, '执行失败 · 结果关联缺失',
-    'an unmatched explained result still reports its missing call')
+  assert.equal(find(unpairedHost, 'tool-state').textContent, '结果关联缺失',
+    'unpaired failure keeps missing-call attribution without repeating the generic failure label')
 
   open(find(card, 'tool-facts'))
   const argumentsNode = find(card, 'tool-arguments')
@@ -324,7 +323,8 @@ test('DOM output reads exact target, preserves literal text and loaded state, di
   const reader = async (target) => { reads++; assert.equal(target.seq, 2); return report({ stdout: { text: '<script>literal</script>\n', truncated: false } }) }
   renderToolBody(host, events, reader)
   const b = host.children[1]; const button = find(b, 'tool-read-output')
-  assert.match(text(b), /工具已返回/)
+  assert.equal(b.dataset.status, 'succeeded')
+  assert.equal(find(b, 'tool-state'), undefined, 'succeeded cards use green card border without status-text spam')
   await button.listeners.click()
   assert.equal(reads, 1)
   assert.ok(find(b, 'tool-output').textContent.includes('<script>literal</script>\n'))
@@ -333,8 +333,8 @@ test('DOM output reads exact target, preserves literal text and loaded state, di
   await button.listeners.click(); assert.equal(find(b, 'tool-output').hidden, false)
   await button.listeners.click(); assert.equal(reads, 1)
   renderToolBody(host, [call('a'), result('a', { outputRef: undefined })], reader)
-  assert.match(text(host), /结果正文未提供/)
-  assert.doesNotMatch(text(host), /等待结果正文|尚无结果正文|执行工具等待结果/)
+  assert.equal(host.children[0].dataset.status, 'succeeded')
+  assert.doesNotMatch(text(host), /等待结果正文|尚无结果正文|执行工具等待结果|结果正文未提供/)
   let retry = false
   renderToolBody(host, [call('a'), result('a')], async () => {
     if (!retry) throw Object.assign(new Error('正文损坏'), { code: 'report.missing', nextAction: '检查输出存储' })
@@ -353,8 +353,9 @@ test('DOM output reads exact target, preserves literal text and loaded state, di
   renderToolBody(host, [call('a'), result('a', { status: 'failed', error: { code: 'tool.denied', message: '拒绝执行', ownerId: 'gateway' } })], reader)
   assert.match(text(host), /tool.denied.*拒绝执行/)
   assert.doesNotMatch(text(host), /gateway/)
+  assert.equal(host.children[0].dataset.status, 'failed')
   assert.equal(host.children[0].children[0].className, 'tool-error')
-  assert.equal(find(host, 'tool-state').textContent, '执行失败', 'unknown failures retain their state')
+  assert.equal(find(host, 'tool-state'), undefined, 'explained failed card relies on red border and tool-error without redundant state text')
   assert.equal(text(host).split('拒绝执行').length, 2)
   assert.doesNotMatch(text(host), /等待结果正文|尚无结果正文|执行工具等待结果/)
   open(find(host, 'tool-facts'))

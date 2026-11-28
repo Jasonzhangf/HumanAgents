@@ -49,9 +49,10 @@ test('formal scoped facts render once, preserve legacy body and publication, and
 test('execution focus cannot pair identical call ids from another epoch or task', () => {
   const host = new Node('main')
   renderProductSessionView(host, { toolScope: scope, toolInstance: { kind: 'native-execution', execution: { runtimeId: 'runtime-a', executionEpoch: 1 } }, toolEvents: [call, event('provider.tool-result', { executionEpoch: 2, status: 'failed', error: { message: 'WRONG EPOCH' } }), event('provider.tool', { scope: { ...call.scope, taskId: { scope: 'task', value: 'other' } } })] }, { element: make })
-  assert.equal(walk(host).filter(n => n.className === 'tool-card').length, 1)
-  assert.match(text(host), /执行工具等待结果/)
-  assert.doesNotMatch(text(host), /WRONG EPOCH/)
+  const cards = walk(host).filter(n => n.className === 'tool-card')
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].dataset.status, 'pending')
+  assert.doesNotMatch(text(host), /WRONG EPOCH|执行工具等待结果/)
 })
 
 test('a nested file read remains visibly attributable to its recorded instance', async () => {

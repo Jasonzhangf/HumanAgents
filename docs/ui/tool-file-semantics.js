@@ -18,10 +18,10 @@ function textLines(text, kind) {
 
 function preview(card, lines, omitted = false) {
   const truncated = omitted || lines.length > MAX_LINES || lines.some(l => l.text.length > MAX_TEXT)
+  void truncated
   return {
     ...card,
     ...(card.subject !== undefined ? { subject: bounded(card.subject) } : {}),
-    ...(truncated ? { summary: `${card.summary}；预览已截断，省略内容见完整报告` } : {}),
     lines: lines.slice(0, MAX_LINES).map(l => line(l.kind, bounded(l.text))),
   }
 }
@@ -111,14 +111,14 @@ export function fileSemantics(toolId, args = {}, report) {
       : `在${Array.isArray(domains) && domains.length ? ` ${domains.join('、')} ` : '公开网络'}搜索 ${query}；${time}`
     : string(report?.path) ?? string(toolId === 'file.write' || toolId === 'file.edit' ? args?.file_path : args?.path)
   const card = { title: TITLES[toolId] ?? '工具结果', ...(subject !== undefined ? { subject } : {}) }
-  const finish = (summary, lines = [], omitted = false) => preview({ ...card, summary }, lines, omitted)
-  if (report === undefined) return finish('等待结果正文')
+  const finish = (summary, lines = [], omitted = false) => preview(summary ? { ...card, summary } : card, lines, omitted)
+  if (report === undefined) return finish('')
   if (report === null || typeof report !== 'object' || Array.isArray(report)) return finish('结果正文未提供可解析字段')
 
   if (toolId === 'file.read') {
     if (typeof report.content !== 'string') return finish('文件内容未提供')
     if (report.content === '') return finish('本次读取内容为空')
-    return finish('已读取文件内容')
+    return finish('')
   }
   if (toolId === 'file.write' || toolId === 'file.edit') {
     const { before, after } = report
