@@ -154,7 +154,7 @@ try {
       && statusAfterRefreshEl.textContent === blockedFeedbackMsg,
     )
 
-    // Invalidate late pending recover feedback when actions disappear OR the turn moves into history before completion
+    // Invalidate late pending recover feedback when actions disappear, turn moves to history, OR stream clears (turns: [])
     let finishLateRecover
     renderMainTopic(host, blockedProjection, {
       onOpenDetail: (_t, turn) => { detailTurn = turn },
@@ -168,6 +168,10 @@ try {
     }, { onOpenDetail: () => {} })
     finishLateRecover({ tone: 'danger', message: 'stale recover error' })
     await new Promise(r => setTimeout(r, 15))
+    renderMainTopic(host, blockedProjection, { onOpenDetail: () => {}, onTaskAction: async () => {} })
+    const statusAfterEmptyActionsEl = host.querySelector('.mt-task-action-status')
+    const staleEmptyActionsRecoverHidden = statusAfterEmptyActionsEl?.hidden === true
+      && statusAfterEmptyActionsEl?.textContent === ''
 
     let finishRemovedTurnRecover
     renderMainTopic(host, blockedProjection, {
@@ -186,6 +190,23 @@ try {
     const statusAfterHistoryRemovedEl = host.querySelector('.mt-task-action-status')
     const staleHistoryRemovedRecoverHidden = statusAfterHistoryRemovedEl?.hidden === true
       && statusAfterHistoryRemovedEl?.textContent === ''
+
+    let finishEmptyStreamRecover
+    renderMainTopic(host, blockedProjection, {
+      onOpenDetail: () => {},
+      onTaskAction: () => new Promise((resolve) => { finishEmptyStreamRecover = resolve }),
+    })
+    host.querySelector('[data-task-action="recover"]').click()
+    renderMainTopic(host, {
+      ...blockedProjection,
+      turns: [],
+    }, { onOpenDetail: () => {} })
+    finishEmptyStreamRecover({ tone: 'danger', message: 'stale empty-stream recover error' })
+    await new Promise(r => setTimeout(r, 15))
+    renderMainTopic(host, blockedProjection, { onOpenDetail: () => {}, onTaskAction: async () => {} })
+    const statusAfterEmptyStreamEl = host.querySelector('.mt-task-action-status')
+    const staleEmptyStreamRecoverHidden = statusAfterEmptyStreamEl?.hidden === true
+      && statusAfterEmptyStreamEl?.textContent === ''
 
     // Transition to recovered running state (epoch 2 model dispatched)
     const recoveredEvents = [
@@ -229,8 +250,6 @@ try {
     const recoveredHasClearBtn = Boolean(host.querySelector('[data-clear-main-topic-history="true"]'))
     const recoveredHasRecoverBtn = Boolean(host.querySelector('[data-task-action="recover"]'))
     const recoveredHasStopBtn = Boolean(host.querySelector('[data-task-action="stop"]'))
-    const staleLateRecoverHidden = host.querySelector('.mt-task-action-status')?.hidden === true
-      && host.querySelector('.mt-task-action-status')?.textContent === ''
 
     host.querySelector('[data-open-turn-detail]').click()
     const detail = renderTurnProgressDetail(detailTurn)
@@ -258,8 +277,9 @@ try {
       recoveredHasClearBtn,
       recoveredHasRecoverBtn,
       recoveredHasStopBtn,
-      staleLateRecoverHidden,
+      staleEmptyActionsRecoverHidden,
       staleHistoryRemovedRecoverHidden,
+      staleEmptyStreamRecoverHidden,
       detailErrorVisible,
       detailErrorStepCount,
       detailText,
@@ -282,8 +302,9 @@ try {
   assert.equal(result.recoveredHasClearBtn, false)
   assert.equal(result.recoveredHasRecoverBtn, false)
   assert.equal(result.recoveredHasStopBtn, true)
-  assert.equal(result.staleLateRecoverHidden, true, 'late pending recover feedback invalidated by actions-empty render must stay hidden')
+  assert.equal(result.staleEmptyActionsRecoverHidden, true, 'late pending recover feedback invalidated by actions-empty render must stay hidden')
   assert.equal(result.staleHistoryRemovedRecoverHidden, true, 'late pending recover feedback invalidated by turn moving to history must stay hidden')
+  assert.equal(result.staleEmptyStreamRecoverHidden, true, 'late pending recover feedback invalidated by empty stream (turns: []) must stay hidden')
   assert.equal(result.detailErrorVisible, true, 'detail drawer preserves historical errors and failed tools')
   console.log(JSON.stringify(result, null, 2))
 } finally {
