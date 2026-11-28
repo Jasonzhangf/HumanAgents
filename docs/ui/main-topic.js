@@ -104,12 +104,17 @@ function turnHeader(turn, label, answered, removableRound, onRemoveHistory) {
 
 function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
   const id = taskValue(task?.taskId)
+  const invalidate = () => {
+    if (!id || !feedbackState) return
+    const nextGen = (feedbackState.get(id)?.generation ?? 0) + 1
+    feedbackState.set(id, { generation: nextGen })
+  }
   if (!task || !taskValue(task.controlTaskId) || typeof onTaskAction !== 'function') {
-    if (id) feedbackState?.delete(id)
+    invalidate()
     return undefined
   }
   if (['succeeded', 'completed'].includes(task.state)) {
-    if (id) feedbackState?.delete(id)
+    invalidate()
     return undefined
   }
   const allowed = Array.isArray(task.allowedActions) ? task.allowedActions : []
@@ -120,7 +125,7 @@ function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
     actions.push({ action: 'stop', label: '停止任务', primary: false })
   }
   if (actions.length === 0) {
-    if (id) feedbackState?.delete(id)
+    invalidate()
     return undefined
   }
   const bar = element('div', undefined, 'mt-task-actions')
@@ -151,19 +156,21 @@ function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
     button.dataset.taskAction = item.action
     button.onclick = async () => {
       for (const candidate of buttons) candidate.disabled = true
-      const pendingState = { tone: 'warning', message: item.action === 'stop' ? '正在停止任务…' : '正在恢复执行…' }
+      const generation = (feedbackState?.get(id)?.generation ?? 0) + 1
+      const pendingState = { generation, tone: 'warning', message: item.action === 'stop' ? '正在停止任务…' : '正在恢复执行…' }
       if (id) feedbackState?.set(id, pendingState)
       applyFeedback(activeFeedback(), pendingState)
       try {
         const outcome = await onTaskAction(item.action, task)
-        const nextState = outcome?.message ? { tone: outcome.tone || 'warning', message: outcome.message } : undefined
-        if (id) {
-          if (nextState) feedbackState?.set(id, nextState)
-          else feedbackState?.delete(id)
-        }
+        if (id && feedbackState && feedbackState.get(id)?.generation !== generation) return
+        const nextState = outcome?.message
+          ? { generation, tone: outcome.tone || 'warning', message: outcome.message }
+          : { generation }
+        if (id) feedbackState?.set(id, nextState)
         applyFeedback(activeFeedback(), nextState)
       } catch (error) {
-        const errorState = { tone: 'danger', message: error?.message || String(error) }
+        if (id && feedbackState && feedbackState.get(id)?.generation !== generation) return
+        const errorState = { generation, tone: 'danger', message: error?.message || String(error) }
         if (id) feedbackState?.set(id, errorState)
         applyFeedback(activeFeedback(), errorState)
       } finally {

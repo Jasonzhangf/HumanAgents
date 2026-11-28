@@ -576,3 +576,63 @@ test('native Provider settlement accepts cold-resumed v2 captures using driver-o
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('native Provider settlement accepts zero-sequence drained requests with committed cancelled request records', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-cancelled-zero-seq-'));
+  try {
+    const journal = new JsonlOrganJournal(join(dir, 'control.jsonl'));
+    const segmentId = `${turnId}:instance:epoch-cancelled`;
+    const boundaryId = `segment-close:${segmentId}`;
+    const execution = { runtimeId, executionEpoch: 2 };
+    const cancelledRequestId = 'request-native-settlement-cancelled-zero-seq';
+    await journal.append({
+      commitId: `active-turn-segment:${segmentId}:request:${cancelledRequestId}:cancelled`,
+      kind: 'event',
+      scope: scope(),
+      payload: {
+        type: 'active-turn.segment-record',
+        record: {
+          kind: 'request',
+          record: {
+            request: { turnId: providerTurnId, requestId: cancelledRequestId },
+            scope: scope(),
+            phase: 'cancelled',
+          },
+        },
+      },
+    });
+    const drain = await journal.append({
+      commitId: `recovery-assets:v2:${segmentId}`,
+      kind: 'event',
+      scope: scope(),
+      payload: { type: 'recovery-assets.phase', version: 2 },
+    });
+    const capture = {
+      version: 2,
+      source: {
+        receipt: { commitIdentity: drain.commitId!, journalSeq: drain.seq, recordDigest: drain.recordDigest,
+          businessTurnId: turnId, segmentId, boundaryId },
+        prepared: {
+          body: { binding: { execution, scope: scope(), assignment: { taskId } },
+            cut: { pauseId: boundaryId }, entries: [] },
+          producerDrains: [{ execution, boundaryId, requests: [{ request: { turnId: providerTurnId, requestId: cancelledRequestId }, lastProducerSeq: 0 }] }],
+        },
+      },
+    } as unknown as RuntimeTaskProviderSettlementCapture;
+    const reader = createNativeProviderSettlementReader({
+      journal,
+      now: () => new Date('2026-11-25T10:30:00.000Z'),
+    });
+    assert.deepEqual(await reader.read({ taskId, scope: scope(), turnId, currentSegment: capture }), {
+      state: 'verified',
+      receipts: [{
+        providerRequestId: cancelledRequestId,
+        state: 'stopped',
+        verifiedBy: 'provider-adapter-stop-ack',
+        verifiedAt: '2026-11-25T10:30:00.000Z',
+      }],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

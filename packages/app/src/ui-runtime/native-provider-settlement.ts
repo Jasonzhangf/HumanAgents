@@ -73,8 +73,8 @@ function requestTerminalInJournal(
     const phase = reqRecord?.['phase'];
     if (typeof phase === 'string') latest = { seq: record.seq, phase };
   }
-  if (latest?.phase === 'failed' || latest?.phase === 'stopped') {
-    return { seq: latest.seq, phase: latest.phase };
+  if (latest?.phase === 'failed' || latest?.phase === 'cancelled' || latest?.phase === 'stopped') {
+    return { seq: latest.seq, phase: latest.phase === 'cancelled' ? 'stopped' : latest.phase };
   }
   return undefined;
 }

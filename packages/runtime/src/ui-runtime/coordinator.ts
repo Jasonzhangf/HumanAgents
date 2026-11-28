@@ -3745,14 +3745,17 @@ export class RuntimeTaskCoordinator {
         record.nextStep = effectiveError.nextAction;
         record.allowedActions = ['recover', 'stop'];
         let closedProviderEvidenceRefs: readonly EvidenceRef[] = [];
+        this.activeExecutions.delete(operation.operationId.value);
         if (!record.stopping) {
           try {
-            const close = await this.closeForExecution(operation.operationId, prepared.driver, []);
-            if (close.state !== 'closed' || close.retained) {
+            // Each cold-resumed generation owns its own driver binding and
+            // failed-turn capture; unrelated active executions must not suppress it.
+            const close = await prepared.driver.close();
+            if (close.state !== 'closed') {
               attachCleanupError(new RuntimeTaskControlError(
                 'provider.close.failed',
                 close.ownerId ?? RUNTIME_OWNER,
-                close.retained ? `provider close retained active executions in state ${close.state}` : `provider close is ${close.state}`,
+                `provider close is ${close.state}`,
                 toNextActionText(close.nextAction) ?? 'inspect provider close evidence',
               ));
             } else {
@@ -3761,8 +3764,6 @@ export class RuntimeTaskCoordinator {
           } catch (cleanupError) {
             attachCleanupError(cleanupError);
           }
-        } else {
-          this.activeExecutions.delete(operation.operationId.value);
         }
         await this.tryPersistCurrentState(
           record,
@@ -3822,6 +3823,17 @@ export class RuntimeTaskCoordinator {
         closeOwned: async () => {},
       });
       return { state: 'released' };
+    } catch (error) {
+      if (!record.postCommitRecoveryPending && record.state !== 'stopped') {
+        const boundaryError = errorFromUnknown(error);
+        record.error = boundaryError;
+        record.running = false;
+        record.state = 'blocked';
+        record.currentState = '执行中断，等待恢复';
+        record.nextStep = boundaryError.nextAction;
+        record.allowedActions = ['recover', 'stop'];
+      }
+      throw error;
     } finally {
       record.coldBoundaryPending = false;
     }
@@ -8916,13 +8928,41 @@ export class RuntimeTaskCoordinator {
           continue;
         }
         if (this.options.effectLedgerFor) {
-          const isTerminalCheckpoint =
+          let isTerminalCheckpoint =
             latest !== null
             && sameCheckpointBusinessScope(scope, latest.checkpoint.scope)
             && (latest.checkpoint.outcome === 'succeeded'
               || latest.checkpoint.outcome === 'stopped'
               || latest.checkpoint.outcome === 'failed'
               || latest.checkpoint.outcome === 'cancelled');
+          if (!isTerminalCheckpoint && latest !== null && sameCheckpointBusinessScope(scope, latest.checkpoint.scope)) {
+            const currentStatePort = source ? source.currentState : this.options.currentStatePort;
+            if (currentStatePort) {
+              const committed = await store.readCommitted(latest.checkpoint.scope, latest.checkpoint.id);
+              if (committed && sameCheckpointBusinessScope(scope, committed.checkpoint.scope)) {
+                const readScope: ScopeRef = {
+                  organId: latest.checkpoint.scope.organId,
+                  taskId: latest.checkpoint.scope.taskId,
+                  cycleId: scope.cycleId,
+                  operationId: scope.operationId,
+                };
+                const preSelection = selectRuntimeTaskCurrentState({
+                  checkpointOutcome: committed.checkpoint.outcome,
+                  scope,
+                  checkpointCommitRef: committed.commitRef,
+                  currentState: await currentStatePort.read(readScope),
+                });
+                if (
+                  preSelection.basis === 'terminal'
+                  && (preSelection.lifecycle === 'succeeded'
+                    || preSelection.lifecycle === 'stopped'
+                    || preSelection.lifecycle === 'cancelled')
+                ) {
+                  isTerminalCheckpoint = true;
+                }
+              }
+            }
+          }
           if (!isTerminalCheckpoint) {
             const ledger = this.options.effectLedgerFor(task.taskId, scope.cycleId);
             const fullStore = this.options.checkpointStoreFor(task.taskId, scope.cycleId);

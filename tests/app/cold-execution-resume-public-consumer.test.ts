@@ -3541,6 +3541,8 @@ function registerPublicConsumers(): void {
       assert.equal(runningSnap.error, undefined);
       assert.deepEqual(runningSnap.allowedActions, ['stop']);
       assert.equal(runningSnap.nextStep, '等待模型响应');
+      // Another concurrent active execution must not suppress prepared.driver.close() on failure.
+      (coordinator as unknown as { activeExecutions: Set<string> }).activeExecutions.add('unrelated-concurrent-operation');
       finish();
       await blockedRun;
       const records = (await fixture.journal.verify()).records;
@@ -3610,11 +3612,31 @@ function registerPublicConsumers(): void {
       await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
         toolCallId: 'boundary-committed-tool', toolName: 'file.write', effectPolicy: 'mutating',
         idempotencyKey: 'boundary-committed-tool', argsDigest: 'committed', state: 'effect-committed' });
+      const failingBoundary = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', {
+        effectRecovery: 'native',
+        beforeProvider(roleId) { if (roleId === 'orchestration') throw stopBeforePlanner; },
+      });
+      await failingBoundary.coordinator.hydrate();
+      await assert.rejects(() => failingBoundary.coordinator.recoverTask(fixture.taskId),
+        (err: unknown) => err === stopBeforePlanner);
+      owned.push(...failingBoundary.assemblies);
+      const afterBoundaryFail = failingBoundary.coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(afterBoundaryFail.state, 'blocked');
+      assert.deepEqual(afterBoundaryFail.allowedActions, ['recover', 'stop']);
+
       const resumed = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
       await resumed.coordinator.hydrate();
       const settled = await resumed.coordinator.recoverTask(fixture.taskId);
       owned.push(...resumed.assemblies);
       assert.equal(settled.state, 'succeeded');
+
+      // Re-hydrating after planner-alignment completed a previously blocked/saved turn
+      // must keep the terminal succeeded state rather than re-entering recovery hold.
+      const restarted = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await restarted.coordinator.hydrate();
+      const hydratedTerminal = restarted.coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(hydratedTerminal.state, 'succeeded');
+      assert.equal(hydratedTerminal.error, undefined);
     } finally {
       for (const assembly of owned) await assembly.runtimePool.dispose();
       await http.close();
