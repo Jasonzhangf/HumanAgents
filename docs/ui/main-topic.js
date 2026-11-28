@@ -102,19 +102,21 @@ function turnHeader(turn, label, answered, removableRound, onRemoveHistory) {
   return header
 }
 
+function invalidateTaskActionFeedback(feedbackState, id) {
+  if (!id || !feedbackState) return
+  const entry = feedbackState.get(id)
+  if (!entry || (!entry.message && !entry.tone)) return
+  feedbackState.set(id, { generation: entry.generation + 1 })
+}
+
 function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
   const id = taskValue(task?.taskId)
-  const invalidate = () => {
-    if (!id || !feedbackState) return
-    const nextGen = (feedbackState.get(id)?.generation ?? 0) + 1
-    feedbackState.set(id, { generation: nextGen })
-  }
   if (!task || !taskValue(task.controlTaskId) || typeof onTaskAction !== 'function') {
-    invalidate()
+    invalidateTaskActionFeedback(feedbackState, id)
     return undefined
   }
   if (['succeeded', 'completed'].includes(task.state)) {
-    invalidate()
+    invalidateTaskActionFeedback(feedbackState, id)
     return undefined
   }
   const allowed = Array.isArray(task.allowedActions) ? task.allowedActions : []
@@ -125,7 +127,7 @@ function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
     actions.push({ action: 'stop', label: '停止任务', primary: false })
   }
   if (actions.length === 0) {
-    invalidate()
+    invalidateTaskActionFeedback(feedbackState, id)
     return undefined
   }
   const bar = element('div', undefined, 'mt-task-actions')
@@ -777,6 +779,9 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
       : []
   ))
   if (turns.length === 0) {
+    if (topicState.taskActionFeedback) {
+      for (const id of topicState.taskActionFeedback.keys()) invalidateTaskActionFeedback(topicState.taskActionFeedback, id)
+    }
     if (!stream.querySelector('.mt-empty')) {
       clearNode(stream)
       stream.append(element('p', '还没有对话。直接提问，或交办一个需要读取项目材料的任务。', 'mt-empty'))
@@ -796,6 +801,11 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
     for (const turn of activeTurns) {
       const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
       if (id && tasksById.has(id)) lastActionTurnIdByTask.set(id, turn.turnId)
+    }
+    if (topicState.taskActionFeedback) {
+      for (const id of topicState.taskActionFeedback.keys()) {
+        if (!lastActionTurnIdByTask.has(id)) invalidateTaskActionFeedback(topicState.taskActionFeedback, id)
+      }
     }
     const removableRoundByLastTurnId = new Map()
     for (const round of projection.rounds || []) {

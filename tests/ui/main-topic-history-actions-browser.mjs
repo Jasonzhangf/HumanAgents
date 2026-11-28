@@ -154,7 +154,7 @@ try {
       && statusAfterRefreshEl.textContent === blockedFeedbackMsg,
     )
 
-    // Invalidate late pending recover feedback when actions disappear before completion
+    // Invalidate late pending recover feedback when actions disappear OR the turn moves into history before completion
     let finishLateRecover
     renderMainTopic(host, blockedProjection, {
       onOpenDetail: (_t, turn) => { detailTurn = turn },
@@ -168,6 +168,24 @@ try {
     }, { onOpenDetail: () => {} })
     finishLateRecover({ tone: 'danger', message: 'stale recover error' })
     await new Promise(r => setTimeout(r, 15))
+
+    let finishRemovedTurnRecover
+    renderMainTopic(host, blockedProjection, {
+      onOpenDetail: () => {},
+      onTaskAction: () => new Promise((resolve) => { finishRemovedTurnRecover = resolve }),
+    })
+    host.querySelector('[data-task-action="recover"]').click()
+    renderMainTopic(host, {
+      ...blockedProjection,
+      rounds: blockedProjection.rounds.map((round) =>
+        round.roundKey === 'interaction:i-active' ? { ...round, lane: 'history' } : round),
+    }, { onOpenDetail: () => {} })
+    finishRemovedTurnRecover({ tone: 'danger', message: 'stale history-removed recover error' })
+    await new Promise(r => setTimeout(r, 15))
+    renderMainTopic(host, blockedProjection, { onOpenDetail: () => {}, onTaskAction: async () => {} })
+    const statusAfterHistoryRemovedEl = host.querySelector('.mt-task-action-status')
+    const staleHistoryRemovedRecoverHidden = statusAfterHistoryRemovedEl?.hidden === true
+      && statusAfterHistoryRemovedEl?.textContent === ''
 
     // Transition to recovered running state (epoch 2 model dispatched)
     const recoveredEvents = [
@@ -241,6 +259,7 @@ try {
       recoveredHasRecoverBtn,
       recoveredHasStopBtn,
       staleLateRecoverHidden,
+      staleHistoryRemovedRecoverHidden,
       detailErrorVisible,
       detailErrorStepCount,
       detailText,
@@ -264,6 +283,7 @@ try {
   assert.equal(result.recoveredHasRecoverBtn, false)
   assert.equal(result.recoveredHasStopBtn, true)
   assert.equal(result.staleLateRecoverHidden, true, 'late pending recover feedback invalidated by actions-empty render must stay hidden')
+  assert.equal(result.staleHistoryRemovedRecoverHidden, true, 'late pending recover feedback invalidated by turn moving to history must stay hidden')
   assert.equal(result.detailErrorVisible, true, 'detail drawer preserves historical errors and failed tools')
   console.log(JSON.stringify(result, null, 2))
 } finally {
