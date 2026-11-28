@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, explicitToolRows } from '../../docs/ui/explicit-tool-activity.js'
+import { submissionView } from '../../docs/ui/send-lifecycle.js'
 import { renderTurnProgressDetail } from '../../docs/ui/turn-progress-detail.js'
 
 const at = (second) => new Date(Date.UTC(2026, 10, 23, 0, 0, second)).toISOString()
@@ -154,5 +155,41 @@ test('progress detail keeps pending execution calls running even when explicit i
     assert.equal(card.dataset.status, 'pending')
     assert.doesNotMatch(nodeText(card), /结果未记录/)
     detail.dispose()
+  } finally { globalThis.document = previousDocument }
+})
+
+test('progress drawer retains official request phases alongside merged execution started, provider, and final phases', () => {
+  const previousDocument = globalThis.document
+  globalThis.document = { createElement: tag => new Node(tag) }
+  try {
+    const baseProjection = {
+      turns: [
+        { turnId: 'user:interaction-p2', interactionId: 'interaction-p2', role: 'user', kind: 'message', text: '检查' },
+        {
+          turnId: 'status:interaction-p2', interactionId: 'interaction-p2', role: 'jenny', kind: 'status',
+          statusFacts: {
+            state: 'dispatched',
+            steps: [{ seq: 1, kind: 'tool.finished', requestId: 'req-intake', turnId: 't-intake',
+              occurredAt: at(1), tool: { callId: 'skills-1', kind: 'select-skills', status: 'succeeded' } }],
+          },
+        },
+      ],
+    }
+    const baseAttempt = {
+      key: 'p2', interactionId: 'interaction-p2', rawInput: '检查',
+      executionStarted: { kind: 'execution.started', occurredAt: at(5) },
+      snapshot: { state: 'dispatched', steps: [] },
+    }
+    for (const [extra, expectedLabel] of [
+      [{}, '任务已开始执行'],
+      [{ executionTerminal: { kind: 'execution.terminal', terminalPhase: 'provider', occurredAt: at(6) } }, '执行进入收尾'],
+      [{ executionTerminal: { kind: 'execution.terminal', terminalPhase: 'final', occurredAt: at(7) } }, '本轮执行完成'],
+    ]) {
+      const merged = submissionView(baseProjection, { ...baseAttempt, ...extra }).turns[1]
+      const detail = renderTurnProgressDetail(merged)
+      const listText = nodeText(find(detail.content, 'progress-step-list'))
+      assert.match(listText, new RegExp(expectedLabel))
+      detail.dispose()
+    }
   } finally { globalThis.document = previousDocument }
 })

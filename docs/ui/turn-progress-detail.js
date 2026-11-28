@@ -7,9 +7,15 @@ import { disposeToolBody, renderToolBody } from './tool-presentation.js'
 
 export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
   const content = element('div', undefined, 'stack progress-detail-body')
-  const statusRows = turn.statusFacts && !turn.localStatus?.some(row => row.error)
+  const baseRows = turn.statusFacts && !turn.localStatus?.some(row => row.error)
     ? conversationStatus(turn.statusFacts, { allRequests: true })
     : turn.localStatus ?? []
+  const localExecutionRows = turn.statusFacts && !turn.localStatus?.some(row => row.error)
+    ? (turn.localStatus ?? []).filter(row => row.phase === 'execution')
+    : []
+  const statusRows = localExecutionRows.length
+    ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), ...localExecutionRows]
+    : baseRows
   const list = element('ol', undefined, 'progress-step-list')
   for (const row of statusRows.filter(row => row.phase !== 'tool')) {
     const item = element('li', undefined, 'progress-step')
