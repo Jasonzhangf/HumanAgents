@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { submissionView, canContinueSubmission } from '../../docs/ui/send-lifecycle.js'
 import { conversationStatus } from '../../docs/ui/conversation-status.js'
-import { isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
+import { explicitToolActivityFinished, isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
 
 const user = { turnId: 'user:interaction-2', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'same text' }
 const attempt = { key: 'second', rawInput: 'same text', interactionId: 'interaction-2' }
@@ -206,28 +206,41 @@ test('local receipt fallback preserves terminalPhase across provider-only and fi
   assert.equal(isTurnToolActivityFinished(finalSettled), true)
 })
 
-test('official status turn absorbs newer snapshot request steps when durable projection lags behind', () => {
+test('official status turn absorbs newer snapshot request steps, finished error state, and resumed clarification', () => {
   const startedAt = '2026-11-28T12:00:00Z'
-  const laggingOfficial = {
-    turnId: 'status:interaction-2',
-    interactionId: 'interaction-2',
-    role: 'jenny',
-    kind: 'status',
-    statusFacts: { state: 'matching', steps: [] },
-  }
-  const newerAttempt = {
+  const dispatchedStep = { kind: 'request.dispatched', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt }
+
+  // Case 1: finished failed snapshot arrives before durable projection updates; localStatus must reflect merged steps & error.
+  const failedProjection = submissionView({
+    turns: [user, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+      statusFacts: { state: 'matching', steps: [] } }],
+  }, {
     ...attempt,
     snapshot: {
-      state: 'matching',
-      steps: [{ kind: 'request.dispatched', requestId: 'req-2', turnId: 'turn-2', occurredAt: startedAt }],
+      state: 'failed',
+      steps: [dispatchedStep],
+      error: { code: 'provider.failed', message: 'Upstream failed' },
     },
-  }
-  const projected = submissionView({ turns: [user, laggingOfficial] }, newerAttempt)
-  assert.equal(projected.turns.filter(turn => turn.kind === 'status').length, 1)
-  const mergedTurn = projected.turns[1]
-  const rows = conversationStatus(mergedTurn.statusFacts)
-  const modelWait = rows.find(row => row.phase === 'model-wait')
-  assert.ok(modelWait)
-  assert.equal(modelWait.label, '等待模型响应')
-  assert.equal(modelWait.startedAt, startedAt)
+  })
+  assert.equal(failedProjection.turns.filter(turn => turn.kind === 'status').length, 1)
+  const failedTurn = failedProjection.turns[1]
+  const failedRows = failedTurn.localStatus ?? conversationStatus(failedTurn.statusFacts)
+  assert.equal(failedRows.some(row => row.phase === 'model-wait' && !row.running), true)
+  assert.equal(failedRows.some(row => row.phase === 'terminal' && row.error?.code === 'provider.failed'), true)
+
+  // Case 2: clarification turn resumes into active matching; waitingForUser clears and active model-wait stays running.
+  const resumedProjection = submissionView({
+    turns: [user, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+      statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [] } }],
+  }, {
+    ...attempt,
+    snapshot: { state: 'matching', steps: [dispatchedStep] },
+  })
+  const resumedTurn = resumedProjection.turns[1]
+  assert.equal(resumedTurn.statusFacts.state, 'matching')
+  assert.equal(resumedTurn.statusFacts.waitingForUser, false)
+  const resumedRows = resumedTurn.localStatus ?? conversationStatus(resumedTurn.statusFacts)
+  assert.equal(resumedRows.some(row => row.label === '等待你的回答'), false)
+  assert.equal(resumedRows.find(row => row.phase === 'model-wait')?.running, true)
+  assert.equal(explicitToolActivityFinished(resumedTurn), false)
 })

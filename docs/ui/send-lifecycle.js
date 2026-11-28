@@ -76,6 +76,28 @@ function buildExecutionRow(executionStarted, executionTerminal) {
   return undefined
 }
 
+function reconcileStatusFacts(statusFacts, snapshot, mergedSteps) {
+  if (!statusFacts) return statusFacts
+  const snapshotState = snapshot?.state
+  const resumedFromClarification = statusFacts.state === 'awaiting-clarification'
+    && Boolean(snapshotState && snapshotState !== 'awaiting-clarification')
+  const advancedFromMatching = statusFacts.state === 'matching'
+    && Boolean(snapshotState && snapshotState !== 'matching')
+  const nextState = resumedFromClarification || advancedFromMatching ? snapshotState : statusFacts.state
+  const nextWaiting = snapshotState
+    ? snapshotState === 'awaiting-clarification'
+    : statusFacts.waitingForUser
+  return {
+    ...statusFacts,
+    state: nextState,
+    ...(statusFacts.waitingForUser !== undefined || nextWaiting ? { waitingForUser: nextWaiting } : {}),
+    ...(statusFacts.steps !== undefined || mergedSteps.length > 0
+      ? { steps: mergeIntakeSteps(statusFacts.steps ?? [], mergedSteps) }
+      : {}),
+    ...(statusFacts.error === undefined && snapshot?.error ? { error: snapshot.error } : {}),
+  }
+}
+
 export function submissionView(projection, attempts) {
   const pending = (Array.isArray(attempts) ? attempts : attempts ? [attempts] : []).filter(Boolean)
   if (pending.length === 0) return projection
@@ -86,21 +108,24 @@ export function submissionView(projection, attempts) {
     if (!turns.some(turn => turn.role === 'user' && belongs(turn))) turns.push({
       turnId: `local-user:${attempt.key}`, role: 'user', kind: 'message', text: attempt.rawInput,
     })
+    const snapshot = attempt.snapshot
+    const steps = mergeIntakeSteps(snapshot?.steps, attempt.steps)
+    const localSteps = steps
     for (const [index, turn] of turns.entries()) {
-      if (belongs(turn) && turn.statusFacts?.steps !== undefined && attempt.steps?.length) {
+      if (!belongs(turn) || !turn.statusFacts) continue
+      if (!attempt.error) {
+        turns[index] = { ...turn, statusFacts: reconcileStatusFacts(turn.statusFacts, snapshot, localSteps) }
+      } else if (turn.statusFacts.steps !== undefined && attempt.steps?.length) {
         turns[index] = { ...turn, statusFacts: { ...turn.statusFacts, steps: mergeIntakeSteps(turn.statusFacts.steps, attempt.steps) } }
       }
     }
     const related = turns.filter(belongs)
     const official = related.find(turn => turn.statusFacts)
-    const snapshot = attempt.snapshot
-    const steps = mergeIntakeSteps(snapshot?.steps, attempt.steps)
     // The durable explicit turn is the owner of its interaction helper facts.
     // Do not project the same ExplicitInteractionStep again on the local live
     // receipt. The local receipt still owns execution.started and provider tool
     // facts, so task execution remains visible while the helper card keeps one
     // DOM identity.
-    const localSteps = steps
     const liveTools = attempt.toolEvents ?? []
     const executionStarted = attempt.executionStarted
     const executionTerminal = attempt.executionTerminal
@@ -141,26 +166,13 @@ export function submissionView(projection, attempts) {
       const target = turns[officialIndex]
       const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
       const mergedSteps = localSteps.length ? localSteps : target.explicitSteps
-      const mergedStatusFacts = target.statusFacts
-        ? {
-            ...target.statusFacts,
-            ...(snapshot?.state && snapshot.state !== 'matching' && target.statusFacts.state === 'matching'
-              ? { state: snapshot.state }
-              : {}),
-            ...(target.statusFacts.steps !== undefined || (localSteps.length > 0)
-              ? { steps: mergeIntakeSteps(target.statusFacts.steps ?? [], localSteps) }
-              : {}),
-            ...(target.statusFacts.error === undefined && snapshot?.error ? { error: snapshot.error } : {}),
-          }
-        : target.statusFacts
-      const baseRows = target.localStatus ?? (mergedStatusFacts ? conversationStatus(mergedStatusFacts) : [])
+      const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
       const execRow = buildExecutionRow(executionStarted, executionTerminal)
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
       turns[officialIndex] = {
         ...target,
-        ...(mergedStatusFacts ? { statusFacts: mergedStatusFacts } : {}),
         ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
         ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
