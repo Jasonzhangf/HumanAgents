@@ -34,6 +34,37 @@ function resourceCloses(records: readonly JournalRecord[], scope: ScopeRef,
   });
 }
 
+type DrainedRequestTerminalRecord = {
+  readonly seq: number;
+  readonly phase: 'failed' | 'stopped';
+};
+
+function requestTerminalInJournal(
+  records: readonly JournalRecord[],
+  scope: ScopeRef,
+  beforeSeq: number,
+  version: 1 | 2,
+  request: unknown,
+): DrainedRequestTerminalRecord | undefined {
+  const expectedType = version === 1 ? 'active-turn.record' : 'active-turn.segment-record';
+  let latest: { readonly seq: number; readonly phase: string } | undefined;
+  for (const record of records) {
+    if (record.seq >= beforeSeq || !same(record.scope, scope)) continue;
+    const payload = record.payload as Record<string, unknown> | undefined;
+    if (payload?.['type'] !== expectedType) continue;
+    const body = payload['record'] as Record<string, unknown> | undefined;
+    if (body?.['kind'] !== 'request') continue;
+    const reqRecord = body['record'] as Record<string, unknown> | undefined;
+    if (!same(reqRecord?.['request'], request)) continue;
+    const phase = reqRecord?.['phase'];
+    if (typeof phase === 'string') latest = { seq: record.seq, phase };
+  }
+  if (latest?.phase === 'failed' || latest?.phase === 'stopped') {
+    return { seq: latest.seq, phase: latest.phase };
+  }
+  return undefined;
+}
+
 /** The cold-source owner supplies the exact typed capture, including v2. */
 export function createNativeProviderSettlementReader(input: {
   readonly journal: Pick<JsonlOrganJournal, 'verify'>;
@@ -55,28 +86,57 @@ export function createNativeProviderSettlementReader(input: {
       if (drains.length !== 1) return unknown('no unique exact producer drain is committed for the current segment');
       const drain = drains[0]!;
       if (drain.requests.length === 0) return unknown('the exact producer drain carries no request');
-      const accepted = body.entries.filter((entry) => 'envelope' in entry);
-      const prefixes = drain.requests.map((request) => {
-        const matching = accepted.filter((entry) => same(entry.envelope.execution, execution)
-          && same(entry.envelope.scope, readInput.scope) && same(entry.envelope.request, request.request)
-          && entry.envelope.producerSeq === request.lastProducerSeq);
-        return matching.length === 1 ? { request, last: matching[0]! } : undefined;
-      });
-      if (prefixes.some((prefix) => prefix === undefined)) return unknown('a drained Provider request prefix is incomplete at its exact final sequence');
-      const terminal = prefixes.reduce((latest, candidate) => !latest || candidate!.last.seq > latest.last.seq ? candidate : latest)!;
-      if (terminal.last.envelope.fact.kind !== 'request-complete' || terminal.last.envelope.fact.terminal !== 'completed') {
-        return unknown('the latest drained request does not end in an authoritative completed terminal');
-      }
       const verification = await input.journal.verify();
       if (!verification.valid) throw new Error(`native Provider settlement read requires a verified Organ Journal: ${verification.error ?? 'unknown'}`);
       const carrier = verification.records.find((record) => record.commitId === receipt.commitIdentity
         && record.seq === receipt.journalSeq && record.recordDigest === receipt.recordDigest);
       if (!carrier || !same(carrier.scope, readInput.scope)) return unknown('the exact capture receipt has no matching committed Journal carrier');
+      const accepted = body.entries.filter((entry) => 'envelope' in entry);
+      const prefixes = drain.requests.map((request, index) => {
+        const matching = accepted.filter((entry) => same(entry.envelope.execution, execution)
+          && same(entry.envelope.scope, readInput.scope) && same(entry.envelope.request, request.request)
+          && entry.envelope.producerSeq === request.lastProducerSeq);
+        const closed = requestTerminalInJournal(
+          verification.records,
+          readInput.scope,
+          receipt.journalSeq,
+          capture.version,
+          request.request,
+        );
+        if (matching.length === 1) {
+          return { request, index, last: matching[0]!, closed };
+        }
+        if (request.lastProducerSeq === 0 && matching.length === 0 && closed !== undefined) {
+          return { request, index, last: undefined, closed };
+        }
+        return undefined;
+      });
+      if (prefixes.some((prefix) => prefix === undefined)) return unknown('a drained Provider request prefix is incomplete at its exact final sequence');
+      const terminal = prefixes.reduce((latest, candidate) => {
+        if (!latest) return candidate;
+        const candidateSeq = candidate!.closed?.seq ?? candidate!.last?.seq ?? -1;
+        const latestSeq = latest.closed?.seq ?? latest.last?.seq ?? -1;
+        if (candidateSeq !== latestSeq) return candidateSeq > latestSeq ? candidate : latest;
+        return candidate!.index > latest.index ? candidate : latest;
+      })!;
+      const completedTerminal = terminal.last?.envelope.fact.kind === 'request-complete'
+        && terminal.last.envelope.fact.terminal === 'completed';
+      const closedTerminal = terminal.closed !== undefined;
+      if (!completedTerminal && !closedTerminal) {
+        return unknown('the latest drained request does not end in an authoritative completed terminal');
+      }
       const closes = resourceCloses(verification.records, readInput.scope, execution)
         .filter((record) => record.seq > receipt.journalSeq);
       if (closes.length !== 1) return unknown('no unique matching committed resource close follows the current capture');
-      return { state: 'verified', receipts: [{ providerRequestId: terminal.request.request.requestId,
-        state: 'settled', verifiedBy: 'response-stream-eof', verifiedAt: input.now().toISOString() }] };
+      return {
+        state: 'verified',
+        receipts: [{
+          providerRequestId: terminal.request.request.requestId,
+          state: completedTerminal ? 'settled' : 'stopped',
+          verifiedBy: completedTerminal ? 'response-stream-eof' : 'provider-adapter-stop-ack',
+          verifiedAt: input.now().toISOString(),
+        }],
+      };
     },
   };
 }

@@ -154,12 +154,14 @@ export function renderMainTopicTaskBar(host, projection, { onOpenDispatch } = {}
   const phase = phaseText(row, task)
   const blocker = danger.has(task.state) ? taskBlocker(task) : null
   const scope = projection.projectName || projection.projectKey || '当前项目'
+  const agentName = (typeof projection.agentName === 'string' && projection.agentName.trim()) ? projection.agentName.trim() : 'Jenny'
   const title = task.semanticTitle || task.title || '已交办任务'
   state.title.textContent = title
   state.phase.textContent = phase
-  state.toggle.setAttribute('aria-label', `${scope}，Jenny 交办：${title}，${phase}`)
+  state.root.setAttribute('aria-label', `${agentName} 最近交办任务`)
+  state.toggle.setAttribute('aria-label', `${scope}，${agentName} 交办：${title}，${phase}`)
   state.detailTitle.textContent = '执行摘要'
-  state.route.textContent = `Jenny 交办 · 编排 Agent 执行 · ${scope} / 主会话`
+  state.route.textContent = `${agentName} 交办 · 编排 Agent 执行 · ${scope} / 主会话`
   state.blocker.hidden = !blocker?.reason
   state.reason.textContent = blocker?.reason || ''
   const nextText = blocker?.next || (terminal.has(task.state) ? '' : nextStepText(task.nextStep, rows))

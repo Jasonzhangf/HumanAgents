@@ -27,7 +27,7 @@ export function ownedMainTopicTurns(projection) {
     if (turn.kind === 'error') {
       const blocker = taskBlocker(task) || taskBlocker({ ...task, state: 'blocked' })
       return { ...turn, role: 'task', quote: undefined,
-        text: [task.title, blocker.reason, blocker.code, blocker.next].filter(Boolean).join(' · ') }
+        text: [task.title, blocker.reason, blocker.next].filter(Boolean).join(' · ') }
     }
     return { ...turn, role: 'task', quote: undefined,
       text: turn.text }
@@ -128,8 +128,16 @@ function renderTaskActionControls(task, onTaskAction) {
       feedback.dataset.tone = 'warning'
       feedback.textContent = item.action === 'stop' ? '正在停止任务…' : '正在恢复执行…'
       try {
-        await onTaskAction(item.action, task)
-        if (feedback.isConnected) feedback.hidden = true
+        const outcome = await onTaskAction(item.action, task)
+        if (feedback.isConnected) {
+          if (outcome?.message) {
+            feedback.hidden = false
+            feedback.dataset.tone = outcome.tone || 'warning'
+            feedback.textContent = outcome.message
+          } else {
+            feedback.hidden = true
+          }
+        }
       } catch (error) {
         if (feedback.isConnected) {
           feedback.hidden = false
@@ -366,7 +374,7 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
         line.append(time)
         bindings.push({ row, node: time })
         if (row.error) {
-          const errorText = [userFacingErrorReason(row.error), row.error.code].filter(Boolean).join(' · ')
+          const errorText = userFacingErrorReason(row.error) || '请求执行出现异常'
           line.append(element('span', errorText, 'conversation-status-error'))
           appendPairingEntry(line, row.error)
         }

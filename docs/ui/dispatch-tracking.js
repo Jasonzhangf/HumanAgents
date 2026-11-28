@@ -77,10 +77,12 @@ export function applyTaskCardResult(card, task, observation, executionObserved) 
   const state = dispatchState(task, observation, executionObserved)
   const title = task.title || '已交办任务'
   card.dataset.result = state === '完成' ? 'success' : state === '受阻' ? 'error' : 'neutral'
-  card.setAttribute('aria-label', [title, state, task.error?.code].filter(Boolean).join('，'))
+  card.setAttribute('aria-label', [title, state].filter(Boolean).join('，'))
   if (state === '受阻') {
     const { code, reason, next } = taskBlocker(task)
-    card.append(element('span', code ? `${reason} ${code}` : reason, 'dispatch-error'))
+    const errEl = element('span', reason, 'dispatch-error')
+    if (code) errEl.dataset.errorCode = code
+    card.append(errEl)
     if (next) card.append(element('span', next, 'dispatch-next'))
   } else if (state !== '完成') {
     card.append(element('span', state, 'dispatch-state'))

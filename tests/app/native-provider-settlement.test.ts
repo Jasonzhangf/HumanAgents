@@ -363,6 +363,68 @@ test('native Provider settlement requires every drained prefix even when the lat
   }
 });
 
+test('native Provider settlement settles as stopped when the latest drained request failed cleanly before streaming and closed the resource', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-failed-stop-'));
+  try {
+    const journal = new JsonlOrganJournal(join(dir, 'control.jsonl'));
+    const failedRequestId = 'request-native-settlement-failed-zero-seq';
+    await appendTerminal(journal, {
+      producerSeq: 3,
+      requestId: 'request-native-settlement-earlier-tool',
+      fact: { kind: 'tool-result' },
+    });
+    await journal.append({
+      commitId: `active-turn:${turnId}:request:${failedRequestId}:failed`,
+      kind: 'event',
+      scope: scope(),
+      payload: {
+        type: 'active-turn.record',
+        record: {
+          kind: 'request',
+          record: {
+            request: { turnId: providerTurnId, requestId: failedRequestId },
+            scope: scope(),
+            phase: 'failed',
+          },
+        },
+      },
+    });
+    await appendDrain(journal, 0, [
+      { requestId: 'request-native-settlement-earlier-tool', lastProducerSeq: 3 },
+      { requestId: failedRequestId, lastProducerSeq: 0 },
+    ]);
+    await appendClose(journal);
+
+    assert.deepEqual(await read(journal), {
+      state: 'verified',
+      receipts: [{
+        providerRequestId: failedRequestId,
+        state: 'stopped',
+        verifiedBy: 'provider-adapter-stop-ack',
+        verifiedAt: '2026-11-25T10:30:00.000Z',
+      }],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('native Provider settlement stays unknown for a zero-sequence drained request without a committed failed or stopped record', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-zero-seq-unsettled-'));
+  try {
+    const journal = new JsonlOrganJournal(join(dir, 'control.jsonl'));
+    await appendDrain(journal, 0, [{ requestId, lastProducerSeq: 0 }]);
+    await appendClose(journal);
+
+    assert.deepEqual(await read(journal), {
+      state: 'unknown',
+      reason: 'a drained Provider request prefix is incomplete at its exact final sequence',
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('native Provider settlement matches the full provider request identity', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-identity-'));
   try {
@@ -376,6 +438,68 @@ test('native Provider settlement matches the full provider request identity', as
       parentRequestId: 'request-native-settlement-parent-expected',
       lastProducerSeq: 3,
     }]);
+    await appendClose(journal);
+
+    assert.deepEqual(await read(journal), {
+      state: 'unknown',
+      reason: 'a drained Provider request prefix is incomplete at its exact final sequence',
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('native Provider settlement settles as stopped when the latest drained request failed cleanly before streaming and closed the resource', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-failed-stop-'));
+  try {
+    const journal = new JsonlOrganJournal(join(dir, 'control.jsonl'));
+    const failedRequestId = 'request-native-settlement-failed-zero-seq';
+    await appendTerminal(journal, {
+      producerSeq: 3,
+      requestId: 'request-native-settlement-earlier-tool',
+      fact: { kind: 'tool-result' },
+    });
+    await journal.append({
+      commitId: `active-turn:${turnId}:request:${failedRequestId}:failed`,
+      kind: 'event',
+      scope: scope(),
+      payload: {
+        type: 'active-turn.record',
+        record: {
+          kind: 'request',
+          record: {
+            request: { turnId: providerTurnId, requestId: failedRequestId },
+            scope: scope(),
+            phase: 'failed',
+          },
+        },
+      },
+    });
+    await appendDrain(journal, 0, [
+      { requestId: 'request-native-settlement-earlier-tool', lastProducerSeq: 3 },
+      { requestId: failedRequestId, lastProducerSeq: 0 },
+    ]);
+    await appendClose(journal);
+
+    assert.deepEqual(await read(journal), {
+      state: 'verified',
+      receipts: [{
+        providerRequestId: failedRequestId,
+        state: 'stopped',
+        verifiedBy: 'provider-adapter-stop-ack',
+        verifiedAt: '2026-11-25T10:30:00.000Z',
+      }],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('native Provider settlement stays unknown for a zero-sequence drained request without a committed failed or stopped record', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-zero-seq-unsettled-'));
+  try {
+    const journal = new JsonlOrganJournal(join(dir, 'control.jsonl'));
+    await appendDrain(journal, 0, [{ requestId, lastProducerSeq: 0 }]);
     await appendClose(journal);
 
     assert.deepEqual(await read(journal), {

@@ -84,7 +84,7 @@ test('only exact-source drafts form cards and unowned task errors remain visible
   assert.equal(turns[3].role, 'task')
   assert.match(turns[3].text, /检查项目/)
   assert.match(turns[3].text, /模型服务返回了无法识别的响应事件/)
-  assert.match(turns[3].text, /unknown\.event/)
+  assert.doesNotMatch(turns[3].text, /unknown\.event/)
   assert.match(turns[3].text, /检查原执行错误后重试/)
   assert.equal(turns.length, 4, 'only status and error under the actual card are deduplicated')
 })
@@ -256,6 +256,18 @@ test('renderDispatchCard switches from waiting to executing once execution is ob
       ...runningTurn,
       localStatus: [{ key: 'execution-terminal', phase: 'execution', terminalPhase: 'final', running: false }],
     }, task), true)
+
+    // Blocked dispatch card keeps human-readable copy and omits raw internal error code from visible text.
+    const blockedCard = renderDispatchCard({ role: 'jenny' }, {
+      ...task,
+      state: 'blocked',
+      nextStep: '点击“恢复继续”接续上次进度',
+      error: { code: 'cold-execution.provider-settlement-unverified', message: '上一轮等待模型回复时被中断。' },
+    })
+    const blockedText = collectText(blockedCard)
+    assert.match(blockedText, /上一轮等待模型回复时被中断/)
+    assert.doesNotMatch(blockedText, /cold-execution\.provider-settlement-unverified/)
+    assert.equal(blockedCard.querySelectorAll('.dispatch-error')[0]?.dataset?.errorCode, 'cold-execution.provider-settlement-unverified')
   } finally {
     if (origDoc === undefined) delete globalThis.document
     else globalThis.document = origDoc

@@ -88,6 +88,7 @@ try {
     const actionCalls = []
     const blockedProjection = {
       ...base,
+      agentName: 'Alex',
       tasks: [blockedTask],
       rounds: [
         { roundKey: 'interaction:i-1', interactionId: 'i-1', lane: 'history', removable: true, userText: '问题 1', summary: { text: '回答 1', source: 'answer-excerpt', sourceRef: 'reply:i-1' }, messageRefs: ['user:i-1', 'reply:i-1'] },
@@ -121,7 +122,10 @@ try {
 
     const hasClearBtn = Boolean(host.querySelector('[data-clear-main-topic-history="true"]'))
     const removeButtonsCount = host.querySelectorAll('[data-remove-round-key]').length
-    const hasBlockedErrorOnMain = host.querySelectorAll('.conversation-status-row[data-phase="error"]').length === 1
+    const statusErrorEl = host.querySelector('.conversation-status-row[data-phase="error"] .conversation-status-error')
+    const hasBlockedErrorOnMain = Boolean(statusErrorEl) && !statusErrorEl.textContent.includes('cold-execution.provider-settlement-unverified')
+    const taskBarRoute = host.querySelector('.jenny-task-bar-route')?.textContent || ''
+    const taskBarFollowsAlex = taskBarRoute.includes('Alex 交办 · 编排 Agent 执行') && !taskBarRoute.includes('Jenny 交办')
     const hasRecoverBtn = Boolean(host.querySelector('[data-task-action="recover"]'))
     const hasStopBtn = Boolean(host.querySelector('[data-task-action="stop"]'))
     const blockedToolErrorVisible = host.querySelectorAll('.tool-error').length === 1
@@ -188,6 +192,7 @@ try {
       hasClearBtn,
       removeButtonsCount,
       hasBlockedErrorOnMain,
+      taskBarFollowsAlex,
       hasRecoverBtn,
       hasStopBtn,
       blockedToolErrorVisible,
@@ -208,6 +213,7 @@ try {
   assert.equal(result.hasClearBtn, true)
   assert.equal(result.removeButtonsCount, 2)
   assert.equal(result.hasBlockedErrorOnMain, true)
+  assert.equal(result.taskBarFollowsAlex, true, 'top task bar must use projection.agentName (Alex) without hardcoding Jenny')
   assert.equal(result.hasRecoverBtn, true)
   assert.equal(result.hasStopBtn, true)
   assert.equal(result.blockedToolErrorVisible, true)

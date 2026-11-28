@@ -574,14 +574,32 @@ function paintSubmission() {
     onTaskAction: async (action, task) => {
       const targetId = task?.controlTaskId?.value
       if (!targetId) return
+      let result
       if (action === 'recover') {
-        await api.recoverConversationTask(targetId)
+        const pendingRefresh = setTimeout(() => { void refreshMainTopic() }, 800)
+        try {
+          result = await api.recoverConversationTask(targetId)
+        } finally {
+          clearTimeout(pendingRefresh)
+        }
       } else if (action === 'resume') {
-        await api.resumeConversationTask(targetId, task.operationId?.value)
+        result = await api.resumeConversationTask(targetId, task.operationId?.value)
       } else if (action === 'stop') {
-        await api.stopConversationTask(targetId)
+        result = await api.stopConversationTask(targetId)
       }
       await refreshMainTopic()
+      if (action === 'recover' && result?.state === 'blocked') {
+        const hasUnknownMutating = Array.isArray(result.checkpoint?.recoveryFact?.toolEffects)
+          && result.checkpoint.recoveryFact.toolEffects.some(
+            (effect) => effect?.effectPolicy === 'mutating' && effect?.state === 'dispatched-effect-unknown',
+          )
+        return {
+          tone: 'danger',
+          message: hasUnknownMutating
+            ? '仍有未确认的外部改动，暂不能自动继续；请先核对相关操作结果，或点“停止任务”。'
+            : '当前仍缺少安全结束记录，无法从断点接续；可先点“停止任务”再重新发起。',
+        }
+      }
     },
     dispatchObservation: dispatchTracking.observation,
     dispatchExecutionObserved: dispatchTracking.executionObserved,
@@ -1115,7 +1133,7 @@ function setEntryError(error, target = template.hosts.composer.querySelector('#e
   clearNode(panel)
   panel.hidden = false
   panel.append(
-    element('strong', error.code || 'request.failed'),
+    element('strong', '请求未能完成'),
     element('p', error.message || String(error)),
     technicalDetailTrigger(() => ({
       title: '技术详情',

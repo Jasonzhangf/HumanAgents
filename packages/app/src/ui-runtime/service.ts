@@ -2178,15 +2178,15 @@ function toRuntimeTaskSnapshotInput(task: RuntimeTaskSnapshot): RuntimeTaskSnaps
     && !recovery.toolEffects.some((effect) =>
       effect.effectPolicy === 'mutating' && effect.state === 'dispatched-effect-unknown');
   if (!waitingForProvider) return projected;
-  const nextStep = '核实当前执行段的模型请求收拢记录后，继续原任务。';
+  const nextStep = '点击“恢复继续”接续上次进度；如仍无法继续，请先点“停止任务”。';
   return {
     ...projected,
-    currentState: '等待核实模型请求已收拢',
+    currentState: '上次回复被中断，等待继续',
     nextStep,
     error: {
       code: 'cold-execution.provider-settlement-unverified',
       ownerId: 'humanagent.runtime.cold-execution',
-      message: '已核实工具操作的影响。当前这轮模型请求缺少收拢记录，编排 Agent 暂时无法继续。',
+      message: '上一轮等待模型回复时被中断（已完成的操作均已保留）。点击“恢复继续”可尝试从断点接续；若无法恢复，可先点“停止任务”。',
       retryable: false,
       nextAction: nextStep,
     },

@@ -3321,7 +3321,7 @@ export class RuntimeTaskCoordinator {
     record.running = true;
     record.state = 'running';
     record.currentState = '运行中';
-    record.nextStep = '等待 Provider 事件';
+    record.nextStep = '等待模型响应';
     this.activeExecutions.add(operation.operationId.value);
     record.resolveRelease?.(record.release);
     record.resolveRelease = undefined;
@@ -3339,6 +3339,17 @@ export class RuntimeTaskCoordinator {
     operationId: RuntimeExecutionAllocation['operationId'],
     request: RuntimeColdExecutionResumeRequest,
   ): Promise<RuntimeExecutionRelease> {
+    return this.resumeColdExecutionInternal(taskId, operationId, request);
+  }
+
+  private resumeColdExecutionInternal(
+    taskId: RuntimeExecutionAllocation['taskId'],
+    operationId: RuntimeExecutionAllocation['operationId'],
+    request: RuntimeColdExecutionResumeRequest,
+    operatorRecovery?: {
+      readonly settlements: readonly ProviderSettleReceipt[];
+    },
+  ): Promise<RuntimeExecutionRelease> {
     return resumeColdExecution({
       tasks: this.tasks,
       operations: this.operations,
@@ -3347,7 +3358,7 @@ export class RuntimeTaskCoordinator {
       effectLedgerFor: this.options.effectLedgerFor,
       checkpointStoreFor: this.options.checkpointStoreFor,
       nativeProviderSettlement: this.options.nativeProviderSettlement,
-    }, taskId, operationId, request);
+    }, taskId, operationId, request, operatorRecovery);
   }
 
   /**
@@ -3443,14 +3454,31 @@ export class RuntimeTaskCoordinator {
           turnId,
           currentSegment,
         });
+        const hasUnknownMutatingEffect = entries.some(
+          ({ entry }) => entry.effectPolicy === 'mutating' && entry.state === 'dispatched-effect-unknown',
+        );
+        const operatorInterruptedSettlements: readonly ProviderSettleReceipt[] | undefined =
+          this.options.nativeProviderSettlement !== undefined
+          && nativeSettlement?.state !== 'verified'
+          && currentSegment === null
+          && !hasUnknownMutatingEffect
+            ? [{
+                providerRequestId: operation.operationId.value,
+                state: 'stopped',
+                verifiedBy: 'lease-process-exit-reconcile',
+                verifiedAt: this.now().toISOString(),
+              }]
+            : undefined;
         // Once the native owner is bound, a caller supplied receipt cannot
         // override its unknown result. Only legacy coordinators without this
-        // owner may use the explicit operator receipt path.
+        // owner may use the explicit operator receipt path; when an interrupted
+        // cold segment has zero un-reconciled mutating effects, explicit
+        // operator recover confirms continuing past that interrupted request.
         const providerSettlements = this.options.nativeProviderSettlement === undefined
           ? options?.providerSettlements
           : nativeSettlement?.state === 'verified'
             ? nativeSettlement.receipts
-            : [];
+            : operatorInterruptedSettlements ?? [];
         const decision = await reconcileHeldTurnEffectsForRecover({
           ledger,
           checkpointStore,
@@ -3475,13 +3503,13 @@ export class RuntimeTaskCoordinator {
           record.state = 'waiting';
           record.currentState = '已对账安全副作用，自动恢复中';
           record.nextStep = '在同一业务 Turn 继续执行';
-          await this.resumeInterruptedTaskTurn(record, operation, scope);
+          await this.resumeInterruptedTaskTurn(record, operation, scope, operatorInterruptedSettlements);
         } else if (decision.outcome === 'recovery-hold-effect-unknown') {
           record.state = 'blocked';
           record.running = false;
           record.stopping = false;
-          record.currentState = '变更副作用或 Provider 结算状态待确认';
-          record.nextStep = '确认外部变更与 Provider 请求收拢结果后执行恢复或停止任务';
+          record.currentState = '存在未确认的外部改动或中断请求，暂不能自动继续';
+          record.nextStep = '确认外部变更结果后点击恢复继续，或先停止任务';
           record.allowedActions = ['recover', 'stop'];
         }
         return this.snapshot(record);
@@ -3498,12 +3526,18 @@ export class RuntimeTaskCoordinator {
     record: TaskRecord,
     operation: OperationRecord,
     scope: ScopeRef,
+    operatorInterruptedSettlements?: readonly ProviderSettleReceipt[],
   ): Promise<void> {
     if (record.running || record.releasePending) return;
     const cold = this.options.coldExecution;
     if (cold?.resolveColdExecutionResumeRequest) {
       const request = await cold.resolveColdExecutionResumeRequest({ taskId: record.taskId, operationId: operation.operationId });
-      await this.resumeExecution(record.taskId, operation.operationId, request);
+      await this.resumeColdExecutionInternal(
+        record.taskId,
+        operation.operationId,
+        request,
+        operatorInterruptedSettlements === undefined ? undefined : { settlements: operatorInterruptedSettlements },
+      );
       return;
     }
     const allocation: RuntimeExecutionAllocation = operation.allocation ?? {
@@ -3631,6 +3665,10 @@ export class RuntimeTaskCoordinator {
     this.bindChildCallManager(prepared.driver, assembly, record, operation, scope);
     const assignment = prepared.source.assignment;
     const stageNodeId = `stage-${operation.operationId.value}`;
+    record.stopping = false;
+    record.postCommitRecoveryPending = false;
+    record.error = undefined;
+    record.allowedActions = ['stop'];
     record.currentNode = RUNTIME_NODE_MARKERS.orchestrationPlan;
     record.nextStep = '编排执行、审查并合并';
     this.markExecutionReleased(record, operation);
@@ -3691,17 +3729,51 @@ export class RuntimeTaskCoordinator {
       record.resolveExecutionReady?.(false);
       record.resolveExecutionReady = undefined;
       if (!record.postCommitRecoveryPending && record.state !== 'stopped') {
+        const primaryError: MutableRuntimeTaskError | undefined = record.error;
+        const effectiveError: MutableRuntimeTaskError = primaryError ?? errorFromUnknown(error);
+        const attachCleanupError = (cleanupError: unknown) => {
+          const cleanup = errorFromUnknown(cleanupError);
+          if (cleanup.code === effectiveError.code && cleanup.message === effectiveError.message) return;
+          effectiveError.cleanupError = cleanup;
+        };
+        if (primaryError !== undefined) attachCleanupError(error);
+        record.error = effectiveError;
         record.running = false;
-        record.error ??= errorFromUnknown(error);
         record.state = 'blocked';
         record.currentState = '执行中断，等待恢复';
-        record.nextStep = record.error.nextAction;
+        record.nextStep = effectiveError.nextAction;
         record.allowedActions = ['recover', 'stop'];
+        let closedProviderEvidenceRefs: readonly EvidenceRef[] = [];
+        if (!record.stopping) {
+          try {
+            const close = await this.closeForExecution(operation.operationId, prepared.driver, []);
+            if (close.state !== 'closed' || close.retained) {
+              attachCleanupError(new RuntimeTaskControlError(
+                'provider.close.failed',
+                close.ownerId ?? RUNTIME_OWNER,
+                close.retained ? `provider close retained active executions in state ${close.state}` : `provider close is ${close.state}`,
+                toNextActionText(close.nextAction) ?? 'inspect provider close evidence',
+              ));
+            } else {
+              closedProviderEvidenceRefs = close.evidenceRefs;
+            }
+          } catch (cleanupError) {
+            attachCleanupError(cleanupError);
+          }
+        } else {
+          this.activeExecutions.delete(operation.operationId.value);
+        }
+        await this.tryPersistCurrentState(
+          record,
+          `turn-pending:${record.taskId.value}:${operation.operationId.value}:${effectiveError.code}`,
+          scope,
+        );
+        this.pushEvent(record, operation, 'provider.error', 'blocked', effectiveError.message,
+          [], effectiveError.ownerId, effectiveError.retryable, effectiveError.nextAction, { error: effectiveError });
+        this.pushEvent(record, operation, 'execution.terminal', 'blocked', effectiveError.message,
+          closedProviderEvidenceRefs, effectiveError.ownerId, effectiveError.retryable, effectiveError.nextAction, { error: effectiveError }, 'final');
+      } else {
         this.activeExecutions.delete(operation.operationId.value);
-        this.pushEvent(record, operation, 'provider.error', 'blocked', record.error.message,
-          [], record.error.ownerId, record.error.retryable, record.error.nextAction, { error: record.error });
-        this.pushEvent(record, operation, 'execution.terminal', 'blocked', record.error.message,
-          [], record.error.ownerId, record.error.retryable, record.error.nextAction, { error: record.error }, 'final');
       }
       throw error;
     } finally {

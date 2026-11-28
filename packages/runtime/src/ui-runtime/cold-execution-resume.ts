@@ -1,6 +1,6 @@
 import {
   assertExecutionEpoch, canonicalJsonStringify, id,
-  type ScopeRef, type WorkAssignment,
+  type ProviderSettleReceipt, type ScopeRef, type WorkAssignment,
 } from '../../../contracts/src/index.js';
 import type { ActiveTurnInitialSegmentSource, ActiveTurnSegmentPredecessorRef,
   ResumedTurnSegmentOpened } from '../../../contracts/src/active-turn-segments.js';
@@ -193,6 +193,9 @@ export async function resumeColdExecution(
   taskId: RuntimeExecutionAllocation['taskId'],
   operationId: RuntimeExecutionAllocation['operationId'],
   request: RuntimeColdExecutionResumeRequest,
+  operatorRecovery?: {
+    readonly settlements: readonly ProviderSettleReceipt[];
+  },
 ): Promise<RuntimeExecutionRelease> {
   const record = owner.tasks.get(taskId.value);
   const operation = owner.operations.get(operationId.value);
@@ -256,12 +259,25 @@ export async function resumeColdExecution(
   ) {
     const ledger = owner.effectLedgerFor(taskId, source.scope.cycleId);
     const checkpointStore = owner.checkpointStoreFor(taskId, source.scope.cycleId);
+    const currentSegment = currentColdSegment(source);
     const nativeSettlement = await owner.nativeProviderSettlement?.read({
       taskId,
       scope: source.scope,
       turnId: request.businessTurnId,
-      currentSegment: currentColdSegment(source),
+      currentSegment,
     });
+    const operatorConfirmedSettlements =
+      nativeSettlement?.state !== 'verified'
+      && currentSegment === null
+      && operatorRecovery !== undefined
+      && !(await ledger.readToolEffectLedgerEntries({ scope: source.scope, turnId: request.businessTurnId }))
+        .some((item) => item.entry.effectPolicy === 'mutating' && item.entry.state === 'dispatched-effect-unknown')
+        ? operatorRecovery.settlements
+        : undefined;
+    const resolvedProviderSettlements =
+      nativeSettlement?.state === 'verified'
+        ? nativeSettlement.receipts
+        : operatorConfirmedSettlements ?? [];
     const recoveryDecision = await evaluateAndPersistTurnRecovery({
       ledger,
       checkpointStore,
@@ -277,7 +293,7 @@ export async function resumeColdExecution(
         scope: source.scope,
       },
       ...(owner.nativeProviderSettlement === undefined ? {} : {
-        providerSettlements: nativeSettlement?.state === 'verified' ? nativeSettlement.receipts : [],
+        providerSettlements: resolvedProviderSettlements,
       }),
     });
     if (recoveryDecision.checkpoint) {
