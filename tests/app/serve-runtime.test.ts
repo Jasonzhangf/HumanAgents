@@ -1474,6 +1474,59 @@ test('RCC ports reach the runtime review and Harness merge gates with provider a
   }
 });
 
+test('serve runtime task assembly scopes feedback publisher to task organId for Alex conversation orchestration', async () => {
+  const eventBus = await eventBusPorts();
+  const task: Task = {
+    id: id('task', 'serve-alex-feedback-task'),
+    organId: id('organ', 'humanagent-alex-conversation'),
+    title: 'Alex organ feedback integration',
+    directive: 'verify orchestration feedback publisher allows task organ scope',
+    directiveRevision: 1,
+    state: 'created',
+    memoryScope: 'task',
+  };
+  const scope: ScopeRef = { organId: task.organId, taskId: task.id, cycleId: id('cycle', 'serve-alex-feedback-cycle') };
+  const runtimeComposition = createServeRuntimeComposition({
+    eventBusPorts: eventBus.ports,
+    feedbackPorts: { journal: eventBus.ports.journal, publishers: eventBus.ports.publishers },
+    feedbackPublisherId: 'serve-test',
+    ...withProducedArtifactBodies(createDeterministicServeOrchestrationPorts()),
+    ...createRccServeOrchestrationPorts({
+      port: providerPort({ state: 'succeeded', reviewMarker: 'HUMANAGENT_REVIEW: passed', outputRef: 'serve-alex-feedback-output' }),
+      binding: providerBinding(),
+      promptSegments: { review: ['review system prompt'] },
+    }),
+  });
+  const assembly = runtimeComposition.createTaskAssembly({
+    task,
+    scope,
+    checkpointJournal: {} as CheckpointJournalPort,
+  });
+  const workAssignment: WorkAssignment = {
+    ...assignment(task),
+    assignmentId: 'serve-alex-feedback-assignment',
+    pipelineNodeId: 'serve-alex-feedback-stage',
+    targetRefs: ['serve-alex-feedback-output'],
+    expectedOutputRefs: ['serve-alex-feedback-output'],
+  };
+  try {
+    assembly.orchestration.planStage({ nodeId: workAssignment.pipelineNodeId, taskId: task.id });
+    const dispatched = await assembly.orchestration.dispatch({
+      stageNodeId: workAssignment.pipelineNodeId,
+      assignment: workAssignment,
+      agentId: 'serve-rcc-execution-agent',
+      scope,
+      reviewKinds: ['quality'],
+      reviewSubjects: [{ ref: 'serve-alex-feedback-output', body: serveArtifactBody }],
+    });
+    assert.equal(dispatched.status, 'merged', JSON.stringify(dispatched));
+    assert.equal(dispatched.mergeOutcome?.status, 'merged');
+  } finally {
+    await runtimeComposition.dispose();
+    await eventBus.close();
+  }
+});
+
 async function reviewWithProviderText(input: {
   readonly taskSuffix: string;
   readonly provider: ExecutionRuntimePort;

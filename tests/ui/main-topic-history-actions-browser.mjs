@@ -132,8 +132,27 @@ try {
 
     host.querySelector('[data-remove-round-key="interaction:i-1"]').click()
     host.querySelector('[data-clear-main-topic-history="true"]').click()
+
+    const blockedFeedbackMsg = '当前仍缺少安全结束记录，无法从断点接续；可先点“停止任务”再重新发起。'
+    const blockedHandlersWithRefresh = {
+      onOpenDetail: (_t, turn) => { detailTurn = turn },
+      onRemoveHistory: async (payload) => { removedCalls.push(payload) },
+      onTaskAction: async (action, task) => {
+        actionCalls.push({ action, controlTaskId: task.controlTaskId?.value })
+        renderMainTopic(host, blockedProjection, blockedHandlersWithRefresh)
+        return { tone: 'danger', message: blockedFeedbackMsg }
+      },
+    }
+    renderMainTopic(host, blockedProjection, blockedHandlersWithRefresh)
     host.querySelector('[data-task-action="recover"]').click()
-    await new Promise(r => setTimeout(r, 10))
+    await new Promise(r => setTimeout(r, 15))
+    const statusAfterRefreshEl = host.querySelector('.mt-task-action-status')
+    const blockedFeedbackVisibleAfterRefresh = Boolean(
+      statusAfterRefreshEl
+      && !statusAfterRefreshEl.hidden
+      && statusAfterRefreshEl.dataset.tone === 'danger'
+      && statusAfterRefreshEl.textContent === blockedFeedbackMsg,
+    )
 
     // Transition to recovered running state (epoch 2 model dispatched)
     const recoveredEvents = [
@@ -193,6 +212,7 @@ try {
       removeButtonsCount,
       hasBlockedErrorOnMain,
       taskBarFollowsAlex,
+      blockedFeedbackVisibleAfterRefresh,
       hasRecoverBtn,
       hasStopBtn,
       blockedToolErrorVisible,
@@ -214,6 +234,7 @@ try {
   assert.equal(result.removeButtonsCount, 2)
   assert.equal(result.hasBlockedErrorOnMain, true)
   assert.equal(result.taskBarFollowsAlex, true, 'top task bar must use projection.agentName (Alex) without hardcoding Jenny')
+  assert.equal(result.blockedFeedbackVisibleAfterRefresh, true, 'action feedback must stay visible on replaced DOM after refreshMainTopic')
   assert.equal(result.hasRecoverBtn, true)
   assert.equal(result.hasStopBtn, true)
   assert.equal(result.blockedToolErrorVisible, true)

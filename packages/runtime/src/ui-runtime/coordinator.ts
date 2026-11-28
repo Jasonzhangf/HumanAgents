@@ -1117,6 +1117,7 @@ export interface TaskRecord {
   allocation?: RuntimeExecutionAllocation;
   release?: RuntimeExecutionRelease;
   releasePending?: Promise<RuntimeExecutionRelease>;
+  coldBoundaryPending?: boolean;
   advancingTurn?: boolean;
   resolveRelease?: (release: RuntimeExecutionRelease) => void;
   rejectRelease?: (error: unknown) => void;
@@ -2846,7 +2847,7 @@ export class RuntimeTaskCoordinator {
     return record.operationId !== undefined
       && record.executionEpoch !== undefined
       && record.state !== 'created'
-      && (record.state !== 'waiting' || record.driver !== undefined);
+      && (record.state !== 'waiting' || record.driver !== undefined || record.coldBoundaryPending === true);
   }
 
   private async readCurrentStateFacts(
@@ -3804,21 +3805,26 @@ export class RuntimeTaskCoordinator {
     // The retained boundary keeps its historical physical epoch. Report that
     // exact epoch instead of the original allocation epoch.
     record.executionEpoch = prepared.execution.executionEpoch;
-    await prepared.finishBoundary();
     record.running = false;
     record.currentState = '收拢中';
     record.nextStep = '等待 checkpoint';
     record.allowedActions = [];
-    await this.completeStandardTurn({
-      record,
-      operation,
-      scope,
-      standardTurn: prepared.standardTurn,
-      expectedExecutionEpoch: prepared.execution.executionEpoch,
-      // `finishBoundary` already completed the once-owned native/Provider close.
-      closeOwned: async () => {},
-    });
-    return { state: 'released' };
+    record.coldBoundaryPending = true;
+    try {
+      await prepared.finishBoundary();
+      await this.completeStandardTurn({
+        record,
+        operation,
+        scope,
+        standardTurn: prepared.standardTurn,
+        expectedExecutionEpoch: prepared.execution.executionEpoch,
+        // `finishBoundary` already completed the once-owned native/Provider close.
+        closeOwned: async () => {},
+      });
+      return { state: 'released' };
+    } finally {
+      record.coldBoundaryPending = false;
+    }
   }
 
   /**

@@ -3586,6 +3586,42 @@ function registerPublicConsumers(): void {
     }
   });
 
+  test('operator recover completes a pending cold boundary without turn-absent rejection', async () => {
+    const fixture = await buildColdFixture('boundary-operator-recover', ['original-output'],
+      ['original-target', 'original-delivery-text-target'], true);
+    const deliveryText = '已恢复原任务。\n最终业务结果：边界恢复交付完成。';
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture, deliveryText);
+    const owned: ResumeAssembly[] = [];
+    try {
+      const stopBeforePlanner = new Error('boundary recover fixture: pause before Planner');
+      const prep = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', {
+        beforeProvider(roleId) { if (roleId === 'orchestration') throw stopBeforePlanner; },
+      });
+      const req = await prep.composition.resolveColdExecutionResumeRequest({ taskId: fixture.taskId,
+        operationId: fixture.allocation.operationId });
+      await assert.rejects(() => prep.coordinator.resumeExecution(fixture.taskId, fixture.allocation.operationId, req),
+        (err: unknown) => err === stopBeforePlanner);
+      owned.push(...prep.assemblies);
+
+      const ledger = createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal });
+      await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+        toolCallId: 'boundary-committed-tool', toolName: 'file.write', effectPolicy: 'mutating',
+        idempotencyKey: 'boundary-committed-tool', argsDigest: 'committed', state: 'dispatched-effect-unknown' });
+      await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+        toolCallId: 'boundary-committed-tool', toolName: 'file.write', effectPolicy: 'mutating',
+        idempotencyKey: 'boundary-committed-tool', argsDigest: 'committed', state: 'effect-committed' });
+      const resumed = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await resumed.coordinator.hydrate();
+      const settled = await resumed.coordinator.recoverTask(fixture.taskId);
+      owned.push(...resumed.assemblies);
+      assert.equal(settled.state, 'succeeded');
+    } finally {
+      for (const assembly of owned) await assembly.runtimePool.dispose();
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   // Observed live 409 task.assembly.missing strands an already saved turn.
   // Cost: one existing fixture, one preparation run and one boundary resume.
   // Observed source-conflict: allocation epoch 1 differs from closing epoch 2.

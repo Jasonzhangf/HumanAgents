@@ -102,9 +102,16 @@ function turnHeader(turn, label, answered, removableRound, onRemoveHistory) {
   return header
 }
 
-function renderTaskActionControls(task, onTaskAction) {
-  if (!task || !taskValue(task.controlTaskId) || typeof onTaskAction !== 'function') return undefined
-  if (['succeeded', 'completed'].includes(task.state)) return undefined
+function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
+  const id = taskValue(task?.taskId)
+  if (!task || !taskValue(task.controlTaskId) || typeof onTaskAction !== 'function') {
+    if (id) feedbackState?.delete(id)
+    return undefined
+  }
+  if (['succeeded', 'completed'].includes(task.state)) {
+    if (id) feedbackState?.delete(id)
+    return undefined
+  }
   const allowed = Array.isArray(task.allowedActions) ? task.allowedActions : []
   const actions = []
   if (allowed.includes('recover')) actions.push({ action: 'recover', label: '恢复继续', primary: true })
@@ -112,11 +119,31 @@ function renderTaskActionControls(task, onTaskAction) {
   if (allowed.includes('stop') && ['running', 'waiting', 'settling', 'blocked', 'failed', 'admitted', 'created'].includes(task.state)) {
     actions.push({ action: 'stop', label: '停止任务', primary: false })
   }
-  if (actions.length === 0) return undefined
+  if (actions.length === 0) {
+    if (id) feedbackState?.delete(id)
+    return undefined
+  }
   const bar = element('div', undefined, 'mt-task-actions')
-  bar.dataset.taskId = taskValue(task.taskId) || ''
+  bar.dataset.taskId = id || ''
   const feedback = element('span', '', 'mt-task-action-status muted')
-  feedback.hidden = true
+  const applyFeedback = (target, state) => {
+    if (!target) return
+    if (state?.message) {
+      target.hidden = false
+      target.dataset.tone = state.tone || 'warning'
+      target.textContent = state.message
+    } else {
+      target.hidden = true
+      delete target.dataset.tone
+      target.textContent = ''
+    }
+  }
+  const activeFeedback = () => (feedback.isConnected ? feedback : null)
+    || [...(host?.querySelectorAll('.mt-task-actions') || [])]
+      .find((node) => node.dataset.taskId === (id || ''))
+      ?.querySelector('.mt-task-action-status')
+    || feedback
+  applyFeedback(feedback, id ? feedbackState?.get(id) : undefined)
   const buttons = []
   for (const item of actions) {
     const button = element('button', item.label, item.primary ? 'button button--primary mt-task-action' : 'button mt-task-action')
@@ -124,26 +151,21 @@ function renderTaskActionControls(task, onTaskAction) {
     button.dataset.taskAction = item.action
     button.onclick = async () => {
       for (const candidate of buttons) candidate.disabled = true
-      feedback.hidden = false
-      feedback.dataset.tone = 'warning'
-      feedback.textContent = item.action === 'stop' ? '正在停止任务…' : '正在恢复执行…'
+      const pendingState = { tone: 'warning', message: item.action === 'stop' ? '正在停止任务…' : '正在恢复执行…' }
+      if (id) feedbackState?.set(id, pendingState)
+      applyFeedback(activeFeedback(), pendingState)
       try {
         const outcome = await onTaskAction(item.action, task)
-        if (feedback.isConnected) {
-          if (outcome?.message) {
-            feedback.hidden = false
-            feedback.dataset.tone = outcome.tone || 'warning'
-            feedback.textContent = outcome.message
-          } else {
-            feedback.hidden = true
-          }
+        const nextState = outcome?.message ? { tone: outcome.tone || 'warning', message: outcome.message } : undefined
+        if (id) {
+          if (nextState) feedbackState?.set(id, nextState)
+          else feedbackState?.delete(id)
         }
+        applyFeedback(activeFeedback(), nextState)
       } catch (error) {
-        if (feedback.isConnected) {
-          feedback.hidden = false
-          feedback.dataset.tone = 'danger'
-          feedback.textContent = error?.message || String(error)
-        }
+        const errorState = { tone: 'danger', message: error?.message || String(error) }
+        if (id) feedbackState?.set(id, errorState)
+        applyFeedback(activeFeedback(), errorState)
       } finally {
         for (const candidate of buttons) if (candidate.isConnected) candidate.disabled = false
       }
@@ -500,7 +522,8 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     toolDetails?.remove()
   }
   bubble.querySelector('.mt-task-actions')?.remove()
-  const actionControls = renderTaskActionControls(actionTask, topicState.onTaskAction)
+  topicState.taskActionFeedback ??= new Map()
+  const actionControls = renderTaskActionControls(actionTask, topicState.onTaskAction, topicState.taskActionFeedback, host)
   if (actionControls) bubble.append(actionControls)
   renderClarification(article, bubble, turn.clarification)
   let control = answerControls.get(article)

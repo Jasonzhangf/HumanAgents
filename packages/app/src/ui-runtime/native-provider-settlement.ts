@@ -34,6 +34,20 @@ function resourceCloses(records: readonly JournalRecord[], scope: ScopeRef,
   });
 }
 
+/** Cold-resumed v2 segments use driver-owned close when prepared-execution-stop never took custody. */
+function hasPreparationCustody(records: readonly JournalRecord[], scope: ScopeRef,
+  execution: ActiveTurnProviderExecutionIdentityRef): boolean {
+  return records.some((record) => {
+    if (record.payload?.['kind'] !== 'prepared-execution-stop/v1' || !same(record.scope, scope)) return false;
+    const fact = record.payload['fact'] as PreparedExecutionStopFact | undefined;
+    if (fact?.kind !== 'preparation-entered') return false;
+    const allocation = fact.allocation;
+    return allocation.runtimeId === execution.runtimeId && allocation.executionEpoch === execution.executionEpoch
+      && same(allocation.scope, scope) && same(allocation.taskId, scope.taskId)
+      && same(allocation.operationId, scope.operationId);
+  });
+}
+
 type DrainedRequestTerminalRecord = {
   readonly seq: number;
   readonly phase: 'failed' | 'stopped';
@@ -63,6 +77,27 @@ function requestTerminalInJournal(
     return { seq: latest.seq, phase: latest.phase };
   }
   return undefined;
+}
+
+function acceptedFactJournalSeq(
+  records: readonly JournalRecord[],
+  scope: ScopeRef,
+  beforeSeq: number,
+  version: 1 | 2,
+  envelope: unknown,
+): number | undefined {
+  const expectedType = version === 1 ? 'active-turn.record' : 'active-turn.segment-record';
+  let latestSeq: number | undefined;
+  for (const record of records) {
+    if (record.seq >= beforeSeq || !same(record.scope, scope)) continue;
+    const payload = record.payload as Record<string, unknown> | undefined;
+    if (payload?.['type'] !== expectedType) continue;
+    const body = payload['record'] as Record<string, unknown> | undefined;
+    if (body?.['kind'] !== 'accepted-fact') continue;
+    const entry = body['entry'] as Record<string, unknown> | undefined;
+    if (same(entry?.['envelope'], envelope)) latestSeq = record.seq;
+  }
+  return latestSeq;
 }
 
 /** The cold-source owner supplies the exact typed capture, including v2. */
@@ -104,18 +139,27 @@ export function createNativeProviderSettlementReader(input: {
           request.request,
         );
         if (matching.length === 1) {
-          return { request, index, last: matching[0]!, closed };
+          const last = matching[0]!;
+          const lastJournalSeq = acceptedFactJournalSeq(
+            verification.records,
+            readInput.scope,
+            receipt.journalSeq,
+            capture.version,
+            last.envelope,
+          );
+          if (lastJournalSeq === undefined) return undefined;
+          return { request, index, last, lastJournalSeq, closed };
         }
         if (request.lastProducerSeq === 0 && matching.length === 0 && closed !== undefined) {
-          return { request, index, last: undefined, closed };
+          return { request, index, last: undefined, lastJournalSeq: undefined, closed };
         }
         return undefined;
       });
       if (prefixes.some((prefix) => prefix === undefined)) return unknown('a drained Provider request prefix is incomplete at its exact final sequence');
       const terminal = prefixes.reduce((latest, candidate) => {
         if (!latest) return candidate;
-        const candidateSeq = candidate!.closed?.seq ?? candidate!.last?.seq ?? -1;
-        const latestSeq = latest.closed?.seq ?? latest.last?.seq ?? -1;
+        const candidateSeq = Math.max(candidate!.closed?.seq ?? -1, candidate!.lastJournalSeq ?? -1);
+        const latestSeq = Math.max(latest.closed?.seq ?? -1, latest.lastJournalSeq ?? -1);
         if (candidateSeq !== latestSeq) return candidateSeq > latestSeq ? candidate : latest;
         return candidate!.index > latest.index ? candidate : latest;
       })!;
@@ -127,7 +171,11 @@ export function createNativeProviderSettlementReader(input: {
       }
       const closes = resourceCloses(verification.records, readInput.scope, execution)
         .filter((record) => record.seq > receipt.journalSeq);
-      if (closes.length !== 1) return unknown('no unique matching committed resource close follows the current capture');
+      const requirePreparedStopClose = capture.version === 1
+        || hasPreparationCustody(verification.records, readInput.scope, execution);
+      if (requirePreparedStopClose && closes.length !== 1) {
+        return unknown('no unique matching committed resource close follows the current capture');
+      }
       return {
         state: 'verified',
         receipts: [{
