@@ -21,12 +21,35 @@ function mergeIntakeSteps(recorded = [], live = []) {
   return [...new Map([...live, ...recorded].map(step => [step.seq, step])).values()].sort((a, b) => a.seq - b.seq)
 }
 
+function toolEventIdentityKey(event) {
+  const taskValue = typeof event.taskId === 'string' ? event.taskId : event.taskId?.value ?? null
+  return JSON.stringify([
+    event.kind ?? null,
+    event.taskId?.scope ?? null,
+    taskValue,
+    event.operationId ?? null,
+    Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null,
+    event.turnId ?? null,
+    event.requestId ?? null,
+    event.callId ?? null,
+    event.callId ? null : (event.seq ?? null),
+    event.callId ? null : (event.eventId ?? null),
+  ])
+}
+
 function mergeToolEvents(existing = [], live = []) {
-  if (!live.length) return existing
-  const seen = new Set(existing.map(event => `${event.kind}:${event.callId ?? ''}:${event.seq ?? ''}`))
-  const merged = [...existing]
+  if (!existing.length && !live.length) return existing
+  const seen = new Set()
+  const merged = []
+  for (const event of existing) {
+    const key = toolEventIdentityKey(event)
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(event)
+    }
+  }
   for (const event of live) {
-    const key = `${event.kind}:${event.callId ?? ''}:${event.seq ?? ''}`
+    const key = toolEventIdentityKey(event)
     if (!seen.has(key)) {
       seen.add(key)
       merged.push(event)
@@ -104,6 +127,7 @@ export function submissionView(projection, attempts) {
       const execRow = executionTerminal
         ? {
             key: 'execution-terminal', phase: 'execution', running: false,
+            terminalPhase: executionTerminal.terminalPhase,
             label: executionTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
             startedAt: executionStarted?.occurredAt, endedAt: executionTerminal.occurredAt, tone: 'success',
           }

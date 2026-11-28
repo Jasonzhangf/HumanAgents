@@ -298,6 +298,38 @@ function renderClarification(article, bubble, clarification) {
   clarificationControls.set(article, { signature, form })
 }
 
+const EXECUTION_EVENT_KINDS = new Set([
+  'execution.started', 'provider.model', 'provider.output',
+  'provider.tool', 'provider.tool-result', 'execution.retry', 'execution.terminal',
+])
+const EXECUTION_TERMINAL_STATES = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+
+export function hasObservedTurnExecution(turns = [], taskId) {
+  const dispatchTaskId = taskValue(taskId)
+  if (!dispatchTaskId) return false
+  return turns.some((candidate) => {
+    if (taskValue(candidate.taskId) !== dispatchTaskId) return false
+    if ((candidate.toolEvents?.length ?? 0) > 0) return true
+    if ((candidate.statusFacts?.events || []).some((event) => EXECUTION_EVENT_KINDS.has(event?.kind))) return true
+    if ((candidate.localStatus || []).some((row) => row.phase === 'execution')) return true
+    return candidate.kind === 'result'
+  })
+}
+
+export function isTurnToolActivityFinished(turn, task) {
+  const executionRows = (turn.localStatus ?? []).filter((row) => row.phase === 'execution')
+  const finalExecutionTerminal = executionRows.some((row) => row.terminalPhase === 'final' && !row.running)
+  const executionActive = executionRows.some((row) => row.running || (row.terminalPhase && row.terminalPhase !== 'final'))
+  const hasExecutionTools = Boolean(task) || executionRows.length > 0 || (turn.toolEvents ?? []).some((event) => event.toolClass !== 'internal-helper')
+  if (!hasExecutionTools) return explicitToolActivityFinished(turn)
+  const taskFinished = task
+    ? (EXECUTION_TERMINAL_STATES.has(task.state) || finalExecutionTerminal)
+    : (executionRows.length > 0
+      ? finalExecutionTerminal
+      : (turn.kind === 'error' || turn.kind === 'result' || EXECUTION_TERMINAL_STATES.has(turn.statusFacts?.state)))
+  return !executionActive && taskFinished
+}
+
 function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, topicState, bindings, readToolOutput, actionTask, removableRound) {
   article.className = turnClass(turn)
   article.dataset.turnId = turn.turnId
@@ -417,12 +449,7 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   }
   bubble.querySelector('.dispatch-card')?.remove()
   if (turn.dispatchTask) {
-    const dispatchTaskId = taskValue(turn.dispatchTask.taskId)
-    const turnExecutionObserved = Boolean(turn.dispatchTask.operationId?.value)
-      || (project.turns || []).some((candidate) => taskValue(candidate.taskId) === dispatchTaskId
-        && ((candidate.toolEvents?.length ?? 0) > 0
-          || (candidate.statusFacts?.events?.length ?? 0) > 0
-          || candidate.kind === 'result'))
+    const turnExecutionObserved = hasObservedTurnExecution(project.turns || [], turn.dispatchTask.taskId)
     bubble.append(renderDispatchCard(turn, turn.dispatchTask, {
       onOpen: (trigger, task) => topicState.onOpenDispatch?.(trigger, task, { ...turn, text: turn.documentText }),
       observation: topicState.dispatchObservation?.(turn.dispatchTask),
@@ -446,9 +473,7 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   let toolDetails = bubble.querySelector('.mt-tool-details')
   const toolTask = turn.dispatchTask ?? (turn.taskId ? project.tasks?.find(task => taskValue(task.taskId) === taskValue(turn.taskId)) : undefined)
   const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
-  const finished = explicitToolActivityFinished(turn)
-    || ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(currentTaskState)
-    || Boolean(turn.localStatus?.some(row => row.key === 'execution-terminal' && !row.running))
+  const finished = isTurnToolActivityFinished(turn, toolTask)
   if (finished && events?.length) {
     if (!tools) {
       tools = element('div', undefined, 'tool-body')

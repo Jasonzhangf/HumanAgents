@@ -112,12 +112,24 @@ try {
     }
     if (pathname === '/fixture/release-tools') {
       releaseTools = true
+      projection.turns[0] = { ...projection.turns[0], statusFacts: { state: 'dispatched', steps: [...selectionSteps, ...internalSteps] } }
       return route.fulfill(json({ released: true }))
     }
     if (pathname.startsWith('/api/')) {
       if (pathname === '/api/runtime/status') return route.fulfill(json({ mode: 'fake', state: 'ready', connected: true }))
       if (pathname === '/api/dashboard') return route.fulfill(json({ projects: [] }))
-      if (pathname === '/api/main-topic') return route.fulfill(json(projection))
+      if (pathname === '/api/main-topic') {
+        const body = releaseResults
+          ? {
+              ...projection,
+              turns: [...projection.turns, {
+                turnId: 'summary-live-1', interactionId: 'interaction-live-1', role: 'jenny', kind: 'message',
+                text: '项目发布条件核对完成：全部检查通过。',
+              }],
+            }
+          : projection
+        return route.fulfill(json(body))
+      }
       if (pathname === '/api/tasks') return route.fulfill(json({ draft: [], waiting: [],
         running: [...interactions.values()].filter(item => item.confirmed).map(item => ({ taskId: taskIdFor(item.index),
           title: `预算任务 ${item.index}`, sourceInteractionId: item.interactionId, state: 'running' })),
@@ -133,7 +145,7 @@ try {
       const interactionMatch = /^\/api\/explicit\/interactions\/(interaction-live-\d+)$/.exec(pathname)
       if (interactionMatch) {
         const current = interactions.get(interactionMatch[1])
-        if (current?.index === 1) return route.fulfill(json({ state: current.state, steps: selectionSteps }))
+        if (current?.index === 1) return route.fulfill(json({ state: current.state, steps: current.confirmed ? [...selectionSteps, ...internalSteps] : selectionSteps }))
         if (current?.index === 2) return route.fulfill(json({ state: 'awaiting-clarification', reply: '需要补充验收范围。',
           clarifications: [{ question: '请补充验收范围。', options: ['只验收界面', '验收界面与 API'] }] }))
         return route.fulfill(json({}, 404))
@@ -242,7 +254,8 @@ try {
   await firstBashCard.locator('.tool-read-output').click()
   await page.waitForFunction(() => document.querySelector('.tool-card[data-tool-id="bash"] .tool-output')?.textContent.includes('实时工具输出'),
     undefined, { timeout: 8000 })
-  receipt.checks.push('settled turn folds execution steps cleanly with border status semantics; late and turn-end facts do not become cards')
+  await page.getByText('项目发布条件核对完成：全部检查通过。', { exact: false }).waitFor({ timeout: 8000 })
+  receipt.checks.push('settled turn folds execution steps cleanly with border status semantics and returns conclusion summary; late and turn-end facts do not become cards')
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 })

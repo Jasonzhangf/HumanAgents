@@ -138,12 +138,33 @@ test('official server status turn deduplicates local in-flight duplicate and mer
     role: 'jenny',
     kind: 'status',
     statusFacts: { state: 'running', events: [] },
-    toolEvents: [{ kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1 }],
+    toolEvents: [{
+      kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1,
+      taskId: { scope: 'task', value: 't1' }, operationId: 'op-a', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-a',
+      arguments: { path: 'a.txt' },
+    }],
   }
   const inFlightAttempt = {
     ...attempt,
     executionStarted: { kind: 'execution.started', occurredAt: '2026-11-28T10:00:00Z' },
-    toolEvents: [{ kind: 'provider.tool-result', toolId: 'file.read', callId: 'c1', seq: 2, status: 'succeeded' }],
+    toolEvents: [
+      // Distinct operation/epoch with same callId and seq must NOT be dropped.
+      {
+        kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1,
+        taskId: { scope: 'task', value: 't1' }, operationId: 'op-b', executionEpoch: 2, turnId: 'turn-2', requestId: 'req-b',
+        arguments: { path: 'b.txt' },
+      },
+      // Exact duplicate of existing call must be deduplicated cleanly.
+      {
+        kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1,
+        taskId: { scope: 'task', value: 't1' }, operationId: 'op-a', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-a',
+        arguments: { path: 'a.txt' },
+      },
+      {
+        kind: 'provider.tool-result', toolId: 'file.read', callId: 'c1', seq: 2, status: 'succeeded',
+        taskId: { scope: 'task', value: 't1' }, operationId: 'op-a', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-a',
+      },
+    ],
     snapshot: {
       state: 'awaiting-clarification',
       clarifications: [{ question: '需要确认路径吗？' }],
@@ -154,6 +175,10 @@ test('official server status turn deduplicates local in-flight duplicate and mer
   assert.equal(projected.turns.some(turn => turn.turnId.startsWith('local-status:')), false)
   assert.equal(projected.turns[1].turnId, 'status:interaction-2')
   assert.equal(projected.turns[1].localStatus.at(-1).label, '任务已开始执行')
-  assert.equal(projected.turns[1].toolEvents.length, 2)
+  assert.deepEqual(projected.turns[1].toolEvents.map(e => [e.operationId, e.executionEpoch, e.kind, e.arguments?.path]), [
+    ['op-a', 1, 'provider.tool', 'a.txt'],
+    ['op-b', 2, 'provider.tool', 'b.txt'],
+    ['op-a', 1, 'provider.tool-result', undefined],
+  ])
   assert.equal(projected.turns[1].clarification?.question, '需要确认路径吗？')
 })

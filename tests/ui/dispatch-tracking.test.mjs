@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { taskForTurn, childExecutionIds, dispatchState, observationTools, createDispatchTracking, executionIdentity, workSessionHref, taskWorkSessionReturn, dispatchSummary, renderDispatchCard } from '../../docs/ui/dispatch-tracking.js'
-import { ownedMainTopicTurns } from '../../docs/ui/main-topic.js'
+import { ownedMainTopicTurns, hasObservedTurnExecution, isTurnToolActivityFinished } from '../../docs/ui/main-topic.js'
 import { decodeProductLocation } from '../../docs/ui/product-location.js'
 
 const task = { taskId: { scope: 'task', value: 'parent-a' }, sourceInteractionId: 'interaction-a', title: '检查项目', state: 'running' }
@@ -213,9 +213,23 @@ test('renderDispatchCard switches from waiting to executing once execution is ob
   const collectText = node => [node.textContent, ...node.children.map(collectText)].filter(Boolean).join(' ')
   globalThis.document = { createElement: make }
   try {
-    const waiting = renderDispatchCard({ role: 'jenny' }, task, { executionObserved: false })
+    // Allocated operationId while waiting admission without execution events must stay 等待接手.
+    const allocatedWaiting = { ...task, state: 'waiting', operationId: { scope: 'operation', value: 'allocated' } }
+    assert.equal(hasObservedTurnExecution([{ turnId: 't-dispatch', role: 'jenny', kind: 'dispatch', taskId: allocatedWaiting.taskId }], allocatedWaiting.taskId), false)
+    const waiting = renderDispatchCard({ role: 'jenny' }, allocatedWaiting, {
+      executionObserved: hasObservedTurnExecution([], allocatedWaiting.taskId),
+    })
     assert.match(collectText(waiting), /等待接手/)
-    const executing = renderDispatchCard({ role: 'jenny' }, task, { executionObserved: true })
+
+    // Live execution turn events in system scope (without projectKey) drive executing state.
+    const scopedTurns = [{
+      turnId: 't-exec', role: 'task', kind: 'status', taskId: task.taskId,
+      statusFacts: { state: 'running', events: [{ kind: 'provider.model', state: 'dispatched' }] },
+    }]
+    assert.equal(hasObservedTurnExecution(scopedTurns, task.taskId), true)
+    const executing = renderDispatchCard({ role: 'jenny' }, task, {
+      executionObserved: hasObservedTurnExecution(scopedTurns, task.taskId),
+    })
     const executingText = collectText(executing)
     assert.match(executingText, /编排 Agent 执行中/)
     assert.doesNotMatch(executingText, /等待接手/)
@@ -223,6 +237,19 @@ test('renderDispatchCard switches from waiting to executing once execution is ob
     const doneText = collectText(done)
     assert.equal(done.dataset.result, 'success')
     assert.doesNotMatch(doneText, /已投递给 编排 Agent|等待接手/)
+
+    // Settled intake on a running task must NOT mark execution tools finished or provider-only terminal as final.
+    const runningTurn = {
+      turnId: 't-run',
+      statusFacts: { state: 'dispatched', steps: [{ kind: 'tool.finished' }] },
+      localStatus: [{ key: 'execution-terminal', phase: 'execution', terminalPhase: 'provider', running: false }],
+      toolEvents: [{ kind: 'provider.tool', toolId: 'file.read', callId: 'c1', seq: 1 }],
+    }
+    assert.equal(isTurnToolActivityFinished(runningTurn, task), false)
+    assert.equal(isTurnToolActivityFinished({
+      ...runningTurn,
+      localStatus: [{ key: 'execution-terminal', phase: 'execution', terminalPhase: 'final', running: false }],
+    }, task), true)
   } finally {
     if (origDoc === undefined) delete globalThis.document
     else globalThis.document = origDoc
