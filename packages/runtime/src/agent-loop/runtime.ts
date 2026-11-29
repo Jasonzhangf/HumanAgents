@@ -1525,7 +1525,7 @@ export class AgentLoopRuntime {
           ...(recovery.firstErrorRef === undefined ? {} : { firstErrorRef: recovery.firstErrorRef }) }) !== JSON.stringify(inputs.recovery)) {
         throw new AgentLoopRuntimeError('turn-close-validation', 'closed turn has different frozen facts or preparation requirement');
       }
-      if (this.lastCloseResult) return structuredClone(this.lastCloseResult);
+      if (this.lastCloseResult) return this.lastCloseResult;
       return {
         state: 'closed-awaiting-planner-alignment',
         turnSummary: record.summary,
@@ -1587,7 +1587,7 @@ export class AgentLoopRuntime {
     let closureRef: string;
     try {
       if (pending.bound && !pending.prepared) {
-        pending.prepared = structuredClone(await input.prepareCheckpointClosure!(structuredClone(checkpoint)));
+        pending.prepared = structuredClone(await input.prepareCheckpointClosure!(checkpoint));
       }
       const submitted = await submitCheckpoint({
         source: frozen.source,
@@ -1687,8 +1687,8 @@ export class AgentLoopRuntime {
       recoveryRecord,
       ...(frozen.summaryEvidenceContext === undefined ? {} : { summaryEvidenceContext: frozen.summaryEvidenceContext }),
     };
-    this.lastCloseResult = structuredClone(result);
-    return structuredClone(result);
+    this.lastCloseResult = result;
+    return result;
   }
 
   /**
@@ -1845,7 +1845,7 @@ export class AgentLoopRuntime {
         }
         const frozen = candidate.frozenClose;
         const recoveryRecord = { ...candidate, closureId: turnBoundaryRecordRefs(identity, candidate.checkpointId).turnRecoveryRecordRef };
-        this.pendingClose = { ...structuredClone(frozen), recoveryRecord };
+        this.pendingClose = { ...frozen, recoveryRecord };
         exact = { checkpointId: candidate.checkpointId };
       }
       resolved = await this.resolveTurnRecoveryStage(turn, exact);

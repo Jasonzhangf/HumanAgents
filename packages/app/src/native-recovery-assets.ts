@@ -467,7 +467,7 @@ export function createNativeRecoveryAssets(input: {
     nonEmpty(phase.turnId, 'turnId');
     nonEmpty(phase.boundaryId, 'boundaryId');
     assertPrepared(phase.prepared);
-    const prepared = structuredClone(phase.prepared);
+    const prepared = phase.prepared;
     const capture = prepared.body;
     if (capture.binding.admittedTurn.turnId !== phase.turnId) {
       throw new RecoveryAssetsIntegrityError('capture binding does not match the committed turn');
@@ -491,9 +491,9 @@ export function createNativeRecoveryAssets(input: {
       turnId: phase.turnId,
       boundaryId: phase.boundaryId,
       controlRecordCount: prepared.controlRecordCount,
-      producerDrains: structuredClone(prepared.producerDrains),
-      completionLookups: prepared.completionLookups.map((lookup) => structuredClone(lookup)),
-      recovery: structuredClone(prepared.recovery),
+      producerDrains: prepared.producerDrains,
+      completionLookups: prepared.completionLookups.map((lookup) => lookup),
+      recovery: prepared.recovery,
       captureRef,
     };
     const record = await journal.append({
@@ -532,9 +532,9 @@ export function createNativeRecoveryAssets(input: {
     const prepared: PreparedRecoveryCapture = {
       body: capture,
       controlRecordCount: stored.controlRecordCount,
-      producerDrains: structuredClone(stored.producerDrains),
-      completionLookups: stored.completionLookups.map((lookup) => structuredClone(lookup)),
-      recovery: structuredClone(stored.recovery),
+      producerDrains: stored.producerDrains,
+      completionLookups: stored.completionLookups.map((lookup) => lookup),
+      recovery: stored.recovery,
     };
     assertPrepared(prepared);
 
@@ -562,7 +562,7 @@ export function createNativeRecoveryAssets(input: {
     nonEmpty(phase.segmentId, 'segmentId');
     nonEmpty(phase.boundaryId, 'boundaryId');
     assertSegmentPrepared(phase.prepared);
-    const prepared = structuredClone(phase.prepared);
+    const prepared = phase.prepared;
     const capture = prepared.body;
     if (capture.businessTurnRef.businessTurnId !== phase.businessTurnId) {
       throw new RecoveryAssetsIntegrityError('segment capture business turn does not match the committed segment');
@@ -591,9 +591,9 @@ export function createNativeRecoveryAssets(input: {
       segmentId: phase.segmentId,
       boundaryId: phase.boundaryId,
       controlRecordCount: prepared.controlRecordCount,
-      producerDrains: structuredClone(prepared.producerDrains),
-      completionLookups: prepared.completionLookups.map((lookup) => structuredClone(lookup)),
-      recovery: structuredClone(prepared.recovery),
+      producerDrains: prepared.producerDrains,
+      completionLookups: prepared.completionLookups.map((lookup) => lookup),
+      recovery: prepared.recovery,
       captureRef,
     };
     const record = await journal.append({
@@ -635,9 +635,9 @@ export function createNativeRecoveryAssets(input: {
     const prepared: PreparedActiveTurnSegmentCaptureV2 = {
       body: capture,
       controlRecordCount: stored.controlRecordCount,
-      producerDrains: structuredClone(stored.producerDrains),
-      completionLookups: stored.completionLookups.map((lookup) => structuredClone(lookup)),
-      recovery: structuredClone(stored.recovery),
+      producerDrains: stored.producerDrains,
+      completionLookups: stored.completionLookups.map((lookup) => lookup),
+      recovery: stored.recovery,
     };
     assertSegmentPrepared(prepared);
 

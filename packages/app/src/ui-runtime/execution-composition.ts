@@ -1363,8 +1363,8 @@ export function createDefaultExecutionComposition(input: {
               semantics: intent.contextView.accepted.semantics,
               adoptedChildren: adoptedChildren.map((child) => ({ ...child, segmentId: segmentSource.opened.segmentId })),
               recovery: intent.contextView.accepted.recovery } };
-          saveIntent = structuredClone(segmentIntent);
-        } else saveIntent = structuredClone(intent);
+          saveIntent = segmentIntent;
+        } else saveIntent = intent;
         const saved = await native.save(saveIntent);
         if (saved.state !== 'complete') throw new AppLifecycleError('execution.native-save.pending',
           `native save is ${saved.state}: ${canonicalJsonStringify(saved)}`,
@@ -1646,7 +1646,7 @@ export function createDefaultExecutionComposition(input: {
                 'Runtime orchestration dispatch owner must accept review receipts before freezing the native close candidate',
                 'runtime.orchestration.dispatch');
             }
-            acceptedReviewRefs = structuredClone(distinct);
+            acceptedReviewRefs = distinct;
           },
           async readCheckpoint() {
             // The dispatch owner accepts its completed review receipts before

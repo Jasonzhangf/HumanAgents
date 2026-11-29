@@ -3840,7 +3840,7 @@ export class UiRuntimeService {
     this.explicitBrainTraceJournal = new DecisionTraceJournal({
       load: () => this.explicitBrainTraceRecords,
       persist: (record) => {
-        this.explicitBrainTraceRecords.push(structuredClone(record));
+        this.explicitBrainTraceRecords.push(record);
         this.persistExplicitBrainState();
       },
     });
@@ -4471,7 +4471,7 @@ export class UiRuntimeService {
         409,
       );
     }
-    return structuredClone(context.receipt);
+    return context.receipt;
   }
 
   memoryContextStatus(operationId: OperationId): {
@@ -9178,10 +9178,10 @@ export class UiRuntimeService {
       }
     }
     this.explicitBrainTraceRecords.length = 0;
-    this.explicitBrainTraceRecords.push(...(restored.decisionTraces ?? []).map((record) => structuredClone(record)));
+    this.explicitBrainTraceRecords.push(...(restored.decisionTraces ?? []).map((record) => record));
     this.dispatchLedger.clear();
     for (const entry of restored.dispatchLedger ?? []) {
-      this.dispatchLedger.set(entry.draftId, structuredClone(entry));
+      this.dispatchLedger.set(entry.draftId, entry);
     }
     this.requirementAdmissions.clear();
     for (const admission of restored.requirementAdmissions ?? []) {
@@ -10688,7 +10688,7 @@ export class UiRuntimeService {
         this.requirementAdmissions.set(dispatchEntry.taskId.value, {
           taskId: dispatchEntry.taskId,
           queue: admission.classified.queue,
-          receipt: structuredClone(admission),
+          receipt: admission,
         });
         this.queuedRequirements.delete(consumed.draftId);
         this.dispatchLedger.set(consumed.draftId, dispatchEntry);
@@ -10742,7 +10742,7 @@ export class UiRuntimeService {
       this.requirementAdmissions.set(dispatchEntry.taskId.value, {
         taskId: dispatchEntry.taskId,
         queue: admission.classified.queue,
-        receipt: structuredClone(admission),
+        receipt: admission,
       });
       this.queuedRequirements.delete(envelope.draftId);
       this.dispatchLedger.set(envelope.draftId, dispatchEntry);
@@ -11357,8 +11357,8 @@ export class UiRuntimeService {
       intake: this.explicitIntake.exportState(),
       inbox: this.requirementInbox.exportState(),
       confirmationLedger: this.confirmationLedger.exportState(),
-      dispatchLedger: [...this.dispatchLedger.values()].map((entry) => structuredClone(entry)),
-      requirementAdmissions: [...this.requirementAdmissions.values()].map((admission) => structuredClone(admission)),
+      dispatchLedger: [...this.dispatchLedger.values()].map((entry) => entry),
+      requirementAdmissions: [...this.requirementAdmissions.values()].map((admission) => admission),
       submittedSubmissions: this.requirementSubmissions.submittedReceipts() as readonly PersistedSubmittedReceipt[],
       finalSubmissions: this.requirementSubmissions.finalReceipts(),
       hiddenRoundKeys: [...this.hiddenMainTopicRoundKeys],
@@ -11368,8 +11368,8 @@ export class UiRuntimeService {
       ...(controlSnapshot && Object.keys(controlSnapshot.projects).length > 0
         ? { projectMembersByProject: controlSnapshot.projects }
         : {}),
-      decisionTraces: this.explicitBrainTraceRecords.map((record) => structuredClone(record)),
-      taskInputRevisions: this.coordinator.exportTaskInputRevisions().map((entry) => structuredClone(entry)),
+      decisionTraces: this.explicitBrainTraceRecords.map((record) => record),
+      taskInputRevisions: this.coordinator.exportTaskInputRevisions().map((entry) => entry),
     };
     (this.options.interactionJournal ?? this.options.journal)?.append({
       kind: 'explicit-brain.state',

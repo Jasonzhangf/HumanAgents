@@ -100,15 +100,15 @@ export class DecisionTraceJournal implements DecisionTracePort {
 
   append(record: DecisionTraceRecord): DecisionTraceRecord {
     this.hydrate();
-    const copy = structuredClone(record);
+    const copy = record;
     this.options.persist(copy);
     this.records.push(copy);
-    return structuredClone(copy);
+    return copy;
   }
 
   query(query: DecisionTraceQuery = {}): readonly DecisionTraceRecord[] {
     this.hydrate();
-    return this.records.filter((record) => matchesDecisionTrace(record, query)).map((record) => structuredClone(record));
+    return this.records.filter((record) => matchesDecisionTrace(record, query)).map((record) => record);
   }
 
   recordToolDecision(input: DecisionTraceRecord): DecisionTraceRecord {
@@ -117,7 +117,7 @@ export class DecisionTraceJournal implements DecisionTracePort {
 
   private hydrate(): void {
     if (this.loaded) return;
-    this.records.push(...this.options.load().map((record) => structuredClone(record)));
+    this.records.push(...this.options.load().map((record) => record));
     this.loaded = true;
   }
 }
@@ -632,13 +632,13 @@ export class DecisionTraceStore implements DecisionTracePort {
   private readonly records: DecisionTraceRecord[] = [];
 
   append(record: DecisionTraceRecord): DecisionTraceRecord {
-    const copy = structuredClone(record);
+    const copy = record;
     this.records.push(copy);
     return copy;
   }
 
   query(query: DecisionTraceQuery = {}): readonly DecisionTraceRecord[] {
-    return this.records.filter((record) => matchesDecisionTrace(record, query)).map((record) => structuredClone(record));
+    return this.records.filter((record) => matchesDecisionTrace(record, query)).map((record) => record);
   }
 
   recordToolDecision(input: DecisionTraceRecord): DecisionTraceRecord {

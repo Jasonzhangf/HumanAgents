@@ -1401,7 +1401,7 @@ function applyPersistedTransientRetryStopFact(
   task: TaskRecord,
   record: Extract<RuntimeTaskJournalRecord, { readonly kind: 'operation.stop-settlement' }>,
 ): void {
-  task.stopControl = structuredClone(record.stopControl);
+  task.stopControl = record.stopControl;
   if (record.state === 'settled') {
     task.transientRetryStopRecovery = undefined;
     task.error = undefined;
@@ -1409,11 +1409,11 @@ function applyPersistedTransientRetryStopFact(
     return;
   }
   task.transientRetryStopRecovery = {
-    failure: structuredClone(record.failure),
-    scope: structuredClone(record.scope),
-    ...(record.providerClose === undefined ? {} : { providerClose: structuredClone(record.providerClose) }),
+    failure: record.failure,
+    scope: record.scope,
+    ...(record.providerClose === undefined ? {} : { providerClose: record.providerClose }),
   };
-  task.error = structuredClone(record.failure);
+  task.error = record.failure;
   task.postCommitRecoveryPending = record.state === 'checkpoint-committed' || record.state === 'provider-closed';
 }
 
@@ -1456,7 +1456,7 @@ function appendConsumedInputRequest(
   }
   return [
     ...(history ?? []),
-    { request: structuredClone(record.request), answer: record.answer },
+    { request: record.request, answer: record.answer },
   ];
 }
 
@@ -1719,7 +1719,7 @@ function taskSnapshotFromRecord(record: TaskRecord, scopes: ReadonlyMap<string, 
     executionEpoch: record.executionEpoch,
     cycleId: record.cycleId?.value
       ?? (record.operationId === undefined ? undefined : scopes.get(record.operationId.value)?.cycleId?.value),
-    ...(record.consumedInputRequests === undefined ? {} : { consumedInputRequests: structuredClone(record.consumedInputRequests) }),
+    ...(record.consumedInputRequests === undefined ? {} : { consumedInputRequests: record.consumedInputRequests }),
     publicOutput: record.publicOutput,
     orchestrated: record.orchestrated,
     allowedActions: record.allowedActions,
@@ -4472,13 +4472,13 @@ export class RuntimeTaskCoordinator {
     record.nextStep = '回答后继续同一任务';
     record.allowedActions = ['start'];
     record.updatedAt = this.now().toISOString();
-    return structuredClone(request);
+    return request;
   }
 
   /** The one open input request of this task, or `undefined` when none. */
   pendingTaskInputRequest(taskId: TaskId): TaskInputRequest | undefined {
     const record = this.requireTask(taskId);
-    return record.inputRequest === undefined ? undefined : structuredClone(record.inputRequest);
+    return record.inputRequest === undefined ? undefined : record.inputRequest;
   }
 
   /**
@@ -4587,7 +4587,7 @@ export class RuntimeTaskCoordinator {
     this.journal?.append({
       kind: 'task.input-answered',
       taskId: record.taskId,
-      request: structuredClone(request),
+      request: request,
       answer,
       answeredAt: this.now().toISOString(),
     });
@@ -4629,7 +4629,7 @@ export class RuntimeTaskCoordinator {
       .filter((record) => record.inputRevisionState !== undefined)
       .map((record) => ({
         taskId: record.taskId,
-        state: structuredClone(record.inputRevisionState!),
+        state: record.inputRevisionState!,
         ...(record.consumedInputRevision === undefined ? {} : { consumedInputRevision: record.consumedInputRevision }),
       }));
   }
@@ -5126,7 +5126,7 @@ export class RuntimeTaskCoordinator {
    */
   activeTurnCapture(taskId: TaskId, pauseId: string): import('../../../contracts/src/index.js').ActiveTurnCaptureBody | undefined {
     const prepared = this.tasks.get(taskId.value)?.preparedCapture;
-    return prepared?.body.cut.pauseId === pauseId ? structuredClone(prepared.body) : undefined;
+    return prepared?.body.cut.pauseId === pauseId ? prepared.body : undefined;
   }
 
   async prepareRecoveryCapture(taskId: TaskId, boundaryId: string, childRuntimeId?: string): Promise<PreparedRecoveryCapture> {
@@ -5139,7 +5139,7 @@ export class RuntimeTaskCoordinator {
     if (!record.captureOwner) throw new RuntimeActiveTurnError('active-turn.capture.owner-missing', 'no native capture owner is assembled for this task');
     const prepared = await record.captureOwner.prepare(boundaryId);
     record.preparedCapture = prepared;
-    return structuredClone(prepared);
+    return prepared;
   }
 
   attentionAudit(): { readonly published: readonly Attention[]; readonly resolved: readonly Attention[] } {
@@ -7793,8 +7793,8 @@ export class RuntimeTaskCoordinator {
       state,
       obligations: [...obligations],
       stopControl,
-      failure: structuredClone(recovery.failure),
-      ...(providerClose === undefined ? {} : { providerClose: structuredClone(providerClose) }),
+      failure: recovery.failure,
+      ...(providerClose === undefined ? {} : { providerClose: providerClose }),
       occurredAt: this.now().toISOString(),
     });
   }
@@ -9088,7 +9088,7 @@ export class RuntimeTaskCoordinator {
             task.checkpointSeq = task.checkpoint?.seq ?? 0;
             task.checkpointReceipt = undefined;
           }
-          task.error = structuredClone(pendingTransientStop.failure);
+          task.error = pendingTransientStop.failure;
           task.state = 'blocked';
           task.running = false;
           task.stopping = true;
@@ -9471,8 +9471,8 @@ export class RuntimeTaskCoordinator {
           : record.release?.state === 'prepared' ? 'prepared' : undefined,
       executionEpoch: record.executionEpoch,
       cycleId: record.cycleId?.value,
-      ...(record.inputRequest === undefined ? {} : { inputRequest: structuredClone(record.inputRequest) }),
-      ...(record.consumedInputRequests === undefined ? {} : { consumedInputRequests: structuredClone(record.consumedInputRequests) }),
+      ...(record.inputRequest === undefined ? {} : { inputRequest: record.inputRequest }),
+      ...(record.consumedInputRequests === undefined ? {} : { consumedInputRequests: record.consumedInputRequests }),
       publicOutput: record.publicOutput,
       orchestrated: record.orchestrated,
       ...(record.planRevision === undefined ? {} : { planRevision: record.planRevision }),

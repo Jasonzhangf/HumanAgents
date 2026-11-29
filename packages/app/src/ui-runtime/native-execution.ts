@@ -224,7 +224,7 @@ export function createNativeExecution(input: NativeExecutionInput) {
     if (boundary !== undefined && boundary !== boundaryId) throw new Error('native capture has one save boundary');
     boundary = boundaryId;
     if (admitted.version === 1) {
-      if (originalCapture) return structuredClone(originalCapture);
+      if (originalCapture) return originalCapture;
       // Producer/owner reads and the cut are sampled exactly once. Persistence
       // retry uses this same validated body; a drain/acceptance rejection stays
       // retained and cannot recapture newer facts.
@@ -238,13 +238,13 @@ export function createNativeExecution(input: NativeExecutionInput) {
           controlRecordCount: admitted.activeTurn.controlRecordCount(), producerDrains: [drain],
           completionLookups: refs.completionLookups, recovery: refs.recovery };
         validatePreparedRecoveryCapture(prepared);
-        return structuredClone(prepared);
+        return prepared;
       })();
       const prepared = await originalPrepared;
       const receipt = await recovery.commitCapturePhase({ turnId: prepared.body.binding.admittedTurn.turnId, boundaryId, prepared });
       originalCapture = { captureRef: receipt.commitIdentity,
         prepared: (await recovery.readRecoveryAssetsExact(receipt.commitIdentity)).prepared };
-      return structuredClone(originalCapture);
+      return originalCapture;
     }
     captured ??= (async () => {
       if (admitted.version === 2 && segmentCapture) {
@@ -356,7 +356,7 @@ export function createNativeExecution(input: NativeExecutionInput) {
       if (saveIntent && canonicalJsonStringify(saveIntent) !== canonicalJsonStringify(intent)) {
         throw new Error('native save retry changed the retained immutable intent');
       }
-      saveIntent ??= structuredClone(intent);
+      saveIntent ??= intent;
       return saveOwner.controller.run(saveIntent);
     },
   };

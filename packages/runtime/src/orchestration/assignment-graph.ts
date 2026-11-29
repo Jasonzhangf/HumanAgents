@@ -83,9 +83,9 @@ function cloneRecord(record: AssignmentRecord): AssignmentRecord {
     key: { ...record.key },
     assignment: cloneAssignment(record.assignment),
     ...(record.runtimeBinding ? { runtimeBinding: { ...record.runtimeBinding } } : {}),
-    ...(record.result ? { result: structuredClone(record.result) } : {}),
-    reviewResults: structuredClone(record.reviewResults),
-    evidenceRefs: structuredClone(record.evidenceRefs),
+    ...(record.result ? { result: record.result } : {}),
+    reviewResults: record.reviewResults,
+    evidenceRefs: record.evidenceRefs,
     nextAction: { ...record.nextAction },
   };
 }
@@ -536,10 +536,10 @@ export class AssignmentGraph {
     const updated: AssignmentRecord = {
       ...record,
       status,
-      result: structuredClone(input.result),
+      result: input.result,
       reason,
       nextAction,
-      evidenceRefs: structuredClone(input.result.evidenceRefs),
+      evidenceRefs: input.result.evidenceRefs,
     };
     this.assignments.set(assignmentKey(key), updated);
     this.updateStage(record.stageNodeId, status);
@@ -566,7 +566,7 @@ export class AssignmentGraph {
     }
     const updated: AssignmentRecord = {
       ...record,
-      reviewResults: [...record.reviewResults, structuredClone(result)],
+      reviewResults: [...record.reviewResults, result],
     };
     this.assignments.set(assignmentKey(key), updated);
     return cloneRecord(updated);
@@ -582,7 +582,7 @@ export class AssignmentGraph {
       result: undefined,
       reason,
       nextAction: { kind: 'recover', ref: `assignment.retry.${key.assignmentId}` },
-      evidenceRefs: structuredClone(evidenceRefs),
+      evidenceRefs: evidenceRefs,
     };
     this.assignments.set(assignmentKey(key), updated);
     this.updateStage(record.stageNodeId, 'retryable');
@@ -681,7 +681,7 @@ export class AssignmentGraph {
       status,
       reason,
       nextAction: { ...nextAction },
-      evidenceRefs: structuredClone(evidenceRefs),
+      evidenceRefs: evidenceRefs,
     };
     this.assignments.set(assignmentKey(key), updated);
     this.updateStage(record.stageNodeId, status);

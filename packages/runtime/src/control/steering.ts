@@ -86,11 +86,11 @@ export class StopSettlementCommitError extends ControlError {
   ) {
     super(message, { cause });
     this.name = 'StopSettlementCommitError';
-    this.prepared = structuredClone(prepared);
+    this.prepared = prepared;
     this.checkpointCommitted = options.checkpointCommitted ?? false;
     this.recordDigest = options.recordDigest;
-    this.receipt = options.receipt ? structuredClone(options.receipt) : undefined;
-    this.recovery = options.recovery ? structuredClone(options.recovery) : undefined;
+    this.receipt = options.receipt ? options.receipt : undefined;
+    this.recovery = options.recovery ? options.recovery : undefined;
   }
 }
 
@@ -351,8 +351,8 @@ async function commitPreparedStopSettlement(
   prepared: PreparedStopSettlement,
   ownerId: string,
 ): Promise<StoppedCheckpointReceipt> {
-  const canonicalPrepared = structuredClone(prepared);
-  const submittedCheckpoint = deepFreeze(structuredClone(canonicalPrepared.checkpoint));
+  const canonicalPrepared = prepared;
+  const submittedCheckpoint = deepFreeze(canonicalPrepared.checkpoint);
   let commit: Awaited<ReturnType<CheckpointCommitPort['commit']>>;
   try {
     commit = await checkpointPort.commit(submittedCheckpoint);
@@ -377,10 +377,10 @@ async function commitPreparedStopSettlement(
   }
   return {
     state: 'stopped',
-    checkpoint: structuredClone(canonicalPrepared.checkpoint),
-    closure: structuredClone(canonicalPrepared.closure),
+    checkpoint: canonicalPrepared.checkpoint,
+    closure: canonicalPrepared.closure,
     ownerId,
-    nextAction: structuredClone(canonicalPrepared.checkpoint.next),
+    nextAction: canonicalPrepared.checkpoint.next,
     ...(commit.recordDigest === undefined ? {} : { recordDigest: commit.recordDigest }),
     ...(commit.receipt === undefined ? {} : { receipt: commit.receipt }),
   };

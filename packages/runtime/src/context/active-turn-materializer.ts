@@ -226,7 +226,7 @@ function acceptedAs<
   TIdentity extends AnyProviderExecutionIdentityRef,
   F extends ProviderRawFact<TIdentity>,
 >(entry: AcceptedRawFact<TIdentity>): AcceptedFactOf<TIdentity, F> {
-  return structuredClone(entry) as AcceptedFactOf<TIdentity, F>;
+  return entry as AcceptedFactOf<TIdentity, F>;
 }
 
 interface MutableUnit {
@@ -346,8 +346,8 @@ export async function foldActiveTurn<
       const bytes = await readBytes(entry.refinedDelivery.ref.scope, entry.refinedDelivery);
       resolvedEntries.push({
         kind: 'adopted-child-delivery',
-        accepted: structuredClone(entry),
-        invocation: structuredClone(invocation),
+        accepted: entry,
+        invocation: invocation,
         bytes,
       });
       continue;
@@ -465,7 +465,7 @@ export async function foldActiveTurn<
   const initialBytes = await readBytes(binding.scope, initialInput);
 
   const contentUnits: ResolvedContentUnit[] = units.map((unit) => ({
-    request: structuredClone(unit.request),
+    request: unit.request,
     contentUnitId: unit.contentUnitId,
     channel: unit.channel,
     bytes: new Uint8Array(unit.bytes),
@@ -478,14 +478,14 @@ export async function foldActiveTurn<
 
   return {
     version: 1,
-    binding: structuredClone(binding),
-    cut: structuredClone(cut),
-    initialInput: { content: structuredClone(initialInput), bytes: initialBytes },
+    binding: binding,
+    cut: cut,
+    initialInput: { content: initialInput, bytes: initialBytes },
     entries: resolvedEntries,
     contentUnits,
-    requests: requests.map((record) => structuredClone(record)),
-    childInvocations: childInvocations.map((invocation) => structuredClone(invocation)),
+    requests: requests.map((record) => record),
+    childInvocations: childInvocations.map((invocation) => invocation),
     checkpointPath: [...checkpointPath],
-    completionRefs: completionRefs.map((completion) => structuredClone(completion)),
+    completionRefs: completionRefs.map((completion) => completion),
   };
 }

@@ -57,8 +57,8 @@ export class RequirementInbox {
     return {
       nextFifoSeq: this.nextFifoSeq,
       pendingDraftIds: this.pending.map((envelope) => envelope.draftId),
-      envelopes: [...this.envelopes.values()].map((envelope) => structuredClone(envelope)),
-      terminalOutcomes: this.terminalOutcomes.map((outcome) => structuredClone(outcome)),
+      envelopes: [...this.envelopes.values()].map((envelope) => envelope),
+      terminalOutcomes: this.terminalOutcomes.map((outcome) => outcome),
     };
   }
 
@@ -71,7 +71,7 @@ export class RequirementInbox {
     this.nextFifoSeq = state.nextFifoSeq;
     const byDraft = new Map<string, RequirementEnvelope>();
     for (const envelope of state.envelopes) {
-      const restored = structuredClone(envelope);
+      const restored = envelope;
       byDraft.set(restored.draftId, restored);
       this.envelopes.set(restored.draftId, restored);
       this.requirementIds.add(restored.requirementId);
@@ -95,7 +95,7 @@ export class RequirementInbox {
           condition: 'unique-terminal-outcome',
         });
       }
-      this.terminalOutcomes.push(structuredClone(outcome));
+      this.terminalOutcomes.push(outcome);
     }
   }
 
@@ -327,7 +327,7 @@ export class RequirementInbox {
       retiredAt: input.retiredAt,
     };
     this.terminalOutcomes.push(outcome);
-    return structuredClone(outcome);
+    return outcome;
   }
 
   private assertConsumer(input: ReadInbox): void {

@@ -68,7 +68,7 @@ export function createJsonlRetryCycleJournalPort(input: {
       if (record.kind !== 'event' || record.payload === undefined) continue;
       try {
         const payload = assertRetryCyclePayload(record.payload);
-        if (payload.cycleId === cycleId) return structuredClone(payload.retryCycle);
+        if (payload.cycleId === cycleId) return payload.retryCycle;
       } catch {
         continue;
       }
@@ -84,7 +84,7 @@ export function createJsonlRetryCycleJournalPort(input: {
       const cycleId = `retry-cycle:${record.assignmentId}:${record.initialExecutionEpoch}`;
       const all = await records();
       const existing = findCycle(cycleId, all);
-      if (existing && JSON.stringify(existing) === JSON.stringify(record)) return structuredClone(existing);
+      if (existing && JSON.stringify(existing) === JSON.stringify(record)) return existing;
       const commitId = existing
         ? `retry-cycle-version:${cycleId}:${JSON.stringify(record)}`
         : cycleId;
@@ -95,10 +95,10 @@ export function createJsonlRetryCycleJournalPort(input: {
         payload: {
           kind: 'retry-cycle',
           cycleId,
-          retryCycle: structuredClone(record),
+          retryCycle: record,
         } as unknown as Record<string, unknown>,
       });
-      return structuredClone(record);
+      return record;
     },
   };
 }
