@@ -52,6 +52,7 @@ import {
 import {
   ProviderAdapter,
   ProviderAdapterError,
+  ProviderAgentDriver,
   ResponsesProviderCodec,
   V3ProviderHttpTransport,
   filesystemProviderEvidenceSink,
@@ -11833,6 +11834,7 @@ test('produced artifact paths count only file-producing calls, in order and with
       providerEvent('file.write', { file_path: 'result.html', content: '<html>again</html>' }),
       providerEvent('file.write', { file_path: '   ' }),
       providerEvent('bash', { command: 'touch x' }),
+      // Unexecuted / rejected `present` tool calls must never count as workspace writes.
       {
         providerEvent: {
           runtimeId: 'runtime-produced-artifact',
@@ -11851,7 +11853,7 @@ test('produced artifact paths count only file-producing calls, in order and with
         },
       },
     ]),
-    ['result.html', 'artifact.svg', 'reports/assessment.md'],
+    ['result.html', 'artifact.svg'],
   );
   assert.deepEqual(producedArtifactPaths([]), []);
 });
@@ -12029,7 +12031,7 @@ test('orchestrated review is handed the produced file bodies, not only the execu
     await waitFor(() => assert.equal(
       service.listTasks().completed[0]?.state,
       'succeeded',
-      JSON.stringify(service.listTasks().counts),
+      JSON.stringify(service.listTasks()),
     ));
     assert.ok(subjectBodies.length > 0, 'the review agent was invoked');
     // The reviewer must see the artifact itself: the executor summary alone
@@ -12062,27 +12064,48 @@ test('produced artifact reader returns written files and reports paths it cannot
   }
 });
 
-test('readProducedArtifacts resolves immutable present artifacts even without a bound workspace root', async () => {
+test('readProducedArtifacts resolves immutable present artifacts without masking failures or collapsing snapshots', async () => {
   const root = await mkdtemp(join(tmpdir(), 'humanagent-presented-artifacts-'));
+  const workspaceRoot = join(root, 'workspace');
   try {
+    await mkdir(workspaceRoot, { recursive: true });
+    await writeFile(join(workspaceRoot, 'humanagent-structure-assessment.md'), 'MUTABLE_WORKSPACE_COPY', 'utf8');
     const toolOutputStore = createProviderToolOutputStore(root);
-    const fullMarkdown = '# HumanAgent Structure Assessment\n\nFull detailed report content.\n';
-    const descriptor = await toolOutputStore.writeArtifact({
+    const firstMarkdown = '# Assessment v1\n\nSnapshot one content.\n';
+    const secondMarkdown = '# Assessment v2\n\nSnapshot two content.\n';
+    const firstDescriptor = await toolOutputStore.writeArtifact({
       outputId: 'provider-tool-present-task-1-call-1-0',
-      bytes: new TextEncoder().encode(fullMarkdown),
+      bytes: new TextEncoder().encode(firstMarkdown),
     });
+    const secondDescriptor = await toolOutputStore.writeArtifact({
+      outputId: 'provider-tool-present-task-1-call-2-0',
+      bytes: new TextEncoder().encode(secondMarkdown),
+    });
+    // Both snapshots for the same path resolve distinctly even when workspaceRoot is undefined.
     const files = await readProducedArtifacts(undefined, ['humanagent-structure-assessment.md'], {
+      toolOutputStore,
+      presentedArtifacts: [
+        { path: 'humanagent-structure-assessment.md', assetRef: firstDescriptor.assetRef, digest: firstDescriptor.digest },
+        { path: 'humanagent-structure-assessment.md', assetRef: secondDescriptor.assetRef, digest: secondDescriptor.digest },
+      ],
+    });
+    assert.deepEqual(files, [
+      { path: 'humanagent-structure-assessment.md', content: firstMarkdown, assetRef: firstDescriptor.assetRef, digest: firstDescriptor.digest },
+      { path: 'humanagent-structure-assessment.md', content: secondMarkdown, assetRef: secondDescriptor.assetRef, digest: secondDescriptor.digest },
+    ]);
+
+    // A broken immutable read MUST surface [unreadable: ...] and NEVER fall back to mutable workspaceRoot.
+    const mismatched = await readProducedArtifacts(workspaceRoot, ['humanagent-structure-assessment.md'], {
       toolOutputStore,
       presentedArtifacts: [{
         path: 'humanagent-structure-assessment.md',
-        assetRef: descriptor.assetRef,
-        digest: descriptor.digest,
+        assetRef: firstDescriptor.assetRef,
+        digest: `sha256:${'0'.repeat(64)}`,
       }],
     });
-    assert.deepEqual(files, [{
-      path: 'humanagent-structure-assessment.md',
-      content: fullMarkdown,
-    }]);
+    assert.equal(mismatched.length, 1);
+    assert.match(mismatched[0]!.content, /^\[unreadable: /);
+    assert.equal(mismatched[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -12092,96 +12115,104 @@ test('orchestrated standard-turn review with present tool receives presented fil
   const fixtureRoot = join(homedir(), '.humanagent', 'test-fixtures');
   await mkdir(fixtureRoot, { recursive: true });
   const root = await mkdtemp(join(fixtureRoot, 'humanagent-ui-present-review-'));
-  const workspaceRoot = join(root, 'workspace');
-  await mkdir(workspaceRoot, { recursive: true });
-  const fullMarkdown = '# Structure Review Report\n\nComplete presented markdown body.';
-  await writeFile(join(workspaceRoot, 'humanagent-structure-assessment.md'), fullMarkdown, 'utf8');
   const toolOutputStore = createProviderToolOutputStore(root);
+  const fullMarkdown = '# Structure Review Report\n\nComplete presented markdown body.';
+  const updatedMarkdown = '# Structure Review Report v2\n\nUpdated presented snapshot.';
   const deliverySummaryText = 'Summary of structural review and recommendations.';
   const presentedAsset = await toolOutputStore.writeArtifact({
     outputId: 'provider-tool-present-task-1-call-present-0',
     bytes: new TextEncoder().encode(fullMarkdown),
   });
-  const presentReportJson = JSON.stringify({
+  const secondAsset = await toolOutputStore.writeArtifact({
+    outputId: 'provider-tool-present-task-1-call-present-1',
+    bytes: new TextEncoder().encode(updatedMarkdown),
+  });
+  const makePresentReportJson = (asset: typeof presentedAsset) => JSON.stringify({
     turn: 1,
     files: [{ path: 'humanagent-structure-assessment.md', description: 'Assessment report' }],
-    artifacts: [{ path: 'humanagent-structure-assessment.md', ...presentedAsset }],
+    artifacts: [{ path: 'humanagent-structure-assessment.md', ...asset }],
   });
+  const presentReportJson = makePresentReportJson(presentedAsset);
+  const secondReportJson = makePresentReportJson(secondAsset);
 
-  // 1) Bound standard-turn present material + delivery-text resolves immutable artifact body without a bound workspace root
+  // 1) Pure helpers preserve distinct snapshots, keep sole delivery-text/file.list intact, and merge present + summary for single-target assignments
   const refs = [evidence('present-driver', { organId: id('organ', 'org-present-review'), taskId: id('task', 't-present'), cycleId: id('cycle', 'c-present'), operationId: id('operation', 'op-present') })];
   const scope = refs[0]!.scope;
-  const reportBytes = new TextEncoder().encode(presentReportJson);
-  const deliveryBytes = new TextEncoder().encode(deliverySummaryText);
-  const reportLocator = 'asset://provider-tool/output/present-report-1';
-  const reportDigest = `sha256:${createHash('sha256').update(reportBytes).digest('hex')}` as `sha256:${string}`;
-  const textDigest = `sha256:${createHash('sha256').update(deliveryBytes).digest('hex')}` as `sha256:${string}`;
-  const reportRawRef: EvidenceRef = { evidenceId: id('evidence', 'present-report-raw'), kind: 'tool', source: 'humanagent.test', locator: reportLocator, scope, digest: reportDigest };
-  const textBodyRef: EvidenceRef = { evidenceId: id('evidence', 'present-text-body'), kind: 'tool', source: 'humanagent.test', locator: 'standard-turn-delivery/text/call-end', scope, digest: textDigest };
-  const materials = [
-    {
+  const makePresentMaterial = (reportJson: string, asset: typeof presentedAsset, callId: string, materialScope: ScopeRef = scope) => {
+    const materialRefs = [evidence(`${callId}-driver`, materialScope)];
+    const bytes = new TextEncoder().encode(reportJson);
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}` as `sha256:${string}`;
+    const locator = `asset://provider-tool/output/${callId}`;
+    const rawRef: EvidenceRef = { evidenceId: id('evidence', `${callId}-raw`), kind: 'tool', source: 'humanagent.test', locator, scope: materialScope, digest };
+    return {
       kind: 'inspect-tool-report' as const,
-      deliveryEvidence: reportRawRef,
+      deliveryEvidence: rawRef,
       inspectCompletion: {
-        execution: { runtimeId: 'runtime-present', taskId: scope.taskId!, operationId: scope.operationId!, executionEpoch: 1 },
-        scope,
-        toolOperationId: scope.operationId!,
-        requestId: 'req-present',
-        callId: 'call-present',
+        execution: { runtimeId: 'runtime-present', taskId: materialScope.taskId!, operationId: materialScope.operationId!, executionEpoch: 1 },
+        scope: materialScope,
+        toolOperationId: materialScope.operationId!,
+        requestId: `req-${callId}`,
+        callId,
         toolId: 'present',
         intentKind: 'inspect' as const,
         status: 'succeeded' as const,
-        evidenceRefs: refs,
+        evidenceRefs: materialRefs,
       },
       acceptedToolResult: {
         seq: 1,
         envelope: {
-          execution: { runtimeId: 'runtime-present', taskId: scope.taskId!, executionEpoch: 1 },
-          scope,
-          request: { turnId: 'turn-1', requestId: 'req-present' },
+          execution: { runtimeId: 'runtime-present', taskId: materialScope.taskId!, executionEpoch: 1 },
+          scope: materialScope,
+          request: { turnId: 'turn-1', requestId: `req-${callId}` },
           producerSeq: 1,
           fact: {
             kind: 'tool-result' as const,
-            contentUnitId: 'present-unit',
-            callId: 'call-present',
-            continuationRef: 'cont-present',
-            rawOutput: { ref: reportRawRef, view: { kind: 'utf8-text' as const } },
+            contentUnitId: `${callId}-unit`,
+            callId,
+            continuationRef: `cont-${callId}`,
+            rawOutput: { ref: rawRef, view: { kind: 'utf8-text' as const } },
             complete: true as const,
             result: {
               runtimeId: 'runtime-present',
-              taskId: scope.taskId!,
-              operationId: scope.operationId!,
+              taskId: materialScope.taskId!,
+              operationId: materialScope.operationId!,
               executionEpoch: 1,
               toolId: 'present',
-              callId: 'call-present',
+              callId,
               status: 'succeeded' as const,
-              outputRef: reportLocator,
-              outputDigest: reportDigest,
-              outputRefs: [presentedAsset.assetRef],
-              evidenceRefs: refs,
+              outputRef: locator,
+              outputDigest: digest,
+              outputRefs: [asset.assetRef],
+              evidenceRefs: materialRefs,
             },
           },
         },
       },
-      rawOutput: { ref: reportRawRef, view: { kind: 'utf8-text' as const } },
-      bytes: reportBytes,
-      outputRef: reportLocator,
-      outputDigest: reportDigest,
-      sourceEvidence: refs,
-    },
-    {
+      rawOutput: { ref: rawRef, view: { kind: 'utf8-text' as const } },
+      bytes,
+      outputRef: locator,
+      outputDigest: digest,
+      sourceEvidence: materialRefs,
+    };
+  };
+  const deliveryBytes = new TextEncoder().encode(deliverySummaryText);
+  const textDigest = `sha256:${createHash('sha256').update(deliveryBytes).digest('hex')}` as `sha256:${string}`;
+  const makeTextMaterial = (materialScope: ScopeRef = scope) => {
+    const materialRefs = [evidence('text-driver', materialScope)];
+    const textBodyRef: EvidenceRef = { evidenceId: id('evidence', 'present-text-body'), kind: 'tool', source: 'humanagent.test', locator: 'standard-turn-delivery/text/call-end', scope: materialScope, digest: textDigest };
+    return {
       kind: 'delivery-text' as const,
       deliveryEvidence: textBodyRef,
       rawArguments: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
       bodyAsset: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
       bytes: deliveryBytes,
       digest: textDigest,
-      sourceEvidence: refs,
+      sourceEvidence: materialRefs,
       acceptedEndCall: {
         seq: 2,
         envelope: {
-          execution: { runtimeId: 'runtime-present', taskId: scope.taskId!, executionEpoch: 1 },
-          scope,
+          execution: { runtimeId: 'runtime-present', taskId: materialScope.taskId!, executionEpoch: 1 },
+          scope: materialScope,
           request: { turnId: 'turn-1', requestId: 'req-end' },
           producerSeq: 2,
           fact: {
@@ -12193,67 +12224,68 @@ test('orchestrated standard-turn review with present tool receives presented fil
           },
         },
       },
-    },
-  ];
-  const meta = extractPresentedArtifactsFromMaterials(materials);
-  assert.deepEqual(meta.paths, ['humanagent-structure-assessment.md']);
-  const immutableFiles = await readProducedArtifacts(undefined, meta.paths, {
+    };
+  };
+  const textMaterial = makeTextMaterial(scope);
+  const firstMaterial = makePresentMaterial(presentReportJson, presentedAsset, 'call-present-1');
+  const secondMaterial = makePresentMaterial(secondReportJson, secondAsset, 'call-present-2');
+  const twoSnapshotMaterials = [firstMaterial, secondMaterial];
+  const twoMeta = extractPresentedArtifactsFromMaterials(twoSnapshotMaterials);
+  assert.equal(twoMeta.artifacts.length, 2, 'two snapshots of the same path stay distinct');
+  const twoFiles = await readProducedArtifacts(undefined, twoMeta.paths, {
     toolOutputStore,
-    presentedArtifacts: meta.artifacts,
+    presentedArtifacts: twoMeta.artifacts,
   });
-  const boundBodies = composeBoundDeliveryBodies({
-    materials,
-    bodies: [presentReportJson, deliverySummaryText],
-    producedArtifacts: immutableFiles,
-    targetCount: 1,
-    presentPathsByMaterial: meta.pathsByMaterialIndex,
+  const twoBodies = composeBoundDeliveryBodies({
+    materials: twoSnapshotMaterials,
+    bodies: [presentReportJson, secondReportJson],
+    producedArtifacts: twoFiles,
+    targetCount: 2,
+    presentEntriesByMaterial: twoMeta.entriesByMaterialIndex,
   });
-  assert.match(boundBodies[0]!, /Summary of structural review and recommendations\./);
-  assert.match(boundBodies[0]!, /--- file: humanagent-structure-assessment\.md ---/);
-  assert.match(boundBodies[0]!, /Complete presented markdown body\./);
+  assert.match(twoBodies[0]!, /Complete presented markdown body\./);
+  assert.equal(twoBodies[0]!.includes('Updated presented snapshot.'), false);
+  assert.match(twoBodies[1]!, /Updated presented snapshot\./);
+  assert.equal(twoBodies[1]!.includes('Complete presented markdown body.'), false);
 
-  // 2) Full orchestrated UI runtime run invoking `present` delivers file body + summary text to Reviewer
+  // Sole delivery-text stays exact even when producedArtifacts carries an unrelated file.write artifact.
+  const untouchedText = composeBoundDeliveryBodies({
+    materials: [textMaterial],
+    bodies: [deliverySummaryText],
+    producedArtifacts: [{ path: 'scratch.txt', content: 'unrelated workspace write' }],
+    targetCount: 1,
+  });
+  assert.deepEqual(untouchedText, [deliverySummaryText]);
+
+  // 2) Full orchestrated UI runtime run invoking bindNativeDelivery BEFORE producedArtifacts.read with workspaceRoot === undefined
   const organId = id('organ', 'org-ui-present-artifacts');
   const port = new CountingFakeReplayExecutionRuntimePort({
     binding,
     stepDelayMs: 1,
     replay: [
       { kind: 'model', state: 'model', summary: 'fake replay: model accepted the request' },
-      {
-        kind: 'tool',
-        state: 'tool',
-        summary: 'present',
-        toolCall: {
-          callId: 'call-present-artifact',
-          toolId: 'present',
-          arguments: { files: [{ path: 'humanagent-structure-assessment.md', description: 'Assessment report' }] },
-          continuationRef: 'response-1',
-        },
-      },
-      { kind: 'terminal', state: 'tool-waiting', summary: 'provider awaits the tool result', terminalState: 'waiting', nextAction: { kind: 'continue', ref: 'responses-tool-call' } },
-      { kind: 'output', state: 'output', summary: deliverySummaryText, outputRefs: ['fake://output/present'] },
       { kind: 'terminal', state: 'succeeded', summary: 'fake replay: execution succeeded', terminalState: 'succeeded' },
     ],
   });
   const reviewSubjectsSeen: string[] = [];
   const executorEvidenceSeen: string[] = [];
+  let capturedAssignment: Parameters<ExecutionAgentPort['execute']>[0]['assignment'] | undefined;
+  const checkpointStores = new Map<string, FileCheckpointStore>();
+  const checkpointStoreFor = (taskId: TaskId, cycleId: CycleId) => {
+    const key = `${taskId.value}:${cycleId.value}`;
+    const existing = checkpointStores.get(key);
+    if (existing !== undefined) return existing;
+    const created = new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`));
+    checkpointStores.set(key, created);
+    return created;
+  };
   const service = new UiRuntimeService({
     mode: 'fake',
     organId,
     binding,
     port,
-    workspaceRoot,
-    providerTools: [RESPONSES_FILE_WRITE_TOOL],
-    providerToolExecutor: {
-      async execute() {
-        return {
-          output: presentReportJson,
-          outputRefs: [presentedAsset.assetRef],
-          evidenceRefs: [],
-        };
-      },
-    },
-    checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+    toolOutputStore,
+    checkpointStoreFor,
     attentionPort: attentionPort(),
     providerState: 'ready',
     explicitBrainInterpreter: unusedExplicitBrainInterpreter,
@@ -12262,7 +12294,181 @@ test('orchestrated standard-turn review with present tool receives presented fil
     memory: testMemory('project-ui-present-artifacts'),
     runtimeComposition: {
       admitExecution: async () => {},
+      createExecutionPorts: () => ({
+        createDriver(driverInput) {
+          const baseDriver = new ProviderAgentDriver({
+            port,
+            binding,
+            runtimeId: driverInput.runtimeId,
+            taskId: driverInput.taskId,
+            operationId: driverInput.operationId,
+            executionEpoch: driverInput.executionEpoch,
+            assignmentId: driverInput.assignmentId,
+            scope: driverInput.scope,
+            inputRefs: driverInput.inputRefs,
+            ownerId: driverInput.ownerId,
+          });
+          let standardTurnRef: RuntimeExecutionDriver['standardTurn'];
+          const driver: RuntimeExecutionDriver = {
+            kind: baseDriver.kind,
+            capabilities: () => baseDriver.capabilities(),
+            async start(request) {
+              const nativeRefs = [evidence('present-native-cp', driverInput.scope)];
+              standardTurnRef = {
+                async acceptReviews() {},
+                async readCheckpoint() {
+                  const checkpoint: Checkpoint = {
+                    id: id('checkpoint', `present-native-${driverInput.operationId.value}`),
+                    scope: driverInput.scope,
+                    cycleId: driverInput.scope.cycleId!,
+                    seq: 1,
+                    previousCheckpointId: null,
+                    directiveRevision: 1,
+                    executionEpoch: driverInput.executionEpoch,
+                    outcome: 'succeeded',
+                    summary: deliverySummaryText,
+                    recoveryStateRef: nativeRefs[0]!,
+                    evidenceRefs: nativeRefs,
+                    next: { kind: 'continue' },
+                  };
+                  const relationship = await checkpointStoreFor(driverInput.taskId, driverInput.scope.cycleId!).commitNativeCheckpoint({
+                    ownerId: 'humanagent.test-fixture',
+                    checkpoint,
+                    timeAuthority: {
+                      source: 'harness',
+                      owner: 'runtime-checkpoint-control-owner',
+                      authorityRef: `fixture:${checkpoint.id.value}`,
+                      sampleCommittedAt: async () => '2026-10-17T00:00:00.000Z',
+                    },
+                  });
+                  return {
+                    checkpoint,
+                    previous: null,
+                    commitRef: {
+                      commitId: relationship.receipt.commitIdentity,
+                      journalSeq: relationship.journalSeq,
+                      recordDigest: relationship.recordDigest,
+                    },
+                  };
+                },
+                async align() {
+                  const assignment = capturedAssignment!;
+                  const identity = {
+                    turnId: 'turn-present-native-1',
+                    workAssignmentRef: assignment.assignmentId,
+                    taskRef: assignment.taskId,
+                    scopeRef: driverInput.scope,
+                    cycleRef: driverInput.scope.cycleId!,
+                    inputRevision: assignment.inputRevision,
+                    directiveRevision: 1,
+                    executionEpoch: assignment.executionEpoch,
+                    runtimeBindingRef: binding.bindingId,
+                    permissionRevision: 'perm-1',
+                  };
+                  const alignment = {
+                    identity,
+                    checkpointId: id('checkpoint', `present-native-${driverInput.operationId.value}`),
+                    closureRef: 'closure:present-native',
+                    planRevisionId: `plan-${driverInput.executionEpoch}`,
+                    planRevisionSequence: 1,
+                    planContentDigest: 'sha256:fixture' as const,
+                    decision: 'complete' as const,
+                    alignedAt: '2026-10-17T00:00:00.000Z',
+                  };
+                  return {
+                    advanced: false,
+                    state: 'terminal',
+                    reason: 'aligned',
+                    decision: 'complete',
+                    alignment,
+                    admission: {
+                      state: 'closed',
+                      decision: 'complete',
+                      alignment,
+                      closure: {
+                        identity,
+                        checkpointId: alignment.checkpointId,
+                        closureRef: 'closure:present-native',
+                        summary: {
+                          goal: { text: 'Assess repo', evidenceRefs: nativeRefs },
+                          actions: { text: 'Presented markdown report', evidenceRefs: nativeRefs },
+                          result: { text: deliverySummaryText, evidenceRefs: nativeRefs },
+                          expectedNextStep: { text: 'Done', evidenceRefs: nativeRefs },
+                        },
+                        recoveryStateRef: nativeRefs[0]!,
+                        closedAt: '2026-10-17T00:00:00.000Z',
+                      },
+                    },
+                  };
+                },
+                async readDelivery() {
+                  const assignment = capturedAssignment!;
+                  return {
+                    assignment,
+                    acceptedEnd: {
+                      kind: 'standard-turn-end',
+                      outcome: 'completed',
+                      identity: {
+                        turnId: 'turn-present-native-1',
+                        workAssignmentRef: assignment.assignmentId,
+                        taskRef: assignment.taskId,
+                        scopeRef: driverInput.scope,
+                        cycleRef: driverInput.scope.cycleId!,
+                        inputRevision: assignment.inputRevision,
+                        directiveRevision: 1,
+                        executionEpoch: assignment.executionEpoch,
+                        runtimeBindingRef: binding.bindingId,
+                        permissionRevision: 'perm-1',
+                      },
+                      summary: {
+                        goal: 'Assess repo',
+                        actions: ['Presented markdown report'],
+                        result: { status: 'completed', text: deliverySummaryText },
+                        nextStep: 'Done',
+                      },
+                    },
+                    materials: [
+                      makePresentMaterial(presentReportJson, presentedAsset, 'call-present-native', driverInput.scope),
+                      makeTextMaterial(driverInput.scope),
+                    ],
+                  };
+                },
+              };
+              return await baseDriver.start(request);
+            },
+            resume: (input) => baseDriver.resume(input),
+            submit: (input) => baseDriver.submit(input),
+            observe: (input) => baseDriver.observe(input),
+            requestStop: (input) => baseDriver.requestStop(input),
+            settle: (input) => baseDriver.settle(input),
+            close: () => baseDriver.close(),
+            get standardTurn() {
+              return standardTurnRef;
+            },
+          };
+          return driver;
+        },
+      }),
       createTaskAssembly({ executionAgent, maxAttempts }) {
+        const innerExecutionAgent = executionAgent!;
+        const wrappedExecutionAgent: ExecutionAgentPort = {
+          roleId: innerExecutionAgent.roleId,
+          createInstance(create) {
+            const inner = innerExecutionAgent.createInstance!(create);
+            return {
+              incarnation: inner.incarnation,
+              async execute(input) {
+                capturedAssignment = input.assignment;
+                return await inner.execute(input);
+              },
+              async dispose() { await inner.dispose(); },
+            };
+          },
+          async execute(input) {
+            capturedAssignment = input.assignment;
+            return await innerExecutionAgent.execute(input);
+          },
+        };
         const runtimePool = new AgentRuntimePoolManager({
           maxRuntimes: 4,
           factory: {
@@ -12323,10 +12529,10 @@ test('orchestrated standard-turn review with present tool receives presented fil
         const orchestration = new OrchestrationManager({
           ownerId: 'ui-runtime-test',
           runtimePool,
-          executionAgent,
+          executionAgent: wrappedExecutionAgent,
           reviewAgent,
           mergeCoordinator,
-          maxAttempts: 1,
+          maxAttempts,
         });
         return { orchestration, runtimePool };
       },
@@ -12361,7 +12567,7 @@ test('orchestrated standard-turn review with present tool receives presented fil
     await waitFor(() => assert.equal(
       service.listTasks().completed[0]?.state,
       'succeeded',
-      JSON.stringify(service.listTasks().counts),
+      JSON.stringify(service.listTasks()),
     ));
     assert.ok(reviewSubjectsSeen.length > 0, 'review agent must be invoked');
     assert.match(reviewSubjectsSeen[0]!, /--- file: humanagent-structure-assessment\.md ---/);

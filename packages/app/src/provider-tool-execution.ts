@@ -379,6 +379,13 @@ export interface PresentedArtifactRef {
   readonly digest: string;
 }
 
+export interface ReadProducedArtifactFile {
+  readonly path: string;
+  readonly content: string;
+  readonly assetRef?: string;
+  readonly digest?: string;
+}
+
 function boundProducedArtifactContent(
   content: string,
   total: number,
@@ -394,9 +401,9 @@ function boundProducedArtifactContent(
 /**
  * Read back the files an execution wrote or presented so the quality reviewer
  * is handed the artifact itself. Immutable presented assets take priority over
- * mutable workspace paths; an unreadable item is reported in the body rather
- * than dropped, so a missing artifact is visible to the reviewer instead of
- * silently absent.
+ * mutable workspace paths and never fall back to the mutable workspace if an
+ * immutable read fails; an unreadable item is reported in the body rather than
+ * dropped, so a missing artifact is visible to the reviewer.
  */
 export async function readProducedArtifacts(
   workspaceRoot: string | undefined,
@@ -405,16 +412,33 @@ export async function readProducedArtifacts(
     readonly presentedArtifacts?: readonly PresentedArtifactRef[];
     readonly toolOutputStore?: UiRuntimeToolOutputStore;
   },
-): Promise<readonly { readonly path: string; readonly content: string }[]> {
-  const files: { path: string; content: string }[] = [];
+): Promise<readonly ReadProducedArtifactFile[]> {
+  const files: ReadProducedArtifactFile[] = [];
   const coveredPaths = new Set<string>();
   let total = 0;
-  if (options?.toolOutputStore && options.presentedArtifacts?.length) {
+  if (options?.presentedArtifacts?.length) {
+    const seenSnapshots = new Set<string>();
     for (const item of options.presentedArtifacts) {
-      if (coveredPaths.has(item.path)) continue;
+      const snapshotKey = `${item.assetRef}\0${item.digest}`;
+      if (seenSnapshots.has(snapshotKey)) continue;
+      seenSnapshots.add(snapshotKey);
+      coveredPaths.add(item.path);
       if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
-        coveredPaths.add(item.path);
-        files.push({ path: item.path, content: '[omitted: review material size bound reached]' });
+        files.push({
+          path: item.path,
+          content: '[omitted: review material size bound reached]',
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
+        continue;
+      }
+      if (!options.toolOutputStore) {
+        files.push({
+          path: item.path,
+          content: '[unreadable: tool output store is unbound]',
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
         continue;
       }
       try {
@@ -422,13 +446,19 @@ export async function readProducedArtifacts(
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         const bounded = boundProducedArtifactContent(raw, total);
         total += bounded.usedBytes;
-        coveredPaths.add(item.path);
-        files.push({ path: item.path, content: bounded.content });
+        files.push({
+          path: item.path,
+          content: bounded.content,
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
       } catch (cause) {
-        if (workspaceRoot === undefined) {
-          coveredPaths.add(item.path);
-          files.push({ path: item.path, content: `[unreadable: ${cause instanceof Error ? cause.message : 'artifact read failed'}]` });
-        }
+        files.push({
+          path: item.path,
+          content: `[unreadable: ${cause instanceof Error ? cause.message : 'artifact read failed'}]`,
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
       }
     }
   }

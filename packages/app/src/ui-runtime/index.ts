@@ -778,12 +778,16 @@ export async function startUiRuntime(options: UiRuntimeLaunchOptions): Promise<U
     ...(options.providerRetryConfig === undefined ? {} : { providerRetryConfig: options.providerRetryConfig }),
     ...(options.executionBudget === undefined ? {} : { executionBudget: options.executionBudget }),
     childToolOutputStore: createProviderToolOutputStore(options.evidenceRoot),
-    ...(providerToolExecutor === undefined ? {} : {
-      providerTools: [...nativeProviderToolsFor(options.webSearchProviderConfig, options.providerToolReadonlyInventoryRoot)],
-      providerToolExecutor: providerToolExecutor.executor,
-      toolOutputStore: providerToolExecutor.toolOutputs,
-      providerToolRoundLimit: PROVIDER_TOOL_ROUND_LIMIT,
-    }),
+    ...(providerToolExecutor !== undefined
+      ? {
+          providerTools: [...nativeProviderToolsFor(options.webSearchProviderConfig, options.providerToolReadonlyInventoryRoot)],
+          providerToolExecutor: providerToolExecutor.executor,
+          toolOutputStore: providerToolExecutor.toolOutputs,
+          providerToolRoundLimit: PROVIDER_TOOL_ROUND_LIMIT,
+        }
+      : nativeToolScope !== undefined
+        ? { toolOutputStore: createProviderToolOutputStore(nativeToolScope.artifactRoot) }
+        : {}),
     ...(options.explicitBrainAgentQuery === undefined ? {} : { explicitBrainAgentQuery: options.explicitBrainAgentQuery }),
     ...(options.explicitBrainAgentMessage === undefined ? {} : { explicitBrainAgentMessage: options.explicitBrainAgentMessage }),
     ...(options.explicitBrainAgentTargets === undefined ? {} : { explicitBrainAgentTargets: options.explicitBrainAgentTargets }),
