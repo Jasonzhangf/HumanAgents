@@ -1608,7 +1608,10 @@ function mergeToolFact(events = [], event) {
 }
 
 function mergeOutputFact(events = [], event) {
-  if (event?.kind !== 'provider.output' || event?.unprojected === true) return events
+  const legacyUnprojected = event?.summary === '未投影'
+    && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
+    && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:') && !String(ref).includes(':text_delta:'))
+  if (event?.kind !== 'provider.output' || event?.unprojected === true || legacyUnprojected) return events
   const summary = typeof event.summary === 'string' ? event.summary : ''
   if (summary === '') return events
   const keyFn = (item) => {

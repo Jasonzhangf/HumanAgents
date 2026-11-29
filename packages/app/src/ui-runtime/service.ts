@@ -5764,7 +5764,10 @@ export class UiRuntimeService {
       if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
         'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) continue;
       if (event.kind === 'provider.output') {
-        const unprojected = event.unprojected === true;
+        const legacyUnprojected = event.summary === '未投影'
+          && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
+          && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:') && !ref.includes(':text_delta:'));
+        const unprojected = event.unprojected === true || legacyUnprojected;
         const text = !unprojected && typeof event.summary === 'string' ? event.summary : '';
         projected.push({
           eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
