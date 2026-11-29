@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   assertExecutionEpoch,
   assertSameScope,
@@ -392,7 +391,7 @@ function nonEmpty(value: string, label: string): void {
 }
 
 function digest(value: unknown): string {
-  return `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`;
+  return JSON.stringify(value);
 }
 
 function sameCheckpoint(left: AgentLoopCheckpointRef, right: AgentLoopCheckpointRef): boolean {

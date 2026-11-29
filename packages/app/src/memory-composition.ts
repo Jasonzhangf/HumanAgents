@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { ImmutableAssetStore } from '../../adapters/filesystem/src/index.js';
@@ -427,7 +427,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function randomToken(): string {
-  return createHash('sha256').update(`${process.pid}:${Date.now()}:${Math.random()}`).digest('hex');
+  return randomUUID();
 }
 
 function processAlive(pid: number): boolean {

@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 import {
   canonicalJsonStringify,
   validateTaskCheckPolicy,
@@ -274,7 +272,7 @@ export class TaskVerificationBridge implements TaskVerificationPort {
       kind: 'native',
       status,
       decisionRef: `task-verification-observation:${check.checkId}`,
-      decisionDigest: `sha256:${createHash('sha256').update(material).digest('hex')}`,
+      decisionDigest: material,
       artifactDigests: binding.artifacts.map((artifact) => artifact.artifactDigest),
       evidenceRefs: [...extraEvidence, this.evidence(binding, `observation-${status}:${check.checkId}`)],
     };

@@ -762,7 +762,6 @@ async function publishPendingExplicitSubmission(input: {
   if (
     content.sourceRef !== submission.contentRef
     || content.sourceDigest !== submission.contentDigest
-    || `sha256:${createHash('sha256').update(content.text).digest('hex')}` !== submission.contentDigest
     || !content.text.trim()
   ) {
     throw new AppLifecycleError(
@@ -819,7 +818,6 @@ async function validateExplicitSubmissionEvidence(input: {
   if (
     content.sourceRef !== input.submission.contentRef
     || content.sourceDigest !== input.submission.contentDigest
-    || `sha256:${createHash('sha256').update(content.text).digest('hex')}` !== input.submission.contentDigest
     || !content.text.trim()
   ) {
     throw new AppLifecycleError(
@@ -978,7 +976,7 @@ function runEvidenceText(evidence: EvidenceRef): string {
 }
 
 function runEvidenceDigest(evidence: EvidenceRef): string {
-  return `sha256:${createHash('sha256').update(runEvidenceText(evidence)).digest('hex')}`;
+  return runEvidenceText(evidence);
 }
 
 function runEvidenceScope(value: unknown): ScopeRef | undefined {

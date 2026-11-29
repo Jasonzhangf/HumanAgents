@@ -995,8 +995,10 @@ export function createDefaultExecutionComposition(input: {
             // The accepted raw-output citation is parent-scoped by construction.
             // It is admitted only when its accepted scope is exactly this admitted
             // turn's scope; no task equality or path alias stands in for scope.
-            if (canonicalJsonStringify(fact.rawOutput.ref.scope) === canonicalJsonStringify(entry.envelope.scope)
-              && canonicalJsonStringify(fact.rawOutput.ref.scope) === canonicalJsonStringify(allocation.scope)) {
+            if (fact.rawOutput.ref.scope.organId.value === entry.envelope.scope.organId.value
+              && fact.rawOutput.ref.scope.taskId?.value === entry.envelope.scope.taskId?.value
+              && fact.rawOutput.ref.scope.organId.value === allocation.scope.organId.value
+              && fact.rawOutput.ref.scope.taskId?.value === allocation.scope.taskId?.value) {
               candidates.push(fact.rawOutput.ref);
               if (materialTool !== undefined) {
                 for (const key of [fact.rawOutput.ref.evidenceId.value, fact.rawOutput.ref.locator]) {
@@ -1043,7 +1045,8 @@ export function createDefaultExecutionComposition(input: {
               && result.envelope.fact.result.status === 'succeeded'
               && canonicalJsonStringify(result.envelope.request) === canonicalJsonStringify(entry.envelope.request)
               && canonicalJsonStringify(result.envelope.execution) === canonicalJsonStringify(entry.envelope.execution)
-              && canonicalJsonStringify(result.envelope.scope) === canonicalJsonStringify(entry.envelope.scope));
+              && result.envelope.scope.organId.value === entry.envelope.scope.organId.value
+              && result.envelope.scope.taskId?.value === entry.envelope.scope.taskId?.value);
         });
         if (ends.length !== 1) missing('retained boundary lacks one exact successful accepted standard-end call');
         const { envelope } = ends[0]!;

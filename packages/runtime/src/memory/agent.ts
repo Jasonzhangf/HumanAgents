@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   ContractError,
   MEMORY_SCOPE_COMPATIBILITY_VERSION,
@@ -1107,7 +1106,7 @@ export class MemoryAgent {
       followUps: [...this.followUps.values()],
     };
     await this.options.state.appendMemoryAgentState({
-      commitId: `memory-agent-state:${createHash('sha256').update(JSON.stringify(state)).digest('hex')}`,
+      commitId: `memory-agent-state:${JSON.stringify(state)}`,
       state,
     });
   }
