@@ -326,6 +326,18 @@ function taskTurns(task: MainTopicTaskInput, sourceQuestion?: string): MainTopic
     })
     return turns
   }
+  if (task.state === 'succeeded' && (task.events?.length ?? 0) > 0) {
+    turns.push({
+      turnId: `status:${taskId.value}`,
+      role: 'jenny',
+      kind: 'status',
+      text: task.latestSummary?.trim() || '执行已完成',
+      occurredAt: task.updatedAt,
+      taskId,
+      ...(quote === undefined ? {} : { quote }),
+    })
+    return turns
+  }
   if (FAILED_TASK_STATES.has(task.state)) {
     turns.push({
       turnId: `error:${taskId.value}`,
@@ -559,8 +571,9 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
         && turn.expectedRevision === task.inputRequest?.expectedRevision))
     const last = [...turns].reverse().find((turn) => matchesTask(turn) && turn.interactionId === undefined)
       ?? [...turns].reverse().find((turn) => matchesTask(turn)
-        && task.sourceInteractionId !== undefined && turn.interactionId === task.sourceInteractionId)
-      ?? [...turns].reverse().find(matchesTask)
+        && task.sourceInteractionId !== undefined && turn.interactionId === task.sourceInteractionId
+        && turn.statusFacts === undefined)
+      ?? [...turns].reverse().find((turn) => matchesTask(turn) && turn.statusFacts === undefined)
     const index = last === undefined ? -1 : turns.indexOf(last)
     if (index < 0) continue
     turns[index] = { ...turns[index]!,
