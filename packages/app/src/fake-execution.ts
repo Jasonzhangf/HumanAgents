@@ -374,5 +374,5 @@ export class FakeProviderAgentDriver implements AgentDriver {
   close(): Promise<ProviderCloseResult> { return this.driver.close(); }
 
   output(): string { return this.outputChunks.join(''); }
-  observedEvents(): readonly ProviderAgentEvent[] { return this.events.map((event) => structuredClone(event)); }
+  observedEvents(): readonly ProviderAgentEvent[] { return this.events.map((event) => event); }
 }

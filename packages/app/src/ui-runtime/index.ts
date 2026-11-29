@@ -387,12 +387,12 @@ class InMemoryAttentionPort implements AttentionPort {
   readonly resolved: Attention[] = [];
 
   async publish(input: Attention): Promise<{ readonly attentionId: string; readonly delivered: true }> {
-    this.published.push(structuredClone(input));
+    this.published.push(input);
     return { attentionId: input.attentionId, delivered: true };
   }
 
   async resolve(input: Attention): Promise<{ readonly attentionId: string; readonly delivered: true }> {
-    this.resolved.push(structuredClone(input));
+    this.resolved.push(input);
     return { attentionId: input.attentionId, delivered: true };
   }
 }

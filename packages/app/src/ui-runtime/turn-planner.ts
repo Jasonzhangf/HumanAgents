@@ -684,7 +684,7 @@ export function createIndependentTurnPlanner(deps: IndependentTurnPlannerDeps): 
   }
   return {
     async plan(input: IndependentTurnPlannerInput): Promise<IndependentTurnPlannerResult> {
-      input = structuredClone(input);
+      input = input;
       validateTurnClosureReference(input.closure);
       if (input.priorPlan === undefined) {
         throw new IndependentTurnPlannerError('planner.input.invalid', 'priorPlan must be the exact revision or explicit null', 'supply the typed closed-turn plan basis');

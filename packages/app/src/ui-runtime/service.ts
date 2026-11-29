@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9610,7 +9610,7 @@ export class UiRuntimeService {
       const task = taskId === undefined ? undefined : taskSnapshots.find((candidate) => candidate.taskId.value === taskId);
       const requestId = task?.inputRequest?.requestId;
       const candidate: ExplicitBrainRequestCandidate = {
-        candidateId: `request-${createHash('sha256').update(entry.interactionId).digest('hex').slice(0, 20)}`,
+        candidateId: `request-${entry.interactionId}`,
         candidateKind: entry.interactionId === previousId ? 'previous' : 'historical',
         interactionId: entry.interactionId,
         ...(entry.requestNumber === undefined ? {} : { requestNumber: entry.requestNumber }),

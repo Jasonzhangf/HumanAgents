@@ -130,7 +130,7 @@ interface PersistedState {
 const EMPTY: PersistedState = { version: 1, subscriptions: {} };
 
 function cloneState<T>(value: T): T {
-  return structuredClone(value);
+  return value;
 }
 
 function key(subscriptionId: string): string {

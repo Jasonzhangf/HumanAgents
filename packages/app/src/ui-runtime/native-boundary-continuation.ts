@@ -15,7 +15,7 @@ export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInpu
   readonly intent: NativeSaveIntent;
   readonly segmentJournal: ActiveTurnSegmentJournalPort;
 }) {
-  const intent = structuredClone(input.intent);
+  const intent = input.intent;
   const checkpoints = createJsonlCheckpointJournal(input);
   const closures = createJsonlCheckpointClosurePort(input);
   const recovery = createNativeRecoveryAssets({ journalPath: input.filePath, journal: input.journal,

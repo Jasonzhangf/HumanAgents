@@ -130,7 +130,7 @@ export async function executeAgentOperation(input: {
   const observedEvents: AgentEvent[] = [];
   for await (const event of execution.observe()) {
     observedKinds.push(event.kind);
-    observedEvents.push(structuredClone(event));
+    observedEvents.push(event);
     for (const ref of event.evidenceRefs) {
       if (ref.kind === 'tool') outputRefs.push(ref.locator);
     }

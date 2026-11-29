@@ -204,7 +204,7 @@ function issue(
 }
 
 function cloneRecord(record: RetryCycleControlRecord): RetryCycleControlRecord {
-  return structuredClone(record);
+  return record;
 }
 
 export function createRetryCycleManager(options: {

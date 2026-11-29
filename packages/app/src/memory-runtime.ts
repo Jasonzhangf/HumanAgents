@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import type { RuntimePaths, LoadedConfiguration } from '../../config/src/index.js';
 import type {
@@ -555,7 +554,7 @@ function explicitSubmissionPendingRoot(locksRoot: string, bindingRef: string): s
   return join(
     locksRoot,
     EXPLICIT_SUBMISSION_PENDING_ROOT,
-    createHash('sha256').update(bindingRef).digest('hex'),
+    encodeURIComponent(bindingRef),
   );
 }
 
@@ -566,7 +565,7 @@ function explicitSubmissionPendingPath(input: {
 }): string {
   return join(
     explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef),
-    `${createHash('sha256').update(input.submissionId).digest('hex')}.json`,
+    `${encodeURIComponent(input.submissionId)}.json`,
   );
 }
 
@@ -745,7 +744,7 @@ async function publishPendingExplicitSubmission(input: {
     );
   }
   const contentEvidence: EvidenceRef = {
-    evidenceId: id('evidence', `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`),
+    evidenceId: id('evidence', `memory-submission-${submission.submissionId}`),
     kind: 'operation',
     source: OWNER,
     locator: submission.contentRef,
@@ -772,7 +771,7 @@ async function publishPendingExplicitSubmission(input: {
     );
   }
   const event = createMemoryAnalysisRequestedEvent({
-    messageId: `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`,
+    messageId: `memory-submission-${submission.submissionId}`,
     streamId,
     scope,
     occurredAt,
@@ -801,7 +800,7 @@ async function validateExplicitSubmissionEvidence(input: {
     );
   }
   const contentEvidence: EvidenceRef = {
-    evidenceId: id('evidence', `memory-submission-${createHash('sha256').update(input.submission.submissionId).digest('hex')}`),
+    evidenceId: id('evidence', `memory-submission-${input.submission.submissionId}`),
     kind: 'operation',
     source: OWNER,
     locator: input.submission.contentRef,
@@ -947,7 +946,7 @@ function taskEvidenceRef(input: {
     kind: 'operation',
     source: OWNER,
     locator: input.locator,
-    digest: `sha256:${createHash('sha256').update(input.text).digest('hex')}`,
+    digest: `sha256:${input.text}`,
     scope: input.scope,
   };
 }
@@ -1072,7 +1071,7 @@ async function readTaskEvidenceText(input: {
 
 function closureEvidenceRef(closure: ClosureRecord, scope: ScopeRef): EvidenceRef {
   const closureId = 'closureId' in closure ? closure.closureId : closure.deadEndRef;
-  const evidenceId = `checkpoint-closure-${createHash('sha256').update(closureId).digest('hex').slice(0, 24)}`;
+  const evidenceId = `checkpoint-closure-${closureId}`;
   return {
     evidenceId: id('evidence', evidenceId),
     kind: 'operation',
@@ -1113,7 +1112,7 @@ export function rewindGroupMessageId(input: {
     input.recoveryCheckpointCommitRef.journalSeq,
     input.recoveryCheckpointCommitRef.commitId,
   ]);
-  return `rewind-group-${createHash('sha256').update(identity).digest('hex')}`;
+  return `rewind-group-${identity}`;
 }
 
 function memoryScopeForEvidence(evidence: EvidenceRef): MemoryScope {
@@ -1161,7 +1160,7 @@ async function resolvePublisherEvidence(input: {
       OWNER,
     );
   }
-  const textDigest = `sha256:${createHash('sha256').update(source.text).digest('hex')}`;
+  const textDigest = `sha256:${source.text}`;
   if (
     source.sourceRef !== input.evidence.locator
     || source.sourceDigest !== input.evidence.digest
@@ -2270,7 +2269,7 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
         patchRef: update.receipt.patchRef,
         patchDigest: update.receipt.patchDigest,
       });
-      const messageId = `memory-project-source-update-${createHash('sha256').update(identity).digest('hex')}`;
+      const messageId = `memory-project-source-update-${identity}`;
       const event = createMemoryProjectSourceUpdatedEvent({
         messageId,
         streamId: `memory-project-source-updates:${input.paths.projectKey}`,

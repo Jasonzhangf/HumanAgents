@@ -167,7 +167,7 @@ export function createDraftRevision(input: CreateDraftRevisionInput): DraftRevis
     history: [],
     immutableOriginalRef: input.immutableOriginalRef,
     ...(input.executionPolicy === undefined ? {} : { executionPolicy: input.executionPolicy }),
-    ...(input.taskFlow === undefined ? {} : { taskFlow: structuredClone(input.taskFlow) }),
+    ...(input.taskFlow === undefined ? {} : { taskFlow: input.taskFlow }),
     ...(input.title === undefined ? {} : { title: input.title }),
     ...(input.executionControlRef ? { executionControlRef: input.executionControlRef } : {}),
   };

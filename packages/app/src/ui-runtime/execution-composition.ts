@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { canonicalJsonStringify, id, operationIdempotencyKey, operationSemanticFingerprint,
   operationSemanticFingerprintKey, standardTurnEndPublicText, type StandardTurnEndSummary,
   type ToolRegistration, type TurnCloseSummary } from '../../../contracts/src/index.js';
@@ -2041,7 +2040,7 @@ export function createServiceExecutionAdmission(input: {
   return { ...admission, grants, admitExecution,
     preparedInput: (allocation: RuntimeExecutionAllocation) => readPreparedExecutionInput(input.preparedJournal, allocation),
     evidence(allocation: RuntimeExecutionAllocation, commitId: string) {
-      return { evidenceId: id('evidence', `execution-${createHash('sha256').update(commitId).digest('hex')}`),
+      return { evidenceId: id('evidence', `execution-${commitId}`),
         kind: 'operation' as const, source: 'humanagent.execution-admission', locator: commitId, scope: allocation.scope };
     },
   };

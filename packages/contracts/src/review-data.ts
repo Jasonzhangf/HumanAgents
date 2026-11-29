@@ -28,9 +28,9 @@ export type ReviewStatus = (typeof REVIEW_STATUS_VALUES)[number];
 export const REVIEW_SEVERITY_VALUES = ['P0', 'P1', 'blocker', 'important', 'advisory'] as const;
 export type ReviewSeverity = (typeof REVIEW_SEVERITY_VALUES)[number];
 
-export const REVIEW_KIND_WHITELIST: readonly ReviewKind[] = Object.freeze([...REVIEW_KIND_VALUES]);
-export const REVIEW_STATUS_WHITELIST: readonly ReviewStatus[] = Object.freeze([...REVIEW_STATUS_VALUES]);
-export const REVIEW_SEVERITY_WHITELIST: readonly ReviewSeverity[] = Object.freeze([...REVIEW_SEVERITY_VALUES]);
+export const REVIEW_KIND_WHITELIST: readonly ReviewKind[] = [...REVIEW_KIND_VALUES];
+export const REVIEW_STATUS_WHITELIST: readonly ReviewStatus[] = [...REVIEW_STATUS_VALUES];
+export const REVIEW_SEVERITY_WHITELIST: readonly ReviewSeverity[] = [...REVIEW_SEVERITY_VALUES];
 
 export interface ReviewFinding {
   readonly findingId: string;

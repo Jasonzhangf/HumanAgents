@@ -62,8 +62,8 @@ function registrationIdentityKey(registration: CapabilityRegistration): string {
 function copy(record: RegisteredCapability): RegisteredCapability {
   return Object.freeze({
     ...record,
-    allowedCallerRefs: Object.freeze([...record.allowedCallerRefs]),
-    evidenceRefs: Object.freeze([...record.evidenceRefs]),
+    allowedCallerRefs: [...record.allowedCallerRefs],
+    evidenceRefs: [...record.evidenceRefs],
   });
 }
 

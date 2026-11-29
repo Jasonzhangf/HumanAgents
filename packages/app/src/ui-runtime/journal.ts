@@ -947,11 +947,11 @@ export class UiRuntimeJournal implements RuntimeTaskJournalPort, CheckpointClosu
     const identity = this.statIdentity();
     const cached = this.cached;
     if (cached !== undefined && sameStatIdentity(cached.identity, identity) && cached.records !== null) {
-      return cached.records.map((record) => structuredClone(record));
+      return cached.records.map((record) => record);
     }
     const { records, context, nextLine, explicitBrainBaseline } = this.readRecords();
     this.cached = { identity, records, context, nextLine, explicitBrainBaseline };
-    return records.map((record) => structuredClone(record));
+    return records.map((record) => record);
   }
 
   /**
@@ -1018,7 +1018,7 @@ export class UiRuntimeJournal implements RuntimeTaskJournalPort, CheckpointClosu
 
   async read(closureId: string): Promise<ClosureRecord | null> {
     const record = await this.findLastRecordMatching((candidate) => candidate.kind === 'interaction.closure' && candidate.closure.closureId === closureId);
-    return record?.kind === 'interaction.closure' ? structuredClone(record.closure) as InteractionClosureRecord : null;
+    return record?.kind === 'interaction.closure' ? record.closure as InteractionClosureRecord : null;
   }
 }
 

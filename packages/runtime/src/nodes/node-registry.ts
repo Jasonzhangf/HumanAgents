@@ -188,7 +188,7 @@ const NODE_DEFINITIONS: readonly PipelineNodeDefinition[] = [
 const REGISTRY: readonly PipelineNodeDefinition[] = Object.freeze(
   NODE_DEFINITIONS.map((definition) => Object.freeze({
     ...definition,
-    upstream: Object.freeze([...definition.upstream]),
+    upstream: [...definition.upstream],
   })),
 );
 

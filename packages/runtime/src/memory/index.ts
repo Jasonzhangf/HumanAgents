@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   ContractError,
   MEMORY_SCOPE_COMPATIBILITY_VERSION,
@@ -732,7 +731,7 @@ export class MemoryCoordinator {
         ownerId,
       );
     }
-    const sourceOperationId = `memory-source-${createHash('sha256').update(input.sourceRef).digest('hex').slice(0, 24)}`;
+    const sourceOperationId = `memory-source-${input.sourceRef}`;
     const authorized = await this.query({
       requestId: sourceOperationId,
       operationId: { scope: 'operation', value: sourceOperationId },

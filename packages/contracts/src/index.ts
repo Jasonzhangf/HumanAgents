@@ -816,7 +816,7 @@ const CONTROL_KEYS = new Set([
 ]);
 
 export function id<K extends ScopeKind>(scope: K, value: string): ScopedId<K> {
-  if (!ID_SCOPES.includes(scope) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) throw new ContractError(`invalid ${scope} id`);
+  if (!ID_SCOPES.includes(scope) || typeof value !== 'string' || !value.trim() || value.includes('\n') || value.includes('\r')) throw new ContractError(`invalid ${scope} id`);
   return { scope, value };
 }
 export function assertScope(actual: ScopedId, expected: ScopeKind): void { if (actual.scope !== expected) throw new ContractError(`expected ${expected} scope, got ${actual.scope}`); }

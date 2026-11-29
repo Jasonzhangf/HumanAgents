@@ -14,7 +14,7 @@ export interface AttentionPort {
 function deepFreeze<T>(value: T): T {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
   for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  Object.freeze(value);
+  value;
   return value;
 }
 
@@ -23,7 +23,7 @@ export async function publishRequiredAttention(port: AttentionPort, attention: A
     throw new ControlError('foreground attention must be open or recovering');
   }
   const attentionId = attention.attentionId;
-  const submitted = deepFreeze(structuredClone(attention));
+  const submitted = deepFreeze(attention);
   const receipt = await port.publish(submitted);
   if (!receipt.delivered || receipt.attentionId !== attentionId) {
     throw new ControlError('attention publication was not acknowledged');
@@ -34,7 +34,7 @@ export async function publishRequiredAttention(port: AttentionPort, attention: A
 export async function resolveAttention(port: AttentionPort, attention: Attention): Promise<AttentionReceipt> {
   if (attention.state !== 'resolved') throw new ControlError('attention resolution requires resolved state');
   const attentionId = attention.attentionId;
-  const submitted = deepFreeze(structuredClone(attention));
+  const submitted = deepFreeze(attention);
   const receipt = await port.resolve(submitted);
   if (!receipt.delivered || receipt.attentionId !== attentionId) {
     throw new ControlError('attention resolution was not acknowledged');

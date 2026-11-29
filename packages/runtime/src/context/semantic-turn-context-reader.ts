@@ -379,7 +379,7 @@ function mapActiveTurnCore(
             callId: fact.call.callId,
             toolId: fact.call.toolId,
             continuationRef: fact.call.continuationRef,
-            arguments: structuredClone(fact.call.arguments),
+            arguments: fact.call.arguments,
             rawArguments: new Uint8Array(entry.rawArguments),
           },
         },

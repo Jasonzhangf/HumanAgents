@@ -876,7 +876,7 @@ export class ProviderAgentDriver<
 
   settlement(): ProviderSettlement<TIdentity> | undefined {
     if (!this.providerSettlement) return undefined;
-    const cloned = structuredClone(this.providerSettlement);
+    const cloned = this.providerSettlement;
     const exhaustedSym = Symbol.for('humanagent.transportRetriesExhausted');
     const origErr = this.providerSettlement.error as unknown as Record<symbol, unknown> | undefined;
     if (cloned.error && origErr?.[exhaustedSym] === true) {

@@ -137,7 +137,7 @@ export function buildConfirmedContextCorrectionBasis(
     expectedControlReceipt: copyReceipt(facts.expectedControlReceipt, 'expected control receipt'),
     expectedContextReceipt: copyReceipt(facts.expectedContextReceipt, 'expected context receipt'),
     expectedExecutionEpoch: facts.expectedExecutionEpoch,
-    wrongRefs: Object.freeze(wrongRefs),
+    wrongRefs: wrongRefs,
     repairText: facts.repairText,
     confirmationRef: facts.confirmationRef,
     principalOwner: facts.principalOwner,

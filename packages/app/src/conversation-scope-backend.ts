@@ -610,11 +610,11 @@ class InMemoryScopedConversationStore {
 
   async read(scopeKey: string): Promise<Awaited<ReturnType<ScopedConversationEngine['open']>> | undefined> {
     const state = this.states.get(scopeKey);
-    return state === undefined ? undefined : structuredClone(state);
+    return state === undefined ? undefined : state;
   }
 
   async write(state: Awaited<ReturnType<ScopedConversationEngine['open']>>): Promise<void> {
-    this.states.set(state.scope.scopeKey, structuredClone(state));
+    this.states.set(state.scope.scopeKey, state);
   }
 }
 
@@ -625,7 +625,7 @@ class FileScopedConversationStore {
     try {
       const parsed = JSON.parse(await readFile(this.file(scopeKey), 'utf8')) as Awaited<ReturnType<ScopedConversationEngine['open']>>;
       if (parsed.scope.scopeKey !== scopeKey) throw new Error(`scoped conversation state key mismatch: ${parsed.scope.scopeKey}`);
-      return structuredClone(parsed);
+      return parsed;
     } catch (error) {
       if ((error as { readonly code?: string }).code === 'ENOENT') return undefined;
       throw error;

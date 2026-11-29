@@ -193,7 +193,7 @@ export function createJsonlNativeSaveProgressPort({ journal }: { readonly journa
         const saved = await exact(verification.records, await keyDigest(key));
         if (saved.intent && saved.intentRecord) {
           if (!saved.intent.completeIntent) return { state: 'unknown', recoveryRef: 'native-save:legacy-intent-incomplete' };
-          return { state: 'found', intent: structuredClone(saved.intent.completeIntent), commitRef: commitRef(saved.intentRecord) };
+          return { state: 'found', intent: saved.intent.completeIntent, commitRef: commitRef(saved.intentRecord) };
         }
         const last = verification.records.at(-1);
         return { state: 'absent', verifiedThrough: last ? commitRef(last) : null };

@@ -160,7 +160,7 @@ export async function materializeActiveTurnSegmentLivePrefix(input: {
   });
   return {
     kind: 'segment-live-accepted-prefix',
-    segment: structuredClone(prefix.segment),
+    segment: prefix.segment,
     ...core,
   };
 }

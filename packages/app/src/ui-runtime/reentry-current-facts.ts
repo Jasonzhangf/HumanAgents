@@ -651,7 +651,7 @@ function resolvedBusinessRefsFromRecords(
       refs.push({ taskScope: { organId: taskScope.organId, taskId: taskScope.taskId! }, ref });
     }
   }
-  return Object.freeze(refs);
+  return refs;
 }
 
 function sourceCheckpointFromRecords(

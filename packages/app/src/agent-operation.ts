@@ -311,7 +311,7 @@ export class AgentOperationController {
       cycleId: this.prepared.cycleId,
       directiveRevision: this.prepared.directiveRevision,
       state: runtime.state,
-      ...(this.stoppedCheckpoint ? { checkpoint: structuredClone(this.stoppedCheckpoint) } : {}),
+      ...(this.stoppedCheckpoint ? { checkpoint: this.stoppedCheckpoint } : {}),
     };
   }
 
@@ -360,7 +360,7 @@ export class AgentOperationController {
     const observedEvents: AgentEvent[] = [];
     for await (const event of this.prepared.execution.observe()) {
       observedKinds.push(event.kind);
-      observedEvents.push(structuredClone(event));
+      observedEvents.push(event);
       for (const ref of event.evidenceRefs) {
         if (ref.kind === 'tool') outputRefs.push(ref.locator);
       }

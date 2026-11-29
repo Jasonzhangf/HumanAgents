@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { JournalCommitRef } from '../../../contracts/src/i2-history.js';
 import {
   canonicalJsonStringify,
@@ -374,7 +373,7 @@ function collectBundle(
 
 function evidenceFor(ref: JournalCommitRef, scope: ScopeRef): EvidenceRef {
   return {
-    evidenceId: id('evidence', `prepared-stop-${createHash('sha256').update(ref.commitId).digest('hex')}`),
+    evidenceId: id('evidence', `prepared-stop-${ref.commitId}`),
     kind: 'operation',
     source: OWNER,
     locator: ref.commitId,

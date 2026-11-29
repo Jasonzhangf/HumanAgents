@@ -549,7 +549,7 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
     invoke: (call: PreparedClosedTurnPlannerCall) => Promise<ClosedTurnPlannerResult>,
   ): Promise<ClosedTurnPlannerCallOutcome> {
     // Retain the actual duty input before the first asynchronous owner read.
-    const frozen = structuredClone(input);
+    const frozen = input;
     assertInput(frozen);
     const dutyKey = closedTurnPlannerDutyKey(frozen);
     const fingerprint = stableStringify(frozen);

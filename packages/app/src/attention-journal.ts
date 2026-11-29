@@ -39,7 +39,7 @@ export function createJsonlAttentionPort(input: {
       await journal.append({
         kind: 'event',
         scope: attention.scope,
-        payload: { kind: 'attention', attention: structuredClone(attention) as unknown as Record<string, unknown> },
+        payload: { kind: 'attention', attention: attention as unknown as Record<string, unknown> },
       });
       return { attentionId: attention.attentionId, delivered: true as const };
     });

@@ -32,7 +32,7 @@ export class OrganHealthManager {
     const readiness = await this.options.probe.probe();
     const snapshot = this.fromReadiness(readiness);
     this.snapshotValue = snapshot;
-    return structuredClone(snapshot);
+    return snapshot;
   }
 
   async snapshot(): Promise<OrganHealthSnapshot> {

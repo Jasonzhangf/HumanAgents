@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ProjectMemberRecord } from '../../../config/src/index.js';
@@ -134,8 +133,7 @@ function reclaimDeadLockChain(
   if (requireAged && Date.now() - stats.mtimeMs <= STALE_LOCK_AGE_MS) return false;
   if (!isLockHolderDead(expectedToken)) return false;
 
-  const claimHash = createHash('sha256').update(`${pathToRemove}:${expectedToken}`).digest('hex').slice(0, 16);
-  const reclaimPath = `${pathToRemove}.reclaim.${claimHash}`;
+  const reclaimPath = `${pathToRemove}.reclaim.${encodeURIComponent(expectedToken)}`;
   const reclaimToken = `${process.pid}:${Date.now()}:${Math.random().toString(16).slice(2)}\n`;
   let claimFd: number | undefined;
   try {

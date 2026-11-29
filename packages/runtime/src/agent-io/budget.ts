@@ -7,7 +7,7 @@ export function createMemoryRestartBudgetStore(): AgentIoRestartBudgetStore {
       return records.get(requestId) ? structuredClone(records.get(requestId)!) : null;
     },
     async write(requestId, record) {
-      records.set(requestId, structuredClone(record));
+      records.set(requestId, record);
     },
   };
 }

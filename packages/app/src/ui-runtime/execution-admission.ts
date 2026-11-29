@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import type { CheckpointControlBusinessRequest, CheckpointControlCapabilityRef } from '../../../contracts/src/checkpoint-controls.js';
 import type { JournalCommitRef } from '../../../contracts/src/i2-history.js';
@@ -148,7 +147,7 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
         scope: readback.grant.capability.scope,
         revoked: readback.grant.state === 'revoked',
         evidenceRefs: [{
-          evidenceId: id('evidence', `task-grant-${createHash('sha256').update(readback.commit.commitId).digest('hex')}`),
+          evidenceId: id('evidence', `task-grant-${readback.commit.commitId}`),
           kind: 'operation',
           source: 'humanagent.task-grant',
           locator: readback.commit.commitId,

@@ -1412,7 +1412,7 @@ export function acceptedContextCorrectionBasesFromRecords(
     if (!correction || !inTask(correction.scope, taskScope)) continue;
     bases.push(correction.basis);
   }
-  return Object.freeze(bases);
+  return bases;
 }
 
 /**
@@ -2204,7 +2204,7 @@ export function createJsonlCheckpointJournal(input: {
         throw bindingCorrupt('requested checkpoint receipt conflicts with the bound receipt');
       }
       assertRecoveryBinding(records, record, closure);
-      return structuredClone(closure.recoveryBinding);
+      return closure.recoveryBinding;
     },
   };
 }
@@ -2632,7 +2632,7 @@ export function createJsonlCheckpointClosurePort(input: {
       const allRecords = await records();
       for (const record of [...allRecords].reverse()) {
         const closure = closureFromRecord(record);
-        if (closure && identityOfClosure(closure) === closureId) return structuredClone(closure);
+        if (closure && identityOfClosure(closure) === closureId) return closure;
       }
       return null;
     },

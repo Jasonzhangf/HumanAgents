@@ -694,15 +694,15 @@ export class ActiveTurnContext {
   }
 
   entries(): readonly (AcceptedRawFact | AcceptedChildDelivery)[] {
-    return structuredClone(projectEntries(this.records));
+    return projectEntries(this.records);
   }
 
   requests(): readonly RuntimeRequestRecord[] {
-    return structuredClone(projectRequests(this.records));
+    return projectRequests(this.records);
   }
 
   childInvocations(): readonly ChildInvocationRecord[] {
-    return structuredClone(projectChildInvocations(this.records));
+    return projectChildInvocations(this.records);
   }
 
   /**
@@ -1006,15 +1006,15 @@ export class ActiveTurnSegmentContext {
   }
 
   entries(): readonly (AcceptedRawFact | AcceptedChildDelivery)[] {
-    return structuredClone(projectEntries(this.records));
+    return projectEntries(this.records);
   }
 
   requests(): readonly RuntimeRequestRecord[] {
-    return structuredClone(projectRequests(this.records));
+    return projectRequests(this.records);
   }
 
   childInvocations(): readonly ChildInvocationRecord[] {
-    return structuredClone(projectChildInvocations(this.records));
+    return projectChildInvocations(this.records);
   }
 
   /**

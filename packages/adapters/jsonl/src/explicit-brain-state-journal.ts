@@ -56,7 +56,7 @@ function isJsonArray(value: JsonValue | undefined): value is JsonArray {
 }
 
 function cloneJson(value: JsonValue): JsonValue {
-  return structuredClone(value);
+  return value;
 }
 
 function byteLength(value: string): number {

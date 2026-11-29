@@ -138,7 +138,7 @@ function nativeCheck(input: {
     evaluatorDigest: input.evaluatorDigest,
     timeoutMs: input.timeoutMs,
     permissionRefs: [...input.permissionRefs],
-    ...(input.visual === undefined ? {} : { visual: structuredClone(input.visual) }),
+    ...(input.visual === undefined ? {} : { visual: input.visual }),
   };
 }
 
@@ -159,7 +159,7 @@ function defaultChecks(control: VerificationControlInput | undefined): readonly 
 function webSearchChecks(control: VerificationControlInput | undefined): readonly TaskCheckPolicy[] {
   const evaluator = requireEvaluator(control?.evaluators?.webSearchReport, 'web-search-report-v1');
   return [
-    ...(control?.processChecks ?? []).map((check) => structuredClone(check)),
+    ...(control?.processChecks ?? []).map((check) => check),
     nativeCheck({
       checkId: 'native-web-search-report',
       evaluator: 'web-search-report-v1',
@@ -173,7 +173,7 @@ function webSearchChecks(control: VerificationControlInput | undefined): readonl
 function localFileSearchChecks(control: VerificationControlInput | undefined): readonly TaskCheckPolicy[] {
   const evaluator = requireEvaluator(control?.evaluators?.localFileSearchReport, 'local-file-search-report-v1');
   return [
-    ...(control?.processChecks ?? []).map((check) => structuredClone(check)),
+    ...(control?.processChecks ?? []).map((check) => check),
     nativeCheck({
       checkId: 'native-local-file-search-report',
       evaluator: 'local-file-search-report-v1',
@@ -188,7 +188,7 @@ function aitestChecks(control: VerificationControlInput | undefined): readonly T
   assertVisualControl(control?.visual);
   const evaluator = requireEvaluator(control?.evaluators?.aitestVisual, 'aitest-visual-motion-v1');
   return [
-    ...(control?.processChecks ?? []).map((check) => structuredClone(check)),
+    ...(control?.processChecks ?? []).map((check) => check),
     nativeCheck({
       checkId: 'native-aitest-visual-motion',
       evaluator: 'aitest-visual-motion-v1',

@@ -447,7 +447,7 @@ export function createJsonlI2JournalPort(input: {
           'read the I2 record with its own product task scope',
         );
       }
-      return structuredClone(record);
+      return record;
     },
 
     async list(query): Promise<{
