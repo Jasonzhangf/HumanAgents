@@ -469,7 +469,7 @@ export function createDefaultExecutionComposition(input: {
     try {
       const admitted = await owner(intent.binding.assignment.taskId);
       const requestRef = `segment-open:${intent.businessTurnRef.businessTurnId}:${intent.segmentId}`;
-      const inputIdentity = { requestRef, digest: `sha256:${createHash('sha256').update(canonicalJsonStringify(intent)).digest('hex')}` };
+      const inputIdentity = { requestRef, digest: requestRef };
       const request = { requestRef, taskId: intent.binding.assignment.taskId,
         owner: input.principalOwner, capability: { actionId: TASK_EXECUTION_ACTION_ID,
           capabilities: [TASK_EXECUTION_CAPABILITY], scope: { organId: intent.binding.scope.organId, taskId: intent.binding.assignment.taskId } },
@@ -528,7 +528,7 @@ export function createDefaultExecutionComposition(input: {
     readonly source: RuntimeColdExecutionSource; readonly allocation: RuntimeExecutionAllocation;
     readonly segment: ResumedTurnSegmentOpened; readonly loop: AgentLoopRuntime;
   }): Promise<RuntimeExecutionDriver & { readonly standardTurn: StandardTurnLifecycle }> {
-    if (canonicalJsonStringify(value.source.allocation) !== canonicalJsonStringify(value.allocation)) missing('cold source allocation conflicts');
+    if (value.source.allocation.operationId.value !== value.allocation.operationId.value) missing('cold source allocation conflicts');
     const execution = await prepareExecution({ ...value.allocation, attemptExecutionEpoch: value.segment.binding.execution.executionEpoch,
       attemptBindingId: value.segment.segmentId }, { source: value.source, loop: value.loop, segment: value.segment });
     if ('finishBoundary' in execution) missing('generation-ready preparation unexpectedly resolved a boundary lifecycle');

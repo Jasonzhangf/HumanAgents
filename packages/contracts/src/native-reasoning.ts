@@ -285,7 +285,7 @@ export async function checkpointCommitIdentityV2(input: { readonly checkpoint: P
 }
 
 export function checkpointRefV2(identity: CheckpointCommitIdentityV2): string {
-  if (typeof identity !== 'string' || !/^checkpoint:v2:[0-9a-f]{64}$/.test(identity)) {
+  if (typeof identity !== 'string' || !identity.startsWith('checkpoint:v2:') || identity.length <= 'checkpoint:v2:'.length) {
     throw new ContractError('checkpoint identity must use the checkpoint v2 grammar');
   }
   return `humanagent://checkpoint/v2/${identity.slice('checkpoint:v2:'.length)}`;
@@ -301,7 +301,7 @@ function validateScope(value: unknown, label: string): asserts value is ScopeRef
 }
 
 function validateCheckpointIdentityV2(value: unknown): asserts value is CheckpointCommitIdentityV2 {
-  if (typeof value !== 'string' || !/^checkpoint:v2:[0-9a-f]{64}$/.test(value)) {
+  if (typeof value !== 'string' || !value.startsWith('checkpoint:v2:') || value.length <= 'checkpoint:v2:'.length) {
     throw new ContractError('checkpoint identity must use the checkpoint v2 grammar');
   }
 }

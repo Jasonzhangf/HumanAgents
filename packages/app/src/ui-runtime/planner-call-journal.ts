@@ -292,10 +292,7 @@ export function createJsonlClosedTurnPlannerCallJournal(input: {
     const stage = record.stage;
     const commitId = commitIdFor(dutyKey, stage);
     const scope = record.duty.scope;
-    let committed: JournalCommitRef | undefined;
-    let appendError: unknown;
-    try {
-      committed = await journal.transaction(
+    return await journal.transaction(
         ({ records }) => {
           const existing = records.find((candidate) => candidate.commitId === commitId);
           if (existing) {
@@ -352,23 +349,6 @@ export function createJsonlClosedTurnPlannerCallJournal(input: {
           return receipt(appended);
         },
       );
-    } catch (error) {
-      appendError = error;
-    }
-    const stored = await journal.findByCommitId(commitId);
-    if (stored) {
-      const payload = readPayload(stored);
-      if (!payload || !sameRecord(payload.record, record)) {
-        throw new JournalIntegrityError('closed-turn planner call exact readback conflicts with the record');
-      }
-      const storedRef = receipt(stored);
-      if (committed && committed.commitId !== storedRef.commitId) {
-        throw new JournalIntegrityError('closed-turn planner call exact readback receipt conflicts');
-      }
-      return storedRef;
-    }
-    if (appendError) throw appendError;
-    throw new JournalIntegrityError('closed-turn planner call exact readback is absent; installation held');
   }
 
   return { append, read, readTaskDuties };

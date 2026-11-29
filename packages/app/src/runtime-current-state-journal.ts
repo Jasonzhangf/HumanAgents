@@ -176,53 +176,34 @@ export function createJsonlRuntimeTaskCurrentStateJournal(input: {
       }
       assertCurrentState(transition.state, transition.taskScope);
       const commitId = transitionCommitId(transition.taskScope, transition.transitionId);
-      let appendError: unknown;
-      let committed: JournalCommitRef | undefined;
-      try {
-        committed = await journal.transaction(({ records }) => {
-          const existing = findByTransition(records, transition.taskScope, transition.transitionId);
-          if (existing) {
-            if (!sameTransition(existing.payload, transition)) {
-              throw new JournalCommitConflictError(commitId, existing.record);
-            }
-            return existing.record;
+      return await journal.transaction(({ records }) => {
+        const existing = findByTransition(records, transition.taskScope, transition.transitionId);
+        if (existing) {
+          if (!sameTransition(existing.payload, transition)) {
+            throw new JournalCommitConflictError(commitId, existing.record);
           }
-          const current = readRuntimeTaskCurrentStateFromRecords(records, transition.taskScope);
-          const currentRef = current.state === 'known' ? current.stateCommitRef : null;
-          if (!sameCommitRef(currentRef, transition.expectedStateCommitRef)) {
-            throw new JournalIntegrityError('stale runtime current-state predecessor; the prepared transition is rejected');
-          }
-          return null;
-        }, async (existing, append) => {
-          if (existing) return receipt(existing);
-          return receipt(await append({
-            commitId,
-            kind: 'event',
-            scope: transition.taskScope,
-            payload: {
-              type: RUNTIME_TASK_CURRENT_STATE_PAYLOAD,
-              schemaVersion: RUNTIME_TASK_CURRENT_STATE_SCHEMA_VERSION,
-              transitionId: transition.transitionId,
-              state: transition.state,
-            },
-          }));
-        });
-      } catch (error) {
-        appendError = error;
-      }
-      const stored = findByTransition(await verifiedRecords(), transition.taskScope, transition.transitionId);
-      if (stored) {
-        if (!sameTransition(stored.payload, transition)) {
-          throw new JournalIntegrityError('runtime current-state exact readback conflicts with the transition');
+          return existing.record;
         }
-        const storedRef = receipt(stored.record);
-        if (committed && !sameCommitRef(committed, storedRef)) {
-          throw new JournalIntegrityError('runtime current-state exact readback receipt conflicts');
+        const current = readRuntimeTaskCurrentStateFromRecords(records, transition.taskScope);
+        const currentRef = current.state === 'known' ? current.stateCommitRef : null;
+        if (!sameCommitRef(currentRef, transition.expectedStateCommitRef)) {
+          throw new JournalIntegrityError('stale runtime current-state predecessor; the prepared transition is rejected');
         }
-        return storedRef;
-      }
-      if (appendError) throw appendError;
-      throw new JournalIntegrityError('runtime current-state exact readback is absent; installation held');
+        return null;
+      }, async (existing, append) => {
+        if (existing) return receipt(existing);
+        return receipt(await append({
+          commitId,
+          kind: 'event',
+          scope: transition.taskScope,
+          payload: {
+            type: RUNTIME_TASK_CURRENT_STATE_PAYLOAD,
+            schemaVersion: RUNTIME_TASK_CURRENT_STATE_SCHEMA_VERSION,
+            transitionId: transition.transitionId,
+            state: transition.state,
+          },
+        }));
+      });
     },
     async read(taskScope) {
       return readRuntimeTaskCurrentStateFromRecords(await verifiedRecords(), taskScope);

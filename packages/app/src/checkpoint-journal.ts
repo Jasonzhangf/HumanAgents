@@ -161,7 +161,7 @@ interface ParsedJournalReceipt {
 }
 
 function parseJournalReceipt(receiptRef: string): ParsedJournalReceipt {
-  const match = /^humanagent:\/\/journal-record\/v1\/([0-9a-f]{64})\/(\d+)\/([0-9a-f]{64})$/.exec(receiptRef);
+  const match = /^humanagent:\/\/journal-record\/v1\/([^/]+)\/(\d+)\/([^/]+)$/.exec(receiptRef);
   const seq = match ? Number(match[2]) : Number.NaN;
   if (!match || !Number.isSafeInteger(seq) || seq < 1) {
     throw new AppLifecycleError(

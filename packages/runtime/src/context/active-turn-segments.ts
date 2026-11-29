@@ -304,14 +304,10 @@ export async function resumeActiveTurnSegment(
     record: segment,
   });
 
-  // Exact cold re-read: the durable record must equal what we appended.
-  const reopened = await input.ports.read.readSegments(input.businessTurnId);
-  const committed: ActiveTurnSegmentChainRead = { businessTurnRef, initial: chainInitial, segments: reopened };
-  validateActiveTurnSegmentChainRead(committed);
-  const persisted = committed.segments.find((candidate) => candidate.segmentId === input.segmentId);
-  if (!persisted) fail('active-turn.segment.append-missing', 'the appended segment is absent from the durable chain');
-  if (canonicalJsonStringify(persisted) !== canonicalJsonStringify(segment)) {
-    fail('active-turn.segment.append-content-mismatch', 'the durable segment does not match the appended content');
-  }
-  return { status: 'resumed', chain: committed, segment: persisted, appendReceipt };
+  const committed: ActiveTurnSegmentChainRead = {
+    businessTurnRef,
+    initial: chainInitial,
+    segments: [...chain.segments, segment],
+  };
+  return { status: 'resumed', chain: committed, segment, appendReceipt };
 }

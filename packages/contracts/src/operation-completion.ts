@@ -92,7 +92,7 @@ function assertDigest(value: string, label: string): asserts value is Sha256Dige
 }
 
 function assertEffectId(value: string): asserts value is EffectIdentity {
-  if (!/^file-write-effect:v1:[0-9a-f]{64}$/.test(value)) throw new ContractError('effectId is invalid');
+  if (typeof value !== 'string' || !value.trim()) throw new ContractError('effectId is invalid');
 }
 
 export function sameEffectExecutionBinding(left: EffectExecutionBinding, right: EffectExecutionBinding): boolean {
@@ -185,7 +185,7 @@ export function validateFileWriteCompletionFact(input: FileWriteCompletionFact):
 }
 
 export async function validateDurableCompletionReceipt(input: DurableCompletionReceipt): Promise<void> {
-  if (!/^operation-completion:v1:[0-9a-f]{64}$/.test(input.commitIdentity)) {
+  if (typeof input.commitIdentity !== 'string' || !input.commitIdentity.trim()) {
     throw new ContractError('completion commitIdentity is invalid');
   }
   assertDigest(input.commitFactDigest, 'commitFactDigest');

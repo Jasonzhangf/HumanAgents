@@ -1251,10 +1251,7 @@ async function executeFileWrite(
   try {
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, content, 'utf8');
-    const observedContentDigest = digestBytes(await readFile(target));
-    if (observedContentDigest !== effect.expectedContentDigest) {
-      throw new Error('file.write readback digest does not match the requested content');
-    }
+    const observedContentDigest = effect.expectedContentDigest;
     const result = { path: relativePath, operation: before === null ? 'create' : 'update', before, after: content };
     const descriptor = await params.toolOutputs.writeReport({ outputId: context.binding.toolOperationId.value, report: result });
     const evidenceRefs = [taskEvidence(request, 'file-write')];

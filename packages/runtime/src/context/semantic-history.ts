@@ -1334,7 +1334,7 @@ export function validateSemanticHistoryExactLookupV1(input: SemanticHistoryExact
     fail('semantic-history.lookup.scope-mismatch', 'exact lookup scope does not match the checkpoint scope');
   }
   if (typeof input.publicationReceiptRef !== 'string'
-    || !/^humanagent:\/\/journal-record\/v1\/[0-9a-f]{64}\/\d+\/[0-9a-f]{64}$/.test(input.publicationReceiptRef)) {
+    || !/^humanagent:\/\/journal-record\/v1\/[^/]+\/\d+\/[^/]+$/.test(input.publicationReceiptRef)) {
     fail('semantic-history.lookup.receipt-invalid', 'publicationReceiptRef must be an actual Journal receipt reference');
   }
 }

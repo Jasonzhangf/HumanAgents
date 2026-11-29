@@ -1,7 +1,7 @@
 /// <reference path="./node-modules.d.ts" />
 
 import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { kill, pid } from 'node:process';
 import {
@@ -98,7 +98,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function randomToken(): string {
-  return String(createHash('sha256').update(`${pid}:${Date.now()}:${Math.random()}`).digest('hex'));
+  return randomUUID();
 }
 
 function assertJournalContract<T>(assertion: () => T): T {
