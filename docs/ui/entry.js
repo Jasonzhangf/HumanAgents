@@ -983,14 +983,24 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
       }
       const terminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
       const attemptTaskRow = (attempt) => {
-        const taskId = attempt?.executionTaskId
-          ?? (typeof attempt?.landing?.taskId === 'string' ? attempt.landing.taskId : attempt?.landing?.taskId?.value)
+        const landingId = typeof attempt?.landing?.taskId === 'string'
+          ? attempt.landing.taskId
+          : attempt?.landing?.taskId?.value
+        const directTaskRow = attempt?.interactionId
+          ? (projection.tasks || []).find(item => item.sourceInteractionId === attempt.interactionId)
+          : undefined
+        if (directTaskRow && !landingId) return directTaskRow
+        const taskId = landingId
+          ?? attempt?.executionTaskId
+          ?? taskIdValue(directTaskRow?.taskId)
+          ?? attempt?.parentTaskId
           ?? (typeof attempt?.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt?.confirmation?.taskRef?.value)
-          ?? (attempt?.interactionId
-            ? taskIdValue((projection.tasks || []).find(item => item.sourceInteractionId === attempt.interactionId)?.taskId)
-            : undefined)
-        return taskId
+        const matched = taskId
           ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId || taskIdValue(item?.controlTaskId) === taskId)
+          : undefined
+        if (matched) return matched
+        return attempt?.parentTaskId
+          ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === attempt.parentTaskId)
           : undefined
       }
       const isTaskSettled = (attempt) => {
@@ -1001,11 +1011,20 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         const id = attempt?.interactionId
         if (!id) continue
         const taskRow = attemptTaskRow(attempt)
-        const streamTaskId = taskRow ? (taskIdValue(taskRow.controlTaskId) || taskIdValue(taskRow.taskId)) : undefined
+        const rowTaskId = taskRow ? taskIdValue(taskRow.taskId) : undefined
+        const rowControlTaskId = taskRow ? taskIdValue(taskRow.controlTaskId) : undefined
+        const keepingActiveChildStream = Boolean(
+          rowTaskId && !rowControlTaskId
+          && executionStepStops.has(id)
+          && attempt.executionStreamTaskId
+          && attempt.executionStreamTaskId !== rowTaskId
+          && rowTaskId === (attempt.parentTaskId ?? attempt.landing?.taskId?.value ?? attempt.landing?.taskId),
+        )
+        const streamTaskId = rowControlTaskId || (keepingActiveChildStream ? attempt.executionStreamTaskId : rowTaskId)
         const staleRecoverySnapshot = Number.isSafeInteger(attempt.recoveryAcceptedReadSeq)
           && readSeq <= attempt.recoveryAcceptedReadSeq
         const durableEvents = taskRow
-          ? (projection.turns || []).find(turn => taskIdValue(turn?.taskId) === taskIdValue(taskRow.taskId) && turn?.statusFacts?.events)?.statusFacts?.events ?? []
+          ? (projection.turns || []).find(turn => taskIdValue(turn?.taskId) === rowTaskId && turn?.statusFacts?.events)?.statusFacts?.events ?? []
           : []
         const hasFreshResumedStart = Boolean(
           attempt.executionStarted
@@ -1015,10 +1034,12 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
         )
         if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
+          attempt.executionStarted = undefined
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
         } else if (taskRow && streamTaskId && !terminalStates.has(taskRow.state)
           && (!executionStepStops.has(id) || attempt.executionStreamTaskId !== streamTaskId)) {
+          if (rowTaskId) attempt.parentTaskId = rowTaskId
           attempt.executionTaskId = streamTaskId
           observeAttemptExecution(attempt, { ...(attempt.landing ?? {}), taskId: streamTaskId })
         }
@@ -1728,12 +1749,21 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
   if (!allowBlockedPrestart && existingTask && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(existingTask.state)) {
     return
   }
+  const existingTaskId = existingTask ? taskIdValue(existingTask.taskId) : undefined
   const resolvedControlId = existingTask ? taskIdValue(existingTask.controlTaskId) : undefined
-  const streamTaskId = resolvedControlId || landedTaskId
+  const parentId = existingTaskId || attempt.parentTaskId || landedTaskId
   const id = attempt.interactionId
-  if (executionStepStops.has(id) && attempt.executionStreamTaskId === streamTaskId) {
+  if (!resolvedControlId && executionStepStops.has(id) && attempt.executionStreamTaskId
+    && landedTaskId === parentId && attempt.executionStreamTaskId !== parentId) {
+    attempt.parentTaskId = parentId
     return
   }
+  const streamTaskId = resolvedControlId || landedTaskId
+  if (executionStepStops.has(id) && attempt.executionStreamTaskId === streamTaskId) {
+    if (parentId) attempt.parentTaskId = parentId
+    return
+  }
+  if (parentId) attempt.parentTaskId = parentId
   attempt.landing = resolvedControlId ? { ...landing, taskId: streamTaskId } : landing
   attempt.executionTaskId = streamTaskId
   attempt.executionStreamTaskId = streamTaskId

@@ -67,7 +67,12 @@ export function isTerminalStaleForTarget(terminal, started, durableEvents = [], 
   if (started && (
     (started.operationId && terminal.operationId && started.operationId !== terminal.operationId
       && !((Number.isSafeInteger(started.executionEpoch) && terminalEpoch !== undefined && started.executionEpoch < terminalEpoch)
-        || (Number.isFinite(Date.parse(started.occurredAt)) && Number.isFinite(terminalMs) && Date.parse(started.occurredAt) < terminalMs)))
+        || (Number.isFinite(Date.parse(started.occurredAt)) && Number.isFinite(terminalMs) && (
+          Date.parse(started.occurredAt) < terminalMs
+          || (Date.parse(started.occurredAt) === terminalMs
+            && (!(Number.isSafeInteger(started.executionEpoch) && terminalEpoch !== undefined) || started.executionEpoch === terminalEpoch)
+            && Number.isSafeInteger(started.seq) && Number.isSafeInteger(terminal.seq) && terminal.seq > started.seq)
+        ))))
     || (Number.isSafeInteger(started.executionEpoch) && terminalEpoch !== undefined && started.executionEpoch > terminalEpoch)
   )) {
     return true
@@ -133,28 +138,92 @@ export function startSupersedesDurableTerminal(started, durableEvents = [], targ
   return Date.parse(started.occurredAt) > Date.parse(lastTerminal.occurredAt)
 }
 
-function buildExecutionRow(executionStarted, executionTerminal, durableEvents = [], targetTask = undefined) {
+const executionGovernanceByRow = new WeakMap()
+
+function durableFinalSupersedesStart(started, durableEvents = [], targetTask = undefined) {
+  if (!started) return false
+  const hasDurableFinal = durableEvents.some(e => e?.kind === 'execution.terminal' && e.terminalPhase === 'final')
+  if (!hasDurableFinal && !(targetTask && activeTerminalStates.has(targetTask.state))) return false
+  return !startSupersedesDurableTerminal(started, durableEvents, targetTask)
+}
+
+function recordExecutionGovernance(row, event, started, phaseRank) {
+  if (!row || !event) return row
+  executionGovernanceByRow.set(row, {
+    operationId: event.operationId ?? started?.operationId,
+    executionEpoch: Number.isSafeInteger(event.executionEpoch)
+      ? event.executionEpoch
+      : (Number.isSafeInteger(started?.executionEpoch) ? started.executionEpoch : undefined),
+    seq: Number.isSafeInteger(event.seq) ? event.seq : undefined,
+    occurredAt: event.occurredAt ?? started?.occurredAt,
+    phaseRank,
+    resumedAfterTerminal: row.resumedAfterTerminal === true,
+  })
+  return row
+}
+
+function executionGovernanceSupersedes(candidate, existing) {
+  if (!existing) return true
+  if (!candidate) return false
+  if (candidate.executionEpoch !== undefined && existing.executionEpoch !== undefined
+    && candidate.executionEpoch !== existing.executionEpoch) {
+    return candidate.executionEpoch > existing.executionEpoch
+  }
+  const sameOp = Boolean(candidate.operationId && existing.operationId && candidate.operationId === existing.operationId)
+  if (sameOp) {
+    if (candidate.seq !== undefined && existing.seq !== undefined && candidate.seq !== existing.seq) {
+      return candidate.seq > existing.seq
+    }
+    const cMs = Date.parse(candidate.occurredAt)
+    const eMs = Date.parse(existing.occurredAt)
+    if (Number.isFinite(cMs) && Number.isFinite(eMs) && cMs !== eMs) {
+      return cMs > eMs
+    }
+    if (candidate.phaseRank !== existing.phaseRank) return candidate.phaseRank >= existing.phaseRank
+    return candidate.resumedAfterTerminal || !existing.resumedAfterTerminal
+  }
+  const cMs = Date.parse(candidate.occurredAt)
+  const eMs = Date.parse(existing.occurredAt)
+  if (Number.isFinite(cMs) && Number.isFinite(eMs) && cMs !== eMs) {
+    return cMs > eMs
+  }
+  if (candidate.seq !== undefined && existing.seq !== undefined && candidate.seq !== existing.seq) {
+    return candidate.seq > existing.seq
+  }
+  if (candidate.resumedAfterTerminal !== existing.resumedAfterTerminal) {
+    return candidate.resumedAfterTerminal
+  }
+  return candidate.phaseRank >= existing.phaseRank
+}
+
+function buildExecutionRow(executionStarted, executionTerminal, durableEvents = [], targetTask = undefined, { suppressSupersededStart = false } = {}) {
   const effectiveTerminal = isTerminalStaleForTarget(executionTerminal, executionStarted, durableEvents, targetTask)
     ? undefined
     : executionTerminal
   if (effectiveTerminal) {
+    if (suppressSupersededStart && effectiveTerminal.terminalPhase !== 'final' && durableFinalSupersedesStart(effectiveTerminal, durableEvents, targetTask)) {
+      return undefined
+    }
     const resumedAfterTerminal = effectiveTerminal.terminalPhase !== 'final'
       && startSupersedesDurableTerminal(executionStarted, durableEvents, targetTask)
-    return {
+    return recordExecutionGovernance({
       key: 'execution-terminal', phase: 'execution', running: false,
       ...(resumedAfterTerminal ? { resumedAfterTerminal: true } : {}),
       terminalPhase: effectiveTerminal.terminalPhase,
       label: effectiveTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
       startedAt: executionStarted?.occurredAt, endedAt: effectiveTerminal.occurredAt, tone: 'success',
-    }
+    }, effectiveTerminal, executionStarted, effectiveTerminal.terminalPhase === 'final' ? 3 : 2)
   }
   if (executionStarted) {
+    if (suppressSupersededStart && durableFinalSupersedesStart(executionStarted, durableEvents, targetTask)) {
+      return undefined
+    }
     const resumedAfterTerminal = startSupersedesDurableTerminal(executionStarted, durableEvents, targetTask)
-    return {
+    return recordExecutionGovernance({
       key: 'execution-started', phase: 'execution', running: true,
       ...(resumedAfterTerminal ? { resumedAfterTerminal: true } : {}),
       label: '任务已开始执行', startedAt: executionStarted.occurredAt, tone: 'warning',
-    }
+    }, executionStarted, executionStarted, 1)
   }
   return undefined
 }
@@ -376,14 +445,14 @@ export function submissionView(projection, attempts) {
       const startedForTarget = newerDurableOther || taskOpStrictlyNewer
         ? undefined
         : executionStarted
-      const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask)
+      const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask, { suppressSupersededStart: true })
       const existingExecRow = baseRows.find(row => row.phase === 'execution')
-      const keepExistingResumed = Boolean(
-        existingExecRow?.resumedAfterTerminal === true && execRow && !execRow.resumedAfterTerminal && (
-          !execRow.endedAt || !existingExecRow.startedAt || Date.parse(execRow.endedAt) <= Date.parse(existingExecRow.startedAt)
-        ),
+      const existingGov = existingExecRow ? executionGovernanceByRow.get(existingExecRow) : undefined
+      const candidateGov = execRow ? executionGovernanceByRow.get(execRow) : undefined
+      const keepExistingExecRow = Boolean(
+        existingGov && (!execRow || !executionGovernanceSupersedes(candidateGov, existingGov)),
       )
-      const winningExecRow = keepExistingResumed ? existingExecRow : execRow
+      const winningExecRow = keepExistingExecRow ? existingExecRow : execRow
       const mergedLocalStatus = winningExecRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), winningExecRow]
         : (baseRows.length ? target.localStatus : undefined)

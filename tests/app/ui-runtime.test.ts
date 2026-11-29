@@ -8522,18 +8522,25 @@ test('provider output summaries remain journalable when provider text is blank',
       true,
     );
 
-    const artifactEvent = journal.operationEvents.find((event) => event.outputRefs?.includes(artifactRef));
+    const replayedEvents = journal.replay()
+      .filter((record): record is Extract<ReturnType<UiRuntimeJournal['replay']>[number], { kind: 'operation.event' }> => record.kind === 'operation.event')
+      .map((record) => record.event);
+    const artifactEvent = replayedEvents.find((event) => event.outputRefs?.includes(artifactRef));
     if (artifactEvent === undefined) throw new Error('journal did not receive the artifact output event');
     assert.equal(artifactEvent.kind, 'provider.output');
     assert.equal(artifactEvent.summary, '未投影');
-    const emptyArtifactEvent = journal.operationEvents.find((event) => event.outputRefs?.includes(emptyArtifactRef));
+    assert.equal(artifactEvent.rawText, ' ');
+    assert.equal(artifactEvent.unprojected, false);
+    const emptyArtifactEvent = replayedEvents.find((event) => event.outputRefs?.includes(emptyArtifactRef));
     if (emptyArtifactEvent === undefined) throw new Error('journal did not receive the empty output event');
     assert.equal(emptyArtifactEvent.kind, 'provider.output');
     assert.equal(emptyArtifactEvent.summary, '未投影');
-    const missingArtifactEvent = journal.operationEvents.find((event) => event.outputRefs?.includes(missingArtifactRef));
+    assert.equal(emptyArtifactEvent.unprojected, true);
+    const missingArtifactEvent = replayedEvents.find((event) => event.outputRefs?.includes(missingArtifactRef));
     if (missingArtifactEvent === undefined) throw new Error('journal did not receive the missing-summary output event');
     assert.equal(missingArtifactEvent.kind, 'provider.output');
     assert.equal(missingArtifactEvent.summary, '未投影');
+    assert.equal(missingArtifactEvent.unprojected, true);
     assert.equal(
       journal.operationEvents.some((event) => event.kind === 'provider.output' && event.summary === 'real model reply'),
       true,

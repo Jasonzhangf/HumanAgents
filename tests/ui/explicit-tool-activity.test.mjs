@@ -332,7 +332,8 @@ test('progress drawer retains official request phases alongside merged execution
       'intermediate provider terminal during fresh recovery must keep live timeline active until final terminal arrives',
     )
 
-    // Second older receipt sharing the same task must not overwrite newer recovery receipt's execution row
+    // Second older receipt sharing the same task must not overwrite newer recovery receipt's execution row,
+    // and verify winning row identity + same-ms higher-seq final + durable final suppression of stale start
     const multiReceiptRecovery = submissionView({
       turns: [{
         turnId: 'status:t-rec', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-rec' },
@@ -357,10 +358,101 @@ test('progress drawer retains official request phases alongside merged execution
         executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
       },
     ])
+    const multiReceiptExecRow = multiReceiptRecovery.turns.find(t => t.turnId === 'status:t-rec')?.localStatus?.find(r => r.phase === 'execution')
+    assert.equal(multiReceiptExecRow?.terminalPhase, 'provider')
+    assert.equal(multiReceiptExecRow?.resumedAfterTerminal, true)
     assert.equal(
       isTurnToolActivityFinished(multiReceiptRecovery.turns.find(t => t.turnId === 'status:t-rec'), multiReceiptRecovery.tasks[0]),
       false,
       'older receipt sharing the task must not revert resumed live execution row back to finished',
+    )
+
+    // Same-millisecond higher-seq final must supersede recovery start and stale provider terminal
+    const sameMsFinal = submissionView({
+      turns: [{
+        turnId: 'status:t-rec', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-rec' },
+        statusFacts: {
+          state: 'blocked',
+          events: [
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-rec' }, operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-rec' }, state: 'blocked' }],
+    }, [
+      {
+        key: 'k-final', interactionId: 'i-final', rawInput: '新结果',
+        executionTaskId: 't-rec',
+        executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+        executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 8, terminalPhase: 'final', state: 'succeeded', occurredAt: at(2) },
+      },
+      {
+        key: 'k-stale-provider', interactionId: 'i-stale-provider', rawInput: '旧收尾',
+        executionTaskId: 't-rec',
+        executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+        executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 7, terminalPhase: 'provider', state: 'succeeded', occurredAt: at(2) },
+      },
+    ])
+    const sameMsExecRow = sameMsFinal.turns.find(t => t.turnId === 'status:t-rec')?.localStatus?.find(r => r.phase === 'execution')
+    assert.equal(sameMsExecRow?.terminalPhase, 'final')
+    assert.equal(sameMsExecRow?.running, false)
+    assert.equal(
+      isTurnToolActivityFinished(sameMsFinal.turns.find(t => t.turnId === 'status:t-rec'), sameMsFinal.tasks[0]),
+      true,
+      'same-ms higher-seq final must win over stale provider terminal and finish activity',
+    )
+
+    // Older recovery receipt must not overwrite newer recovery receipt
+    const twoRecoveries = submissionView({
+      turns: [{
+        turnId: 'status:t-rec', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-rec' },
+        statusFacts: {
+          state: 'blocked',
+          events: [
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-rec' }, operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-rec' }, state: 'blocked' }],
+    }, [
+      {
+        key: 'k-rec-latest', interactionId: 'i-rec-latest', rawInput: '最新恢复',
+        executionTaskId: 't-rec',
+        executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 10, occurredAt: at(5) },
+      },
+      {
+        key: 'k-rec-earlier', interactionId: 'i-rec-earlier', rawInput: '更早恢复',
+        executionTaskId: 't-rec',
+        executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+        executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 7, terminalPhase: 'provider', state: 'succeeded', occurredAt: at(3) },
+      },
+    ])
+    const newerRecoveryRow = twoRecoveries.turns.find(t => t.turnId === 'status:t-rec')?.localStatus?.find(r => r.phase === 'execution')
+    assert.equal(newerRecoveryRow?.running, true)
+    assert.equal(newerRecoveryRow?.startedAt, at(5))
+
+    // Durable final terminal must prevent a stale cached start from spawning a running timer
+    const durableFinalView = submissionView({
+      turns: [{
+        turnId: 'status:t-done', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-done' },
+        statusFacts: {
+          state: 'blocked',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-done' }, operationId: 'op-done', executionEpoch: 1, seq: 1, occurredAt: at(1) },
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-done' }, operationId: 'op-done', executionEpoch: 1, seq: 2, terminalPhase: 'final', state: 'blocked', occurredAt: at(2) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-done' }, state: 'blocked', updatedAt: at(2) }],
+    }, {
+      key: 'k-done', interactionId: 'i-done', rawInput: '完成',
+      executionTaskId: 't-done',
+      executionStarted: { kind: 'execution.started', operationId: 'op-done', executionEpoch: 1, seq: 1, occurredAt: at(1) },
+    })
+    assert.equal(
+      Boolean(durableFinalView.turns.find(t => t.turnId === 'status:t-done')?.localStatus?.some(r => r.phase === 'execution' && r.running)),
+      false,
+      'durable final event must prevent stale cached start from rendering a running timer',
     )
   } finally { globalThis.document = previousDocument }
 })
