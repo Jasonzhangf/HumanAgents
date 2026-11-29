@@ -1665,10 +1665,11 @@ function progressDetailSignature(turn, task) {
 
 function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefined) {
   disposeActiveProgressDetail()
+  const taskKey = (value) => value?.value ?? value
   const lookupTask = (targetTurn, targetScope) => {
-    const turnTaskId = targetTurn?.taskId?.value ?? targetTurn?.taskId ?? targetTurn?.attemptTaskId
+    const turnTaskId = taskKey(targetTurn?.taskId) ?? targetTurn?.attemptTaskId
     return targetTurn?.dispatchTask ?? (turnTaskId
-      ? targetScope?.tasks?.find(item => (item.taskId?.value ?? item.taskId) === turnTaskId)
+      ? targetScope?.tasks?.find(item => taskKey(item.taskId) === turnTaskId || taskKey(item.controlTaskId) === turnTaskId)
       : undefined)
   }
   const localAttemptKey = typeof turn.turnId === 'string' && turn.turnId.startsWith('local-status:')
@@ -1677,9 +1678,33 @@ function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefi
   const localAttempt = () => (localAttemptKey && typeof submissionAttempts !== 'undefined'
     ? submissionAttempts.find(item => item?.key === localAttemptKey)
     : undefined)
-  const taskKey = (value) => value?.value ?? value
   const wrapper = element('div', undefined, 'stack progress-detail-host')
   const task = lookupTask(turn, scope)
+  const trackedTaskIds = new Set()
+  let trackedInteractionId = turn.interactionId ?? turn.attemptInteractionId
+  const absorbContext = (attemptRow, targetScope, extraTask) => {
+    for (const id of [
+      taskKey(turn.taskId),
+      turn.attemptTaskId,
+      taskKey(extraTask?.taskId),
+      taskKey(extraTask?.controlTaskId),
+      attemptRow?.parentTaskId,
+      attemptRow?.executionTaskId,
+      taskKey(attemptRow?.landing?.taskId),
+    ]) {
+      if (id) trackedTaskIds.add(id)
+    }
+    for (const candidateTask of targetScope?.tasks ?? []) {
+      const tid = taskKey(candidateTask?.taskId)
+      const cid = taskKey(candidateTask?.controlTaskId)
+      if ((tid && trackedTaskIds.has(tid)) || (cid && trackedTaskIds.has(cid))) {
+        if (tid) trackedTaskIds.add(tid)
+        if (cid) trackedTaskIds.add(cid)
+      }
+    }
+    if (!trackedInteractionId && attemptRow?.interactionId) trackedInteractionId = attemptRow.interactionId
+  }
+  absorbContext(localAttempt(), scope, task)
   const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task, ...(clockOptions || {}) })
   let lastSignature = progressDetailSignature(turn, task)
   const link = turn.taskId ? (() => {
@@ -1692,33 +1717,15 @@ function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefi
   activeProgressDetail = {
     sync(view, nextScope) {
       if (!wrapper.isConnected) { disposeActiveProgressDetail(); return }
-      const trackedAttempt = localAttempt()
-      const candidateTaskIds = new Set(
-        [
-          taskKey(turn.taskId),
-          turn.attemptTaskId,
-          taskKey(task?.taskId),
-          taskKey(task?.controlTaskId),
-          trackedAttempt?.parentTaskId,
-          trackedAttempt?.executionTaskId,
-          taskKey(trackedAttempt?.landing?.taskId),
-        ].filter(Boolean),
-      )
-      for (const candidateTask of nextScope?.tasks ?? []) {
-        const tid = taskKey(candidateTask?.taskId)
-        const cid = taskKey(candidateTask?.controlTaskId)
-        if ((tid && candidateTaskIds.has(tid)) || (cid && candidateTaskIds.has(cid))) {
-          if (tid) candidateTaskIds.add(tid)
-          if (cid) candidateTaskIds.add(cid)
-        }
-      }
-      const targetInteractionId = turn.interactionId ?? turn.attemptInteractionId ?? trackedAttempt?.interactionId
+      const currentAttempt = localAttempt()
+      absorbContext(currentAttempt, nextScope, task)
+      const targetInteractionId = turn.interactionId ?? turn.attemptInteractionId ?? currentAttempt?.interactionId ?? trackedInteractionId
       const nextTurn = view?.turns?.find(item => item.turnId === turn.turnId)
-        ?? (candidateTaskIds.size > 0
+        ?? (trackedTaskIds.size > 0
           ? view?.turns?.findLast(item =>
             isCandidateTurn(item)
             && item.role !== 'user'
-            && candidateTaskIds.has(taskKey(item.taskId))
+            && trackedTaskIds.has(taskKey(item.taskId))
             && ['status', 'result', 'error', 'input-request'].includes(item.kind))
           : undefined)
         ?? (targetInteractionId

@@ -1139,7 +1139,8 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
             ],
           },
         }
-        vm.runInContext("activeProgressDetail.sync({ turns: [__parentResultTurn] }, { tasks: [{ taskId: { scope: 'task', value: 'visible-parent' }, controlTaskId: { scope: 'task', value: 'control-child' }, state: 'succeeded' }] })", ctx)
+        ctx.submissionAttempts = []
+        vm.runInContext("activeProgressDetail.sync({ turns: [__parentResultTurn] }, { tasks: [{ taskId: { scope: 'task', value: 'visible-parent' }, state: 'succeeded' }] })", ctx)
         assert.equal(find(modalContent.content, 'tool-body'), originalToolBody, 'toolBody must update in place without detaching open dialogs')
         assert.equal(find(find(modalContent.content, 'tool-facts'), 'detail-disclosure-dialog').open, true, 'open facts dialog must stay open without throwing on rebuild')
         assert.match(nodeText(modalContent.content), /等待模型响应[\s\S]*6 秒/)
