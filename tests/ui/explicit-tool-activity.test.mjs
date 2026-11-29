@@ -454,5 +454,100 @@ test('progress drawer retains official request phases alongside merged execution
       false,
       'durable final event must prevent stale cached start from rendering a running timer',
     )
+
+    // Cross-operation same-millisecond tie: old final at seq 5 must never close newer child op at seq 1 in either receipt order
+    for (const receipts of [
+      [
+        { key: 'k-child', interactionId: 'i-child', rawInput: '子任务', executionTaskId: 't-tie', executionStarted: { kind: 'execution.started', operationId: 'op-child', executionEpoch: 1, seq: 1, occurredAt: at(2) } },
+        { key: 'k-old', interactionId: 'i-old', rawInput: '旧任务', executionTaskId: 't-tie', executionTerminal: { kind: 'execution.terminal', operationId: 'op-old', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(2) } },
+      ],
+      [
+        { key: 'k-old', interactionId: 'i-old', rawInput: '旧任务', executionTaskId: 't-tie', executionTerminal: { kind: 'execution.terminal', operationId: 'op-old', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(2) } },
+        { key: 'k-child', interactionId: 'i-child', rawInput: '子任务', executionTaskId: 't-tie', executionStarted: { kind: 'execution.started', operationId: 'op-child', executionEpoch: 1, seq: 1, occurredAt: at(2) } },
+      ],
+    ]) {
+      const tieView = submissionView({
+        turns: [{
+          turnId: 'status:t-tie', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-tie' },
+          statusFacts: { state: 'running', events: [{ kind: 'execution.started', taskId: { scope: 'task', value: 't-tie' }, operationId: 'op-child', executionEpoch: 1, seq: 1, occurredAt: at(2) }] },
+        }],
+        tasks: [{ taskId: { scope: 'task', value: 't-tie' }, state: 'running', operationId: { scope: 'operation', value: 'op-child' }, executionEpoch: 1 }],
+      }, receipts)
+      const tieExec = tieView.turns.find(t => t.turnId === 'status:t-tie')?.localStatus?.find(r => r.phase === 'execution')
+      assert.equal(tieExec?.running, true, 'newer child operation must remain running across same-ms seq comparison in either receipt order')
+    }
+
+    // Cached final at seq 5 with no local start must not freeze durably resumed same-operation start at seq 6
+    const cachedFinalDurableStart = submissionView({
+      turns: [{
+        turnId: 'status:t-cold', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-cold' },
+        statusFacts: {
+          state: 'running',
+          events: [
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-cold' }, operationId: 'op-cold', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-cold' }, operationId: 'op-cold', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-cold' }, state: 'running', operationId: { scope: 'operation', value: 'op-cold' }, executionEpoch: 1 }],
+    }, {
+      key: 'k-cold', interactionId: 'i-cold', rawInput: '恢复',
+      executionTaskId: 't-cold',
+      executionTerminal: { kind: 'execution.terminal', operationId: 'op-cold', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+    })
+    assert.equal(
+      isTurnToolActivityFinished(cachedFinalDurableStart.turns.find(t => t.turnId === 'status:t-cold'), cachedFinalDurableStart.tasks[0]),
+      false,
+      'stale cached final must be ignored when durable same-op start has higher seq',
+    )
+
+    // Retained child stream with missing controlTaskId must land on parent task turn rather than spawning running clock on draft
+    const childParentView = submissionView({
+      turns: [
+        { turnId: 'user:i-cp', role: 'user', kind: 'message', interactionId: 'i-cp', text: '任务' },
+        { turnId: 'draft:i-cp', role: 'jenny', kind: 'draft', interactionId: 'i-cp', statusFacts: { state: 'confirmed', steps: [] } },
+        {
+          turnId: 'status:parent-cp', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 'parent-cp' },
+          statusFacts: {
+            state: 'blocked',
+            events: [
+              { kind: 'execution.started', taskId: { scope: 'task', value: 'parent-cp' }, operationId: 'op-p', executionEpoch: 1, seq: 1, occurredAt: at(1) },
+              { kind: 'execution.terminal', taskId: { scope: 'task', value: 'parent-cp' }, operationId: 'op-p', executionEpoch: 1, seq: 2, terminalPhase: 'final', state: 'blocked', occurredAt: at(2) },
+            ],
+          },
+        },
+      ],
+      tasks: [{ taskId: { scope: 'task', value: 'parent-cp' }, state: 'blocked', updatedAt: at(2) }],
+    }, {
+      key: 'k-cp', interactionId: 'i-cp', rawInput: '任务',
+      parentTaskId: 'parent-cp',
+      executionTaskId: 'child-cp',
+      executionStarted: { kind: 'execution.started', operationId: 'op-p', executionEpoch: 1, seq: 1, occurredAt: at(1) },
+    })
+    assert.equal(
+      Boolean(childParentView.turns.find(t => t.turnId === 'draft:i-cp')?.localStatus?.some(r => r.phase === 'execution' && r.running)),
+      false,
+      'child receipt must resolve parent task durability rather than appending a running timer on intake draft',
+    )
+
+    // Blocked local-status fallback must freeze clock AND finish tool activity consistently
+    const blockedFallback = submissionView({
+      turns: [{ turnId: 'user:i-bf', role: 'user', kind: 'message', interactionId: 'i-bf', text: '阻断' }],
+      tasks: [{ taskId: { scope: 'task', value: 't-bf' }, state: 'blocked', updatedAt: at(1) }],
+    }, {
+      key: 'k-bf', interactionId: 'i-bf', rawInput: '阻断',
+      executionTaskId: 't-bf',
+      executionStarted: { kind: 'execution.started', operationId: 'op-bf', executionEpoch: 1, seq: 2, occurredAt: at(2) },
+      executionTerminal: { kind: 'execution.terminal', operationId: 'op-bf', executionEpoch: 1, seq: 3, terminalPhase: 'provider', state: 'succeeded', occurredAt: at(3) },
+    })
+    const blockedFallbackTurn = blockedFallback.turns.find(t => t.turnId === 'local-status:k-bf')
+    const blockedFallbackRow = blockedFallbackTurn?.localStatus?.find(r => r.phase === 'execution')
+    assert.equal(blockedFallbackRow?.running, false)
+    assert.equal(blockedFallbackRow?.terminalPhase, 'final')
+    assert.equal(
+      isTurnToolActivityFinished(blockedFallbackTurn, blockedFallback.tasks[0]),
+      true,
+      'frozen blocked local-status fallback must also report finished tool activity',
+    )
   } finally { globalThis.document = previousDocument }
 })

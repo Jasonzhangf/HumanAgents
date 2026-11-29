@@ -1039,9 +1039,19 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           explicitStepStops.get(id)?.()
         } else if (taskRow && streamTaskId && !terminalStates.has(taskRow.state)
           && (!executionStepStops.has(id) || attempt.executionStreamTaskId !== streamTaskId)) {
+          const switchingProvisionalTask = Boolean(
+            taskRow.sourceInteractionId === id && attempt.parentTaskId && rowTaskId && attempt.parentTaskId !== rowTaskId,
+          )
+          if (switchingProvisionalTask) {
+            attempt.operationId = undefined
+            attempt.executionStarted = undefined
+            attempt.executionTerminal = undefined
+            attempt.toolEvents = []
+            attempt.outputEvents = []
+          }
           if (rowTaskId) attempt.parentTaskId = rowTaskId
           attempt.executionTaskId = streamTaskId
-          observeAttemptExecution(attempt, { ...(attempt.landing ?? {}), taskId: streamTaskId })
+          observeAttemptExecution(attempt, { ...(attempt.landing ?? {}), taskId: streamTaskId }, { provisional: !attempt.landing })
         }
       }
       // Each receipt owns its read. One failed or waiting interaction does not
@@ -1740,7 +1750,7 @@ function mergeOutputFact(events = [], event) {
  * public events, so it is also the path for Alex, whose conversation has no
  * project dashboard scope. Each interaction owns its own stop handle.
  */
-function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = false } = {}) {
+function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = false, provisional = false } = {}) {
   if (!attempt?.interactionId || !landing?.taskId || pageLeaving) return
   if (!submissionAttempts.includes(attempt)) return
   const landedTaskId = taskIdValue(landing.taskId)
@@ -1764,7 +1774,9 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
     return
   }
   if (parentId) attempt.parentTaskId = parentId
-  attempt.landing = resolvedControlId ? { ...landing, taskId: streamTaskId } : landing
+  if (!provisional) {
+    attempt.landing = resolvedControlId ? { ...landing, taskId: streamTaskId } : landing
+  }
   attempt.executionTaskId = streamTaskId
   attempt.executionStreamTaskId = streamTaskId
   attempt.landingError = undefined
