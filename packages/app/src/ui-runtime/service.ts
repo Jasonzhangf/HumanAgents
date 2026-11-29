@@ -315,7 +315,12 @@ import {
   projectRuntimeTaskList,
   runtimeTaskStateLabel,
 } from '../../../ui/projection/runtime.js';
-import { projectMainTopic, type MainTopicProjection } from '../../../ui/projection/main-topic.js';
+import {
+  projectMainTopic,
+  REMOVABLE_INTERACTION_STATES,
+  REMOVABLE_TASK_STATES,
+  type MainTopicProjection,
+} from '../../../ui/projection/main-topic.js';
 import {
   projectMemoryInteraction,
   projectPipelineObservation,
@@ -5696,10 +5701,18 @@ export class UiRuntimeService {
   }
 
   private isInteractionHiddenInFlow(
-    interactionId: string,
-    taskId?: TaskId,
+    interaction: ExplicitIntakeState['interactions'][number],
+    taskId: TaskId | undefined,
+    snapshots: readonly RuntimeTaskSnapshotInput[],
   ): boolean {
-    if (this.hiddenMainTopicRoundKeys.has(`interaction:${interactionId}`)) return true;
+    const linkedTask = taskId === undefined
+      ? undefined
+      : snapshots.find((snapshot) => snapshot.taskId.value === taskId.value);
+    const removable = linkedTask !== undefined
+      ? REMOVABLE_TASK_STATES.has(linkedTask.state)
+      : REMOVABLE_INTERACTION_STATES.has(interaction.state);
+    if (!removable) return false;
+    if (this.hiddenMainTopicRoundKeys.has(`interaction:${interaction.interactionId}`)) return true;
     return taskId !== undefined && this.hiddenMainTopicRoundKeys.has(`task:${taskId.value}`);
   }
 
@@ -5708,13 +5721,13 @@ export class UiRuntimeService {
     interactions: readonly ExplicitIntakeState['interactions'][number][],
     snapshots: readonly RuntimeTaskSnapshotInput[],
   ): boolean {
+    const task = snapshots.find((snapshot) => snapshot.taskId.value === taskValueId);
+    if (task !== undefined && !REMOVABLE_TASK_STATES.has(task.state)) return false;
     if (this.hiddenMainTopicRoundKeys.has(`task:${taskValueId}`)) return true;
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
-    const linkedIds = interactions
-      .filter((interaction) => taskRefs.get(interaction.interactionId)?.value === taskValueId)
-      .map((interaction) => interaction.interactionId);
-    return linkedIds.length > 0
-      && linkedIds.every((interactionId) => this.hiddenMainTopicRoundKeys.has(`interaction:${interactionId}`));
+    const linked = interactions.filter((interaction) => taskRefs.get(interaction.interactionId)?.value === taskValueId);
+    return linked.length > 0
+      && linked.every((interaction) => this.isInteractionHiddenInFlow(interaction, taskRefs.get(interaction.interactionId), snapshots));
   }
 
   private projectExplicitStepsForMainTopic(
@@ -5751,11 +5764,14 @@ export class UiRuntimeService {
       if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
         'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) continue;
       if (event.kind === 'provider.output') {
-        const text = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : '';
+        const unprojected = event.unprojected === true;
+        const text = !unprojected && typeof event.summary === 'string' ? event.summary : '';
         projected.push({
           eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
           taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
-          kind: event.kind, state: event.state, summary: text, evidenceRefs: event.evidenceRefs,
+          kind: event.kind, state: event.state, summary: text,
+          ...(unprojected ? { unprojected: true } : {}),
+          evidenceRefs: event.evidenceRefs,
           ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
           ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
         });
@@ -5961,7 +5977,7 @@ export class UiRuntimeService {
     // interaction with no human actor is never relabeled human.
     const recentInputs = interactions
       .filter((interaction) => interaction.occurredAt !== undefined
-        && !this.isInteractionHiddenInFlow(interaction.interactionId, this.explicitInteractionTaskRef(interaction)))
+        && !this.isInteractionHiddenInFlow(interaction, this.explicitInteractionTaskRef(interaction), tasks))
       .sort((left, right) => (right.occurredAt ?? '').localeCompare(left.occurredAt ?? ''))
       .slice(0, 5)
       .map((interaction) => {
@@ -6015,7 +6031,7 @@ export class UiRuntimeService {
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     return interactions.flatMap((interaction) => {
       const recordedTaskRef = taskRefs.get(interaction.interactionId);
-      if (this.isInteractionHiddenInFlow(interaction.interactionId, recordedTaskRef)) {
+      if (this.isInteractionHiddenInFlow(interaction, recordedTaskRef, snapshots)) {
         return [];
       }
       // A task session only carries interactions the owner actually bound to
@@ -6404,7 +6420,7 @@ export class UiRuntimeService {
     };
     if (!options.debugRequest || selectedTaskId !== undefined) return result;
     const visibleInteractions = allInteractions.filter((interaction) =>
-      !this.isInteractionHiddenInFlow(interaction.interactionId, this.explicitInteractionTaskRef(interaction)));
+      !this.isInteractionHiddenInFlow(interaction, this.explicitInteractionTaskRef(interaction), facts.snapshots));
     const currentInteraction = sessionId === undefined
       ? visibleInteractions.at(-1)
       : visibleInteractions.find((interaction) => interaction.interactionId === sessionId);

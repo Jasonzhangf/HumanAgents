@@ -11,8 +11,8 @@ export interface ConversationStatusFacts {
 
 export interface ConversationStatusEvent extends Pick<RuntimeSseEvent,
   'seq' | 'occurredAt' | 'taskId' | 'operationId' | 'executionEpoch' | 'kind' | 'state' | 'summary'
-  | 'callId' | 'toolId' | 'status' | 'error' | 'attemptNumber' | 'maxAttempts' | 'retryDeadlineAt' | 'retryDelayMs'
-  | 'terminalPhase'> {
+  | 'unprojected' | 'callId' | 'toolId' | 'status' | 'error' | 'attemptNumber' | 'maxAttempts'
+  | 'retryDeadlineAt' | 'retryDelayMs' | 'terminalPhase'> {
   readonly eventId?: string
   readonly requestId?: string
   readonly turnId?: string
@@ -171,9 +171,9 @@ export interface MainTopicProjectionInput {
 
 const ACTIVE_TASK_STATES = new Set(['created', 'admitted', 'running', 'settling', 'waiting'])
 const FAILED_TASK_STATES = new Set(['failed', 'blocked', 'stopped', 'cancelled', 'stale'])
-const REMOVABLE_TASK_STATES = new Set(['succeeded', 'completed', 'stopped', 'cancelled', 'failed'])
+export const REMOVABLE_TASK_STATES = new Set(['succeeded', 'completed', 'stopped', 'cancelled', 'failed'])
 const CLOSED_INTERACTION_STATES = new Set(['answered', 'status-only', 'closed', 'completed', 'succeeded'])
-const REMOVABLE_INTERACTION_STATES = new Set([...CLOSED_INTERACTION_STATES, 'rejected'])
+export const REMOVABLE_INTERACTION_STATES = new Set([...CLOSED_INTERACTION_STATES, 'rejected'])
 
 function excerpt(text: string): string {
   const normalized = text.trim().replace(/\s+/g, ' ')
@@ -532,10 +532,11 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       statusFacts: {
       state: task.state,
       events: (task.events ?? []).map(({ eventId, seq, occurredAt, taskId, operationId, executionEpoch, kind, state, summary,
+        unprojected, requestId, turnId, callId, toolId, status, error, attemptNumber, maxAttempts, retryDeadlineAt,
+        retryDelayMs, terminalPhase }) => ({ ...(eventId === undefined ? {} : { eventId }), seq, occurredAt, taskId,
+        operationId, executionEpoch, kind, state, summary, ...(unprojected === true ? { unprojected: true } : {}),
         requestId, turnId, callId, toolId, status, error, attemptNumber, maxAttempts, retryDeadlineAt, retryDelayMs,
-        terminalPhase }) => ({ ...(eventId === undefined ? {} : { eventId }), seq, occurredAt, taskId, operationId,
-        executionEpoch, kind, state, summary, requestId, turnId, callId, toolId, status, error, attemptNumber,
-        maxAttempts, retryDeadlineAt, retryDelayMs, terminalPhase })),
+        terminalPhase })),
       waitingForUser: task.inputRequest !== undefined,
       ...(task.error === undefined ? {} : { error: task.error }),
     } }

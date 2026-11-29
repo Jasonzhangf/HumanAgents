@@ -522,6 +522,50 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
       },
       explicitSteps: [{ kind: 'tool.started', seq: 2, requestId: 'r2', turnId: 't2', tool: { kind: 'read-task-result', callId: 'c2' } }],
     }).map(x => x.text), ['Opening'])
+
+    // Literal '未投影' from model output stays verbatim while unprojected: true placeholder is hidden
+    assert.deepEqual(turnTextEvents({
+      kind: 'status',
+      statusFacts: {
+        state: 'running',
+        events: [
+          { kind: 'provider.output', seq: 1, operationId: 'o1', requestId: 'r1', turnId: 't1', executionEpoch: 1, summary: 'Value: ' },
+          { kind: 'provider.output', seq: 2, operationId: 'o1', requestId: 'r1', turnId: 't1', executionEpoch: 1, summary: '未投影' },
+          { kind: 'provider.output', seq: 3, operationId: 'o1', requestId: 'r1', turnId: 't1', executionEpoch: 1, summary: '\n' },
+          { kind: 'provider.output', seq: 4, operationId: 'o1', requestId: 'r1', turnId: 't1', executionEpoch: 1, summary: '未投影', unprojected: true },
+        ],
+      },
+    }).map(x => x.text), ['Value: 未投影\n'])
+
+    // History OpeningClosing composite text + 2-request no-helper order
+    const nodesMulti = []
+    globalThis.document = { createElement(tag) {
+      const n = new Node(tag); n.style = {}; n.querySelectorAll = () => []; nodesMulti.push(n); return n
+    } }
+    const joinedHistory = renderMainTopicHistoryDetail({ messageRefs: ['msg:3'], interactionId: 'i4' }, [{
+      turnId: 'msg:3', interactionId: 'i4', role: 'jenny', kind: 'message', text: 'OpeningClosing',
+      statusFacts: { state: 'answered', steps: [
+        { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Opening' },
+        helper,
+        { kind: 'response.streaming', seq: 3, requestId: 'r1', turnId: 't1', summary: 'Closing' },
+      ] },
+    }])
+    assert.equal(nodesMulti.some(n => n.className === 'mt-text' && n.textContent === 'OpeningClosing'), false)
+    assert.deepEqual(
+      nodesMulti.find(n => n.className === 'tool-body').children.map(n => n.className === 'mt-live-prose' ? n.textContent : JSON.parse(n.dataset.toolKey).at(-1)),
+      ['Opening', 'c1', 'Closing'],
+    )
+    joinedHistory.dispose()
+
+    const twoReq = turnTextEvents({
+      kind: 'message',
+      text: 'Closing',
+      statusFacts: { state: 'answered', steps: [
+        { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Opening' },
+        { kind: 'response.streaming', seq: 2, requestId: 'r2', turnId: 't2', summary: 'Closing' },
+      ] },
+    }).map(x => x.text)
+    assert.deepEqual(twoReq, ['Opening', 'Closing'])
     assert.deepEqual(turnTextEvents({
       explicitSteps: [
         { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Hello' },

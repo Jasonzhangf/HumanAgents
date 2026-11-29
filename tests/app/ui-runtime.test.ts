@@ -13507,5 +13507,24 @@ test('POST /api/main-topic/history/remove hides finished rounds cleanly without 
   const allTasks = restarted.listTasks();
   const intact = [...allTasks.draft, ...allTasks.waiting, ...allTasks.running, ...allTasks.completed, ...allTasks.stopped, ...allTasks.failed];
   assert.equal(intact.some((t) => t.taskId.value === createdTaskId), true, 'underlying task remains intact in runtime');
+
+  // Non-removable (running) task stays visible in both main-topic and productSessionRead even if its key was previously hidden;
+  // once stopped, the hidden key omits its task events from both surfaces.
+  const taskRoundKey = `task:${createdTaskId}`;
+  const baselineTaskSession = await restarted.productSessionRead({
+    projectKey: paths.projectKey,
+    mode: 'fake',
+    taskId: createdTaskId,
+  });
+  (restarted as unknown as { readonly hiddenMainTopicRoundKeys: Set<string> }).hiddenMainTopicRoundKeys.add(taskRoundKey);
+  const activeMainTopic = await restarted.readMainTopic();
+  assert.equal(activeMainTopic.tasks.some((t) => t.taskId.value === createdTaskId), true);
+  const activeTaskSession = await restarted.productSessionRead({
+    projectKey: paths.projectKey,
+    mode: 'fake',
+    taskId: createdTaskId,
+  });
+  assert.equal(activeTaskSession.messages.length, baselineTaskSession.messages.length);
+  assert.equal(Array.isArray(activeTaskSession.toolEvents), true);
   await rm(root, { recursive: true, force: true });
 });

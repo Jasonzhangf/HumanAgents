@@ -58,7 +58,9 @@ function mergeToolEvents(existing = [], live = []) {
   return merged
 }
 
-function isTerminalStaleForTarget(terminal, started, durableEvents = []) {
+const activeTerminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+
+function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetTask = undefined) {
   if (!terminal) return false
   if (started && (
     (started.operationId && terminal.operationId && started.operationId !== terminal.operationId)
@@ -68,6 +70,16 @@ function isTerminalStaleForTarget(terminal, started, durableEvents = []) {
     return true
   }
   const terminalOp = terminal.operationId
+  const taskOp = typeof targetTask?.operationId === 'string'
+    ? targetTask.operationId
+    : targetTask?.operationId?.value
+  if (terminalOp && taskOp && taskOp !== terminalOp && !activeTerminalStates.has(targetTask?.state)) {
+    return true
+  }
+  if (Number.isSafeInteger(targetTask?.executionEpoch) && Number.isSafeInteger(terminal.executionEpoch)
+    && targetTask.executionEpoch > terminal.executionEpoch) {
+    return true
+  }
   if (!terminalOp || !durableEvents.length) return false
   const lastDurable = durableEvents.findLast(e => e?.operationId)
   if (!lastDurable || lastDurable.operationId === terminalOp) return false
@@ -79,13 +91,12 @@ function isTerminalStaleForTarget(terminal, started, durableEvents = []) {
   if (terminalIdx !== -1 && terminalIdx < durableEvents.length - 1) return true
   const lastMs = Date.parse(lastDurable.occurredAt)
   const termMs = Date.parse(terminal.occurredAt)
-  if (Number.isFinite(lastMs) && Number.isFinite(termMs) && lastMs >= termMs) return true
-  return !durableEvents.some(e => e?.kind === 'execution.terminal'
-    && e?.terminalPhase === 'final' && e?.operationId === lastDurable.operationId)
+  if (Number.isFinite(lastMs) && Number.isFinite(termMs) && lastMs > termMs) return true
+  return false
 }
 
-function buildExecutionRow(executionStarted, executionTerminal, durableEvents = []) {
-  const effectiveTerminal = isTerminalStaleForTarget(executionTerminal, executionStarted, durableEvents)
+function buildExecutionRow(executionStarted, executionTerminal, durableEvents = [], targetTask = undefined) {
+  const effectiveTerminal = isTerminalStaleForTarget(executionTerminal, executionStarted, durableEvents, targetTask)
     ? undefined
     : executionTerminal
   if (effectiveTerminal) {
@@ -278,13 +289,18 @@ export function submissionView(projection, attempts) {
     const applyExecutionOverlay = (turnIndex, overlayTools = executionLiveTools) => {
       const target = turns[turnIndex]
       const durableEvents = target.statusFacts?.events ?? []
+      const targetTaskId = typeof target.taskId === 'string' ? target.taskId : target.taskId?.value
+      const targetTask = (targetTaskId ?? attemptTaskValue)
+        ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === (targetTaskId ?? attemptTaskValue))
+        : undefined
       const mergedTools = overlayTools.length ? mergeToolEvents(target.toolEvents, overlayTools) : target.toolEvents
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
       const targetActiveOp = durableEvents.findLast(e => e?.operationId)?.operationId
+        ?? (typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value)
       const startedForTarget = executionStarted && targetActiveOp && executionStarted.operationId && executionStarted.operationId !== targetActiveOp
         ? undefined
         : executionStarted
-      const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents)
+      const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask)
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
@@ -426,6 +442,18 @@ export function submissionView(projection, attempts) {
         ? localSteps.filter(step => step?.kind !== 'tool.started' && step?.kind !== 'tool.finished')
         : localSteps)
     const localState = durableTask?.state || executionTerminal?.state || snapshot?.state || 'running'
+    const rawLocalExecRow = buildExecutionRow(executionStarted, executionTerminal, [], durableTask)
+    const settledLocalExecRow = rawLocalExecRow && (isExecutionTerminallySettled || isBlockedTerminal)
+      ? {
+        ...rawLocalExecRow,
+        running: false,
+        terminalPhase: rawLocalExecRow.terminalPhase ?? 'final',
+        tone: (isBlockedTerminal || localState === 'failed') ? 'danger' : rawLocalExecRow.tone,
+        ...(rawLocalExecRow.running ? {
+          label: isBlockedTerminal ? '任务已受阻' : (localState === 'failed' ? '任务执行失败' : '任务已结束'),
+        } : {}),
+      }
+      : rawLocalExecRow
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localExplicitSteps,
       ...(localToolEvents.length ? { toolEvents: localToolEvents } : {}),
@@ -435,8 +463,8 @@ export function submissionView(projection, attempts) {
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,
           ...(canContinue ? { statusLabel: '可按原回执继续本次处理' } : {}) }]
-          : buildExecutionRow(executionStarted, executionTerminal)
-            ? [buildExecutionRow(executionStarted, executionTerminal)]
+          : settledLocalExecRow
+            ? [settledLocalExecRow]
             : id && steps.length ? [
             { key: 'accepted', phase: 'accepted', label: '服务已接收', running: false, tone: 'success' },
             ...conversationStatus({ state: snapshot?.state || 'matching', steps, error: snapshot?.error }),

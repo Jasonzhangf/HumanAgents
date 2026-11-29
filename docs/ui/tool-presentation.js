@@ -293,7 +293,7 @@ export function disposeToolBody(host) {
   bodies.delete(host)
 }
 
-const IGNORED_STEP_SUMMARIES = new Set(['模型正在输出', '模型正在思考', '内置工具已调用', '内置工具已返回', '未投影'])
+const IGNORED_STEP_SUMMARIES = new Set(['模型正在输出', '模型正在思考', '内置工具已调用', '内置工具已返回'])
 
 const eventOperationKey = (item) => {
   const isExplicitStep = item?.kind === 'response.streaming' || item?.kind === 'tool.started' || item?.kind === 'tool.finished'
@@ -389,8 +389,9 @@ export function turnTextEvents(turn = {}) {
   }
 
   const push = (source, item, seq, id, text, requestId, turnId) => {
+    if (item?.unprojected === true) return
     const rawText = typeof text === 'string' ? text : ''
-    if (rawText === '' || IGNORED_STEP_SUMMARIES.has(rawText.trim())) return
+    if (rawText === '' || (source === 'step' && IGNORED_STEP_SUMMARIES.has(rawText.trim()))) return
     const ok = eventOperationKey(item)
     const key = `text:${id}`
     if (seen.has(key)) return
@@ -445,7 +446,7 @@ export function turnTextEvents(turn = {}) {
     }))
     .filter((item, index, list) => {
       if (item.text.length === 0) return false
-      if (!skipFinalDuplicate || hasAnyTool || index !== list.length - 1) return true
+      if (!skipFinalDuplicate || hasAnyTool || list.length > 1 || index !== list.length - 1) return true
       return item.text.trim() !== turnText
     })
     .map(({ lastSeq: _lastSeq, ...item }) => item)

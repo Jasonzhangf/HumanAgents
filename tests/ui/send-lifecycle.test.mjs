@@ -530,4 +530,44 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
     ],
   })
   assert.deepEqual(healedLegacy.turns[0].statusFacts.events.map(e => [e.requestId, e.summary]), [['req-1', 'Hello '], ['req-1', 'world']])
+
+  // Detail read failure leaving empty durable events still defers to running op-B on task row
+  const emptyDurableOpB = submissionView({
+    turns: [{ turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'), statusFacts: { state: 'running', events: [] } }],
+    tasks: [{ taskId: taskId('new'), state: 'running', operationId: { scope: 'operation', value: 'op-B' }, executionEpoch: 2 }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionTerminal: { kind: 'execution.terminal', operationId: 'op-A', executionEpoch: 1, terminalPhase: 'final', state: 'succeeded', occurredAt: '2026-11-28T22:01:00Z' },
+  })
+  assert.equal(emptyDurableOpB.turns[0].localStatus?.find(r => r.phase === 'execution'), undefined)
+
+  // Fresh live op-B terminal survives when durable events still end at running op-A
+  const freshOpBTerminal = submissionView({
+    turns: [{
+      turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      statusFacts: { state: 'running', events: [{ kind: 'execution.started', taskId: taskId('new'), operationId: 'op-A', executionEpoch: 1, occurredAt: '2026-11-28T22:01:00Z' }] },
+    }],
+    tasks: [{ taskId: taskId('new'), state: 'running', operationId: { scope: 'operation', value: 'op-B' }, executionEpoch: 2 }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionTerminal: { kind: 'execution.terminal', operationId: 'op-B', executionEpoch: 2, terminalPhase: 'final', state: 'succeeded', occurredAt: '2026-11-28T22:05:00Z' },
+  })
+  assert.equal(freshOpBTerminal.turns[0].localStatus?.find(r => r.phase === 'execution')?.running, false)
+
+  // Blocked durable task row + cached started clock freezes localStatus clock
+  const blockedClock = submissionView({
+    turns: [draft, { role: 'user', kind: 'message', interactionId: 'i2', turnId: 'user:i2' }],
+    tasks: [{ taskId: taskId('blk'), state: 'blocked' }],
+  }, {
+    ...attempt,
+    interactionId: 'i2',
+    key: 'k-blocked-clock',
+    executionTaskId: 'blk',
+    executionStarted: { kind: 'execution.started', operationId: 'blk-op', executionEpoch: 1, occurredAt: '2026-11-28T22:05:00Z' },
+  })
+  const blockedClockTurn = blockedClock.turns.find(t => t.turnId === 'local-status:k-blocked-clock')
+  assert.equal(blockedClockTurn.localStatus[0].running, false)
+  assert.equal(blockedClockTurn.localStatus[0].tone, 'danger')
 })

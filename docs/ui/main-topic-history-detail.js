@@ -32,9 +32,10 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
       ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
     ]
     const textEvents = turnTextEvents(turn)
+    const joinedTimeline = textEvents.map(item => item.text).join('').trim()
     const timelineOwnsText = (allTools.length > 0 || textEvents.length > 1)
       && typeof turn.text === 'string' && turn.text.trim() !== ''
-      && textEvents.some(item => item.text.trim() === turn.text.trim())
+      && (joinedTimeline === turn.text.trim() || textEvents.some(item => item.text.trim() === turn.text.trim()))
     if (!timelineOwnsText) bubble.append(element('p', turn.text, 'mt-text'))
     if (turn.detailReadError) bubble.append(element('p', turn.detailReadError.message, 'conversation-status-error'))
     const statusRows = turn.statusFacts === undefined

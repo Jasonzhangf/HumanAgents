@@ -1010,6 +1010,7 @@ export interface RuntimeSseEvent {
   readonly kind: RuntimeSseEventKind;
   readonly state: string;
   readonly summary: string;
+  readonly unprojected?: boolean;
   readonly evidenceRefs: readonly EvidenceRef[];
   readonly callId?: string;
   readonly toolId?: string;

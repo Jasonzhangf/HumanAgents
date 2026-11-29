@@ -213,6 +213,7 @@ export interface RuntimeTaskEvent {
   readonly kind: RuntimeTaskEventKind;
   readonly state: string;
   readonly summary: string;
+  readonly unprojected?: boolean;
   readonly evidenceRefs: readonly EvidenceRef[];
   /**
    * Real provider-reported turn identity. Only present when the provider
@@ -8049,6 +8050,9 @@ export class RuntimeTaskCoordinator {
         ...(event.externalResponseId === undefined ? {} : { externalResponseId: event.externalResponseId }),
         ...(event.responseModel === undefined ? {} : { responseModel: event.responseModel }),
         ...(outputRefs === undefined ? {} : { outputRefs }),
+      ...(event.kind === 'output' && !(typeof event.summary === 'string' && event.summary.length > 0)
+        ? { unprojected: true }
+        : {}),
       },
       event.kind === 'terminal' ? 'provider' : undefined,
     );
@@ -8517,6 +8521,7 @@ export class RuntimeTaskCoordinator {
       readonly externalResponseId?: string;
       readonly responseModel?: string;
       readonly outputRefs?: readonly string[];
+      readonly unprojected?: boolean;
       readonly zeroEffectAdmissionDenial?: true;
     },
     terminalPhase?: 'provider' | 'final',
@@ -8562,6 +8567,7 @@ export class RuntimeTaskCoordinator {
       ...(details?.externalResponseId === undefined ? {} : { externalResponseId: details.externalResponseId }),
       ...(details?.responseModel === undefined ? {} : { responseModel: details.responseModel }),
       ...(details?.outputRefs === undefined ? {} : { outputRefs: details.outputRefs }),
+      ...(details?.unprojected === true ? { unprojected: true } : {}),
       ...(operation.boundPlanRevisionId === undefined ? {} : { boundPlanRevisionId: operation.boundPlanRevisionId }),
       ...(operation.boundPlanStepId === undefined ? {} : { boundPlanStepId: operation.boundPlanStepId }),
     };

@@ -921,6 +921,22 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           submissionAttempts.push(restored)
         }
       }
+      const terminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+      const isTaskSettled = (attempt) => {
+        const taskId = attempt?.executionTaskId
+          ?? (typeof attempt?.landing?.taskId === 'string' ? attempt.landing.taskId : attempt?.landing?.taskId?.value)
+          ?? (typeof attempt?.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt?.confirmation?.taskRef?.value)
+        const taskRow = taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
+        return Boolean(taskRow && terminalStates.has(taskRow.state))
+      }
+      for (const attempt of submissionAttempts) {
+        const id = attempt?.interactionId
+        if (!id) continue
+        if (isTaskSettled(attempt)) {
+          executionStepStops.get(id)?.()
+          explicitStepStops.get(id)?.()
+        }
+      }
       // Each receipt owns its read. One failed or waiting interaction does not
       // overwrite or delay another input's status.
       await Promise.all(submissionAttempts.filter(attempt => attempt.interactionId && !attempt.submitting).map(async attempt => {
@@ -931,26 +947,13 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           else pendingDrafts.delete(attempt.interactionId)
           const finished = intakeFinished.has(attempt.snapshot.state) && !canContinueSubmission(attempt.snapshot)
           attempt.error = finished ? undefined : attempt.processError
-          if (finished) explicitStepStops.get(attempt.interactionId)?.()
+          if (finished || isTaskSettled(attempt)) explicitStepStops.get(attempt.interactionId)?.()
           else if (!explicitStepStops.has(attempt.interactionId)) subscribeExplicitStepStream(attempt)
         } catch (error) {
           attempt.error = error
           mainTopicReadFailures++
         }
       }))
-      const terminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
-      for (const attempt of submissionAttempts) {
-        const id = attempt?.interactionId
-        if (!id) continue
-        const taskId = attempt.executionTaskId
-          ?? (typeof attempt.landing?.taskId === 'string' ? attempt.landing.taskId : attempt.landing?.taskId?.value)
-          ?? (typeof attempt.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt.confirmation?.taskRef?.value)
-        const taskRow = taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
-        if (taskRow && terminalStates.has(taskRow.state)) {
-          executionStepStops.get(id)?.()
-          explicitStepStops.get(id)?.()
-        }
-      }
       if (!submissionAttempts.some(attempt => attempt.error)) mainTopicReadFailures = 0
       const selection = workspaceShell.update(projection)
       if (!selection.available) {
@@ -1605,8 +1608,8 @@ function mergeToolFact(events = [], event) {
 }
 
 function mergeOutputFact(events = [], event) {
-  if (event?.kind !== 'provider.output') return events
-  const summary = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : ''
+  if (event?.kind !== 'provider.output' || event?.unprojected === true) return events
+  const summary = typeof event.summary === 'string' ? event.summary : ''
   if (summary === '') return events
   const keyFn = (item) => {
     const seqOrId = Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null)

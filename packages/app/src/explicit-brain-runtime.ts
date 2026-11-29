@@ -1760,6 +1760,7 @@ export function createProviderExplicitBrainInterpreter(input: {
         });
         let pendingOutputText = '';
         let activeOutputMeta: { readonly turnId?: string; readonly requestId?: string } = {};
+        let flushedFirstOutputDelta = false;
         const flushOutputText = (): void => {
           if (pendingOutputText.length === 0) return;
           request.onStep?.({
@@ -1821,7 +1822,6 @@ export function createProviderExplicitBrainInterpreter(input: {
             }
             if (providerEvent.kind === 'output') {
               const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
-              const firstOutputChunk = !responseStreamingStepEmitted;
               if (!responseStreamingStepEmitted) {
                 responseStreamingStepEmitted = true;
                 if (delta === '') {
@@ -1836,13 +1836,19 @@ export function createProviderExplicitBrainInterpreter(input: {
               if (delta.length > 0) {
                 const metaChanged = (providerEvent.turnId !== undefined && providerEvent.turnId !== activeOutputMeta.turnId)
                   || (providerEvent.requestId !== undefined && providerEvent.requestId !== activeOutputMeta.requestId);
-                if (metaChanged && pendingOutputText.length > 0) flushOutputText();
+                if (metaChanged) {
+                  if (pendingOutputText.length > 0) flushOutputText();
+                  flushedFirstOutputDelta = false;
+                }
                 activeOutputMeta = {
                   ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                   ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
                 };
                 pendingOutputText += delta;
-                if (firstOutputChunk || pendingOutputText.includes('\n') || pendingOutputText.length >= 80) flushOutputText();
+                if (!flushedFirstOutputDelta || pendingOutputText.includes('\n') || pendingOutputText.length >= 80) {
+                  flushOutputText();
+                  flushedFirstOutputDelta = true;
+                }
               }
             }
           }
