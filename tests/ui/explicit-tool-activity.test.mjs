@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { conversationStatus } from '../../docs/ui/conversation-status.js'
 import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, explicitToolRows, isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
 import { submissionView } from '../../docs/ui/send-lifecycle.js'
 import { renderTurnProgressDetail } from '../../docs/ui/turn-progress-detail.js'
@@ -582,5 +583,60 @@ test('progress drawer retains official request phases alongside merged execution
       false,
       'current running task operation must stay unfinished when old final shares timestamp',
     )
+
+    // Epoch-1 durable start on public main-topic task row (without task.executionEpoch) must not erase newer epoch-2 cached final
+    const epoch2FinalProtected = submissionView({
+      turns: [{
+        turnId: 'status:t-ep', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-ep' },
+        statusFacts: {
+          state: 'running',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-ep' }, operationId: 'op-old', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+          ],
+        },
+      }],
+      tasks: [{
+        taskId: { scope: 'task', value: 't-ep' },
+        operationId: { scope: 'operation', value: 'op-old' },
+        state: 'running',
+      }],
+    }, {
+      key: 'k-ep2', interactionId: 'i-ep2', rawInput: '重跑',
+      executionTaskId: 't-ep',
+      executionTerminal: { kind: 'execution.terminal', operationId: 'op-new', executionEpoch: 2, seq: 1, terminalPhase: 'final', state: 'blocked', occurredAt: at(2) },
+    })
+    assert.equal(
+      epoch2FinalProtected.turns.find(t => t.turnId === 'status:t-ep')?.localStatus?.find(r => r.phase === 'execution')?.terminalPhase,
+      'final',
+      'epoch-1 durable start without task.executionEpoch must not erase epoch-2 cached final at same timestamp',
+    )
+
+    // Stale cached old start at same epoch & timestamp as current durable start must not freeze current op live clocks
+    const sameMsStaleStartView = submissionView({
+      turns: [{
+        turnId: 'status:t-clk', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-clk' },
+        statusFacts: {
+          state: 'running',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-clk' }, operationId: 'current', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+            { kind: 'provider.model', state: 'dispatched', taskId: { scope: 'task', value: 't-clk' }, operationId: 'current', executionEpoch: 1, requestId: 'req-cur', seq: 2, occurredAt: at(3) },
+          ],
+        },
+      }],
+      tasks: [{
+        taskId: { scope: 'task', value: 't-clk' },
+        operationId: { scope: 'operation', value: 'current' },
+        state: 'running',
+      }],
+    }, {
+      key: 'k-clk', interactionId: 'i-clk', rawInput: '旧输入',
+      executionTaskId: 't-clk',
+      executionStarted: { kind: 'execution.started', operationId: 'old', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+    })
+    const clkTurn = sameMsStaleStartView.turns.find(t => t.turnId === 'status:t-clk')
+    const clkRows = clkTurn?.localStatus ?? conversationStatus(clkTurn?.statusFacts)
+    assert.equal(clkTurn?.localStatus, undefined, 'stale old start must not emit a freezing execution overlay over current op')
+    assert.equal(clkRows.find(r => r.phase === 'total')?.running, true, 'old cached start at same ms must not freeze current total clock')
+    assert.equal(clkRows.find(r => r.phase === 'model-wait')?.running, true, 'old cached start at same ms must not freeze current model-wait clock')
   } finally { globalThis.document = previousDocument }
 })

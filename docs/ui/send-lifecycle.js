@@ -82,10 +82,11 @@ export function isTerminalStaleForTarget(terminal, started, durableEvents = [], 
   }
   if (terminalOp && taskOp && taskOp !== terminalOp && !activeTerminalStates.has(targetTask?.state)) {
     const taskOpStart = durableEvents.findLast(e => e?.operationId === taskOp && e?.kind === 'execution.started')
+    const effectiveTaskEpoch = taskEpoch ?? (Number.isSafeInteger(taskOpStart?.executionEpoch) ? taskOpStart.executionEpoch : undefined)
     const taskOpStartMs = Date.parse(taskOpStart?.occurredAt)
-    const epochOlder = taskEpoch !== undefined && terminalEpoch !== undefined && taskEpoch < terminalEpoch
+    const epochOlder = effectiveTaskEpoch !== undefined && terminalEpoch !== undefined && effectiveTaskEpoch < terminalEpoch
     const msOlder = Number.isFinite(taskOpStartMs) && Number.isFinite(terminalMs) && taskOpStartMs < terminalMs
-    const taskOpProvedNewer = (taskEpoch !== undefined && terminalEpoch !== undefined && taskEpoch > terminalEpoch)
+    const taskOpProvedNewer = (effectiveTaskEpoch !== undefined && terminalEpoch !== undefined && effectiveTaskEpoch > terminalEpoch)
       || (!epochOlder && !msOlder && (
         (Number.isFinite(taskOpStartMs) && Number.isFinite(terminalMs) && taskOpStartMs >= terminalMs)
         || taskOpStart !== undefined
@@ -458,13 +459,21 @@ export function submissionView(projection, attempts) {
           return Number.isFinite(eMs) && Number.isFinite(startedMs) && eMs > startedMs
         })
         : false
+      const taskOpStart = taskOp
+        ? durableEvents.findLast(e => e?.operationId === taskOp && e?.kind === 'execution.started')
+        : undefined
+      const effectiveTaskEpoch = taskEpoch ?? (Number.isSafeInteger(taskOpStart?.executionEpoch) ? taskOpStart.executionEpoch : undefined)
+      const taskOpStartMs = Date.parse(taskOpStart?.occurredAt)
+      const taskEpochOlder = executionEpoch !== undefined && effectiveTaskEpoch !== undefined && effectiveTaskEpoch < executionEpoch
+      const taskMsOlder = Number.isFinite(taskOpStartMs) && Number.isFinite(startedMs) && taskOpStartMs < startedMs
       const taskOpStrictlyNewer = Boolean(
         executionStarted?.operationId && taskOp && executionStarted.operationId !== taskOp
-        && ((executionEpoch !== undefined && taskEpoch !== undefined && taskEpoch > executionEpoch)
-          || (!(executionEpoch !== undefined && taskEpoch !== undefined && taskEpoch < executionEpoch)
-            && durableEvents.some(e => e?.operationId === taskOp && e?.kind === 'execution.started'
-              && Number.isFinite(Date.parse(e.occurredAt))
-              && Number.isFinite(startedMs) && Date.parse(e.occurredAt) > startedMs))),
+        && !activeTerminalStates.has(targetTask?.state)
+        && ((executionEpoch !== undefined && effectiveTaskEpoch !== undefined && effectiveTaskEpoch > executionEpoch)
+          || (!taskEpochOlder && !taskMsOlder && (
+            (Number.isFinite(taskOpStartMs) && Number.isFinite(startedMs) && taskOpStartMs >= startedMs)
+            || taskOpStart !== undefined
+          ))),
       )
       const startedForTarget = newerDurableOther || taskOpStrictlyNewer
         ? undefined

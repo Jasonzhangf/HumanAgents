@@ -1021,18 +1021,6 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           && rowTaskId === (attempt.parentTaskId ?? attempt.landing?.taskId?.value ?? attempt.landing?.taskId),
         )
         const streamTaskId = rowControlTaskId || (keepingActiveChildStream ? attempt.executionStreamTaskId : rowTaskId)
-        const staleRecoverySnapshot = Number.isSafeInteger(attempt.recoveryAcceptedReadSeq)
-          && readSeq <= attempt.recoveryAcceptedReadSeq
-        const durableEvents = taskRow
-          ? (projection.turns || []).find(turn => taskIdValue(turn?.taskId) === rowTaskId && turn?.statusFacts?.events)?.statusFacts?.events ?? []
-          : []
-        const hasFreshResumedStart = Boolean(
-          attempt.executionStarted
-          && (!attempt.executionTerminal
-            || attempt.executionTerminal.terminalPhase !== 'final'
-            || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
-          && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
-        )
         const switchingProvisionalTask = Boolean(
           taskRow && taskRow.sourceInteractionId === id && attempt.parentTaskId && rowTaskId && attempt.parentTaskId !== rowTaskId,
         )
@@ -1045,6 +1033,18 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           attempt.parentTaskId = rowTaskId
           attempt.executionTaskId = streamTaskId
         }
+        const staleRecoverySnapshot = Number.isSafeInteger(attempt.recoveryAcceptedReadSeq)
+          && readSeq <= attempt.recoveryAcceptedReadSeq
+        const durableEvents = taskRow
+          ? (projection.turns || []).find(turn => taskIdValue(turn?.taskId) === rowTaskId && turn?.statusFacts?.events)?.statusFacts?.events ?? []
+          : []
+        const hasFreshResumedStart = Boolean(
+          attempt.executionStarted
+          && (!attempt.executionTerminal
+            || attempt.executionTerminal.terminalPhase !== 'final'
+            || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
+          && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
+        )
         if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
           attempt.executionStarted = undefined
           executionStepStops.get(id)?.()
