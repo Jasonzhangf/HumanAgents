@@ -185,6 +185,22 @@ export interface ExplicitInteractionStep extends ExplicitInteractionStepInput {
   readonly occurredAt: string;
 }
 
+export interface ExplicitInteractionFailureRecord {
+  readonly code: string;
+  readonly message: string;
+  readonly summary: string;
+  readonly checkpointRef?: string;
+  readonly occurredAt: string;
+}
+
+export interface ExplicitInteractionRoundOutcome {
+  readonly outcome: 'failed' | 'partial' | 'answered' | 'status-only';
+  readonly summary: string;
+  readonly code?: string;
+  readonly checkpointRef?: string;
+  readonly recordedAt: string;
+}
+
 export interface ExplicitInteractionSnapshot {
   readonly interactionId: InteractionId;
   readonly inputRevision: number;
@@ -201,6 +217,9 @@ export interface ExplicitInteractionSnapshot {
   readonly condition?: string;
   readonly reason?: string;
   readonly partial?: ExplicitInteractionPartial;
+  readonly failure?: ExplicitInteractionFailureRecord;
+  readonly roundHistory?: readonly ExplicitInteractionRoundOutcome[];
+  readonly roundCheckpointRef?: string;
   readonly reply?: string;
   readonly clarifications?: readonly ClarificationExchange[];
   readonly draft?: RequirementDraft;
@@ -296,6 +315,9 @@ interface ExplicitInteractionRecordState {
   readonly condition?: string;
   readonly reason?: string;
   readonly partial?: ExplicitInteractionPartial;
+  readonly failure?: ExplicitInteractionFailureRecord;
+  readonly roundHistory?: readonly ExplicitInteractionRoundOutcome[];
+  readonly roundCheckpointRef?: string;
   readonly reply?: string;
   readonly clarifications?: readonly ClarificationExchange[];
   readonly draft?: RequirementDraft;
@@ -327,6 +349,9 @@ interface InteractionRecord {
   condition?: string;
   reason?: string;
   partial?: ExplicitInteractionPartial;
+  failure?: ExplicitInteractionFailureRecord;
+  roundHistory?: ExplicitInteractionRoundOutcome[];
+  roundCheckpointRef?: string;
   reply?: string;
   clarifications?: ClarificationExchange[];
   draft?: RequirementDraft;
@@ -618,6 +643,9 @@ export class ExplicitIntake {
       condition: interaction.condition,
       reason: interaction.reason,
       partial: interaction.partial,
+      failure: interaction.failure,
+      roundHistory: interaction.roundHistory,
+      roundCheckpointRef: interaction.roundCheckpointRef,
       reply: interaction.reply,
       clarifications: interaction.clarifications,
       draft: interaction.draft,
@@ -691,7 +719,10 @@ export class ExplicitIntake {
 
   async beginMatching(input: InteractionId): Promise<void> {
     const interaction = this.requireState(input, ['received'], 'begin matching');
-    this.transition(interaction, 'matching', 'explicit-intake', 'inspect-candidates', 'task-match-available');
+    this.transition(interaction, 'matching', 'explicit-intake', 'inspect-candidates', 'task-match-available', (candidate) => {
+      candidate.failure = undefined;
+      candidate.roundCheckpointRef = undefined;
+    });
   }
 
   recordMatch(input: InteractionId, result: MatchResult): void {
@@ -730,6 +761,15 @@ export class ExplicitIntake {
     }
     this.transition(interaction, 'status-only', 'explicit-intake', 'present-status', undefined, (candidate) => {
       if (answer !== undefined) candidate.reply = answer;
+      candidate.failure = undefined;
+      candidate.roundHistory = [
+        ...(candidate.roundHistory ?? []),
+        {
+          outcome: 'status-only',
+          summary: answer?.trim() || candidate.reply?.trim() || '状态核对已完成',
+          recordedAt: this.now().toISOString(),
+        },
+      ];
       this.assignRequestNumberFor(candidate);
     });
     return {
@@ -754,6 +794,15 @@ export class ExplicitIntake {
     }
     this.transition(interaction, 'answered', 'explicit-intake', 'present-answer', undefined, (candidate) => {
       candidate.reply = answer;
+      candidate.failure = undefined;
+      candidate.roundHistory = [
+        ...(candidate.roundHistory ?? []),
+        {
+          outcome: 'answered',
+          summary: answer,
+          recordedAt: this.now().toISOString(),
+        },
+      ];
       this.assignRequestNumberFor(candidate);
     });
   }
@@ -766,7 +815,83 @@ export class ExplicitIntake {
     }
     this.transition(interaction, 'partial', 'explicit-intake', 'continue-partial-turn', 'partial-turn-recovery-available', (candidate) => {
       candidate.partial = partial;
+      candidate.failure = undefined;
       candidate.reply = undefined;
+      candidate.roundHistory = [
+        ...(candidate.roundHistory ?? []),
+        {
+          outcome: 'partial',
+          summary: partial.userMessage,
+          recordedAt: this.now().toISOString(),
+        },
+      ];
+    });
+  }
+
+  /** Record a failed interpretation attempt's durable summary and optional journal checkpoint while keeping `matching` recoverable for retry. */
+  recordFailure(input: InteractionId, failure: {
+    readonly code: string;
+    readonly message: string;
+    readonly summary: string;
+    readonly checkpointRef?: string;
+  }): ExplicitInteractionFailureRecord {
+    const interaction = this.requireInteraction(input);
+    const occurredAt = this.now().toISOString();
+    const record: ExplicitInteractionFailureRecord = {
+      code: failure.code,
+      message: failure.message,
+      summary: failure.summary,
+      ...(failure.checkpointRef === undefined ? {} : { checkpointRef: failure.checkpointRef }),
+      occurredAt,
+    };
+    this.persistMutation(() => {
+      interaction.failure = record;
+      interaction.roundCheckpointRef = failure.checkpointRef;
+      interaction.roundHistory = [
+        ...(interaction.roundHistory ?? []),
+        {
+          outcome: 'failed',
+          summary: failure.summary,
+          code: failure.code,
+          ...(failure.checkpointRef === undefined ? {} : { checkpointRef: failure.checkpointRef }),
+          recordedAt: occurredAt,
+        },
+      ];
+    });
+    return structuredClone(record);
+  }
+
+  /** Clear active turn failure before starting a fresh attempt while preserving historical roundHistory. */
+  clearActiveFailure(input: InteractionId): boolean {
+    const interaction = this.requireInteraction(input);
+    if (interaction.failure === undefined && interaction.roundCheckpointRef === undefined) return false;
+    this.persistMutation(() => {
+      interaction.failure = undefined;
+      interaction.roundCheckpointRef = undefined;
+    });
+    return true;
+  }
+
+  /** Record a durable committed checkpoint reference for this interaction round without changing lifecycle state. */
+  recordRoundCheckpoint(input: InteractionId, checkpointRef: string): void {
+    if (!checkpointRef.trim()) return;
+    const interaction = this.requireInteraction(input);
+    if (interaction.roundCheckpointRef === checkpointRef && interaction.failure?.checkpointRef === checkpointRef) return;
+    this.persistMutation(() => {
+      interaction.roundCheckpointRef = checkpointRef;
+      if (interaction.failure && interaction.failure.checkpointRef === undefined) {
+        interaction.failure = { ...interaction.failure, checkpointRef };
+      }
+      if (Array.isArray(interaction.roundHistory) && interaction.roundHistory.length > 0) {
+        const lastIndex = interaction.roundHistory.length - 1;
+        const last = interaction.roundHistory[lastIndex]!;
+        if (last.checkpointRef === undefined) {
+          interaction.roundHistory = [
+            ...interaction.roundHistory.slice(0, lastIndex),
+            { ...last, checkpointRef },
+          ];
+        }
+      }
     });
   }
 
@@ -779,6 +904,8 @@ export class ExplicitIntake {
     }
     this.persistMutation(() => {
       interaction.partial = { ...partial, resumed: true };
+      interaction.failure = undefined;
+      interaction.roundCheckpointRef = undefined;
       interaction.state = 'matching';
       interaction.owner = 'explicit-intake';
       interaction.nextAction = 'resume-explicit-turn';
@@ -833,6 +960,7 @@ export class ExplicitIntake {
     const normalizedOptions = options && options.length > 0 ? options.map((entry) => entry.trim()) : undefined;
     this.transition(interaction, 'awaiting-clarification', 'human', 'provide-clarification', 'clarification-required', (candidate) => {
       candidate.reply = question;
+      candidate.failure = undefined;
       candidate.clarifications = [
         ...(candidate.clarifications ?? []),
         {
@@ -843,7 +971,11 @@ export class ExplicitIntake {
     });
   }
 
-  async answerClarification(input: InteractionId, answer: string): Promise<void> {
+  async answerClarification(
+    input: InteractionId,
+    answer: string,
+    expected?: { readonly expectedQuestion?: string; readonly expectedClarificationIndex?: number },
+  ): Promise<void> {
     const interaction = this.requireState(input, ['awaiting-clarification'], 'answer clarification');
     if (!answer || !answer.trim()) {
       throw this.invalidState('answer clarification', 'clarification answer is required', 'provide-clarification');
@@ -852,6 +984,13 @@ export class ExplicitIntake {
     const current = clarifications.at(-1);
     if (!current || current.answer !== undefined) {
       throw this.invalidState('answer clarification', 'clarification question is missing', 'return-to-matching');
+    }
+    if (expected?.expectedClarificationIndex !== undefined
+      && expected.expectedClarificationIndex !== clarifications.length - 1) {
+      throw this.invalidState('answer clarification', 'clarification question has already changed', 'refresh-current-clarification');
+    }
+    if (expected?.expectedQuestion !== undefined && current.question !== expected.expectedQuestion) {
+      throw this.invalidState('answer clarification', 'clarification question does not match the current question', 'refresh-current-clarification');
     }
     this.transition(interaction, 'matching', 'explicit-intake', 'interpret-clarification', 'clarification-provided', (candidate) => {
       candidate.clarifications = [
@@ -863,6 +1002,8 @@ export class ExplicitIntake {
         },
       ];
       candidate.reply = undefined;
+      candidate.failure = undefined;
+      candidate.roundCheckpointRef = undefined;
     });
   }
 
@@ -884,6 +1025,7 @@ export class ExplicitIntake {
     };
     this.transition(interaction, 'awaiting-confirmation', 'human', 'confirm-or-revise', 'explicit-user-confirmation', (candidate) => {
       candidate.draft = nextDraft;
+      candidate.failure = undefined;
     });
   }
 

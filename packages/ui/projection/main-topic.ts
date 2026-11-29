@@ -45,6 +45,14 @@ export interface MainTopicInteractionInput {
   readonly state: string
   readonly reply?: string
   readonly partial?: ExplicitInteractionPartial
+  readonly failureSummary?: string
+  readonly failure?: {
+    readonly code: string
+    readonly message: string
+    readonly occurredAt?: string
+    readonly checkpointRef?: string
+  }
+  readonly roundCheckpointRef?: string
   readonly clarifications?: readonly MainTopicClarification[]
   readonly draftProposal?: string
   readonly draftReview?: MainTopicDraftReview
@@ -63,6 +71,7 @@ export interface MainTopicTaskInput {
   readonly taskId: TaskId
   readonly controlTaskId?: TaskId
   readonly operationId?: OperationId
+  readonly executionEpoch?: number
   readonly allowedActions?: readonly string[]
   readonly parentTaskId?: TaskId
   readonly title: string
@@ -74,9 +83,15 @@ export interface MainTopicTaskInput {
   readonly updatedAt: string
   readonly startedAt?: string
   readonly latestSummary?: string
+  readonly checkpoint?: {
+    readonly checkpointId: string
+    readonly outcome: string
+    readonly summary?: string
+  }
   readonly error?: {
     readonly code: string
     readonly message: string
+    readonly occurredAt?: string
     readonly nextAction?: string
   }
   readonly inputRequest?: TaskInputRequest
@@ -111,6 +126,7 @@ export interface MainTopicTaskView {
   readonly taskId: TaskId
   readonly controlTaskId?: TaskId
   readonly operationId?: OperationId
+  readonly executionEpoch?: number
   readonly allowedActions?: readonly string[]
   readonly title: string
   readonly state: string
@@ -135,8 +151,13 @@ export interface MainTopicConversationRound {
   readonly userText?: string
   readonly summary?: {
     readonly text: string
-    readonly source: 'recorded-summary' | 'answer-excerpt' | 'result-excerpt'
+    readonly source: 'recorded-summary' | 'answer-excerpt' | 'result-excerpt' | 'failure-excerpt'
     readonly sourceRef: string
+  }
+  readonly checkpoint?: {
+    readonly outcome: string
+    readonly summary: string
+    readonly ref?: string
   }
   readonly messageRefs: readonly string[]
 }
@@ -404,6 +425,7 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     taskId: task.taskId,
     ...(task.controlTaskId === undefined ? {} : { controlTaskId: task.controlTaskId }),
     ...(task.operationId === undefined ? {} : { operationId: task.operationId }),
+    ...(task.executionEpoch === undefined ? {} : { executionEpoch: task.executionEpoch }),
     ...(task.allowedActions === undefined ? {} : { allowedActions: task.allowedActions }),
     title: task.title,
     state: task.state,
@@ -464,7 +486,29 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     // request/tool facts merely because the confirmed draft now has a Task.
     if (task === undefined || steps.length > 0) {
       const response = [...explicitTurns].reverse().find((turn) => turn.role === 'jenny')
-      const statusFacts = { state: interaction.state, steps, waitingForUser: interaction.state === 'awaiting-clarification' }
+      const settledOutcome = CLOSED_INTERACTION_STATES.has(interaction.state)
+        || interaction.state === 'awaiting-clarification'
+        || interaction.state === 'awaiting-intent'
+        || interaction.state === 'awaiting-confirmation'
+        || interaction.state === 'confirmed'
+        || interaction.state === 'dispatched'
+      const failureError = settledOutcome
+        ? undefined
+        : interaction.failure
+          ? {
+            code: interaction.failure.code,
+            message: interaction.failure.message,
+            ...(interaction.failure.occurredAt === undefined ? {} : { occurredAt: interaction.failure.occurredAt }),
+          }
+          : interaction.failureSummary?.trim()
+            ? { code: 'explicit-brain.interpret-failed', message: interaction.failureSummary.trim() }
+            : undefined
+      const statusFacts = {
+        state: interaction.state,
+        steps,
+        waitingForUser: interaction.state === 'awaiting-clarification',
+        ...(failureError === undefined ? {} : { error: failureError }),
+      }
       if (response) {
         const index = explicitTurns.indexOf(response)
         explicitTurns[index] = { ...response, statusFacts }
@@ -487,7 +531,9 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     if (task.sourceInteractionId !== undefined || attachedTaskTurnIds.has(task.taskId.value)) continue
     // Completed unlinked work keeps its own answered questions. It is still
     // never attributed to a guessed chat turn.
-    turns.push(...(ACTIVE_TASK_STATES.has(task.state) || (task.state === 'succeeded' && task.output.trim() === '' && (task.events?.length ?? 0) > 0)
+    turns.push(...(ACTIVE_TASK_STATES.has(task.state)
+      || FAILED_TASK_STATES.has(task.state)
+      || (task.state === 'succeeded' && task.output.trim() === '' && (task.events?.length ?? 0) > 0)
       ? taskTurns(task)
       : consumedRequestTurns(task)))
   }
@@ -500,6 +546,15 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     })
   }
 
+  const roundEntries: { readonly round: MainTopicConversationRound; readonly sortAt?: number; readonly index: number }[] = []
+  const roundSortTime = (values: readonly (string | undefined)[]): number | undefined => {
+    for (const value of values) {
+      if (typeof value !== 'string') continue
+      const parsed = Date.parse(value)
+      if (!Number.isNaN(parsed)) return parsed
+    }
+    return undefined
+  }
   const rounds: MainTopicConversationRound[] = []
   const turnsByInteraction = new Map<string, MainTopicTurn[]>()
   for (const turn of turns) {
@@ -518,21 +573,50 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     ]
     const answer = [...group].reverse().find((turn) => turn.role === 'jenny' && turn.kind === 'message')
     const result = group.find((turn) => turn.kind === 'result')
-    const summaryText = task?.latestSummary?.trim()
+    const errorTurn = [...group].reverse().find((turn) => turn.role === 'jenny' && turn.kind === 'error')
+    const summaryText = task?.latestSummary?.trim() || task?.checkpoint?.summary?.trim()
     const summary = summaryText && task !== undefined
       ? { text: excerpt(summaryText), source: 'recorded-summary' as const, sourceRef: `task:${task.taskId.value}` }
       : answer !== undefined
         ? { text: excerpt(answer.text), source: 'answer-excerpt' as const, sourceRef: answer.turnId }
         : result !== undefined
           ? { text: excerpt(result.text), source: 'result-excerpt' as const, sourceRef: result.turnId }
+          : errorTurn !== undefined && errorTurn.text.trim() !== ''
+            ? { text: excerpt(errorTurn.text), source: 'failure-excerpt' as const, sourceRef: errorTurn.turnId }
+            : interaction.failureSummary?.trim()
+              ? { text: excerpt(interaction.failureSummary), source: 'failure-excerpt' as const, sourceRef: `interaction:${interaction.interactionId}` }
+              : interaction.partial?.userMessage.trim()
+                ? { text: excerpt(interaction.partial.userMessage), source: 'recorded-summary' as const, sourceRef: `partial:${interaction.interactionId}` }
+                : undefined
+    const failureCheckpointRef = interaction.failure?.checkpointRef
+    const hasActiveFailure = interaction.failure !== undefined || interaction.failureSummary !== undefined
+    const checkpointOutcome = task !== undefined
+      ? task.checkpoint?.outcome
+      : hasActiveFailure
+        ? (failureCheckpointRef !== undefined
+          || (interaction.failure === undefined && interaction.roundCheckpointRef !== undefined)
+            ? 'failed' : undefined)
+        : interaction.roundCheckpointRef !== undefined
+          ? (CLOSED_INTERACTION_STATES.has(interaction.state)
+            ? interaction.state
+            : undefined)
           : undefined
+    const checkpointSummary = task?.checkpoint?.summary?.trim() || summary?.text
+    const checkpointRef = task !== undefined
+      ? task.checkpoint?.checkpointId
+      : hasActiveFailure && interaction.failure !== undefined
+        ? failureCheckpointRef
+        : interaction.roundCheckpointRef
+    const checkpoint = checkpointOutcome !== undefined && checkpointSummary !== undefined && checkpointRef !== undefined
+      ? { outcome: checkpointOutcome, summary: checkpointSummary, ref: checkpointRef }
+      : undefined
     const lane = task !== undefined
       ? task.state === 'succeeded' ? 'history' : ACTIVE_TASK_STATES.has(task.state) || FAILED_TASK_STATES.has(task.state) ? 'active' : 'unknown'
       : CLOSED_INTERACTION_STATES.has(interaction.state) ? 'history' : 'active'
     const removable = task !== undefined
       ? REMOVABLE_TASK_STATES.has(task.state)
       : REMOVABLE_INTERACTION_STATES.has(interaction.state)
-    rounds.push({
+    const entryRound: MainTopicConversationRound = {
       roundKey: `interaction:${interaction.interactionId}`,
       interactionId: interaction.interactionId,
       ...(task === undefined ? {} : { taskId: task.taskId }),
@@ -540,28 +624,57 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       removable,
       userText: interaction.rawInput,
       ...(summary === undefined ? {} : { summary }),
+      ...(checkpoint === undefined ? {} : { checkpoint }),
       messageRefs: group.map((turn) => turn.turnId),
+    }
+    roundEntries.push({
+      round: entryRound,
+      sortAt: roundSortTime([interaction.occurredAt, ...group.map((turn) => turn.occurredAt)]),
+      index: roundEntries.length,
     })
   }
   for (const task of visibleTaskInputs) {
     if (task.sourceInteractionId !== undefined
-      || rounds.some((round) => round.taskId?.value === task.taskId.value)) continue
+      || roundEntries.some((entry) => entry.round.taskId?.value === task.taskId.value)) continue
     const group = turns.filter((turn) => turn.taskId?.value === task.taskId.value)
     const result = group.find((turn) => turn.kind === 'result')
-    const summaryText = task.latestSummary?.trim()
+    const errorTurn = [...group].reverse().find((turn) => turn.role === 'jenny' && turn.kind === 'error')
+    const summaryText = task.latestSummary?.trim() || task.checkpoint?.summary?.trim()
     const summary = summaryText
       ? { text: excerpt(summaryText), source: 'recorded-summary' as const, sourceRef: `task:${task.taskId.value}` }
-      : result === undefined ? undefined
-        : { text: excerpt(result.text), source: 'result-excerpt' as const, sourceRef: result.turnId }
-    rounds.push({
+      : result !== undefined
+        ? { text: excerpt(result.text), source: 'result-excerpt' as const, sourceRef: result.turnId }
+        : errorTurn !== undefined && errorTurn.text.trim() !== ''
+          ? { text: excerpt(errorTurn.text), source: 'failure-excerpt' as const, sourceRef: errorTurn.turnId }
+          : undefined
+    const checkpointOutcome = task.checkpoint?.outcome
+    const checkpointSummary = task.checkpoint?.summary?.trim() || summary?.text
+    const checkpoint = checkpointOutcome !== undefined && checkpointSummary !== undefined && task.checkpoint?.checkpointId !== undefined
+      ? { outcome: checkpointOutcome, summary: checkpointSummary, ref: task.checkpoint.checkpointId }
+      : undefined
+    const entryRound: MainTopicConversationRound = {
       roundKey: `task:${task.taskId.value}`,
       taskId: task.taskId,
       lane: task.state === 'succeeded' ? 'history' : ACTIVE_TASK_STATES.has(task.state) || FAILED_TASK_STATES.has(task.state) ? 'active' : 'unknown',
       removable: REMOVABLE_TASK_STATES.has(task.state),
       ...(summary === undefined ? {} : { summary }),
+      ...(checkpoint === undefined ? {} : { checkpoint }),
       messageRefs: group.map((turn) => turn.turnId),
+    }
+    const taskStartEventAt = task.events?.find((event) => typeof event.occurredAt === 'string')?.occurredAt
+    roundEntries.push({
+      round: entryRound,
+      sortAt: roundSortTime([task.startedAt, taskStartEventAt, ...group.map((turn) => turn.occurredAt), task.updatedAt]),
+      index: roundEntries.length,
     })
   }
+  roundEntries.sort((left, right) => {
+    if (left.sortAt !== undefined && right.sortAt !== undefined && left.sortAt !== right.sortAt) {
+      return left.sortAt - right.sortAt
+    }
+    return left.index - right.index
+  })
+  rounds.push(...roundEntries.map((entry) => entry.round))
 
   // Decorate only the current task card. Historical questions keep their own
   // answer lifecycle and never inherit the task's subsequent live phase.

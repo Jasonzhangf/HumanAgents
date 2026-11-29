@@ -157,6 +157,12 @@ const TASK_RESULT_READ_TOOL: ProviderToolDefinition = {
   inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'],
     properties: { taskId: NONEMPTY_STRING_SCHEMA } },
 };
+const TASK_RESUME_TOOL: ProviderToolDefinition = {
+  toolId: 'task.resume',
+  description: 'Continue or recover an existing task in the host-authorized project using only taskId. Use only after task.read_result when the user asks to continue a stopped, failed, or resumable blocked task. Reports actual released continuation state or exact blocker refusal.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'],
+    properties: { taskId: NONEMPTY_STRING_SCHEMA } },
+};
 const STRING_LIST_SCHEMA = { type: 'array', items: NONEMPTY_STRING_SCHEMA, uniqueItems: true };
 const PROJECT_SNAPSHOT_TOOL: ProviderToolDefinition = {
   toolId: 'project.snapshot',
@@ -364,6 +370,7 @@ export interface ExplicitBrainInterpretationInput {
   readonly requestCandidates?: readonly ExplicitBrainRequestCandidate[];
   /** Host-bound service read authority. Never serialized into business input. */
   readonly readTaskResult?: (taskId: string) => Promise<unknown>;
+  readonly resumeTask?: (taskId: string) => Promise<unknown>;
   readonly readProjectSnapshot?: (members?: readonly string[]) => Promise<unknown>;
   /**
    * Conversation project target carried by the input. When present the explicit
@@ -1469,6 +1476,7 @@ export function createProviderExplicitBrainInterpreter(input: {
       let endResult: ExplicitEndSubmission | undefined = continuation?.acceptedEnd ?? continuation?.partialDrain;
       const hasEndConclusion = () => endResult?.kind === 'accepted' || endResult?.kind === 'partial';
       let selectedSkillIds: readonly IntakeSkillId[] = [];
+      const readTaskResultIds = new Set<string>();
       const toolDetails = new Map<string, NonNullable<import('../../contracts/src/index.js').ExplicitInteractionToolActivity['detail']>>();
       let live: RetainedProviderTurn;
       try {
@@ -1600,6 +1608,11 @@ export function createProviderExplicitBrainInterpreter(input: {
           },
           ...(continuation?.acceptedEnd !== undefined || continuation?.partialDrain !== undefined ? {} : { tools: [SKILL_SELECTION_TOOL, ...(useEndProtocol ? [EXPLICIT_END_TOOL] : []),
             ...(request.readTaskResult === undefined ? [] : [TASK_RESULT_READ_TOOL]),
+            ...(request.resumeTask === undefined
+              || (!effectiveRequest.taskCandidates.some((c) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting', 'awaiting-clarification', 'paused'].includes(c.status))
+                && !(effectiveRequest.requestCandidates ?? []).some((c) => c.taskId !== undefined))
+              ? []
+              : [TASK_RESUME_TOOL]),
             ...(readProjectSnapshot === undefined ? [] : [PROJECT_SNAPSHOT_TOOL])] }),
           ...(!useEndProtocol ? {} : {
             onMalformedToolCallResult: async ({ requestId, call }) => {
@@ -1655,7 +1668,8 @@ export function createProviderExplicitBrainInterpreter(input: {
                   throw error;
                 }
               }
-              if (call.toolId === TASK_RESULT_READ_TOOL.toolId && request.readTaskResult !== undefined) {
+              if ((call.toolId === TASK_RESULT_READ_TOOL.toolId && request.readTaskResult !== undefined)
+                || (call.toolId === TASK_RESUME_TOOL.toolId && request.resumeTask !== undefined)) {
                 const args = call.arguments;
                 const rejected = (code: string, message: string): ProviderToolExecutionResult => ({
                   output: JSON.stringify({ status: 'failed', code, callId: call.callId, toolId: call.toolId, message, recoverable: true }),
@@ -1669,15 +1683,37 @@ export function createProviderExplicitBrainInterpreter(input: {
                   || typeof args.taskId !== 'string' || args.taskId.trim().length === 0) {
                   return rejected(`${call.toolId}.invalid-arguments`, `${call.toolId} requires only a non-empty taskId`);
                 }
+                if (call.toolId === TASK_RESUME_TOOL.toolId && !readTaskResultIds.has(args.taskId)) {
+                  return rejected(
+                    'task.resume.read-required',
+                    'Read the target task with task.read_result before calling task.resume so its state and blocker are verified.',
+                  );
+                }
                 try {
-                  const value = await request.readTaskResult(args.taskId);
+                  const value = call.toolId === TASK_RESUME_TOOL.toolId
+                    ? await request.resumeTask!(args.taskId)
+                    : await request.readTaskResult!(args.taskId);
+                  if (call.toolId === TASK_RESULT_READ_TOOL.toolId) {
+                    readTaskResultIds.add(args.taskId);
+                    if (value !== null && typeof value === 'object') {
+                      const execId = (value as { readonly executionTaskId?: unknown }).executionTaskId;
+                      if (typeof execId === 'string' && execId.trim().length > 0) readTaskResultIds.add(execId);
+                    }
+                  }
                   if (value !== null && typeof value === 'object') {
                     const result = value as Record<string, unknown>;
-                    const { blocker, resultAvailable } = result;
+                    const { blocker, resultAvailable, continuation } = result;
                     const failure = blocker !== null && typeof blocker === 'object' ? blocker as Record<string, unknown> : undefined;
+                    const continuationKind = continuation === 'released'
+                      || continuation === 'in-progress'
+                      || continuation === 'complete'
+                      || continuation === 'blocked'
+                      ? continuation
+                      : undefined;
                     toolDetails.set(key, { kind: 'task-result',
                       ...(typeof result.title === 'string' && result.title !== args.taskId ? { title: result.title.slice(0, 160) } : {}),
                       ...(typeof result.status === 'string' ? { taskState: result.status } : {}),
+                      ...(continuationKind !== undefined ? { continuation: continuationKind } : {}),
                       ...(typeof result.publicationState === 'string' ? { publicationState: result.publicationState } : {}),
                       ...(typeof resultAvailable === 'boolean' ? { resultAvailable } : {}),
                       ...(typeof failure?.code === 'string' && typeof failure.reason === 'string' && typeof failure.nextStep === 'string' ? {
@@ -1692,9 +1728,11 @@ export function createProviderExplicitBrainInterpreter(input: {
                     return rejected(`${call.toolId}.task-not-found`, 'No such task in the current host scope; select an available taskId or ask for clarification');
                   }
                   if (error instanceof UiRuntimeApiError
-                    && error.code === 'explicit-brain.task-outside-serve-scope') {
-                    return rejected(error.code,
-                      'Task result is outside this conversation project; select a task in the current project or ask for clarification');
+                    && (error.code === 'explicit-brain.task-outside-serve-scope'
+                      || error.code === 'task.continue.unauthorized')) {
+                    return rejected(error.code, error.code === 'task.continue.unauthorized'
+                      ? error.message
+                      : 'Task result is outside this conversation project; select a task in the current project or ask for clarification');
                   }
                   throw error;
                 }
@@ -1790,6 +1828,7 @@ export function createProviderExplicitBrainInterpreter(input: {
               const call = result ?? providerEvent.toolCall;
               const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
                 : call?.toolId === TASK_RESULT_READ_TOOL.toolId ? 'read-task-result'
+                : call?.toolId === TASK_RESUME_TOOL.toolId ? 'resume-task'
                 : call?.toolId === PROJECT_SNAPSHOT_TOOL.toolId ? 'project-snapshot'
                 : call?.toolId === EXPLICIT_END_TOOL.toolId ? 'submit-turn' : undefined;
               if (kind !== undefined && call !== undefined) {

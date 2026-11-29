@@ -1152,3 +1152,19 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
     } finally { globalThis.document = previousDocument }
   }
 })
+
+test('failed matching turn settles both explicitToolActivityFinished and isTurnToolActivityFinished', () => {
+  const failedTurn = {
+    turnId: 'explicit-status:i-fail',
+    interactionId: 'i-fail',
+    role: 'jenny',
+    kind: 'status',
+    statusFacts: {
+      state: 'matching',
+      steps: [],
+      error: { code: 'explicit-brain.interpret-failed', message: 'provider timed out' },
+    },
+  }
+  assert.equal(explicitToolActivityFinished(failedTurn), true)
+  assert.equal(isTurnToolActivityFinished(failedTurn), true)
+})

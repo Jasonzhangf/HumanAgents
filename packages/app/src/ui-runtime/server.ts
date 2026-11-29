@@ -1056,7 +1056,7 @@ async function handleRequest(
     // Recovery opts into conversation routing only with an explicit selector.
     // Bare task control retains the existing bound project service.
     const scopedTaskRecovery = (
-      (/^\/api\/tasks\/[^/]+\/(resume|recover)$/.test(path)
+      (/^\/api\/tasks\/[^/]+\/(resume|recover|continue)$/.test(path)
         && (url.searchParams.has('scope') || url.searchParams.has('projectKey')))
       || (/^\/api\/tasks\/[^/]+\/stop$/.test(path)
         && (url.searchParams.has('scope') || (url.searchParams.has('projectKey') && !url.searchParams.has('mode'))))
@@ -2006,13 +2006,49 @@ async function handleRequest(
     if (explicitClarification && method === 'POST') {
       const body = await readBody(request);
       const interactionId = decodeURIComponent(explicitClarification[1]!);
+      const answer = requireString(body, 'answer');
+      let expectedQuestion: string | undefined;
+      if (Object.hasOwn(body, 'expectedQuestion') && body.expectedQuestion !== undefined) {
+        if (typeof body.expectedQuestion !== 'string' || body.expectedQuestion.trim() === '') {
+          throw new UiRuntimeApiError(
+            'request.invalid-field',
+            APP_OWNER,
+            'expectedQuestion must be a non-empty string',
+            'provide the matching clarification question text',
+            400,
+          );
+        }
+        expectedQuestion = body.expectedQuestion;
+      }
+      let expectedClarificationIndex: number | undefined;
+      if (Object.hasOwn(body, 'expectedClarificationIndex') && body.expectedClarificationIndex !== undefined) {
+        if (typeof body.expectedClarificationIndex !== 'number'
+          || !Number.isInteger(body.expectedClarificationIndex)
+          || body.expectedClarificationIndex < 0) {
+          throw new UiRuntimeApiError(
+            'request.invalid-field',
+            APP_OWNER,
+            'expectedClarificationIndex must be a non-negative integer',
+            'provide the non-negative clarification round index',
+            400,
+          );
+        }
+        expectedClarificationIndex = body.expectedClarificationIndex;
+      }
+      const expected = expectedQuestion === undefined && expectedClarificationIndex === undefined
+        ? undefined
+        : {
+          ...(expectedQuestion === undefined ? {} : { expectedQuestion }),
+          ...(expectedClarificationIndex === undefined ? {} : { expectedClarificationIndex }),
+        };
       if (requestedScope !== undefined && scopedConversationBackend !== undefined) {
-        const scoped = await scopedConversationBackend.answerClarification(requestedScope, interactionId, requireString(body, 'answer'));
+        const scoped = await scopedConversationBackend.answerClarification(requestedScope, interactionId, answer, expected);
         writeScopedValue(response, 200, scoped);
       } else {
         writeJson(response, 200, await service.answerExplicitClarification({
           interactionId,
-          answer: requireString(body, 'answer'),
+          answer,
+          ...expected,
         }));
       }
       return;
@@ -2548,6 +2584,71 @@ async function handleRequest(
       const task = requestedScope === undefined
         ? await service.recoverTask(taskId, options)
         : await scopedConversationBackend!.recoverTask(requestedScope, taskId, options);
+      writeJson(response, 200, {
+        state: task.state,
+        taskId: task.taskId.value,
+        allowedActions: task.allowedActions,
+        checkpoint: task.checkpoint,
+      });
+      return;
+    }
+    const taskContinue = /^\/api\/tasks\/([^/]+)\/continue$/.exec(path);
+    if (taskContinue && method === 'POST') {
+      const body = await readBody(request);
+      let expectedOperationId: string | undefined;
+      if (Object.hasOwn(body, 'expectedOperationId') && body.expectedOperationId !== undefined) {
+        if (typeof body.expectedOperationId !== 'string' || body.expectedOperationId.trim() === '') {
+          throw new UiRuntimeApiError(
+            'request.invalid-field',
+            APP_OWNER,
+            'expectedOperationId must be a non-empty string',
+            'provide the current task operationId',
+            400,
+          );
+        }
+        expectedOperationId = body.expectedOperationId;
+      }
+      let expectedExecutionEpoch: number | undefined;
+      if (Object.hasOwn(body, 'expectedExecutionEpoch') && body.expectedExecutionEpoch !== undefined) {
+        if (typeof body.expectedExecutionEpoch !== 'number'
+          || !Number.isInteger(body.expectedExecutionEpoch)
+          || body.expectedExecutionEpoch < 0) {
+          throw new UiRuntimeApiError(
+            'request.invalid-field',
+            APP_OWNER,
+            'expectedExecutionEpoch must be a non-negative integer',
+            'provide the current task executionEpoch',
+            400,
+          );
+        }
+        expectedExecutionEpoch = body.expectedExecutionEpoch;
+      }
+      let idempotencyKey: string | undefined;
+      if (Object.hasOwn(body, 'idempotencyKey') && body.idempotencyKey !== undefined) {
+        if (typeof body.idempotencyKey !== 'string' || body.idempotencyKey.trim() === '') {
+          throw new UiRuntimeApiError(
+            'request.invalid-field',
+            APP_OWNER,
+            'idempotencyKey must be a non-empty string',
+            'provide a unique continuation idempotencyKey',
+            400,
+          );
+        }
+        idempotencyKey = body.idempotencyKey;
+      }
+      const continueOptions = expectedOperationId === undefined
+        && expectedExecutionEpoch === undefined
+        && idempotencyKey === undefined
+        ? undefined
+        : {
+          ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
+          ...(expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch }),
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        };
+      const taskId = id('task', decodeURIComponent(taskContinue[1]!));
+      const task = requestedScope === undefined
+        ? await service.continueTask(taskId, continueOptions)
+        : await scopedConversationBackend!.continueTask(requestedScope, taskId, continueOptions);
       writeJson(response, 200, {
         state: task.state,
         taskId: task.taskId.value,

@@ -146,6 +146,12 @@ export function taskSemantics(toolId, args, report) {
     field('任务', input.title)
     field('状态', ownLabel(TASK_STATE_LABELS, input.taskState, input.taskState))
     field('发布状态', ownLabel(PUBLICATION_STATE_LABELS, input.publicationState, input.publicationState))
+    if (input.resultAvailable === true) add('已取得已发布结果正文')
+    else if (input.resultAvailable === false) add('暂无已发布结果正文')
+    if (input.blocker && typeof input.blocker === 'object') {
+      field('阻塞原因', string(input.blocker.reason))
+      field('下一步', string(input.blocker.nextStep))
+    }
     explained = Object.keys(input).length > 0
   } else if (toolId === 'humanagent.internal.project-snapshot') {
     title = '查看项目进展'
@@ -154,6 +160,11 @@ export function taskSemantics(toolId, args, report) {
     title = '继续原任务'
     field('任务', input.title)
     field('继续状态', ownLabel(CONTINUATION_LABELS, input.continuation, input.continuation))
+    field('状态', ownLabel(TASK_STATE_LABELS, input.taskState, input.taskState))
+    if (input.blocker && typeof input.blocker === 'object') {
+      field('阻塞原因', string(input.blocker.reason))
+      field('下一步', string(input.blocker.nextStep))
+    }
     explained = Object.keys(input).length > 0
   } else if (toolId === 'humanagent.internal.submit-turn') {
     title = '提交本轮判断'

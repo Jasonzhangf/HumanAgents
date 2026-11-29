@@ -23,8 +23,11 @@ current execution, original goal, pending question, and committed results.
 | Provider or task failure can recover | The original owner retries or recovers. Preserve the task, context, original error and recovery condition. |
 | No authorized action remains | State the exact reason, the available next step, and the person or evidence needed. Advance any independent work. |
 
-Use only advertised tools. `task.read_result` reads by exact task ID. When the host
-provides a continuation operation with current-user authority, use it on that same task.
+Use only advertised tools. `task.read_result` reads by exact task ID. When `task.resume` is
+advertised and the user asks to continue an eligible stopped, failed, or blocked task,
+first read its state with `task.read_result` and then call `task.resume` on that exact
+task ID; report continued execution only after actual release. When the host provides a
+continuation operation with current-user authority, use it on that same task.
 A recovery refusal is evidence. It does not authorize a new task, external effect, or
 an unconditional retry. Never consider an ordinary status message or a model-generated
 answer proof that an external effect took place.

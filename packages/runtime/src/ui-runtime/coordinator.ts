@@ -274,11 +274,13 @@ export interface RuntimeTaskSnapshot {
   readonly title: string;
   readonly directive: string;
   readonly directiveRevision: number;
+  readonly executedDirectiveRevision?: number;
   readonly boardOwner?: RuntimeTaskBoardOwner;
   readonly taskKind: 'work' | 'inspection';
   readonly state: LifecycleState;
   readonly currentState: string;
   readonly nextStep: string;
+  readonly createdAt?: string;
   readonly updatedAt: string;
   readonly input: string;
   readonly output: string;
@@ -1354,8 +1356,37 @@ function pendingTaskNextStepText(next: NextAction): string {
  * is not a human decision: the row keeps a concrete error/checkpoint action, or
  * points at task detail. Actual stop and retry-stop duties survive this rule.
  */
+function settledBlockedAllowedActions(
+  record: Pick<TaskRecord, 'allowedActions' | 'error' | 'postCommitRecoveryPending' | 'checkpoint' | 'operationId' | 'executionEpoch' | 'events'>,
+): string[] {
+  const retainedStopActions = record.allowedActions.filter((action) => action === 'stop' || action === 'retry-stop');
+  if (retainedStopActions.length > 0) return retainedStopActions;
+  if (record.checkpoint?.recoveryOutcome === 'recovery-hold-effect-unknown') return ['recover', 'stop'];
+  const recoveryHeld = record.postCommitRecoveryPending === true
+    || record.error?.code === 'execution.context-commit-hook.blocked'
+    || record.error?.code?.startsWith('inspection.stop-settlement') === true
+    || record.error?.code === 'recovery.facts.corrupt';
+  if (recoveryHeld || record.checkpoint === undefined) return [];
+  const opId = record.operationId?.value;
+  if (opId === undefined) return [];
+  const latestFinal = [...record.events].reverse().find((event) =>
+    event.kind === 'execution.terminal'
+    && event.terminalPhase === 'final'
+    && event.operationId === opId);
+  if (latestFinal === undefined) return [];
+  if (record.executionEpoch !== undefined && latestFinal.executionEpoch !== record.executionEpoch) {
+    return [];
+  }
+  const latestStartedEpoch = [...record.events].reverse().find((event) =>
+    event.kind === 'execution.started' && event.operationId === opId)?.executionEpoch;
+  if (latestStartedEpoch !== undefined && latestFinal.executionEpoch !== latestStartedEpoch) {
+    return [];
+  }
+  return ['start'];
+}
+
 function applySettledTaskProjection(
-  record: Pick<TaskRecord, 'state' | 'currentState' | 'nextStep' | 'allowedActions' | 'error' | 'publicOutput'>,
+  record: Pick<TaskRecord, 'state' | 'currentState' | 'nextStep' | 'allowedActions' | 'error' | 'publicOutput' | 'postCommitRecoveryPending' | 'checkpoint' | 'operationId' | 'executionEpoch' | 'events'>,
   fallbackNextStep: string,
 ): void {
   record.currentState = record.state === 'waiting' ? '等待中' : lifecycleStateLabel(record.state);
@@ -1371,7 +1402,10 @@ function applySettledTaskProjection(
   } else if (record.state === 'failed' || record.state === 'cancelled') {
     record.allowedActions = retainedStopActions.length > 0 ? retainedStopActions : ['start'];
     record.nextStep = record.error?.nextAction ?? '检查错误 owner 与 next action';
-  } else if (record.state === 'waiting' || record.state === 'blocked') {
+  } else if (record.state === 'blocked') {
+    record.allowedActions = settledBlockedAllowedActions(record);
+    record.nextStep = record.error?.nextAction ?? fallbackNextStep;
+  } else if (record.state === 'waiting') {
     record.allowedActions = retainedStopActions;
     record.nextStep = record.error?.nextAction ?? fallbackNextStep;
   } else {
@@ -1706,11 +1740,15 @@ function taskSnapshotFromRecord(record: TaskRecord, scopes: ReadonlyMap<string, 
     title: record.title,
     directive: record.directive,
     directiveRevision: record.directiveRevision,
+    ...(record.allocation?.directiveRevision === undefined
+      ? {}
+      : { executedDirectiveRevision: record.allocation.directiveRevision }),
     boardOwner: record.boardOwner,
     taskKind: record.taskKind,
     state: record.state,
     currentState: record.currentState,
     nextStep: record.nextStep,
+    createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     input: record.input,
     output: record.output,
@@ -1969,7 +2007,9 @@ export async function projectDurableTaskInventory(input: {
             || record.state === 'failed'
             || record.state === 'cancelled'
             ? ['start']
-            : [];
+            : record.state === 'blocked'
+              ? settledBlockedAllowedActions(record)
+              : [];
         }
         record.currentNode = record.state === 'stopped'
           ? RUNTIME_NODE_MARKERS.checkpointCommit
@@ -2724,6 +2764,9 @@ export class RuntimeTaskCoordinator {
       title: record.title,
       directive: record.directive,
       directiveRevision: record.directiveRevision,
+      ...(record.allocation?.directiveRevision === undefined
+        ? {}
+        : { executedDirectiveRevision: record.allocation.directiveRevision }),
       createdAt: record.createdAt,
       taskCounter,
       boardOwner: record.boardOwner,
@@ -2811,6 +2854,9 @@ export class RuntimeTaskCoordinator {
       title,
       directive: record.directive,
       directiveRevision: record.directiveRevision,
+      ...(record.allocation?.directiveRevision === undefined
+        ? {}
+        : { executedDirectiveRevision: record.allocation.directiveRevision }),
       updatedAt,
     });
     record.title = title;
@@ -9363,7 +9409,9 @@ export class RuntimeTaskCoordinator {
             || task.state === 'failed'
             || task.state === 'cancelled'
             ? ['start']
-            : [];
+            : task.state === 'blocked'
+              ? settledBlockedAllowedActions(task)
+              : [];
         }
         task.currentNode = task.state === 'stopped' ? RUNTIME_NODE_MARKERS.checkpointCommit : task.currentNode;
         task.updatedAt = task.events.at(-1)?.occurredAt ?? task.updatedAt;
@@ -9454,6 +9502,9 @@ export class RuntimeTaskCoordinator {
       title: record.title,
       directive: record.directive,
       directiveRevision: record.directiveRevision,
+      ...(record.allocation?.directiveRevision === undefined
+        ? {}
+        : { executedDirectiveRevision: record.allocation.directiveRevision }),
       boardOwner: record.boardOwner,
       taskKind: record.taskKind,
       state: record.state,

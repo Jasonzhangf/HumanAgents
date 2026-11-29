@@ -1,0 +1,1475 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { ProviderAdapter, ResponsesProviderCodec, V3ProviderHttpTransport, filesystemProviderEvidenceSink } from '../../packages/adapters/provider/src/index.js';
+import { providerRawContentReader } from '../../packages/adapters/provider/src/evidence.js';
+import { ImmutableAssetStore } from '../../packages/adapters/filesystem/src/index.js';
+import { JsonlInteractionHelperJournal } from '../../packages/adapters/jsonl/src/interaction-helper-journal.js';
+import { JsonlInteractionParentTurnJournal } from '../../packages/adapters/jsonl/src/interaction-parent-turn-journal.js';
+import { JsonlOrganJournal } from '../../packages/adapters/jsonl/src/index.js';
+import { DeterministicMemoryBackend } from '../../packages/adapters/memory/src/index.js';
+import { ScopedConversationBackend, scopedSessionFromUiRuntime } from '../../packages/app/src/conversation-scope-backend.js';
+import {
+  createProviderExplicitBrainInterpreter,
+  type ExplicitBrainInputInterpreter,
+  type ExplicitBrainInterpretationInput,
+} from '../../packages/app/src/explicit-brain-runtime.js';
+import { acquireDaemonLease } from '../../packages/app/src/supervisor/index.js';
+import { FakeReplayExecutionRuntimePort, FileCheckpointStore, UiRuntimeJournal, UiRuntimeService } from '../../packages/app/src/ui-runtime/index.js';
+import { ensureControlLayout, resolveRuntimePaths } from '../../packages/config/src/index.js';
+import {
+  id,
+  type Checkpoint,
+  type ExecutionRuntimePort,
+  type InteractionParentProviderExecutionIdentityRef,
+  type ProviderBinding,
+} from '../../packages/contracts/src/index.js';
+import { checkpointCommitId } from '../../packages/runtime/src/checkpoints/coordinator.js';
+import type { ExplicitInteractionStepInput } from '../../packages/runtime/src/intake/explicit-intake.js';
+import { MemoryCoordinator } from '../../packages/runtime/src/memory/index.js';
+import { projectDurableTaskInventory, RuntimeTaskCoordinator } from '../../packages/runtime/src/ui-runtime/coordinator.js';
+import { projectMainTopic } from '../../packages/ui/projection/main-topic.js';
+
+const organId = id('organ', 'organ-continue-test');
+const binding: ProviderBinding = {
+  bindingId: 'binding-continue-test',
+  providerId: 'provider-continue-test',
+  protocol: 'responses',
+  endpointRef: 'http://recorded.test',
+  modelRef: 'model-continue-test',
+  configDigest: 'sha256:continue-config',
+  capabilityDigest: 'sha256:continue-cap',
+};
+
+const unusedInterpreter: ExplicitBrainInputInterpreter = {
+  async interpret() {
+    throw new Error('unused interpreter');
+  },
+};
+
+function createTestService(
+  root: string,
+  port: ExecutionRuntimePort,
+  explicitBrainInterpreter: ExplicitBrainInputInterpreter = unusedInterpreter,
+): UiRuntimeService {
+  const journal = new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl'));
+  return new UiRuntimeService({
+    mode: 'fake',
+    organId,
+    binding,
+    port,
+    checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+    attentionPort: {
+      async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+      async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+    },
+    providerState: 'ready',
+    journal,
+    closurePort: journal,
+    memory: {
+      coordinator: new MemoryCoordinator(),
+      backend: new DeterministicMemoryBackend(),
+      projectKey: 'project-continue-test',
+      roleId: 'execution',
+    },
+    explicitBrainInterpreter,
+    runtimeComposition: { admitExecution: async () => {} },
+  });
+}
+
+async function waitFor(condition: () => boolean, label: string, timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+test('settled blocked checkpoint allows start across live and cold replay while unsettled mid-close blocked stays ineligible', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-continue-blocked-'));
+  try {
+    // 1. Unsettled blocked checkpoint without final execution.terminal must NOT grant start in inventory or hydration.
+    const unsettledTaskId = id('task', 'unsettled-blocked');
+    const unsettledOpId = id('operation', 'unsettled-op');
+    const unsettledCycleId = id('cycle', 'ui-cycle-1');
+    const unsettledScope = { organId, taskId: unsettledTaskId, cycleId: unsettledCycleId, operationId: unsettledOpId };
+    const unsettledRecords = [
+      { kind: 'task.created' as const, taskId: unsettledTaskId, taskCounter: 1, title: '未收拢阻塞任务', directive: 'do work', directiveRevision: 1, createdAt: '2026-11-29T01:00:00.000Z' },
+      { kind: 'operation.started' as const, taskId: unsettledTaskId, operationId: unsettledOpId, cycleId: unsettledCycleId, scope: unsettledScope, operationCounter: 1, cycleCounter: 1, executionEpoch: 1, startedAt: '2026-11-29T01:00:01.000Z', input: 'do work' },
+    ];
+    const unsettledCheckpoint: Checkpoint = {
+      id: id('checkpoint', 'ckpt-unsettled'),
+      scope: unsettledScope,
+      cycleId: unsettledCycleId,
+      seq: 1,
+      previousCheckpointId: null,
+      directiveRevision: 1,
+      executionEpoch: 1,
+      outcome: 'blocked',
+      summary: 'checkpoint committed before provider close',
+      recoveryStateRef: { evidenceId: id('evidence', 'rec-1'), kind: 'operation', source: 'humanagent.runtime', locator: 'op/rec', scope: unsettledScope },
+      evidenceRefs: [],
+      next: { kind: 'recover', ref: 'recovery' },
+    };
+    const committed = {
+      checkpoint: unsettledCheckpoint,
+      previous: null,
+      commitRef: { commitId: checkpointCommitId(unsettledCheckpoint), journalSeq: 1, recordDigest: 'fixture', scope: unsettledScope },
+    };
+    const coldInventory = await projectDurableTaskInventory({
+      records: unsettledRecords,
+      checkpointFor: () => ({ readLatest: async () => committed, readCommitted: async () => committed }),
+    });
+    assert.deepEqual(coldInventory.entries[0]?.snapshot.allowedActions, []);
+
+    const coldCoord = new RuntimeTaskCoordinator({
+      organId,
+      createDriver: async () => { throw new Error('unused'); },
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      journal: {
+        replay: () => unsettledRecords,
+        append: () => {},
+        latest: () => undefined,
+      } as never,
+      checkpointStoreFor: () => ({
+        readLatest: async () => committed,
+        readCommitted: async () => committed,
+        verify: async () => ({ valid: true }),
+        readExecutionPosition: async () => null,
+      }) as never,
+    });
+    await coldCoord.hydrate();
+    assert.deepEqual(coldCoord.taskSnapshot(unsettledTaskId).allowedActions, []);
+
+    // 2. Settled blocked checkpoint with final execution.terminal grants start on live + cold replay,
+    // and continueTask rejects succeeded tasks.
+    const blockedPort = new FakeReplayExecutionRuntimePort({
+      binding,
+      stepDelayMs: 5,
+      replay: [
+        { kind: 'model', state: 'model', summary: 'model started' },
+        { kind: 'terminal', state: 'blocked', summary: 'review gate is waiting', terminalState: 'blocked' },
+      ],
+    });
+    const service = createTestService(root, blockedPort);
+    const created = service.createTask({ title: '可继续的阻塞任务', directive: '继续执行评估' });
+    await service.startExecution(created.taskId, { prompt: '继续执行评估' });
+    await waitFor(
+      () => service.taskDashboard(created.taskId).state === 'blocked' && service.taskDashboard(created.taskId).checkpoint !== undefined,
+      'task to enter committed blocked state',
+    );
+
+    const blockedDashboard = service.taskDashboard(created.taskId);
+    assert.equal(blockedDashboard.state, 'blocked');
+    assert.deepEqual(blockedDashboard.allowedActions, ['start']);
+
+    const succeedingService = createTestService(root, new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 5 }));
+    await succeedingService.hydrate();
+    const hydratedDashboard = succeedingService.taskDashboard(created.taskId);
+    assert.equal(hydratedDashboard.state, 'blocked');
+    assert.deepEqual(hydratedDashboard.allowedActions, ['start']);
+
+    const continued = await succeedingService.continueTask(created.taskId);
+    assert.equal(continued.executionEpoch, 2);
+    await waitFor(() => succeedingService.taskDashboard(created.taskId).state === 'succeeded', 'continued epoch to succeed');
+
+    await assert.rejects(
+      () => succeedingService.continueTask(created.taskId),
+      /已完成的任务不能从恢复继续入口重复发起/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('task.resume requires prior task.read_result, ordinary unrelated input never gets resumeTask', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-task-resume-tool-'));
+  let requestCount = 0;
+  const resumedTaskIds: string[] = [];
+  const toolOutputs: string[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ data: [{ id: 'model-continue-test' }], status: 'ok' }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const wire = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+      tools?: readonly { name?: string }[];
+      input?: readonly { type?: string; output?: string }[];
+    };
+    if (wire.tools === undefined) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end([
+        { type: 'response.created', response: { id: 'drain' } },
+        { type: 'response.output_text.done', item_id: 'drain-text', text: 'transport drained' },
+        { type: 'response.completed', response: { id: 'drain' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    for (const item of wire.input ?? []) {
+      if (item.type === 'function_call_output' && typeof item.output === 'string') toolOutputs.push(item.output);
+    }
+    requestCount += 1;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (requestCount === 1) {
+      // First call task_resume without reading result -> must be rejected with task.resume.read-required.
+      assert.equal(wire.tools?.some((tool) => tool.name === 'task_resume'), true);
+      response.end([
+        { type: 'response.created', response: { id: 'resp-1' } },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc-premature-resume',
+            call_id: 'call-premature-resume',
+            name: 'task_resume',
+            arguments: JSON.stringify({ taskId: 'task-blocked-1' }),
+          },
+        },
+        { type: 'response.completed', response: { id: 'resp-1' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    if (requestCount === 2) {
+      response.end([
+        { type: 'response.created', response: { id: 'resp-2' } },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc-read',
+            call_id: 'call-read-1',
+            name: 'task_read_result',
+            arguments: JSON.stringify({ taskId: 'task-blocked-1' }),
+          },
+        },
+        { type: 'response.completed', response: { id: 'resp-2' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    if (requestCount === 3) {
+      response.end([
+        { type: 'response.created', response: { id: 'resp-3' } },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc-resume',
+            call_id: 'call-resume-1',
+            name: 'task_resume',
+            arguments: JSON.stringify({ taskId: 'task-blocked-1' }),
+          },
+        },
+        { type: 'response.completed', response: { id: 'resp-3' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    response.end([
+      { type: 'response.created', response: { id: 'resp-4' } },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          id: 'fc-end',
+          call_id: 'call-end-1',
+          name: 'humanagent_turn_end',
+          arguments: JSON.stringify({
+            kind: 'simple',
+            decision: {
+              kind: 'answer',
+              normalizedInput: '继续执行任务',
+              knownFacts: ['task-blocked-1 已恢复继续执行'],
+              decisionRefs: ['task-blocked-1'],
+              answer: '已为你继续执行任务 task-blocked-1。',
+            },
+            checkpointRecord: { index: { action: '恢复继续旧任务', result: '已继续执行' } },
+          }),
+        },
+      },
+      { type: 'response.completed', response: { id: 'resp-4' } },
+    ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing server port');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  try {
+    const paths = await resolveRuntimePaths({ controlRoot: join(root, 'control'), workspace: process.cwd() });
+    await ensureControlLayout(paths);
+    const lease = await acquireDaemonLease(paths);
+    const localBinding: ProviderBinding = { ...binding, endpointRef: baseUrl };
+    const evidence = filesystemProviderEvidenceSink(new ImmutableAssetStore(join(root, 'assets')));
+    const organJournal = new JsonlOrganJournal(join(root, 'organ.jsonl'));
+    const parentJournal = new JsonlInteractionParentTurnJournal(organJournal);
+    const helpers = new JsonlInteractionHelperJournal(organJournal);
+    const transport = new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+      binding: localBinding,
+      baseUrl,
+      source: 'http',
+      evidence,
+    });
+    const port = new ProviderAdapter<InteractionParentProviderExecutionIdentityRef>({
+      binding: localBinding,
+      routeRef: 'model-continue-test',
+      codec: new ResponsesProviderCodec(),
+      evidence,
+      transport,
+    });
+    const interpreter = createProviderExplicitBrainInterpreter({
+      organId,
+      interactionScopeId: 'continue-test',
+      binding: localBinding,
+      port,
+      parentJournal,
+      checkpointJournal: helpers,
+      helperJournal: helpers,
+      lease,
+      turnHelperJournal: helpers,
+      rawEvidence: evidence,
+      rawContent: providerRawContentReader(evidence),
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('business execution is forbidden'); },
+      templateRoot: join(process.cwd(), 'packages/agent-templates/templates'),
+    });
+    const steps: ExplicitInteractionStepInput[] = [];
+    const request: ExplicitBrainInterpretationInput = {
+      interactionId: 'int-resume-1',
+      inputRevision: 1,
+      sourceRef: 'ui:1',
+      rawInput: '继续之前的任务',
+      clarifications: [],
+      taskCandidates: [{
+        taskId: 'task-blocked-1',
+        title: '旧阻塞任务',
+        status: 'blocked',
+        currentInput: '继续评估目录结构',
+      }],
+      readTaskResult: async (taskId) => ({
+        taskId,
+        title: '旧阻塞任务',
+        status: 'blocked',
+        publicationState: 'committed',
+        resultAvailable: false,
+      }),
+      resumeTask: async (taskId) => {
+        resumedTaskIds.push(taskId);
+        return {
+          taskId,
+          title: '旧阻塞任务',
+          status: 'running',
+          continuation: 'released',
+          resultAvailable: true,
+        };
+      },
+      onStep: (step) => {
+        steps.push(step);
+      },
+    };
+    const output = await interpreter.interpret(request);
+    assert.equal(toolOutputs.some((raw) => raw.includes('task.resume.read-required')), true);
+    assert.deepEqual(resumedTaskIds, ['task-blocked-1']);
+    assert.equal(output.kind, 'answer');
+    assert.equal(
+      steps.some((step) => step.kind === 'tool.finished' && step.tool?.kind === 'resume-task' && step.tool?.detail?.kind === 'task-result' && step.tool.detail.continuation === 'released'),
+      true,
+    );
+
+    // Ordinary unrelated input in UiRuntimeService must NOT bind resumeTask even if a blocked task exists.
+    const serviceRoot = join(root, 'unrelated-service');
+    let unrelatedResumeTask: unknown = 'unset';
+    const unrelatedService = createTestService(
+      serviceRoot,
+      new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 5,
+        replay: [{ kind: 'terminal', state: 'blocked', summary: 'waiting', terminalState: 'blocked' }],
+      }),
+      {
+        interpret: async (input) => {
+          unrelatedResumeTask = input.resumeTask;
+          return {
+            kind: 'answer',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            decisionRefs: [],
+            answer: '与旧任务无关的回答',
+          };
+        },
+      },
+    );
+    const blockedTask = unrelatedService.createTask({ title: '旧阻塞任务', directive: 'd' });
+    await unrelatedService.startExecution(blockedTask.taskId, { prompt: 'd' });
+    await waitFor(() => unrelatedService.taskDashboard(blockedTask.taskId).state === 'blocked', 'blocked task');
+    const unrelatedId = await unrelatedService.receiveExplicitInput({
+      sourceRef: 'ui:unrelated',
+      rawInput: '今天天气如何',
+      channel: 'business',
+    });
+    await unrelatedService.interpretExplicitInput({ interactionId: unrelatedId });
+    assert.equal(unrelatedResumeTask, undefined);
+  } finally {
+    server.closeIdleConnections?.();
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('failed interpretInteraction persists committed failure checkpoint, GET stays read-only, legacy omits uncheckpointed badge', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-round-failure-ckpt-'));
+  try {
+    const scopeRoot = join(root, 'scopes');
+    await mkdir(scopeRoot, { recursive: true });
+    let fail = true;
+    const service = createTestService(root, new FakeReplayExecutionRuntimePort({ binding }), {
+      interpret: async () => {
+        if (fail) throw new Error('provider timed out during explicit turn');
+        return {
+          kind: 'answer',
+          normalizedInput: '请继续评估目录结构',
+          knownFacts: [],
+          decisionRefs: [],
+          answer: '已完成结构评估',
+        };
+      },
+    });
+    const scope = { kind: 'alex' } as const;
+    const backend = new ScopedConversationBackend({
+      descriptors: [{
+        scope,
+        scopeKey: 'alex',
+        canonicalAddress: 'agent://alex',
+        agentId: 'alex',
+        role: 'ceo',
+      }],
+      sessions: new Map([['alex', scopedSessionFromUiRuntime(service)]]),
+      stateRoot: scopeRoot,
+    });
+    const receipt = await backend.receiveInput(scope, {
+      sourceRef: 'ui:fail-1',
+      rawInput: '请继续评估目录结构',
+      channel: 'business',
+    });
+    const interactionId = receipt.value.interactionId;
+    await assert.rejects(
+      () => backend.interpretInteraction(scope, interactionId),
+      /provider timed out during explicit turn/,
+    );
+
+    const alexBeforeRead = await readFile(join(scopeRoot, 'alex.json'), 'utf8');
+    const response = await backend.readMainTopic(scope);
+    const alexAfterRead = await readFile(join(scopeRoot, 'alex.json'), 'utf8');
+    assert.equal(alexAfterRead, alexBeforeRead, 'GET /api/main-topic must remain strictly read-only');
+
+    const round = response.value.rounds?.find((item) => item.interactionId === interactionId);
+    if (!round) throw new Error('expected explicit round to be projected');
+    assert.equal(round.summary?.source, 'failure-excerpt');
+    assert.match(round.summary?.text ?? '', /provider timed out during explicit turn/);
+    assert.equal(round.checkpoint?.outcome, 'failed');
+    assert.match(round.checkpoint?.ref ?? '', /^explicit-journal:seq:\d+:[a-f0-9]+$/);
+
+    const alexState = JSON.parse(alexBeforeRead) as { checkpointRefs?: string[] };
+    assert.equal(alexState.checkpointRefs?.includes(round.checkpoint!.ref!), true);
+
+    // Retry preserves prior roundHistory while recording the succeeding round outcome.
+    fail = false;
+    await backend.interpretInteraction(scope, interactionId);
+    const inspected = await service.inspectExplicitInteraction(interactionId);
+    assert.equal(inspected.roundHistory?.map((entry) => entry.outcome).join(','), 'failed,answered');
+
+    // Legacy interaction without a committed checkpointRef produces no fabricated checkpoint.
+    const legacyProjection = projectMainTopic({
+      projectKey: 'legacy-proj',
+      projectName: 'legacy',
+      workspaceCwd: '/tmp/legacy',
+      mode: 'fake',
+      interactions: [{
+        interactionId: 'legacy-1',
+        state: 'answered',
+        rawInput: 'hello',
+        reply: 'world',
+        steps: [],
+      }],
+      tasks: [],
+    });
+    assert.equal(legacyProjection.rounds[0]?.summary?.text, 'world');
+    assert.equal(legacyProjection.rounds[0]?.checkpoint, undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('stale epoch-1 terminal with epoch-2 blocked checkpoint denies start on durable inventory and hydrate', async () => {
+  const staleTaskId = id('task', 'task-stale-epoch-blocked');
+  const staleOpId = id('operation', 'op-stale-epoch');
+  const staleCycleId = id('cycle', 'cycle-1');
+  const staleScope = {
+    organId,
+    taskId: staleTaskId,
+    cycleId: staleCycleId,
+    operationId: staleOpId,
+  };
+  const epoch2Checkpoint: Checkpoint = {
+    id: id('checkpoint', 'ckpt-epoch-2-blocked'),
+    scope: staleScope,
+    cycleId: staleCycleId,
+    seq: 1,
+    previousCheckpointId: null,
+    directiveRevision: 1,
+    executionEpoch: 2,
+    outcome: 'blocked',
+    summary: 'epoch 2 blocked without epoch 2 final terminal',
+    recoveryStateRef: { evidenceId: id('evidence', 'rec-epoch-2'), kind: 'operation', source: 'humanagent.runtime', locator: 'op/rec', scope: staleScope },
+    evidenceRefs: [],
+    next: { kind: 'recover', ref: 'recovery' },
+  };
+  const staleRecords = [
+    { kind: 'task.created' as const, taskId: staleTaskId, title: 'epoch mismatch task', directive: 'eval', directiveRevision: 1, createdAt: '2026-11-29T01:00:00.000Z', taskCounter: 1 },
+    {
+      kind: 'operation.prepared' as const,
+      allocation: { runtimeId: 'rt-1', taskId: staleTaskId, operationId: staleOpId, executionEpoch: 1, assignmentId: 'assign-1', scope: staleScope, inputRefs: ['in-1'], ownerId: 'humanagent.runtime', directiveRevision: 1, inputRevision: 1, orchestrated: false },
+      input: 'eval',
+      operationCounter: 1,
+      cycleCounter: 1,
+    },
+    { kind: 'operation.started' as const, taskId: staleTaskId, operationId: staleOpId, cycleId: staleCycleId, scope: staleScope, executionEpoch: 1, operationCounter: 1, cycleCounter: 1, startedAt: new Date(500).toISOString(), input: 'eval', orchestrated: false },
+    {
+      kind: 'operation.event' as const,
+      operationId: staleOpId,
+      event: { eventId: 'ev-ep1-started', seq: 1, occurredAt: new Date(500).toISOString(), taskId: staleTaskId, operationId: staleOpId.value, executionEpoch: 1, kind: 'execution.started' as const, state: 'running' as const, summary: 'ep1 started', evidenceRefs: [] },
+    },
+    {
+      kind: 'operation.event' as const,
+      operationId: staleOpId,
+      event: { eventId: 'ev-ep1-final', seq: 2, occurredAt: new Date(600).toISOString(), taskId: staleTaskId, operationId: staleOpId.value, executionEpoch: 1, kind: 'execution.terminal' as const, state: 'blocked' as const, terminalPhase: 'final' as const, summary: 'ep1 blocked', evidenceRefs: [] },
+    },
+  ];
+  const committedEpoch2 = {
+    checkpoint: epoch2Checkpoint,
+    previous: null,
+    commitRef: { commitId: checkpointCommitId(epoch2Checkpoint), journalSeq: 1, recordDigest: 'fixture', scope: staleScope },
+  };
+  const inventory = await projectDurableTaskInventory({
+    records: staleRecords,
+    checkpointFor: () => ({ readLatest: async () => committedEpoch2, readCommitted: async () => committedEpoch2 }),
+  });
+  assert.deepEqual(inventory.entries[0]?.snapshot.allowedActions, []);
+
+  const coord = new RuntimeTaskCoordinator({
+    organId,
+    createDriver: async () => { throw new Error('unused'); },
+    attentionPort: {
+      async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+      async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+    },
+    journal: { replay: () => staleRecords, append: () => {}, latest: () => undefined } as never,
+    checkpointStoreFor: () => ({
+      readLatest: async () => committedEpoch2,
+      readCommitted: async () => committedEpoch2,
+      verify: async () => ({ valid: true }),
+      readExecutionPosition: async () => null,
+    }) as never,
+  });
+  await coord.hydrate();
+  assert.deepEqual(coord.taskSnapshot(staleTaskId).allowedActions, []);
+});
+
+test('retry keyword question omits resumeTask and retained waiting operation resumes accurately', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-finding2-3-'));
+  try {
+    let seenResumeTask: unknown = 'unset';
+    const service = createTestService(
+      root,
+      new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 5,
+        replay: [{ kind: 'terminal', state: 'blocked', summary: 'blocked', terminalState: 'blocked' }],
+      }),
+      {
+        interpret: async (input) => {
+          seenResumeTask = input.resumeTask;
+          return {
+            kind: 'answer',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            decisionRefs: [],
+            answer: 'Retry policy explains backoff intervals.',
+          };
+        },
+      },
+    );
+    const blocked = service.createTask({ title: '评估目录结构', directive: 'd' });
+    await service.startExecution(blocked.taskId, { prompt: 'd' });
+    await waitFor(() => service.taskDashboard(blocked.taskId).state === 'blocked', 'blocked');
+
+    const questionId = await service.receiveExplicitInput({
+      sourceRef: 'ui:question',
+      rawInput: 'What is a retry policy?',
+      channel: 'business',
+    });
+    await service.interpretExplicitInput({ interactionId: questionId });
+    assert.equal(seenResumeTask, undefined, 'ordinary technical question mentioning retry must not bind resumeTask');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('retained waiting execution without inputRequest invokes resume selector and post-release waiting stays released', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-finding3-waiting-'));
+  try {
+    // 1. Blocked task that releases epoch 2 via startExecution and immediately asks a question (`waiting`):
+    //    `task.resume` must report `continuation: 'released'` from the release receipt, not `'blocked'`.
+    const blockedServiceRoot = join(root, 'blocked-to-waiting');
+    await mkdir(blockedServiceRoot, { recursive: true });
+    let blockedToWaitingService: UiRuntimeService | undefined;
+    let triggerWaitingOnRelease = false;
+    class BlockedThenWaitingPort extends FakeReplayExecutionRuntimePort {
+      private lastStart?: Parameters<FakeReplayExecutionRuntimePort['start']>[0];
+      override async start(input: Parameters<FakeReplayExecutionRuntimePort['start']>[0]) {
+        this.lastStart = input;
+        return super.start(input);
+      }
+      override async submit(input: Parameters<FakeReplayExecutionRuntimePort['submit']>[0]) {
+        const result = await super.submit(input);
+        const started = this.lastStart;
+        if (triggerWaitingOnRelease && started !== undefined) {
+          blockedToWaitingService?.openTaskInputRequest({
+            taskId: started.taskId,
+            operationId: started.operationId.value,
+            executionEpoch: started.executionEpoch,
+            turnId: 'turn-ep2-wait',
+            question: '请确认继续范围',
+            schemaRef: 'schema:test',
+            reason: 'need scope',
+            impact: 'scope',
+          });
+        }
+        return result;
+      }
+    }
+    const customPort = new BlockedThenWaitingPort({
+      binding,
+      stepDelayMs: 5,
+      replay: [{ kind: 'terminal', state: 'blocked', summary: 'blocked before retry', terminalState: 'blocked' }],
+    });
+    const blockedToWaitingJournal = new UiRuntimeJournal(join(blockedServiceRoot, 'ui-runtime-journal.jsonl'));
+    blockedToWaitingService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: customPort,
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(blockedServiceRoot, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      journal: blockedToWaitingJournal,
+      closurePort: blockedToWaitingJournal,
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          const targetId = input.taskCandidates[0]!.taskId;
+          await input.readTaskResult?.(targetId);
+          const resumed = await input.resumeTask?.(targetId) as { readonly continuation?: string; readonly action?: string } | undefined;
+          assert.equal(resumed?.continuation, 'released', 'release receipt must drive released outcome even when state moves to waiting');
+          assert.equal('action' in (resumed ?? {}), false, 'model tool result must omit internal control action');
+          return {
+            kind: 'answer',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            decisionRefs: [targetId],
+            answer: '已释放新执行轮次并进入等待确认。',
+          };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const created = blockedToWaitingService.createTask({ title: '发布后立即等待的任务', directive: 'd' });
+    await blockedToWaitingService.startExecution(created.taskId, { prompt: 'd' });
+    await waitFor(() => blockedToWaitingService!.taskDashboard(created.taskId).state === 'blocked', 'initial blocked');
+    triggerWaitingOnRelease = true;
+    const interactId = await blockedToWaitingService.receiveExplicitInput({
+      sourceRef: 'ui:blocked-to-wait',
+      rawInput: `继续 ${created.taskId.value}`,
+      channel: 'business',
+    });
+    await blockedToWaitingService.interpretExplicitInput({ interactionId: interactId });
+    await blockedToWaitingService.stop(created.taskId).catch(() => {});
+    await waitFor(
+      () => ['stopped', 'succeeded', 'failed', 'blocked', 'waiting'].includes(blockedToWaitingService!.taskDashboard(created.taskId).state),
+      'epoch 2 settled before cleanup',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // 2. Waiting execution WITHOUT inputRequest consults resolveColdExecutionResumeRequest instead of blindly rejecting `waiting`.
+    const waitingTaskId = id('task', 'task-retained-waiting');
+    const waitingOpId = id('operation', 'op-retained-waiting');
+    const waitingCycleId = id('cycle', 'cycle-1');
+    const waitingScope = { organId, taskId: waitingTaskId, cycleId: waitingCycleId, operationId: waitingOpId };
+    const waitingJournal = new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl'));
+    waitingJournal.append({ kind: 'task.created', taskId: waitingTaskId, title: '可恢复等待任务', directive: 'd', directiveRevision: 1, createdAt: '2026-11-29T01:00:00.000Z', taskCounter: 1 });
+    waitingJournal.append({
+      kind: 'operation.prepared',
+      allocation: { runtimeId: 'rt-w', taskId: waitingTaskId, operationId: waitingOpId, executionEpoch: 1, assignmentId: 'a-w', scope: waitingScope, inputRefs: ['i-w'], ownerId: 'humanagent.runtime', directiveRevision: 1, inputRevision: 1, orchestrated: false },
+      input: 'd',
+      operationCounter: 1,
+      cycleCounter: 1,
+    });
+    waitingJournal.append({
+      kind: 'operation.started',
+      taskId: waitingTaskId,
+      operationId: waitingOpId,
+      cycleId: waitingCycleId,
+      scope: waitingScope,
+      executionEpoch: 1,
+      operationCounter: 1,
+      cycleCounter: 1,
+      startedAt: '2026-11-29T01:00:01.000Z',
+      input: 'd',
+      orchestrated: false,
+    });
+    let resumeSelectorCalled = 0;
+    const waitingService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      projectKey: 'project-continue-test',
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      journal: waitingJournal,
+      closurePort: waitingJournal,
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          await input.readTaskResult?.(waitingTaskId.value);
+          const resumed = await input.resumeTask?.(waitingTaskId.value) as { readonly continuation?: string; readonly action?: string } | undefined;
+          assert.equal(resumed?.continuation, 'released');
+          assert.equal('action' in (resumed ?? {}), false, 'model tool result must omit internal control action');
+          return {
+            kind: 'answer',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            decisionRefs: [waitingTaskId.value],
+            answer: '已恢复保留操作。',
+          };
+        },
+      },
+      runtimeComposition: {
+        admitExecution: async () => {},
+        createExecutionPorts: () => ({
+          createDriver: () => { throw new Error('unused'); },
+          resolveColdExecutionResumeRequest: async ({ taskId, operationId }) => {
+            resumeSelectorCalled += 1;
+            return {
+              organId,
+              taskId,
+              operationId,
+              runtimeId: 'rt-w',
+              assignmentId: 'a-w',
+              scope: waitingScope,
+              inputRefs: ['i-w'],
+              input: 'd',
+              ownerId: 'humanagent.runtime',
+              businessTurnId: 'turn-w-1',
+              predecessorCommit: { kind: 'input-request', requestId: 'req-w-1', question: 'prev', expectedRevision: 1, answer: 'ok' },
+            } as never;
+          },
+        }),
+      },
+    });
+    await waitingService.hydrate();
+    waitingService.resumeExecution = async (taskId, input) => ({
+      state: 'released',
+      taskId: taskId.value,
+      operationId: input.operationId.value,
+      businessTurnId: 'turn-w-1',
+      executionEpoch: 1,
+    });
+    const directId = await waitingService.receiveExplicitInput({
+      sourceRef: 'ui:resume-retained-2',
+      rawInput: `继续 ${waitingTaskId.value}`,
+      channel: 'business',
+    });
+    await waitingService.interpretExplicitInput({ interactionId: directId });
+    assert.ok(resumeSelectorCalled >= 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('partial ref stays journal-backed, split append preserves committed answer, failure append never masks primary error, and cold read never writes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-finding4-5-6-'));
+  try {
+    const scopeRoot = join(root, 'scopes');
+    await mkdir(scopeRoot, { recursive: true });
+    const journal = new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl'));
+    let mode: 'fail-second-append' | 'fail-failure-append' = 'fail-second-append';
+    const origAppend = journal.append.bind(journal);
+    journal.append = ((record) => {
+      if (record.kind === 'explicit-brain.state' && record.state) {
+        const serialized = JSON.stringify(record.state);
+        if (mode === 'fail-second-append' && serialized.includes('explicit-journal:seq:') && serialized.includes('已回答完成')) {
+          // 1st append (outcome = answered) succeeded; 2nd append (attaching roundCheckpointRef) fails.
+          throw new Error('injected second append failure');
+        }
+        if (mode === 'fail-failure-append' && serialized.includes('处理未完成')) {
+          throw new Error('injected failure append error');
+        }
+      }
+      return origAppend(record);
+    }) as typeof journal.append;
+
+    let failInterpret = false;
+    const service = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      journal,
+      closurePort: journal,
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret() {
+          if (failInterpret) throw new Error('original primary interpret timeout');
+          return {
+            kind: 'answer',
+            normalizedInput: 'q1',
+            knownFacts: [],
+            decisionRefs: [],
+            answer: '已回答完成',
+          };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+
+    // Cold read with prebound session + empty store must NOT write anything to stateRoot.
+    const scope = { kind: 'alex' } as const;
+    const preboundBackend = new ScopedConversationBackend({
+      descriptors: [{ scope, scopeKey: 'alex', canonicalAddress: 'agent://alex', agentId: 'alex', role: 'ceo' }],
+      sessions: new Map([['alex', scopedSessionFromUiRuntime(service)]]),
+      stateRoot: scopeRoot,
+    });
+    await preboundBackend.readMainTopic(scope);
+    await assert.rejects(() => readFile(join(scopeRoot, 'alex.json'), 'utf8'), /ENOENT/);
+
+    // Cold read with createSession + empty store must NOT invoke createSession or write stateRoot.
+    let createCalls = 0;
+    const factoryBackend = new ScopedConversationBackend({
+      descriptors: [{ scope, scopeKey: 'alex', canonicalAddress: 'agent://alex', agentId: 'alex', role: 'ceo' }],
+      createSession: () => { createCalls += 1; return scopedSessionFromUiRuntime(service); },
+      stateRoot: scopeRoot,
+    });
+    await factoryBackend.readMainTopic(scope);
+    assert.equal(createCalls, 0);
+    await assert.rejects(() => readFile(join(scopeRoot, 'alex.json'), 'utf8'), /ENOENT/);
+
+    // Outcome append succeeds + 2nd ref-attach append fails -> interpretExplicitInput resolves cleanly
+    // without failing the caller, and live state remains `answered`.
+    const answerId = await service.receiveExplicitInput({ sourceRef: 'ui:1', rawInput: 'q1', channel: 'business' });
+    const answerResult = await service.interpretExplicitInput({ interactionId: answerId });
+    assert.equal(answerResult.state, 'answered', 'committed answer must stay answered and return cleanly when ref-attach append fails');
+
+    // Primary interpret failure must NOT be replaced by secondary failure append error.
+    mode = 'fail-failure-append';
+    failInterpret = true;
+    const failId = await service.receiveExplicitInput({ sourceRef: 'ui:2', rawInput: 'q2', channel: 'business' });
+    await assert.rejects(() => service.interpretExplicitInput({ interactionId: failId }), /original primary interpret timeout/);
+
+    // Finding 9 + 10 projection invariants: matching failure propagates statusFacts.error,
+    // and unlinked task rounds sort by immutable start time across live updates.
+    const projection = projectMainTopic({
+      projectKey: 'proj',
+      projectName: 'proj',
+      workspaceCwd: '/tmp/proj',
+      mode: 'fake',
+      interactions: [{
+        interactionId: 'i-newer',
+        rawInput: '第二轮请求',
+        occurredAt: '2026-11-29T00:00:20.000Z',
+        state: 'matching',
+        failureSummary: 'provider timed out',
+        failure: { code: 'explicit-brain.interpret-failed', message: 'provider timed out' },
+        steps: [],
+      }],
+      tasks: [{
+        taskId: id('task', 't-older-unlinked'),
+        title: '更早启动的独立任务',
+        state: 'blocked',
+        stateLabel: '受阻',
+        currentNode: 'provider.execute',
+        nextStep: '恢复继续',
+        output: '',
+        startedAt: '2026-11-29T00:00:10.000Z',
+        updatedAt: '2026-11-29T00:00:30.000Z',
+        events: [{
+          eventId: 'ev-older-1',
+          seq: 1,
+          occurredAt: '2026-11-29T00:00:10.000Z',
+          taskId: id('task', 't-older-unlinked'),
+          operationId: 'op-older',
+          executionEpoch: 1,
+          kind: 'execution.started',
+          state: 'running',
+          summary: 'started',
+          evidenceRefs: [],
+        }],
+      }],
+    });
+    const matchingTurn = projection.turns.find((turn) => turn.interactionId === 'i-newer' && turn.role === 'jenny');
+    assert.equal(matchingTurn?.statusFacts?.error?.code, 'explicit-brain.interpret-failed');
+    assert.equal(matchingTurn?.statusFacts?.error?.message, 'provider timed out');
+    assert.deepEqual(projection.rounds.map((round) => round.roundKey), [
+      'task:t-older-unlinked',
+      'interaction:i-newer',
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('review #3 edge cases: target mismatch, negative phrasing, held recover, partial without journal, stale ref, failure clearing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-review3-edges-'));
+  try {
+    // 1. Authorization rejects negative phrasing, question phrasing, and mismatched named task titles.
+    const service = createTestService(root, new FakeReplayExecutionRuntimePort({
+      binding,
+      stepDelayMs: 5,
+      replay: [{ kind: 'terminal', state: 'blocked', summary: 'blocked', terminalState: 'blocked' }],
+    }), {
+      interpret: async (input) => {
+        const payroll = input.taskCandidates.find((t) => t.title === 'Payroll Migration')!;
+        if (input.rawInput === 'Resume the task Billing Audit.') {
+          // Even if resumeTask is bound (because Billing Audit exists), calling it on Payroll Migration MUST fail!
+          await assert.rejects(async () => {
+            await input.readTaskResult?.(payroll.taskId);
+            await input.resumeTask?.(payroll.taskId);
+          }, /task\.continue\.unauthorized|未授权/);
+        }
+        return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
+      },
+    });
+    const billing = service.createTask({ title: 'Billing Audit', directive: 'billing' });
+    const payroll = service.createTask({ title: 'Payroll Migration', directive: 'payroll' });
+    await service.startExecution(billing.taskId, { prompt: 'billing' });
+    await service.startExecution(payroll.taskId, { prompt: 'payroll' });
+    await waitFor(() => service.taskDashboard(payroll.taskId).state === 'blocked', 'payroll blocked');
+
+    const svcAny = service as unknown as {
+      isExplicitTaskContinuationAuthorized(
+        interaction: { readonly rawInput: string; readonly clarifications?: readonly { readonly answer?: string }[] },
+        resolvedTask?: unknown,
+        resolvedExecution?: unknown,
+      ): boolean;
+      continueTaskWithReceipt(taskId: ReturnType<typeof id<'task'>>): Promise<{ readonly continuation: string }>;
+      recoverTask: typeof service.recoverTask;
+      taskDashboard: typeof service.taskDashboard;
+    };
+    const payrollSnap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(payroll.taskId);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Do not resume the task Billing Audit.' }), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Should I resume the task Billing Audit?' }), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Resume the task Billing Audit.' }, payrollSnap, payrollSnap), false);
+
+    // 2. recoverTask returning recovery-hold-effect-unknown must yield continuation: 'blocked', not 'released'.
+    const origDashboard = svcAny.taskDashboard.bind(service);
+    const origRecover = svcAny.recoverTask.bind(service);
+    svcAny.taskDashboard = () => ({ ...origDashboard(payroll.taskId), state: 'blocked', allowedActions: ['recover'] });
+    svcAny.recoverTask = async () => {
+      const snap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(payroll.taskId);
+      (snap as { checkpoint?: unknown }).checkpoint = {
+        ...(snap.checkpoint ?? {
+          id: id('checkpoint', 'ckpt-hold'),
+          scope: { organId, taskId: payroll.taskId, cycleId: id('cycle', 'c1'), operationId: id('operation', 'op-h') },
+          cycleId: id('cycle', 'c1'),
+          seq: 1,
+          previousCheckpointId: null,
+          directiveRevision: 1,
+          executionEpoch: 1,
+          summary: 'held',
+          recoveryStateRef: { evidenceId: id('evidence', 'ev-h'), kind: 'operation', source: 'humanagent.runtime', locator: 'op/h', scope: { organId, taskId: payroll.taskId, cycleId: id('cycle', 'c1'), operationId: id('operation', 'op-h') } },
+          evidenceRefs: [],
+          next: { kind: 'recover', ref: 'hold' },
+        }),
+        outcome: 'blocked',
+        recoveryOutcome: 'recovery-hold-effect-unknown',
+      };
+      return {
+        ...origDashboard(payroll.taskId),
+        state: 'blocked',
+        checkpoint: { checkpointId: 'ckpt-hold', outcome: 'blocked', summary: 'held' },
+      } as never;
+    };
+    const heldReceipt = await svcAny.continueTaskWithReceipt(payroll.taskId);
+    assert.equal(heldReceipt.continuation, 'blocked');
+    svcAny.taskDashboard = origDashboard;
+    svcAny.recoverTask = origRecover;
+
+    // 3. Partial turn without a bound journal must reject instead of returning an unjournaled partialRef.
+    const noJournalService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `nj-${taskId.value}-${cycleId.value}.jsonl`)),
+      closurePort: { append() {}, latest() { return undefined; }, replay() { return []; } } as never,
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          return {
+            kind: 'partial',
+            partialRef: `partial:${input.interactionId}`,
+            interactionId: input.interactionId,
+            inputRevision: input.inputRevision,
+            turnId: 'nj-turn',
+            failedAttempt: 3,
+            maxAttempts: 3,
+            userMessage: '未完成',
+            recoverable: true,
+            errors: [{ path: 'goal', message: 'missing' }],
+          };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const njId = await noJournalService.receiveExplicitInput({ sourceRef: 'ui:nj', rawInput: 'test', channel: 'business' });
+    await assert.rejects(() => noJournalService.interpretExplicitInput({ interactionId: njId }), /explicit-brain\.journal-required|持久化日志/);
+
+    // 4. Stale partial roundCheckpointRef is cleared when a later failure occurs, and retry clears failure before clarification.
+    let phase: 'partial' | 'fail-retry-without-ref' | 'clarify' = 'partial';
+    const partialJournal = new UiRuntimeJournal(join(root, 'partial-fail-journal.jsonl'));
+    const origAppend = partialJournal.append.bind(partialJournal);
+    partialJournal.append = ((record) => {
+      if (phase === 'fail-retry-without-ref' && record.kind === 'explicit-brain.state' && record.state) {
+        const str = JSON.stringify(record.state);
+        if (str.includes('explicit-journal:seq:') && str.includes('continued failure boom')) {
+          throw new Error('fail attaching failure ref');
+        }
+      }
+      return origAppend(record);
+    }) as typeof partialJournal.append;
+    const retryService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `pf-${taskId.value}-${cycleId.value}.jsonl`)),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      journal: partialJournal,
+      closurePort: partialJournal,
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          if (phase === 'partial') {
+            return {
+              kind: 'partial',
+              partialRef: `partial:${input.interactionId}`,
+              interactionId: input.interactionId,
+              inputRevision: input.inputRevision,
+              turnId: 'pf-turn',
+              failedAttempt: 3,
+              maxAttempts: 3,
+              userMessage: '部分完成',
+              recoverable: true,
+              errors: [{ path: 'goal', message: 'missing' }],
+            };
+          }
+          if (phase === 'fail-retry-without-ref') throw new Error('continued failure boom');
+          return {
+            kind: 'clarification',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            decisionRefs: [],
+            question: '请确认具体范围？',
+          };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const scope = { kind: 'alex' } as const;
+    const scopeRoot = join(root, 'pf-scopes');
+    await mkdir(scopeRoot, { recursive: true });
+    const backend = new ScopedConversationBackend({
+      descriptors: [{ scope, scopeKey: 'alex', canonicalAddress: 'agent://alex', agentId: 'alex', role: 'ceo' }],
+      sessions: new Map([['alex', scopedSessionFromUiRuntime(retryService)]]),
+      stateRoot: scopeRoot,
+    });
+    const pfId = (await backend.receiveInput(scope, { sourceRef: 'ui:pf', rawInput: 'hello', channel: 'business' })).value.interactionId;
+    await backend.interpretInteraction(scope, pfId);
+    const partialSnap = await retryService.inspectExplicitInteraction(pfId);
+    assert.equal(partialSnap.roundCheckpointRef, undefined, 'C07 partial must not claim a semantic round checkpoint');
+    const topicAfterPartial = await backend.readMainTopic(scope);
+    const partialRound = topicAfterPartial.value.rounds?.find((r) => r.interactionId === pfId);
+    assert.equal(partialRound?.checkpoint, undefined, 'C07 partial round must not project 已做 checkpoint badge');
+
+    phase = 'fail-retry-without-ref';
+    await assert.rejects(() => backend.continueInteraction(scope, pfId, `partial:${pfId}`), /continued failure boom/);
+    const afterFailedContinue = await retryService.inspectExplicitInteraction(pfId);
+    assert.equal(afterFailedContinue.roundCheckpointRef, undefined, 'failed continuation must clear prior partial roundCheckpointRef');
+    const topicAfterFail = await backend.readMainTopic(scope);
+    const roundAfterFail = topicAfterFail.value.rounds?.find((r) => r.interactionId === pfId);
+    assert.equal(roundAfterFail?.checkpoint, undefined, 'failed continuation without checkpoint ref must not project checkpoint');
+
+    phase = 'clarify';
+    await backend.continueInteraction(scope, pfId, `partial:${pfId}`);
+    const topicAfterClarify = await backend.readMainTopic(scope);
+    const clarifyTurn = topicAfterClarify.value.turns.find((t) => t.interactionId === pfId && t.role === 'jenny' && t.statusFacts !== undefined);
+    assert.equal(clarifyTurn?.statusFacts?.error, undefined, 'prior failure must not settle subsequent clarification turn');
+
+    // 5. Additional review #4 checks:
+    // (a) Question/negation/substring title mismatch & latest clarification refusal
+    const shortBilling = service.createTask({ title: 'Billing', directive: 'short billing' });
+    const shortBillingSnap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(shortBilling.taskId);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: `Can I resume the task ${billing.taskId.value}?` }), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: `I will not resume the task ${billing.taskId.value}.` }), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Resume the task Billing Audit.' }, shortBillingSnap, shortBillingSnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Resume job Billing Audit.' }, shortBillingSnap, shortBillingSnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Resume blocked job Billing Audit.' }, shortBillingSnap, shortBillingSnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'I am not asking you to resume job Billing.' }, shortBillingSnap, shortBillingSnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: 'Please explain how to resume job Billing.' }, shortBillingSnap, shortBillingSnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({
+      rawInput: 'Continue',
+      clarifications: [{ answer: 'Continue' }, { answer: 'Do not resume it' }],
+    }), false);
+
+    // Stale expectedQuestion / expectedClarificationIndex on answerExplicitClarification must be rejected with 409 invalid-state.
+    let clarifyStep = 0;
+    const clarifyGuardService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `cl-${taskId.value}-${cycleId.value}.jsonl`)),
+      closurePort: new UiRuntimeJournal(join(root, 'cl-journal.jsonl')),
+      journal: new UiRuntimeJournal(join(root, 'cl-journal.jsonl')),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          clarifyStep += 1;
+          if (clarifyStep === 1) {
+            return {
+              kind: 'clarification',
+              normalizedInput: input.rawInput,
+              knownFacts: [],
+              decisionRefs: [],
+              question: 'Question 1?',
+            };
+          }
+          if (clarifyStep === 2) {
+            return {
+              kind: 'clarification',
+              normalizedInput: input.rawInput,
+              knownFacts: [],
+              decisionRefs: [],
+              question: 'Question 2?',
+            };
+          }
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'done' };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const guardInteractionId = await clarifyGuardService.receiveExplicitInput({
+      sourceRef: 'ui:clarify-guard',
+      rawInput: 'Ambiguous request',
+      channel: 'business',
+    });
+    await clarifyGuardService.interpretExplicitInput({ interactionId: guardInteractionId });
+    await clarifyGuardService.answerExplicitClarification({
+      interactionId: guardInteractionId,
+      answer: 'Answer 1',
+      expectedQuestion: 'Question 1?',
+      expectedClarificationIndex: 0,
+    });
+    await clarifyGuardService.interpretExplicitInput({ interactionId: guardInteractionId });
+    await assert.rejects(
+      () => clarifyGuardService.answerExplicitClarification({
+        interactionId: guardInteractionId,
+        answer: 'Late answer for Q1',
+        expectedQuestion: 'Question 1?',
+        expectedClarificationIndex: 0,
+      }),
+      (err: unknown) => err instanceof Error
+        && /clarification question has already changed/.test(err.message)
+        && (err as { httpStatus?: number }).httpStatus === 409,
+    );
+    await clarifyGuardService.answerExplicitClarification({
+      interactionId: guardInteractionId,
+      answer: 'Answer 2',
+      expectedQuestion: 'Question 2?',
+      expectedClarificationIndex: 1,
+    });
+
+    // Review #6 checks:
+    // (a) No-space Chinese task target (`继续任务导出对账清单`), clarification `继续` preserving target, and ambiguous bare `继续` refusal
+    const reconTask = service.createTask({ title: '导出对账清单', directive: 'export recon' });
+    const weeklyTask = service.createTask({ title: '发布周报', directive: 'publish weekly' });
+    await service.startExecution(reconTask.taskId, { prompt: 'export recon' });
+    await service.startExecution(weeklyTask.taskId, { prompt: 'publish weekly' });
+    await waitFor(() => service.taskDashboard(reconTask.taskId).state === 'blocked'
+      && service.taskDashboard(weeklyTask.taskId).state === 'blocked', 'both Chinese tasks blocked');
+    const reconSnap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(reconTask.taskId);
+    const weeklySnap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(weeklyTask.taskId);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '继续任务导出对账清单' }, reconSnap, reconSnap), true);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '继续任务导出对账清单' }, weeklySnap, weeklySnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({
+      rawInput: '继续任务导出对账清单',
+      clarifications: [{ answer: '继续' }],
+    }, weeklySnap, weeklySnap), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({
+      rawInput: '继续任务导出对账清单',
+      clarifications: [{ answer: '继续' }],
+    }, reconSnap, reconSnap), true);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '继续' }, reconSnap, reconSnap), false);
+
+    // (b) Stale continuation source selector rejection + idempotency + updated directive revision on continue
+    await service.updateTask(reconTask.taskId, { directive: 'Updated Recon Directive V2' });
+    const ep1Snap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(reconTask.taskId);
+    const firstContinue = await service.continueTask(reconTask.taskId, {
+      expectedOperationId: ep1Snap.operationId!,
+      expectedExecutionEpoch: ep1Snap.executionEpoch,
+      idempotencyKey: 'cont-key-1',
+    });
+    const dedupedContinue = await service.continueTask(reconTask.taskId, {
+      expectedOperationId: ep1Snap.operationId!,
+      expectedExecutionEpoch: ep1Snap.executionEpoch,
+      idempotencyKey: 'cont-key-1',
+    });
+    assert.equal(dedupedContinue.operationId, firstContinue.operationId, 'same idempotencyKey must coalesce duplicate continue');
+    await waitFor(() => service.taskDashboard(reconTask.taskId).state === 'blocked', 'recon ep2 settled blocked');
+    const ep2Snap = (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(reconTask.taskId);
+    assert.equal(ep2Snap.executionEpoch, (ep1Snap.executionEpoch ?? 1) + 1);
+    assert.equal(ep2Snap.input, 'Updated Recon Directive V2', 'continue after directive edit must run latest directive instead of stale input');
+    await assert.rejects(
+      () => service.continueTask(reconTask.taskId, {
+        expectedOperationId: ep1Snap.operationId!,
+        expectedExecutionEpoch: ep1Snap.executionEpoch,
+        idempotencyKey: 'delayed-tab-2',
+      }),
+      (err: unknown) => err instanceof Error
+        && (err as { httpStatus?: number }).httpStatus === 409
+        && (err as { code?: string }).code === 'task.continue.stale-source',
+    );
+    assert.equal(
+      (service as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(reconTask.taskId).executionEpoch,
+      ep2Snap.executionEpoch,
+      'rejected stale continue must not allocate a third execution',
+    );
+
+    // (c) task.resume model-facing tool result excludes internal control selectors (operationId, executionEpoch, action)
+    const trRoot = join(root, 'tool-result-sub');
+    await mkdir(trRoot, { recursive: true });
+    let resumedToolResult: Record<string, unknown> | undefined;
+    const toolResultService = createTestService(trRoot, new FakeReplayExecutionRuntimePort({
+      binding,
+      stepDelayMs: 5,
+      replay: [{ kind: 'terminal', state: 'blocked', summary: 'blocked once', terminalState: 'blocked' }],
+    }), {
+      interpret: async (input) => {
+        if (input.rawInput.includes('继续任务导出对账清单')) {
+          const target = input.taskCandidates.find((c) => c.title === '导出对账清单')!;
+          await input.readTaskResult?.(target.taskId);
+          resumedToolResult = await input.resumeTask?.(target.taskId) as Record<string, unknown>;
+        }
+        return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'resumed ok' };
+      },
+    });
+    const trTask = toolResultService.createTask({ title: '导出对账清单', directive: 'export recon' });
+    await toolResultService.startExecution(trTask.taskId, { prompt: 'export recon' });
+    await waitFor(() => toolResultService.taskDashboard(trTask.taskId).state === 'blocked', 'toolResultService blocked');
+    const trIntId = await toolResultService.receiveExplicitInput({ sourceRef: 'ui:tr', rawInput: '继续任务导出对账清单', channel: 'business' });
+    await toolResultService.interpretExplicitInput({ interactionId: trIntId });
+    assert.ok(resumedToolResult, 'task.resume tool must return result');
+    assert.equal('operationId' in resumedToolResult!, false, 'model tool result must exclude internal operationId');
+    assert.equal('executionEpoch' in resumedToolResult!, false, 'model tool result must exclude internal executionEpoch');
+    assert.equal('action' in resumedToolResult!, false, 'model tool result must exclude internal control action');
+
+    // (b) Duplicate concurrent interpretExplicitInput calls on the SAME interactionId must coalesce
+    //     synchronously without entering the interpreter more than once.
+    let sameIdInterpretCalls = 0;
+    let releaseBusyTurn!: () => void;
+    const busyGate = new Promise<void>((resolve) => { releaseBusyTurn = resolve; });
+    const busyService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `busy-${taskId.value}-${cycleId.value}.jsonl`)),
+      closurePort: new UiRuntimeJournal(join(root, 'busy-journal.jsonl')),
+      journal: new UiRuntimeJournal(join(root, 'busy-journal.jsonl')),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          if (input.rawInput === 'first') {
+            sameIdInterpretCalls += 1;
+            await busyGate;
+            return { kind: 'answer', normalizedInput: 'first', knownFacts: [], decisionRefs: [], answer: 'done' };
+          }
+          const busyErr = Object.assign(new Error('scope busy'), { code: 'explicit-brain.interaction-scope-busy' });
+          throw busyErr;
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const busyId1 = await busyService.receiveExplicitInput({ sourceRef: 'ui:b1', rawInput: 'first', channel: 'business' });
+    const busyId2 = await busyService.receiveExplicitInput({ sourceRef: 'ui:b2', rawInput: 'second', channel: 'business' });
+    const firstPromise = busyService.interpretExplicitInput({ interactionId: busyId1 });
+    const dupPromiseA = busyService.interpretExplicitInput({ interactionId: busyId1 });
+    const dupPromiseB = busyService.interpretExplicitInput({ interactionId: busyId1 });
+    await assert.rejects(() => busyService.interpretExplicitInput({ interactionId: busyId2 }), /scope busy/);
+    assert.equal((await busyService.inspectExplicitInteraction(busyId2)).failure, undefined, 'busy error must not set active round failure');
+    releaseBusyTurn();
+    const [r1, r2, r3] = await Promise.all([firstPromise, dupPromiseA, dupPromiseB]);
+    assert.equal(sameIdInterpretCalls, 1, 'concurrent duplicate calls on same interaction must coalesce onto single interpret invocation');
+    assert.equal(r1.state, 'answered');
+    assert.equal(r2.state, 'answered');
+    assert.equal(r3.state, 'answered');
+
+    // (c) Unlinked blocked task must produce non-empty messageRefs and keep card visible in Main Topic
+    const unlinkedBlocked = projectMainTopic({
+      projectKey: 'proj',
+      projectName: 'proj',
+      workspaceCwd: '/tmp/proj',
+      mode: 'fake',
+      interactions: [],
+      tasks: [{
+        taskId: id('task', 'unlinked-blocked-1'),
+        title: '独立阻塞任务',
+        state: 'blocked',
+        stateLabel: '已受阻',
+        currentNode: 'provider.execute',
+        nextStep: '继续',
+        output: '',
+        updatedAt: '2026-11-29T00:00:30.000Z',
+        checkpoint: { checkpointId: 'ckpt-u1', outcome: 'blocked', summary: 'blocked summary' },
+        allowedActions: ['start'],
+      }],
+    });
+    assert.equal(unlinkedBlocked.rounds[0]?.messageRefs.length, 1);
+    assert.equal(unlinkedBlocked.rounds[0]?.lane, 'active');
+
+    // (d) Service-level unlinked task keeps immutable createdAt ordering across child updates
+    let tick = 10;
+    const orderJournal = new UiRuntimeJournal(join(root, 'order-journal.jsonl'));
+    const orderService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      now: () => new Date(Date.UTC(2026, 10, 29, 0, 0, tick)),
+      port: new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 5 }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `ord-${taskId.value}-${cycleId.value}.jsonl`)),
+      closurePort: orderJournal,
+      journal: orderJournal,
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-test',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const oldParent = orderService.createTask({ title: 'T10 Unlinked Task', directive: 'd' });
+    tick = 20;
+    const midInteract = await orderService.receiveExplicitInput({ sourceRef: 'ui:ord-mid', rawInput: 'T20 round', channel: 'business' });
+    await orderService.interpretExplicitInput({ interactionId: midInteract });
+    tick = 30;
+    await orderService.startExecution(oldParent.taskId, { prompt: 'd' });
+    await waitFor(() => orderService.taskDashboard(oldParent.taskId).state === 'succeeded', 'unlinked parent succeeded at T30');
+    const orderedTopic = await orderService.readMainTopic();
+    assert.deepEqual(
+      orderedTopic.rounds.map((r) => r.roundKey),
+      [`task:${oldParent.taskId.value}`, `interaction:${midInteract}`],
+      'service readMainTopic must preserve task.created immutable order even when execution finishes at T30 after T20 round',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
