@@ -1310,16 +1310,20 @@ export class OrchestrationManager {
       // The produced body is carried by the result: the caller cannot know a
       // body that only exists after the worker ran. A caller-supplied subject
       // remains an explicit override.
+      const carriedResult = result as WorkResult & {
+        readonly executorEvidence?: readonly ExecutorReviewEvidence[];
+        readonly reviewSubjectBodies?: readonly string[];
+      };
       const overrides = new Map((input.reviewSubjects ?? []).map((subject) => [subject.ref, subject.body]));
       const subjects = input.assignment.targetRefs.map((ref, index) => ({
         ref,
-        body: overrides.get(ref) ?? result.producedArtifactBodies?.[index] ?? '',
+        body: overrides.get(ref) ?? carriedResult.reviewSubjectBodies?.[index] ?? result.producedArtifactBodies?.[index] ?? '',
       }));
       reviewMaterial = resolveReviewMaterial({
         workerAssignment: input.assignment,
         workerResult: result,
         subjects,
-        executorEvidence: (result as WorkResult & { readonly executorEvidence?: readonly ExecutorReviewEvidence[] }).executorEvidence,
+        executorEvidence: carriedResult.executorEvidence,
       });
     } catch (error) {
       return this.blockedResult(

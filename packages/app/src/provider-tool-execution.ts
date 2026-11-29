@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJsonStringify } from '../../contracts/src/explicit-brain.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { dirname, join, normalize, resolve, sep, relative } from 'node:path';
 import {
   CODE_SEARCH_CONTRACT_VERSION,
@@ -416,11 +416,23 @@ export async function readProducedArtifacts(
   const files: ReadProducedArtifactFile[] = [];
   const coveredNormalizedPaths = new Set<string>();
   const coveredResolvedPaths = new Set<string>();
-  const isCoveredPath = (candidate: string): boolean => coveredNormalizedPaths.has(normalize(candidate))
-    || (workspaceRoot !== undefined && coveredResolvedPaths.has(resolve(workspaceRoot, candidate)));
-  const markCoveredPath = (candidate: string): void => {
+  const coveredRealPaths = new Set<string>();
+  const isCoveredPath = async (candidate: string): Promise<boolean> => {
+    if (coveredNormalizedPaths.has(normalize(candidate))) return true;
+    if (workspaceRoot === undefined) return false;
+    const resolved = resolve(workspaceRoot, candidate);
+    if (coveredResolvedPaths.has(resolved)) return true;
+    const real = await realpath(resolved).catch(() => undefined);
+    if (real !== undefined && coveredRealPaths.has(real)) return true;
+    return false;
+  };
+  const markCoveredPath = async (candidate: string): Promise<void> => {
     coveredNormalizedPaths.add(normalize(candidate));
-    if (workspaceRoot !== undefined) coveredResolvedPaths.add(resolve(workspaceRoot, candidate));
+    if (workspaceRoot === undefined) return;
+    const resolved = resolve(workspaceRoot, candidate);
+    coveredResolvedPaths.add(resolved);
+    const real = await realpath(resolved).catch(() => undefined);
+    if (real !== undefined) coveredRealPaths.add(real);
   };
   let total = 0;
   if (options?.presentedArtifacts?.length) {
@@ -429,7 +441,7 @@ export async function readProducedArtifacts(
       const snapshotKey = `${item.assetRef}\0${item.digest}`;
       if (seenSnapshots.has(snapshotKey)) continue;
       seenSnapshots.add(snapshotKey);
-      markCoveredPath(item.path);
+      await markCoveredPath(item.path);
       if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
         files.push({
           path: item.path,
@@ -470,8 +482,8 @@ export async function readProducedArtifacts(
     }
   }
   for (const path of paths) {
-    if (isCoveredPath(path)) continue;
-    markCoveredPath(path);
+    if (await isCoveredPath(path)) continue;
+    await markCoveredPath(path);
     if (workspaceRoot === undefined) {
       files.push({ path, content: '[unreadable: workspace root is unbound]' });
       continue;

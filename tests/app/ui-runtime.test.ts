@@ -12070,6 +12070,7 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
   try {
     await mkdir(workspaceRoot, { recursive: true });
     await writeFile(join(workspaceRoot, 'humanagent-structure-assessment.md'), 'MUTABLE_WORKSPACE_COPY', 'utf8');
+    await symlink(join(workspaceRoot, 'humanagent-structure-assessment.md'), join(workspaceRoot, 'alias-assessment.md'));
     const toolOutputStore = createProviderToolOutputStore(root);
     const firstMarkdown = '# Assessment v1\n\nSnapshot one content.\n';
     const secondMarkdown = '# Assessment v2\n\nSnapshot two content.\n';
@@ -12095,27 +12096,35 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
     ]);
 
     // A broken immutable read MUST surface [unreadable: ...] and NEVER fall back to mutable workspaceRoot,
-    // even when write paths use an equivalent path spelling such as `./...`.
-    const mismatched = await readProducedArtifacts(workspaceRoot, ['./humanagent-structure-assessment.md'], {
-      toolOutputStore,
-      presentedArtifacts: [{
-        path: 'humanagent-structure-assessment.md',
-        assetRef: firstDescriptor.assetRef,
-        digest: `sha256:${'0'.repeat(64)}`,
-      }],
-    });
+    // even across `./...`, case variants, or symlink aliases.
+    const mismatched = await readProducedArtifacts(
+      workspaceRoot,
+      ['./humanagent-structure-assessment.md', 'HUMANAGENT-STRUCTURE-ASSESSMENT.MD', 'alias-assessment.md'],
+      {
+        toolOutputStore,
+        presentedArtifacts: [{
+          path: 'humanagent-structure-assessment.md',
+          assetRef: firstDescriptor.assetRef,
+          digest: `sha256:${'0'.repeat(64)}`,
+        }],
+      },
+    );
     assert.equal(mismatched.length, 1);
     assert.match(mismatched[0]!.content, /^\[unreadable: /);
     assert.equal(mismatched[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
 
-    // Omitting toolOutputStore also keeps presented paths covered and refuses workspace fallback.
-    const unboundStore = await readProducedArtifacts(workspaceRoot, ['./humanagent-structure-assessment.md'], {
-      presentedArtifacts: [{
-        path: 'humanagent-structure-assessment.md',
-        assetRef: firstDescriptor.assetRef,
-        digest: firstDescriptor.digest,
-      }],
-    });
+    // Omitting toolOutputStore also keeps presented paths covered across equivalent spellings and refuses workspace fallback.
+    const unboundStore = await readProducedArtifacts(
+      workspaceRoot,
+      ['./humanagent-structure-assessment.md', 'HUMANAGENT-STRUCTURE-ASSESSMENT.MD', 'alias-assessment.md'],
+      {
+        presentedArtifacts: [{
+          path: 'humanagent-structure-assessment.md',
+          assetRef: firstDescriptor.assetRef,
+          digest: firstDescriptor.digest,
+        }],
+      },
+    );
     assert.equal(unboundStore.length, 1);
     assert.match(unboundStore[0]!.content, /^\[unreadable: tool output store is unbound/);
     assert.equal(unboundStore[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
@@ -12333,6 +12342,7 @@ test('orchestrated standard-turn review with present tool receives presented fil
   });
   const reviewSubjectsSeen: string[] = [];
   const executorEvidenceSeen: string[] = [];
+  const mergedWorkerBodiesSeen: (readonly string[] | undefined)[] = [];
   let capturedAssignment: Parameters<ExecutionAgentPort['execute']>[0]['assignment'] | undefined;
   const checkpointStores = new Map<string, FileCheckpointStore>();
   const checkpointStoreFor = (taskId: TaskId, cycleId: CycleId) => {
@@ -12492,6 +12502,13 @@ test('orchestrated standard-turn review with present tool receives presented fil
                       },
                     },
                     materials: [
+                      {
+                        ...makePresentMaterial('{"files":["a.ts"]}', presentedAsset, 'call-file-list-native', driverInput.scope),
+                        inspectCompletion: {
+                          ...makePresentMaterial('{"files":["a.ts"]}', presentedAsset, 'call-file-list-native', driverInput.scope).inspectCompletion,
+                          toolId: 'file.list',
+                        },
+                      },
                       makePresentMaterial(presentReportJson, presentedAsset, 'call-present-native', driverInput.scope),
                       makeTextMaterial(driverInput.scope),
                     ],
@@ -12580,6 +12597,7 @@ test('orchestrated standard-turn review with present tool receives presented fil
         };
         const mergeCoordinator: MergeCoordinatorPort = {
           async merge(request) {
+            mergedWorkerBodiesSeen.push(request.workerResult.producedArtifactBodies);
             return {
               status: 'merged',
               evidenceRefs: [
@@ -12637,6 +12655,12 @@ test('orchestrated standard-turn review with present tool receives presented fil
     assert.match(reviewSubjectsSeen[0]!, /--- file: humanagent-structure-assessment\.md ---/);
     assert.match(reviewSubjectsSeen[0]!, /Complete presented markdown body\./);
     assert.match(reviewSubjectsSeen[0]!, /Summary of structural review and recommendations\./);
+    assert.match(reviewSubjectsSeen[0]!, /\{"files":\["a\.ts"\]\}/);
+    assert.deepEqual(
+      mergedWorkerBodiesSeen[0],
+      ['{"files":["a.ts"]}', presentReportJson, deliverySummaryText],
+      'mixed single-target delivery must keep original bound producedArtifactBodies intact beside combined review subject',
+    );
     assert.ok(executorEvidenceSeen.some((summary) => summary.includes('1 produced file readback(s)')));
   } finally {
     await service.quiesceImplicitConsumption();

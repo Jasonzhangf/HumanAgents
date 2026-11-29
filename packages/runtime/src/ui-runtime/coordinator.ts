@@ -5488,7 +5488,10 @@ export class RuntimeTaskCoordinator {
         : closure.state === 'blocked' || closure.state === 'failed' || closure.state === 'unknown'
           ? 'attention'
           : 'settle';
-    const workResult: WorkResult & { readonly executorEvidence?: readonly ExecutorReviewEvidence[] } = {
+    const workResult: WorkResult & {
+      readonly executorEvidence?: readonly ExecutorReviewEvidence[];
+      readonly reviewSubjectBodies?: readonly string[];
+    } = {
       taskId: report.taskId,
       pipelineNodeId: report.pipelineNodeId,
       agentId: report.agentId,
@@ -5498,14 +5501,19 @@ export class RuntimeTaskCoordinator {
       inputRevision: report.inputRevision,
       producedArtifactRefs: deliveryBinding !== undefined ? [...deliveryBinding.producedArtifactRefs] : [outputRef],
       producedArtifactBodies: deliveryBinding !== undefined
-        ? composeBoundDeliveryBodies({
-            materials: deliveryBinding.readback.materials,
-            bodies: deliveryBinding.producedArtifactBodies,
-            producedArtifacts,
-            targetCount: input.assignment.targetRefs.length,
-            presentEntriesByMaterial: presentedMeta?.entriesByMaterialIndex,
-          })
+        ? [...deliveryBinding.producedArtifactBodies]
         : [artifactBody],
+      ...(deliveryBinding !== undefined && presentedMeta && presentedMeta.entriesByMaterialIndex.size > 0
+        ? {
+            reviewSubjectBodies: composeBoundDeliveryBodies({
+              materials: deliveryBinding.readback.materials,
+              bodies: deliveryBinding.producedArtifactBodies,
+              producedArtifacts,
+              targetCount: input.assignment.targetRefs.length,
+              presentEntriesByMaterial: presentedMeta.entriesByMaterialIndex,
+            }),
+          }
+        : {}),
       executorEvidence,
       status,
       summary: `provider execution ${closure.state}`,
