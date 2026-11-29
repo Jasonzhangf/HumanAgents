@@ -5769,12 +5769,7 @@ export class UiRuntimeService {
         const unprojected = event.unprojected === true
           || (event.unprojected === undefined
             && event.summary === '未投影'
-            && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
-            && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:')
-              && !ref.includes(':content_block_delta:')
-              && !ref.includes(':openai.chat.completion:')
-              && !ref.includes(':chat.completion.chunk:')
-              && !ref.includes(':text_delta:')));
+            && Array.isArray(event.outputRefs) && event.outputRefs.length > 0);
         const rawText = typeof event.rawText === 'string' && event.rawText.length > 0
           ? event.rawText
           : (typeof event.summary === 'string' ? event.summary : '');

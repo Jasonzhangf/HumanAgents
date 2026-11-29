@@ -8056,8 +8056,6 @@ export class RuntimeTaskCoordinator {
             const rawText = typeof event.summary === 'string' ? event.summary : '';
             const isWrapperRef = Array.isArray(outputRefs) && outputRefs.length > 0 && outputRefs.every((ref) =>
               ref.includes(':response.content_part.added:')
-              || ref.includes(':response.content_part.done:')
-              || ref.includes(':response.output_item.done:')
               || ref.includes(':response.function_call_arguments.done:'));
             if (rawText.trim().length > 0) return { unprojected: false };
             if (rawText.length > 0 && !isWrapperRef) return { rawText, unprojected: false };

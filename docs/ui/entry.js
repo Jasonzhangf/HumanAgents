@@ -1009,7 +1009,9 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           : []
         const hasFreshResumedStart = Boolean(
           attempt.executionStarted
-          && (!attempt.executionTerminal || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
+          && (!attempt.executionTerminal
+            || attempt.executionTerminal.terminalPhase !== 'final'
+            || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
           && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
         )
         if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
@@ -1694,12 +1696,7 @@ function mergeOutputFact(events = [], event) {
   const unprojected = event?.unprojected === true
     || (event?.unprojected === undefined
       && event?.summary === '未投影'
-      && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
-      && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:')
-        && !String(ref).includes(':content_block_delta:')
-        && !String(ref).includes(':openai.chat.completion:')
-        && !String(ref).includes(':chat.completion.chunk:')
-        && !String(ref).includes(':text_delta:')))
+      && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0)
   if (event?.kind !== 'provider.output' || unprojected) return events
   const rawSummary = typeof event.rawText === 'string' && event.rawText.length > 0
     ? event.rawText

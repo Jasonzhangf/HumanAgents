@@ -110,7 +110,7 @@ export function isTerminalStaleForTarget(terminal, started, durableEvents = [], 
 
 export function startSupersedesDurableTerminal(started, durableEvents = [], targetTask = undefined) {
   if (!started) return false
-  const lastTerminal = durableEvents.findLast(e => e?.kind === 'execution.terminal')
+  const lastTerminal = durableEvents.findLast(e => e?.kind === 'execution.terminal' && e.terminalPhase === 'final')
   if (!lastTerminal) {
     const startedMs = Date.parse(started.occurredAt)
     const updatedMs = Date.parse(targetTask?.updatedAt)
