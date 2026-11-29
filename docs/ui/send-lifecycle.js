@@ -573,6 +573,14 @@ export function submissionView(projection, attempts) {
         ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
       }
     }
+    const durableTask = (attemptTaskValue ? projection.tasks?.find(task => {
+      const tid = typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value
+      const cid = typeof task?.controlTaskId === 'string' ? task.controlTaskId : task?.controlTaskId?.value
+      return tid === attemptTaskValue || cid === attemptTaskValue
+    }) : undefined)
+      ?? (parentTaskValue ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === parentTaskValue) : undefined)
+    const settledStates = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled', 'stale'])
+    if (attempt.syntheticRecovery && (!durableTask || settledStates.has(durableTask.state))) continue
     if (officialIndex !== -1 && !attempt.error) {
       const target = turns[officialIndex]
       const mergedSteps = target.statusFacts?.steps?.length
@@ -607,14 +615,6 @@ export function submissionView(projection, attempts) {
     }
     if (finished && related.length > 0 && !attempt.error && liveTools.length === 0
       && !executionStarted && !executionTerminal && !(attempt.outputEvents?.length)) continue
-    const durableTask = (attemptTaskValue ? projection.tasks?.find(task => {
-      const tid = typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value
-      const cid = typeof task?.controlTaskId === 'string' ? task.controlTaskId : task?.controlTaskId?.value
-      return tid === attemptTaskValue || cid === attemptTaskValue
-    }) : undefined)
-      ?? (parentTaskValue ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === parentTaskValue) : undefined)
-    const settledStates = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled', 'stale'])
-    if (attempt.syntheticRecovery && (!durableTask || settledStates.has(durableTask.state))) continue
     if (attempt.syntheticRecovery && !attempt.error && liveTools.length === 0
       && !executionStarted && !executionTerminal && !(attempt.outputEvents?.length)) continue
     const showLocalClarification = snapshot?.state === 'awaiting-clarification'

@@ -1671,36 +1671,44 @@ function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefi
       ? targetScope?.tasks?.find(item => (item.taskId?.value ?? item.taskId) === turnTaskId)
       : undefined)
   }
+  const initialTaskId = turn.taskId?.value ?? turn.taskId
   const wrapper = element('div', undefined, 'stack progress-detail-host')
   const task = lookupTask(turn, scope)
-  let current = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task, ...(clockOptions || {}) })
+  const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task, ...(clockOptions || {}) })
   let lastSignature = progressDetailSignature(turn, task)
   const link = turn.taskId ? (() => {
     const anchor = element('a', '打开完整任务看板', 'button button--sm')
     anchor.href = taskDashboardHref(turn.taskId.value, { kind: 'task', projectKey: scope?.projectKey, mode: scope?.mode })
     return anchor
   })() : undefined
-  wrapper.replaceChildren(current.content, ...(link ? [link] : []))
+  wrapper.replaceChildren(detail.content, ...(link ? [link] : []))
   activeProgressDetail = {
     sync(view, nextScope) {
       if (!wrapper.isConnected) { disposeActiveProgressDetail(); return }
       const nextTurn = view?.turns?.find(item => item.turnId === turn.turnId)
+        ?? (initialTaskId
+          ? view?.turns?.findLast(item =>
+            item.role !== 'user'
+            && (item.taskId?.value ?? item.taskId) === initialTaskId
+            && ['status', 'result', 'error', 'input-request'].includes(item.kind))
+          : undefined)
+        ?? (turn.interactionId
+          ? view?.turns?.findLast(item =>
+            item.role !== 'user'
+            && item.interactionId === turn.interactionId
+            && ['status', 'result', 'error', 'draft', 'message', 'clarification'].includes(item.kind))
+          : undefined)
       if (!nextTurn) {
-        current.dispose()
+        detail.dispose()
         return
       }
       const nextTask = lookupTask(nextTurn, nextScope)
       const nextSignature = progressDetailSignature(nextTurn, nextTask)
       if (nextSignature === lastSignature) return
-      const openStates = [...(wrapper.querySelectorAll?.('details') ?? [])].map(node => Boolean(node.open))
-      current.dispose()
-      current = renderTurnProgressDetail(nextTurn, { readOutput: api.readToolOutput, task: nextTask, ...(clockOptions || {}) })
       lastSignature = nextSignature
-      const nextDetails = [...(current.content.querySelectorAll?.('details') ?? [])]
-      nextDetails.forEach((node, idx) => { if (openStates[idx]) node.open = true })
-      wrapper.replaceChildren(current.content, ...(link ? [link] : []))
+      detail.update(nextTurn, { task: nextTask })
     },
-    dispose() { current.dispose() },
+    dispose() { detail.dispose() },
   }
   openTechnicalDetail({ title: '执行进度详情', content: wrapper, trigger, onClose: () => {
     disposeActiveProgressDetail()

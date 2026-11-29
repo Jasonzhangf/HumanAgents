@@ -82,6 +82,14 @@ test('message cards and progress details share the explicit-turn completion rule
 class Node {
   constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; this.textContent = ''; this.hidden = false; this.isConnected = true; this.listeners = {}; this.style = {} }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node) } }
+  insertBefore(node, before) {
+    node.remove()
+    node.parent = this
+    const idx = before ? this.children.indexOf(before) : -1
+    if (idx === -1) this.children.push(node)
+    else this.children.splice(idx, 0, node)
+    return node
+  }
   replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes) }
   remove() { if (this.parent) { const idx = this.parent.children.indexOf(this); if (idx !== -1) this.parent.children.splice(idx, 1) } this.parent = undefined }
   setAttribute(name, value) { this[name] = value }
@@ -958,9 +966,23 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
     projection.turns = []
     await vm.runInContext('refreshMainTopic()', ctx)
     assert.equal(painted.length, 0, 'removed round must never come back as a ghost local-status card')
+
+    // Direct submissionView must also ignore settled or missing synthetic observers before applying overlays
+    for (const staleTasks of [
+      [{ taskId: taskRef('t-cold'), state: 'succeeded' }],
+      [],
+    ]) {
+      const resultTurn = { turnId: 'result:t-cold', taskId: taskRef('t-cold'), role: 'jenny', kind: 'result', statusFacts: { state: 'succeeded', events: [] } }
+      const guarded = submissionView({ tasks: staleTasks, turns: [resultTurn] }, [{
+        key: 'syn', interactionId: 'i-cold', syntheticRecovery: true,
+        parentTaskId: 't-cold', executionTaskId: 't-cold', landing: { taskId: 't-cold' },
+        outputEvents: [{ kind: 'provider.output', eventId: 'stale-out', taskId: taskRef('t-cold'), operationId: 'op-cold', seq: 9, summary: 'STALE_CACHED' }],
+      }])
+      assert.equal((guarded.turns[0]?.statusFacts?.events ?? []).length, 0, 'settled/missing synthetic observer must not inject cached output into result turn')
+    }
   }
 
-  // Open progress drawer syncs when runtime state settles without waiting for drawer close
+  // Open progress drawer syncs across status->result turnId changes and keeps expanded tool output open
   {
     const previousDocument = globalThis.document
     globalThis.document = { createElement: tag => new Node(tag) }
@@ -983,15 +1005,20 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
           if (text !== undefined) n.textContent = text
           return n
         },
-        api: { readToolOutput: async () => '' },
+        api: { readToolOutput: async () => 'FULL_BASH_OUTPUT_LINE' },
         taskDashboardHref: (id) => `#${id}`,
         openTechnicalDetail: ({ content, onClose }) => { modalContent = { content, onClose } },
         mainTopicHost: { querySelector: () => null },
         CSS: { escape: value => value },
       })
       vm.runInContext(`${detailSource}\n${openSource}`, ctx)
+      const toolEvents = [
+        { kind: 'provider.tool', toolId: 'bash', callId: 'call-b1', seq: 1, taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-1', arguments: { command: 'ls' } },
+        { kind: 'provider.tool-result', toolId: 'bash', callId: 'call-b1', seq: 2, taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-1', status: 'succeeded', outputRef: 'asset-b1', outputDigest: 'digest-b1' },
+      ]
       const runningTurn = {
         turnId: 'status:t-open', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-open' },
+        toolEvents,
         statusFacts: {
           state: 'running',
           events: [
@@ -1011,8 +1038,13 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
         },
       )
       assert.equal(intervals.size, 1)
+      await find(modalContent.content, 'tool-read-output').listeners.click()
+      assert.equal(find(modalContent.content, 'tool-output').hidden, false)
+      assert.equal(find(modalContent.content, 'tool-output').textContent, 'FULL_BASH_OUTPUT_LINE')
+
       const settledTurn = {
-        turnId: 'status:t-open', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-open' },
+        turnId: 'result:t-open', role: 'jenny', kind: 'result', taskId: { scope: 'task', value: 't-open' },
+        toolEvents,
         statusFacts: {
           state: 'succeeded',
           events: [
@@ -1026,9 +1058,11 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
       nowMs = Date.parse(at(12))
       ctx.__settledTurn = settledTurn
       vm.runInContext("activeProgressDetail.sync({ turns: [__settledTurn] }, { tasks: [{ taskId: { scope: 'task', value: 't-open' }, state: 'succeeded' }] })", ctx)
-      assert.equal(intervals.size, 0, 'settled update must cancel open drawer interval immediately')
+      assert.equal(intervals.size, 0, 'settled result turn transition must cancel open drawer interval immediately')
       const settledText = nodeText(modalContent.content)
       assert.match(settledText, /等待模型响应[\s\S]*7 秒/)
+      assert.equal(find(modalContent.content, 'tool-output').hidden, false, 'already expanded tool output must stay visible across drawer updates')
+      assert.equal(find(modalContent.content, 'tool-output').textContent, 'FULL_BASH_OUTPUT_LINE')
       modalContent.onClose()
     } finally { globalThis.document = previousDocument }
   }
