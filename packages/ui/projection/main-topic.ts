@@ -433,9 +433,28 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     tasksByInteraction.get(interaction.interactionId)
     ?? (interaction.taskId === undefined ? undefined : visibleTasksById.get(interaction.taskId.value))
   const attachedTaskTurnIds = new Set<string>()
-
   const interactions = [...input.interactions].sort((left, right) =>
     (left.occurredAt ?? '').localeCompare(right.occurredAt ?? ''))
+  const requestedHidden = new Set(input.hiddenRoundKeys ?? [])
+  const isInteractionHidden = (interaction: MainTopicInteractionInput, task: MainTopicTaskInput | undefined): boolean => {
+    const removable = task !== undefined
+      ? REMOVABLE_TASK_STATES.has(task.state)
+      : REMOVABLE_INTERACTION_STATES.has(interaction.state)
+    return removable && requestedHidden.has(`interaction:${interaction.interactionId}`)
+  }
+  const taskTurnOwnerByTaskId = new Map<string, string>()
+  for (const visibleOnly of [true, false]) {
+    for (const interaction of interactions) {
+      const task = interactionTask(interaction)
+      if (task === undefined) continue
+      if (visibleOnly && isInteractionHidden(interaction, task)) continue
+      if (task.sourceInteractionId === interaction.interactionId || !taskTurnOwnerByTaskId.has(task.taskId.value)) {
+        if (task.sourceInteractionId === interaction.interactionId || task.sourceInteractionId === undefined) {
+          taskTurnOwnerByTaskId.set(task.taskId.value, interaction.interactionId)
+        }
+      }
+    }
+  }
   for (const interaction of interactions) {
     const explicitTurns = interactionTurns(interaction)
     const task = interactionTask(interaction)
@@ -455,7 +474,7 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       })
     }
     turns.push(...explicitTurns)
-    if (task !== undefined && (task.sourceInteractionId === undefined || task.sourceInteractionId === interaction.interactionId)
+    if (task !== undefined && taskTurnOwnerByTaskId.get(task.taskId.value) === interaction.interactionId
       && !attachedTaskTurnIds.has(task.taskId.value)) {
       attachedTaskTurnIds.add(task.taskId.value)
       turns.push(...taskTurns(task, interaction.rawInput))
@@ -486,26 +505,6 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     const group = turnsByInteraction.get(turn.interactionId) ?? []
     group.push(turn)
     turnsByInteraction.set(turn.interactionId, group)
-  }
-  const requestedHidden = new Set(input.hiddenRoundKeys ?? [])
-  const isInteractionHidden = (interaction: MainTopicInteractionInput, task: MainTopicTaskInput | undefined): boolean => {
-    const removable = task !== undefined
-      ? REMOVABLE_TASK_STATES.has(task.state)
-      : REMOVABLE_INTERACTION_STATES.has(interaction.state)
-    return removable && requestedHidden.has(`interaction:${interaction.interactionId}`)
-  }
-  const taskTurnOwnerByTaskId = new Map<string, string>()
-  for (const visibleOnly of [true, false]) {
-    for (const interaction of interactions) {
-      const task = interactionTask(interaction)
-      if (task === undefined) continue
-      if (visibleOnly && isInteractionHidden(interaction, task)) continue
-      if (task.sourceInteractionId === interaction.interactionId || !taskTurnOwnerByTaskId.has(task.taskId.value)) {
-        if (task.sourceInteractionId === interaction.interactionId || task.sourceInteractionId === undefined) {
-          taskTurnOwnerByTaskId.set(task.taskId.value, interaction.interactionId)
-        }
-      }
-    }
   }
   for (const interaction of interactions) {
     const task = interactionTask(interaction)

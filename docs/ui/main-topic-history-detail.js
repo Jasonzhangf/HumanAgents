@@ -27,10 +27,11 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
     if (turn.quote) bubble.append(element('blockquote', turn.quote, 'mt-quote'))
     const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : turn.statusFacts?.steps
     const metadata = explicitRequestMetadata(explicitSteps)
+    const endTools = new Set(['humanagent.turn.end', 'humanagent_turn_end', 'humanagent.internal.submit-turn'])
     const allTools = [
       ...(turn.toolEvents ?? []),
       ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
-    ]
+    ].filter(event => !endTools.has(event?.toolId))
     const textEvents = turnTextEvents(turn)
     const joinedTimeline = textEvents.map(item => item.text).join('').trim()
     const timelineOwnsText = (allTools.length > 0 || textEvents.length > 1)
@@ -62,7 +63,7 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
       const tools = element('div', undefined, 'tool-body')
       bubble.append(tools)
       renderToolBody(tools, allTools, readOutput, {
-        finished: explicitToolActivityFinished(turn),
+        finished: round.lane === 'history' || explicitToolActivityFinished(turn),
         statusEvents: turn.statusFacts?.events,
         textEvents,
       })

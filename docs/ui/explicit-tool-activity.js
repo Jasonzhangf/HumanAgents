@@ -118,6 +118,7 @@ const EXECUTION_TERMINAL_STATES = new Set(['succeeded', 'completed', 'failed', '
 export function explicitToolActivityFinished(turn = {}) {
   const state = turn.statusFacts?.state
   return turn.kind === 'error' || turn.kind === 'result'
+    || EXECUTION_TERMINAL_STATES.has(state)
     || Boolean(turn.statusFacts?.steps && !['received', 'matching'].includes(state))
     || Boolean(turn.localStatus?.some(row => row.error))
 }

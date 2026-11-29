@@ -7,7 +7,7 @@ import { explainedToolErrorReason } from './task-blocker.js'
 import { isSupersededEvent, supersededEventSet } from './conversation-status.js'
 
 const FILE_TOOLS = new Set(['file.read', 'file.write', 'file.edit', 'file.search', 'file.list', 'web.search'])
-const TURN_END_TOOLS = new Set(['humanagent.turn.end', 'humanagent_turn_end'])
+const TURN_END_TOOLS = new Set(['humanagent.turn.end', 'humanagent_turn_end', 'humanagent.internal.submit-turn'])
 const RAW_TEXT_TOOLS = new Set(['bash', 'file.read'])
 const DIFF_TOOLS = new Set(['file.write', 'file.edit'])
 
