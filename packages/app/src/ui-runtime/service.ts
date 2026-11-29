@@ -5730,20 +5730,6 @@ export class UiRuntimeService {
         firstReasoning.add(key);
       }
       const rawSummary = typeof step.summary === 'string' && !mechanical.has(step.summary) ? step.summary : '';
-      if (step.kind === 'response.streaming') {
-        const previous = projected.at(-1);
-        if (previous?.kind === 'response.streaming'
-          && previous.requestId === step.requestId
-          && previous.turnId === step.turnId) {
-          if (rawSummary !== '') {
-            projected[projected.length - 1] = {
-              ...previous,
-              summary: `${previous.summary}${rawSummary}`,
-            };
-          }
-          continue;
-        }
-      }
       projected.push({
         seq: step.seq,
         kind: step.kind,
@@ -5766,21 +5752,6 @@ export class UiRuntimeService {
         'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) continue;
       if (event.kind === 'provider.output') {
         const text = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : '';
-        const previous = projected.at(-1);
-        if (previous?.kind === 'provider.output'
-          && previous.taskId.value === event.taskId.value
-          && previous.operationId === event.operationId
-          && previous.executionEpoch === event.executionEpoch
-          && previous.requestId === event.requestId
-          && previous.turnId === event.turnId) {
-          if (text !== '') {
-            projected[projected.length - 1] = {
-              ...previous,
-              summary: `${previous.summary}${text}`,
-            };
-          }
-          continue;
-        }
         projected.push({
           eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
           taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,

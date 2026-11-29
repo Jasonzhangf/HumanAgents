@@ -113,8 +113,14 @@ function toolCard(row, readOutput, previous, finished) {
     if (value.summary && report !== undefined) semantic.append(element('p', value.summary, 'tool-summary'))
     if (commandPreview) {
       if (report !== undefined && value.lines?.length) {
-        const previewRows = value.lines.slice(0, 4).map(line => line.text)
-        const moreCount = value.lines.length > 4 ? `\n… 还有 ${value.lines.length - 4} 行（见完整结果）` : ''
+        const stderrLines = value.lines.filter(line => line.text.startsWith('标准错误：'))
+        const stdoutLines = value.lines.filter(line => !line.text.startsWith('标准错误：'))
+        const previewRows = stderrLines.length && stdoutLines.length
+          ? [...stdoutLines.slice(0, 2), ...stderrLines.slice(0, 2)].map(line => line.text)
+          : value.lines.slice(0, 4).map(line => line.text)
+        const moreCount = value.lines.length > previewRows.length
+          ? `\n… 还有 ${value.lines.length - previewRows.length} 行（见完整结果）`
+          : ''
         commandPreview.textContent = previewRows.join('\n') + moreCount
         commandPreview.hidden = false
       } else {
@@ -289,46 +295,61 @@ export function disposeToolBody(host) {
 
 const IGNORED_STEP_SUMMARIES = new Set(['模型正在输出', '模型正在思考', '内置工具已调用', '内置工具已返回', '未投影'])
 
-function isRawToolPayloadLeak(text) {
-  if (!text.startsWith('{')) return false
-  if (/"(?:command|file_path|old_string|new_string|decision|skillIds|taskId)"\s*:/.test(text)) return true
-  if (!text.endsWith('}')) return false
-  try {
-    const parsed = JSON.parse(text)
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-  } catch {
-    return false
-  }
-}
-
 /** Collect chronological model prose chunks from execution events and explicit steps. */
 export function turnTextEvents(turn = {}) {
-  const result = []
+  const raw = []
   const seen = new Set()
   const turnText = typeof turn.text === 'string' ? turn.text.trim() : ''
   const skipFinalDuplicate = turn.kind === 'message' || turn.kind === 'result'
-  const push = (seq, id, text) => {
-    const trimmed = typeof text === 'string' ? text.trim() : ''
-    if (!trimmed || IGNORED_STEP_SUMMARIES.has(trimmed) || isRawToolPayloadLeak(trimmed)) return
-    if (skipFinalDuplicate && turnText && trimmed === turnText) return
+  const toolSeqs = new Set([
+    ...(turn.toolEvents ?? []).map(event => event?.seq),
+    ...(turn.statusFacts?.events ?? []).filter(event => event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result').map(event => event?.seq),
+    ...(turn.explicitSteps ?? turn.statusFacts?.steps ?? []).filter(step => step?.kind === 'tool.started' || step?.kind === 'tool.finished').map(step => step?.seq),
+  ].filter(seq => Number.isSafeInteger(seq)))
+
+  const push = (source, seq, id, text, requestId, turnId) => {
+    const rawText = typeof text === 'string' ? text : ''
+    if (!rawText.trim() || IGNORED_STEP_SUMMARIES.has(rawText.trim())) return
+    if (skipFinalDuplicate && turnText && rawText.trim() === turnText) return
     const key = `text:${id}`
     if (seen.has(key)) return
     seen.add(key)
-    result.push({ key, seq: Number.isSafeInteger(seq) ? seq : 0, text: trimmed })
+    raw.push({ key, source, seq: Number.isSafeInteger(seq) ? seq : 0, text: rawText, requestId, turnId })
   }
   for (const event of turn.statusFacts?.events ?? []) {
     if (event?.kind !== 'provider.output') continue
-    push(event.seq, `event:${event.eventId ?? event.seq}:${event.requestId ?? ''}`, event.summary)
+    push('event', event.seq, `event:${event.eventId ?? event.seq}:${event.requestId ?? ''}`, event.summary, event.requestId, event.turnId)
   }
   for (const step of turn.explicitSteps ?? turn.statusFacts?.steps ?? []) {
     if (step?.kind !== 'response.streaming') continue
-    push(step.seq, `step:${step.seq}:${step.requestId ?? ''}`, step.summary)
+    push('step', step.seq, `step:${step.seq}:${step.requestId ?? ''}`, step.summary, step.requestId, step.turnId)
   }
-  return result.sort((a, b) => a.seq - b.seq)
+  raw.sort((a, b) => a.seq - b.seq)
+  const sortedToolSeqs = [...toolSeqs].sort((a, b) => a - b)
+  const coalesced = []
+  for (const item of raw) {
+    const previous = coalesced.at(-1)
+    const toolBetween = previous
+      && sortedToolSeqs.some(seq => seq > previous.seq && seq < item.seq)
+    if (previous
+      && !toolBetween
+      && previous.source === item.source
+      && previous.requestId === item.requestId
+      && previous.turnId === item.turnId) {
+      previous.text = `${previous.text}${item.text}`
+      previous.lastSeq = item.seq
+      continue
+    }
+    coalesced.push({ ...item, lastSeq: item.seq })
+  }
+  return coalesced
+    .map(item => ({ key: item.key, seq: item.seq, text: item.text.trim() }))
+    .filter(item => item.text !== '' && (!skipFinalDuplicate || item.text !== turnText))
 }
 
-function proseCard(entry) {
-  const node = element('p', entry.text, 'mt-live-prose')
+function proseCard(entry, previous) {
+  const node = previous?.node ?? element('p', '', 'mt-live-prose')
+  if (node.textContent !== entry.text) node.textContent = entry.text
   return { node, dispose() { node.remove() } }
 }
 
@@ -366,7 +387,7 @@ export function renderToolBody(host, events, readOutput, { finished = false, isR
     if (entry.kind === 'text') {
       const signature = JSON.stringify(['text', entry.item.text])
       const old = previous.get(entry.key)
-      const item = old?.signature === signature ? old : { signature, ...proseCard(entry.item) }
+      const item = old?.signature === signature ? old : { signature, ...proseCard(entry.item, old) }
       next.set(entry.key, item)
       const atPosition = host.children[next.size - 1]
       if (atPosition && atPosition !== item.node) host.insertBefore(item.node, atPosition)

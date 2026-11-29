@@ -491,10 +491,11 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     }
     detailReadError.textContent = turn.detailReadError.message
   } else detailReadError?.remove()
-  // Persistent history rounds render zero tool cards. Active live turns render
-  // narrative prose and tool cards inline; failed/blocked turns retain the
-  // actionable failed card so operators can recover or inspect why it stalled.
-  const events = turn.kind === 'input-request' ? undefined : [
+  // Persistent history and settled terminal rounds render zero tool cards on the
+  // main conversation surface (evidence remains in the detail drawer). Active
+  // live turns render prose and tool cards inline; a blocked turn awaiting
+  // operator recovery shows only its failing tool card without prior succeeded noise.
+  const allEvents = turn.kind === 'input-request' ? undefined : [
     ...(turn.toolEvents ?? []), ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId),
   ]
   const textEvents = turn.kind === 'input-request' ? [] : turnTextEvents(turn)
@@ -503,11 +504,17 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   const toolTask = turn.dispatchTask ?? (turn.taskId ? project.tasks?.find(task => taskValue(task.taskId) === taskValue(turn.taskId)) : undefined)
   const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
   const finished = isTurnToolActivityFinished(turn, toolTask)
-  const keepFailedCards = turn.kind === 'error'
-    || ['blocked', 'failed', 'stale', 'stopped'].includes(currentTaskState)
-    || Boolean(toolTask?.error)
+  const showBlockedFailureOnly = finished && currentTaskState === 'blocked'
+  const failedCallKeys = showBlockedFailureOnly
+    ? new Set((allEvents ?? []).filter(event => event?.kind === 'provider.tool-result'
+      && (event.status === 'failed' || event.status === 'blocked' || event.error !== undefined))
+      .map(event => `${event.requestId ?? ''}:${event.callId ?? ''}`))
+    : null
+  const events = showBlockedFailureOnly
+    ? (allEvents ?? []).filter(event => failedCallKeys.has(`${event?.requestId ?? ''}:${event?.callId ?? ''}`))
+    : allEvents
   const showLiveTimeline = (!finished && ((events?.length ?? 0) > 0 || textEvents.length > 0))
-    || (finished && keepFailedCards && (events?.length ?? 0) > 0)
+    || (showBlockedFailureOnly && (events?.length ?? 0) > 0)
   if (showLiveTimeline) {
     if (!tools) {
       tools = element('div', undefined, 'tool-body')
@@ -517,7 +524,7 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
       hideTransientErrors: true,
       taskState: currentTaskState,
       statusEvents: turn.statusFacts?.events,
-      textEvents,
+      textEvents: showBlockedFailureOnly ? [] : textEvents,
     })
     if (tools.hidden || tools.children.length === 0) {
       disposeToolBody(tools)

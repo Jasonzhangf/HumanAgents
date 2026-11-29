@@ -214,8 +214,8 @@ test('progress drawer retains official request phases alongside merged execution
         state: 'running',
         events: [
           { kind: 'provider.model', state: 'dispatched', seq: 0, occurredAt: at(0), requestId: 'req-prose', turnId: 'turn-prose' },
-          { kind: 'provider.output', seq: 1, occurredAt: at(1), requestId: 'req-prose', turnId: 'turn-prose', summary: '先检查 Skill 定义，再读取规则文件。' },
-          { kind: 'provider.output', seq: 1, occurredAt: at(1), requestId: 'req-prose', turnId: 'turn-prose', summary: '{"command":"ls -la"}' },
+          { kind: 'provider.output', seq: 1, occurredAt: at(1), requestId: 'req-prose', turnId: 'turn-prose', summary: '先检查 Skill 定义，' },
+          { kind: 'provider.output', seq: 2, occurredAt: at(2), requestId: 'req-prose', turnId: 'turn-prose', summary: '再读取规则文件。' },
         ],
       },
     }
@@ -229,5 +229,26 @@ test('progress drawer retains official request phases alongside merged execution
     assert.equal(timelineNodes[0].textContent, '先检查 Skill 定义，再读取规则文件。')
     assert.equal(timelineNodes[1].className, 'tool-card')
     proseDetail.dispose()
+
+    const mergedOutput = submissionView({
+      turns: [{
+        turnId: 'status:interaction-p2', interactionId: 'interaction-p2', role: 'jenny', kind: 'status',
+        statusFacts: {
+          state: 'running',
+          events: [{ kind: 'provider.output', eventId: 'ev-1', seq: 1, requestId: 'req-1', turnId: 't-1', summary: 'Hello ' }],
+        },
+      }],
+    }, {
+      key: 'p2', interactionId: 'interaction-p2', rawInput: '检查',
+      outputEvents: [
+        { kind: 'provider.output', eventId: 'ev-1', seq: 1, requestId: 'req-1', turnId: 't-1', summary: 'Hello ' },
+        { kind: 'provider.output', eventId: 'ev-2', seq: 2, requestId: 'req-1', turnId: 't-1', summary: 'world {"answer":42}' },
+      ],
+    }).turns[0]
+    const mergedDetail = renderTurnProgressDetail(mergedOutput)
+    const mergedProse = find(mergedDetail.content, 'tool-body').children.filter(node => node.className === 'mt-live-prose')
+    assert.equal(mergedProse.length, 1)
+    assert.equal(mergedProse[0].textContent, 'Hello world {"answer":42}')
+    mergedDetail.dispose()
   } finally { globalThis.document = previousDocument }
 })

@@ -381,3 +381,27 @@ test('hideTransientErrors hides recovered failed tool cards on main surface whil
   assert.equal(detailHost.children.length, 2, 'detail surface preserves all tool attempts including failures')
   assert.match(text(detailHost), /tool\.argument\.invalid/)
 })
+
+test('streamed prose reuses existing node on update and command preview preserves stderr under long stdout', async () => {
+  const host = new Node('main')
+  const reader = async () => report({
+    stdout: { text: 'line1\nline2\nline3\nline4\nline5\nline6\n', truncated: false },
+    stderr: { text: 'important warning\n', truncated: false },
+  })
+  renderToolBody(host, [call('cmd', 'echo hi'), result('cmd')], reader, {
+    textEvents: [{ key: 'text:1', seq: 0, text: 'Hello' }],
+  })
+  const firstProseNode = host.children[0]
+  assert.equal(firstProseNode.textContent, 'Hello')
+  renderToolBody(host, [call('cmd', 'echo hi'), result('cmd')], reader, {
+    textEvents: [{ key: 'text:1', seq: 0, text: 'Hello world!' }],
+  })
+  assert.equal(host.children[0], firstProseNode, 'updated prose reuses its existing paragraph node')
+  assert.equal(host.children.filter(node => node.className === 'mt-live-prose').length, 1)
+  assert.equal(firstProseNode.textContent, 'Hello world!')
+  await find(host, 'tool-read-output').listeners.click()
+  const preview = find(host, 'tool-command-preview')
+  assert.match(preview.textContent, /line1/)
+  assert.match(preview.textContent, /标准错误：important warning/)
+  disposeToolBody(host)
+})

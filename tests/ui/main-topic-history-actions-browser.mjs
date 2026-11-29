@@ -129,6 +129,7 @@ try {
     const hasRecoverBtn = Boolean(host.querySelector('[data-task-action="recover"]'))
     const hasStopBtn = Boolean(host.querySelector('[data-task-action="stop"]'))
     const blockedToolErrorVisible = host.querySelectorAll('.tool-error').length === 1
+      && host.querySelectorAll('.tool-card[data-status="succeeded"]').length === 0
 
     host.querySelector('[data-remove-round-key="interaction:i-1"]').click()
     host.querySelector('[data-clear-main-topic-history="true"]').click()
@@ -259,6 +260,16 @@ try {
       && detailText.includes('tool.result.failure')
       && detailErrorStepCount === 1
     detail.dispose()
+
+    renderMainTopic(host, {
+      ...blockedProjection,
+      tasks: [{ ...blockedTask, state: 'stopped', stateLabel: '已停止', allowedActions: [] }],
+      turns: blockedProjection.turns.map((t) =>
+        t.turnId === 'error:t-blocked'
+          ? { ...t, statusFacts: { ...t.statusFacts, state: 'stopped' } }
+          : t),
+    }, { onOpenDetail: () => {} })
+    const stoppedCardsOnMain = host.querySelectorAll('.mt-stream .tool-card').length
     disposeMainTopic(host)
 
     return {
@@ -280,6 +291,7 @@ try {
       staleEmptyActionsRecoverHidden,
       staleHistoryRemovedRecoverHidden,
       staleEmptyStreamRecoverHidden,
+      stoppedCardsOnMain,
       detailErrorVisible,
       detailErrorStepCount,
       detailText,
@@ -305,6 +317,7 @@ try {
   assert.equal(result.staleEmptyActionsRecoverHidden, true, 'late pending recover feedback invalidated by actions-empty render must stay hidden')
   assert.equal(result.staleHistoryRemovedRecoverHidden, true, 'late pending recover feedback invalidated by turn moving to history must stay hidden')
   assert.equal(result.staleEmptyStreamRecoverHidden, true, 'late pending recover feedback invalidated by empty stream (turns: []) must stay hidden')
+  assert.equal(result.stoppedCardsOnMain, 0, 'settled stopped rounds must not render persistent tool cards on main conversation')
   assert.equal(result.detailErrorVisible, true, 'detail drawer preserves historical errors and failed tools')
   console.log(JSON.stringify(result, null, 2))
 } finally {
