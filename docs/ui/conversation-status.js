@@ -15,7 +15,17 @@ function isHealthyProgressionEvent(event, taskState) {
 }
 
 function supersededEventKey(event) {
-  return `${event?.seq ?? ''}:${event?.executionEpoch ?? ''}:${event?.kind ?? ''}:${event?.callId ?? ''}`
+  const taskValue = typeof event?.taskId === 'string' ? event.taskId : event?.taskId?.value ?? ''
+  return JSON.stringify([
+    taskValue,
+    event?.operationId ?? '',
+    event?.executionEpoch ?? '',
+    event?.turnId ?? '',
+    event?.requestId ?? '',
+    event?.seq ?? '',
+    event?.kind ?? '',
+    event?.callId ?? '',
+  ])
 }
 
 export function isSupersededEvent(superseded, event) {

@@ -13,6 +13,7 @@ export interface ConversationStatusEvent extends Pick<RuntimeSseEvent,
   'seq' | 'occurredAt' | 'taskId' | 'operationId' | 'executionEpoch' | 'kind' | 'state' | 'summary'
   | 'callId' | 'toolId' | 'status' | 'error' | 'attemptNumber' | 'maxAttempts' | 'retryDeadlineAt' | 'retryDelayMs'
   | 'terminalPhase'> {
+  readonly eventId?: string
   readonly requestId?: string
   readonly turnId?: string
 }
@@ -530,11 +531,11 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       toolEvents: (task.events ?? []).filter((event) => event.kind === 'provider.tool' || event.kind === 'provider.tool-result'),
       statusFacts: {
       state: task.state,
-      events: (task.events ?? []).map(({ seq, occurredAt, taskId, operationId, executionEpoch, kind, state, summary,
+      events: (task.events ?? []).map(({ eventId, seq, occurredAt, taskId, operationId, executionEpoch, kind, state, summary,
         requestId, turnId, callId, toolId, status, error, attemptNumber, maxAttempts, retryDeadlineAt, retryDelayMs,
-        terminalPhase }) => ({ seq, occurredAt, taskId, operationId, executionEpoch, kind, state, summary,
-        requestId, turnId, callId, toolId, status, error, attemptNumber, maxAttempts, retryDeadlineAt, retryDelayMs,
-        terminalPhase })),
+        terminalPhase }) => ({ ...(eventId === undefined ? {} : { eventId }), seq, occurredAt, taskId, operationId,
+        executionEpoch, kind, state, summary, requestId, turnId, callId, toolId, status, error, attemptNumber,
+        maxAttempts, retryDeadlineAt, retryDelayMs, terminalPhase })),
       waitingForUser: task.inputRequest !== undefined,
       ...(task.error === undefined ? {} : { error: task.error }),
     } }

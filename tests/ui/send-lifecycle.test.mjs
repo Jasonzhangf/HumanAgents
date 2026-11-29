@@ -356,3 +356,71 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   assert.equal(answeredTurn.statusFacts.state, 'answered')
   assert.equal(answeredTurn.clarification, undefined)
 })
+
+test('execution overlay prefers landed task over stale confirmation ref, splits helper tools, and avoids error/output duplication', () => {
+  const taskId = value => ({ scope: 'task', value })
+  const draft = {
+    turnId: 'draft:i', interactionId: 'i', role: 'jenny', kind: 'draft', taskId: taskId('new'),
+    statusFacts: { state: 'dispatched', steps: [] },
+  }
+  const oldStatus = {
+    turnId: 'status:old', role: 'jenny', kind: 'status', taskId: taskId('old'),
+    statusFacts: { state: 'running', events: [] },
+  }
+  const newStatus = {
+    turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+    statusFacts: { state: 'running', events: [{
+      kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1,
+      requestId: 'req-1', turnId: 'turn-1', seq: 4, summary: 'Testing.',
+    }] },
+  }
+  const helperTool = {
+    eventId: 'helper-1', kind: 'provider.tool', taskId: { scope: 'interaction', value: 'i' },
+    operationId: 'explicit-intake', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-1',
+    callId: 'helper-call', toolId: 'humanagent.internal.read-task-result', toolClass: 'internal-helper',
+  }
+  const execTool = {
+    eventId: 'exec-1', kind: 'provider.tool', taskId: taskId('new'),
+    operationId: 'new-op', executionEpoch: 1, turnId: 'turn-1', requestId: 'req-1',
+    callId: 'exec-call', toolId: 'file.read', arguments: { file_path: 'README.md' },
+  }
+  const routed = submissionView({ turns: [draft, oldStatus, newStatus] }, {
+    ...attempt,
+    interactionId: 'i',
+    confirmation: { taskRef: taskId('old') },
+    executionTaskId: 'new',
+    landing: { taskId: 'new' },
+    toolEvents: [helperTool, execTool],
+    outputEvents: [{
+      kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1,
+      requestId: 'req-1', turnId: 'turn-1', eventId: 'new-op-4', seq: 4, summary: 'Testing.',
+    }],
+  })
+  assert.equal(routed.turns.find(t => t.turnId === 'status:old').statusFacts.events.length, 0)
+  assert.equal(routed.turns.find(t => t.turnId === 'status:old').toolEvents, undefined)
+  assert.deepEqual(routed.turns.find(t => t.turnId === 'status:new').toolEvents.map(e => e.callId), ['exec-call'])
+  assert.deepEqual(routed.turns.find(t => t.turnId === 'draft:i').toolEvents.map(e => e.callId), ['helper-call'])
+  assert.equal(routed.turns.find(t => t.turnId === 'status:new').statusFacts.events.filter(e => e.kind === 'provider.output').length, 1)
+
+  const stoppedWithError = submissionView({
+    turns: [{
+      turnId: 'status:new', interactionId: 'i', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      toolEvents: [execTool],
+      statusFacts: {
+        state: 'stopped',
+        events: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, seq: 4, summary: 'Stopped prose' }],
+      },
+    }],
+  }, {
+    ...attempt,
+    interactionId: 'i',
+    executionTaskId: 'new',
+    toolEvents: [execTool],
+    outputEvents: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, seq: 4, summary: 'Stopped prose' }],
+    error: { code: 'transport.failed', message: 'read failed' },
+  })
+  const errorReceipt = stoppedWithError.turns.find(t => t.turnId.startsWith('local-status:'))
+  assert.ok(errorReceipt)
+  assert.equal(errorReceipt.toolEvents, undefined)
+  assert.equal(errorReceipt.statusFacts, undefined)
+})

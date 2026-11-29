@@ -226,20 +226,27 @@ export function submissionView(projection, attempts) {
       submit: attempt.onAnswer,
     })
     const officialTaskValue = officialIndex !== -1 ? turns[officialIndex]?.taskId?.value : undefined
-    const attemptTaskValue = (typeof attempt.confirmation?.taskRef === 'string'
+    const landingTaskValue = typeof attempt.landing?.taskId === 'string'
+      ? attempt.landing.taskId
+      : attempt.landing?.taskId?.value
+    const confirmationTaskValue = typeof attempt.confirmation?.taskRef === 'string'
       ? attempt.confirmation.taskRef
-      : attempt.confirmation?.taskRef?.value)
-      ?? attempt.executionTaskId
-      ?? attempt.landing?.taskId?.value
+      : attempt.confirmation?.taskRef?.value
+    const attemptTaskValue = attempt.executionTaskId
+      ?? landingTaskValue
       ?? officialTaskValue
+      ?? confirmationTaskValue
     const taskExecutionIndex = attemptTaskValue
       ? turns.findIndex(turn => turn.role !== 'user'
         && turn.taskId?.value === attemptTaskValue
         && ['status', 'result', 'error'].includes(turn.kind))
       : -1
-    const applyExecutionOverlay = (turnIndex) => {
+    const isExplicitHelperTool = (event) => event?.toolClass === 'internal-helper' || event?.taskId?.scope === 'interaction'
+    const explicitLiveTools = liveTools.filter(isExplicitHelperTool)
+    const executionLiveTools = liveTools.filter(event => !isExplicitHelperTool(event))
+    const applyExecutionOverlay = (turnIndex, overlayTools = executionLiveTools) => {
       const target = turns[turnIndex]
-      const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
+      const mergedTools = overlayTools.length ? mergeToolEvents(target.toolEvents, overlayTools) : target.toolEvents
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
       const execRow = buildExecutionRow(executionStarted, executionTerminal)
       const mergedLocalStatus = execRow
@@ -251,7 +258,7 @@ export function submissionView(projection, attempts) {
         Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null,
         event.turnId ?? null,
         event.requestId ?? null,
-        event.eventId ?? event.seq ?? null,
+        Number.isSafeInteger(event.seq) ? event.seq : (event.eventId ?? null),
       ])
       const existingEvents = target.statusFacts?.events ?? []
       const existingOutputKeys = new Set(existingEvents.filter(e => e.kind === 'provider.output').map(outputKey))
@@ -261,12 +268,24 @@ export function submissionView(projection, attempts) {
             ...existingEvents,
             ...attempt.outputEvents.filter(item => !existingOutputKeys.has(outputKey(item))),
           ]
-          const opRank = new Map()
           const opOf = (event) => JSON.stringify([event.operationId ?? null, Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null])
-          for (const event of combined) {
+          const opFirstOrder = new Map()
+          const opMinTime = new Map()
+          const noteOp = (event) => {
             const ok = opOf(event)
-            if (!opRank.has(ok)) opRank.set(ok, opRank.size)
+            if (!opFirstOrder.has(ok)) opFirstOrder.set(ok, opFirstOrder.size)
+            const ms = typeof event.occurredAt === 'string' ? Date.parse(event.occurredAt) : NaN
+            if (Number.isFinite(ms) && (!opMinTime.has(ok) || ms < opMinTime.get(ok))) opMinTime.set(ok, ms)
           }
+          for (const event of existingEvents) noteOp(event)
+          for (const event of combined) noteOp(event)
+          const orderedOps = [...opFirstOrder.keys()].sort((a, b) => {
+            const ta = opMinTime.get(a)
+            const tb = opMinTime.get(b)
+            if (ta !== undefined && tb !== undefined && ta !== tb) return ta - tb
+            return opFirstOrder.get(a) - opFirstOrder.get(b)
+          })
+          const opRank = new Map(orderedOps.map((ok, index) => [ok, index]))
           return combined.sort((a, b) => (opRank.get(opOf(a)) - opRank.get(opOf(b))) || ((a.seq ?? 0) - (b.seq ?? 0)))
         })()
         : target.statusFacts?.events
@@ -288,18 +307,25 @@ export function submissionView(projection, attempts) {
         && !staleClarificationSnapshot
         && !hasSettledDurableReply
         && latestClarification?.answer === undefined
+      const officialHelperTools = explicitLiveTools.length
+        ? mergeToolEvents(target.toolEvents, explicitLiveTools)
+        : target.toolEvents
       turns[officialIndex] = {
         ...target,
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
+        ...(officialHelperTools?.length ? { toolEvents: officialHelperTools } : {}),
         ...(showOfficialClarification ? { clarification: buildClarificationControl() } : {}),
         ...(canContinue ? { onContinue: attempt.onContinue } : {}),
       }
-      const executionOwnerIndex = taskExecutionIndex !== -1 ? taskExecutionIndex : officialIndex
-      applyExecutionOverlay(executionOwnerIndex)
+      if (taskExecutionIndex !== -1 && taskExecutionIndex !== officialIndex) {
+        applyExecutionOverlay(taskExecutionIndex, executionLiveTools)
+      } else {
+        applyExecutionOverlay(officialIndex, liveTools)
+      }
       continue
     }
     if (taskExecutionIndex !== -1 && !attempt.error) {
-      applyExecutionOverlay(taskExecutionIndex)
+      applyExecutionOverlay(taskExecutionIndex, executionLiveTools)
       continue
     }
     if (finished && related.length > 0 && !attempt.error && liveTools.length === 0
@@ -311,10 +337,17 @@ export function submissionView(projection, attempts) {
       && !executionTerminal
       && latestClarification?.answer === undefined
       && !related.some(turn => turn.statusFacts && turn.statusFacts.state !== 'awaiting-clarification')
+    const hasDurableTurn = officialIndex !== -1
+      || taskExecutionIndex !== -1
+      || related.some(turn => turn.role !== 'user')
+    const suppressDuplicateDurablePayloads = Boolean(attempt.error) && hasDurableTurn
+    const localToolEvents = suppressDuplicateDurablePayloads ? [] : liveTools
+    const localOutputEvents = suppressDuplicateDurablePayloads ? [] : (attempt.outputEvents ?? [])
+    const localExplicitSteps = suppressDuplicateDurablePayloads ? [] : localSteps
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
-      explicitSteps: localSteps,
-      ...(liveTools.length ? { toolEvents: liveTools } : {}),
-      ...(attempt.outputEvents?.length ? { statusFacts: { state: snapshot?.state || 'running', events: attempt.outputEvents } } : {}),
+      explicitSteps: localExplicitSteps,
+      ...(localToolEvents.length ? { toolEvents: localToolEvents } : {}),
+      ...(localOutputEvents.length ? { statusFacts: { state: snapshot?.state || 'running', events: localOutputEvents } } : {}),
       ...(showLocalClarification ? { clarification: buildClarificationControl() } : {}),
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,

@@ -128,10 +128,7 @@ function lex(command) {
 
 const bounded = (value, limit = 160) => value.length > limit ? value.slice(0, limit) + '…' : value
 const targets = (values, fallback) => values.length ? values.map((value) => bounded(value)).join('、') : fallback
-const formatRawCommand = (command) => String(command ?? '')
-  .trim()
-  .replace(/\s*\r?\n\s*/g, '; ')
-  .replace(/[ \t]+/g, ' ')
+const formatRawCommand = (command) => String(command ?? '').trim()
 
 function genericAction(name) {
   const label = name.length ? name : '未知'

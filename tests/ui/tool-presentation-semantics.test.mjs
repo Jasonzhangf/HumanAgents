@@ -405,3 +405,36 @@ test('streamed prose reuses existing node on update and command preview preserve
   assert.match(preview.textContent, /标准错误：important warning/)
   disposeToolBody(host)
 })
+
+test('mixed operation prose/tool events and multi-request explicit steps stay in chronological order', async () => {
+  const { explicitStepsWithToolEvents } = await import('../../docs/ui/explicit-tool-activity.js')
+  const { turnTextEvents } = await import('../../docs/ui/tool-presentation.js')
+  const host = new Node('div')
+  const label = (node) => node.className === 'mt-live-prose' ? node.textContent : JSON.parse(node.dataset.toolKey)[2]
+  const taskId = { scope: 'task', value: 't' }
+  const fact = (operationId, seq, kind) => ({
+    operationId, seq, kind, taskId, eventId: `${operationId}-${seq}`,
+    executionEpoch: 1, requestId: operationId, turnId: 'turn', callId: `call-${operationId}`,
+    toolId: 'file.read', arguments: { file_path: operationId },
+  })
+  const calls = [fact('old-tool', 9, 'provider.tool'), fact('new-tool', 2, 'provider.tool')]
+  const output = { ...fact('new-tool', 1, 'provider.output'), summary: 'new prose' }
+  const turn = { toolEvents: calls, statusFacts: { events: [output] } }
+  renderToolBody(host, calls, null, { statusEvents: [output], textEvents: turnTextEvents(turn) })
+  assert.deepEqual(host.children.map(label), ['old-tool', 'new prose', 'new-tool'])
+  disposeToolBody(host)
+
+  const explicitSteps = [
+    { kind: 'response.streaming', seq: 1, summary: 'r1 prose', turnId: 'turn1', requestId: 'r1' },
+    { kind: 'tool.started', seq: 2, turnId: 'turn1', requestId: 'r1', tool: { kind: 'read-task-result', callId: 'c1' } },
+    { kind: 'response.streaming', seq: 3, summary: 'r2 prose before call', turnId: 'turn2', requestId: 'r2' },
+    { kind: 'tool.started', seq: 4, turnId: 'turn2', requestId: 'r2', tool: { kind: 'read-task-result', callId: 'c2' } },
+    { kind: 'response.streaming', seq: 5, summary: 'r2 prose after call', turnId: 'turn2', requestId: 'r2' },
+  ]
+  const callLabel = (node) => node.className === 'mt-live-prose' ? node.textContent : JSON.parse(node.dataset.toolKey).at(-1)
+  renderToolBody(host, explicitStepsWithToolEvents(explicitSteps, 'i'), null, {
+    textEvents: turnTextEvents({ explicitSteps }),
+  })
+  assert.deepEqual(host.children.map(callLabel), ['r1 prose', 'c1', 'r2 prose before call', 'c2', 'r2 prose after call'])
+  disposeToolBody(host)
+})

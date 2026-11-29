@@ -295,9 +295,73 @@ export function disposeToolBody(host) {
 
 const IGNORED_STEP_SUMMARIES = new Set(['模型正在输出', '模型正在思考', '内置工具已调用', '内置工具已返回', '未投影'])
 
-const eventOperationKey = (item) => item?.operationId
-  ? JSON.stringify([item.operationId, Number.isSafeInteger(item.executionEpoch) ? item.executionEpoch : 0])
-  : ''
+const eventOperationKey = (item) => {
+  const isExplicitStep = item?.kind === 'response.streaming' || item?.kind === 'tool.started' || item?.kind === 'tool.finished'
+  const opId = item?.operationId || (isExplicitStep ? (item.requestId || 'explicit-intake') : '')
+  if (!opId) return ''
+  const epoch = Number.isSafeInteger(item?.executionEpoch) ? item.executionEpoch : (isExplicitStep ? 1 : 0)
+  return JSON.stringify([opId, epoch])
+}
+
+function orderOperations(sources = []) {
+  const firstSeen = new Map()
+  const minTime = new Map()
+  const edges = new Map()
+  const addOp = (ok, occurredAt) => {
+    if (!ok) return
+    if (!firstSeen.has(ok)) firstSeen.set(ok, firstSeen.size)
+    const ms = typeof occurredAt === 'string' ? Date.parse(occurredAt) : NaN
+    if (Number.isFinite(ms) && (!minTime.has(ok) || ms < minTime.get(ok))) minTime.set(ok, ms)
+  }
+  const lists = []
+  for (const source of sources) {
+    const ops = []
+    for (const item of Array.isArray(source) ? source : []) {
+      const ok = item?.opKey || eventOperationKey(item)
+      if (!ok) continue
+      addOp(ok, item?.occurredAt)
+      if (ops.at(-1) !== ok) ops.push(ok)
+    }
+    lists.push(ops)
+  }
+  const indegree = new Map([...firstSeen.keys()].map(ok => [ok, 0]))
+  for (const ops of lists) {
+    for (let i = 1; i < ops.length; i++) {
+      const from = ops[i - 1]
+      const to = ops[i]
+      if (from === to) continue
+      const tf = minTime.get(from)
+      const tt = minTime.get(to)
+      if (tf !== undefined && tt !== undefined && tf > tt) continue
+      let targets = edges.get(from)
+      if (!targets) { targets = new Set(); edges.set(from, targets) }
+      if (!targets.has(to)) {
+        targets.add(to)
+        indegree.set(to, (indegree.get(to) ?? 0) + 1)
+      }
+    }
+  }
+  const remaining = new Set(firstSeen.keys())
+  const ordered = new Map()
+  const compareOps = (a, b) => {
+    const ta = minTime.get(a)
+    const tb = minTime.get(b)
+    if (ta !== undefined && tb !== undefined && ta !== tb) return ta - tb
+    return (firstSeen.get(a) ?? 0) - (firstSeen.get(b) ?? 0)
+  }
+  while (remaining.size > 0) {
+    const candidates = [...remaining].filter(ok => (indegree.get(ok) ?? 0) === 0)
+    const pool = candidates.length > 0 ? candidates : [...remaining]
+    pool.sort(compareOps)
+    const chosen = pool[0]
+    ordered.set(chosen, ordered.size)
+    remaining.delete(chosen)
+    for (const next of edges.get(chosen) ?? []) {
+      if (remaining.has(next)) indegree.set(next, Math.max(0, (indegree.get(next) ?? 0) - 1))
+    }
+  }
+  return ordered
+}
 
 /** Collect chronological model prose chunks from execution events and explicit steps. */
 export function turnTextEvents(turn = {}) {
@@ -305,12 +369,8 @@ export function turnTextEvents(turn = {}) {
   const seen = new Set()
   const turnText = typeof turn.text === 'string' ? turn.text.trim() : ''
   const skipFinalDuplicate = turn.kind === 'message' || turn.kind === 'result'
-  const opOrder = new Map()
-  const noteOp = (item) => {
-    const ok = eventOperationKey(item)
-    if (ok !== '' && !opOrder.has(ok)) opOrder.set(ok, opOrder.size)
-    return ok
-  }
+  const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : (turn.statusFacts?.steps ?? [])
+  const opOrder = orderOperations([turn.statusFacts?.events, turn.toolEvents, explicitSteps])
   const toolSeqsByOp = new Map()
   const addToolSeq = (ok, seq) => {
     if (!Number.isSafeInteger(seq)) return
@@ -319,22 +379,19 @@ export function turnTextEvents(turn = {}) {
     set.push(seq)
   }
   for (const event of turn.toolEvents ?? []) {
-    const ok = noteOp(event)
-    addToolSeq(ok, event?.seq)
+    addToolSeq(eventOperationKey(event), event?.seq)
   }
   for (const event of turn.statusFacts?.events ?? []) {
-    const ok = noteOp(event)
-    if (event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result') addToolSeq(ok, event.seq)
+    if (event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result') addToolSeq(eventOperationKey(event), event.seq)
   }
-  for (const step of turn.explicitSteps ?? turn.statusFacts?.steps ?? []) {
-    const ok = noteOp(step)
-    if (step?.kind === 'tool.started' || step?.kind === 'tool.finished') addToolSeq(ok, step.seq)
+  for (const step of explicitSteps) {
+    if (step?.kind === 'tool.started' || step?.kind === 'tool.finished') addToolSeq(eventOperationKey(step), step.seq)
   }
 
   const push = (source, item, seq, id, text, requestId, turnId) => {
     const rawText = typeof text === 'string' ? text : ''
     if (rawText === '' || IGNORED_STEP_SUMMARIES.has(rawText.trim())) return
-    const ok = noteOp(item)
+    const ok = eventOperationKey(item)
     const key = `text:${id}`
     if (seen.has(key)) return
     seen.add(key)
@@ -342,16 +399,18 @@ export function turnTextEvents(turn = {}) {
       key, source, opKey: ok, opRank: ok === '' ? 0 : (opOrder.get(ok) ?? 0),
       seq: Number.isSafeInteger(seq) ? seq : 0, order: raw.length,
       text: rawText, requestId, turnId,
+      ...(typeof item?.occurredAt === 'string' ? { occurredAt: item.occurredAt } : {}),
     })
   }
   for (const event of turn.statusFacts?.events ?? []) {
     if (event?.kind !== 'provider.output') continue
-    const composite = event.eventId ?? `${event.operationId ?? ''}:${event.executionEpoch ?? 0}:${event.seq}`
-    push('event', event, event.seq, `event:${composite}:${event.requestId ?? ''}`, event.summary, event.requestId, event.turnId)
+    const seqOrId = Number.isSafeInteger(event.seq) ? event.seq : (event.eventId ?? '')
+    const composite = `${eventOperationKey(event)}:${seqOrId}`
+    push('event', event, event.seq, `event:${composite}:${event.turnId ?? ''}:${event.requestId ?? ''}`, event.summary, event.requestId, event.turnId)
   }
-  for (const step of turn.explicitSteps ?? turn.statusFacts?.steps ?? []) {
+  for (const step of explicitSteps) {
     if (step?.kind !== 'response.streaming') continue
-    push('step', step, step.seq, `step:${step.seq}:${step.requestId ?? ''}`, step.summary, step.requestId, step.turnId)
+    push('step', step, step.seq, `step:${step.seq}:${step.turnId ?? ''}:${step.requestId ?? ''}`, step.summary, step.requestId, step.turnId)
   }
   raw.sort((a, b) => (a.opRank - b.opRank) || (a.seq - b.seq) || (a.order - b.order))
   const coalesced = []
@@ -372,7 +431,13 @@ export function turnTextEvents(turn = {}) {
     coalesced.push({ ...item, lastSeq: item.seq })
   }
   return coalesced
-    .map(item => ({ key: item.key, opKey: item.opKey, seq: item.seq, text: item.text.trim() }))
+    .map(item => ({
+      key: item.key,
+      opKey: item.opKey,
+      seq: item.seq,
+      text: item.text.trim(),
+      ...(item.occurredAt ? { occurredAt: item.occurredAt } : {}),
+    }))
     .filter(item => item.text !== '' && (!skipFinalDuplicate || item.text !== turnText))
 }
 
@@ -393,11 +458,11 @@ export function renderToolBody(host, events, readOutput, { finished = false, isR
     const hasFailure = row.result.status === 'failed' || row.result.error !== undefined
     return !(hasFailure && isSupersededEvent(superseded, row.result))
   })
-  const opRank = new Map()
-  for (const source of [...(Array.isArray(timeline) ? timeline : []), ...events]) {
-    const ok = eventOperationKey(source)
-    if (ok !== '' && !opRank.has(ok)) opRank.set(ok, opRank.size)
-  }
+  const opRank = orderOperations([
+    Array.isArray(timeline) ? timeline : [],
+    events,
+    Array.isArray(textEvents) ? textEvents : [],
+  ])
   const rankOf = (ok) => (ok === '' ? 0 : (opRank.get(ok) ?? 0))
   const entries = [
     ...rows.map((row, index) => {

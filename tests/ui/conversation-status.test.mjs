@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { conversationStatus, elapsedSeconds, createConversationStatusClock } from '../../docs/ui/conversation-status.js'
+import { conversationStatus, elapsedSeconds, createConversationStatusClock, supersededEventSet, isSupersededEvent } from '../../docs/ui/conversation-status.js'
 
 const at = (s) => new Date(Date.UTC(2026, 10, 23, 0, 0, s)).toISOString()
 const event = (kind, s, extra = {}) => ({ kind, occurredAt: at(s), seq: s, taskId: { value: 'task' }, operationId: 'op', executionEpoch: 1, ...extra })
@@ -234,4 +234,14 @@ test('recovered execution hides prior transient errors and retries from main vie
   const detail = conversationStatus({ state: 'running', events }, { allRequests: true })
   assert.equal(detail.some((row) => row.phase === 'error' && row.error?.code === 'http.429'), true)
   assert.equal(detail.some((row) => row.phase === 'retry' && row.error?.code === 'http.429'), true)
+})
+
+test('supersededEventSet isolates transient failures by operationId even when seq and callId repeat', () => {
+  const op1Fail = event('provider.tool-result', 2, { operationId: 'op-1', requestId: 'r1', turnId: 't1', callId: 'c1', status: 'failed' })
+  const op1Recover = event('provider.model', 3, { operationId: 'op-1', state: 'dispatched', requestId: 'r2', turnId: 't1' })
+  const op2Fail = event('provider.tool-result', 2, { operationId: 'op-2', requestId: 'r1', turnId: 't1', callId: 'c1', status: 'blocked', error: { code: 'tool.blocked', message: 'blocked' } })
+  const superseded = supersededEventSet([op1Fail, op1Recover, op2Fail], 'blocked')
+  assert.equal(isSupersededEvent(superseded, op1Fail), true)
+  assert.equal(isSupersededEvent(superseded, op2Fail), false)
+  assert.equal(isSupersededEvent(superseded, { ...op2Fail, eventId: 'copy' }), false)
 })

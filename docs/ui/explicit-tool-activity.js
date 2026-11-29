@@ -65,7 +65,7 @@ export function explicitStepsWithToolEvents(steps = [], interactionId) {
       turnId: step.turnId,
       requestId: step.requestId,
       taskId: { scope: 'interaction', value: interactionId },
-      operationId: step.requestId,
+      operationId: step.operationId ?? step.requestId ?? 'explicit-intake',
       executionEpoch: 1,
       toolId,
       toolClass: 'internal-helper',

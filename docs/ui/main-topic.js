@@ -505,13 +505,21 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
   const finished = isTurnToolActivityFinished(turn, toolTask)
   const showBlockedFailureOnly = finished && currentTaskState === 'blocked'
+  const blockedCallKey = (event) => JSON.stringify([
+    typeof event?.taskId === 'string' ? event.taskId : event?.taskId?.value ?? '',
+    event?.operationId ?? '',
+    Number.isSafeInteger(event?.executionEpoch) ? event.executionEpoch : '',
+    event?.turnId ?? '',
+    event?.requestId ?? '',
+    event?.callId ?? '',
+  ])
   const failedCallKeys = showBlockedFailureOnly
     ? new Set((allEvents ?? []).filter(event => event?.kind === 'provider.tool-result'
       && (event.status === 'failed' || event.status === 'blocked' || event.error !== undefined))
-      .map(event => `${event.requestId ?? ''}:${event.callId ?? ''}`))
+      .map(blockedCallKey))
     : null
   const events = showBlockedFailureOnly
-    ? (allEvents ?? []).filter(event => failedCallKeys.has(`${event?.requestId ?? ''}:${event?.callId ?? ''}`))
+    ? (allEvents ?? []).filter(event => failedCallKeys.has(blockedCallKey(event)))
     : allEvents
   const showLiveTimeline = (!finished && ((events?.length ?? 0) > 0 || textEvents.length > 0))
     || (showBlockedFailureOnly && (events?.length ?? 0) > 0)

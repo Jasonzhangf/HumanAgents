@@ -1568,15 +1568,27 @@ function mergeOutputFact(events = [], event) {
     opKey(item),
     item.turnId ?? null,
     item.requestId ?? null,
-    item.eventId ?? item.seq ?? null,
+    Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null),
   ])
+  const opFirstOrder = new Map()
+  const opMinTime = new Map()
+  const noteOp = (item) => {
+    const ok = opKey(item)
+    if (!opFirstOrder.has(ok)) opFirstOrder.set(ok, opFirstOrder.size)
+    const ms = typeof item.occurredAt === 'string' ? Date.parse(item.occurredAt) : NaN
+    if (Number.isFinite(ms) && (!opMinTime.has(ok) || ms < opMinTime.get(ok))) opMinTime.set(ok, ms)
+  }
+  for (const item of events) noteOp(item)
+  noteOp(event)
+  const orderedOps = [...opFirstOrder.keys()].sort((a, b) => {
+    const ta = opMinTime.get(a)
+    const tb = opMinTime.get(b)
+    if (ta !== undefined && tb !== undefined && ta !== tb) return ta - tb
+    return opFirstOrder.get(a) - opFirstOrder.get(b)
+  })
+  const opRank = new Map(orderedOps.map((ok, index) => [ok, index]))
   const targetKey = eventKey(event)
   const next = [...events.filter(item => eventKey(item) !== targetKey), { ...event, summary }]
-  const opRank = new Map()
-  for (const item of next) {
-    const ok = opKey(item)
-    if (!opRank.has(ok)) opRank.set(ok, opRank.size)
-  }
   return next.sort((left, right) =>
     (opRank.get(opKey(left)) - opRank.get(opKey(right))) || ((left.seq ?? 0) - (right.seq ?? 0)))
 }
@@ -1907,7 +1919,9 @@ function subscribeExplicitStepStream(attempt) {
         paintSubmission()
         return
       }
-      if (step && typeof step.summary === 'string' && step.summary.trim() !== '') {
+      const hasStepSummary = step && typeof step.summary === 'string'
+        && (step.kind === 'response.streaming' ? step.summary.length > 0 : step.summary.trim() !== '')
+      if (hasStepSummary) {
         if (Number.isSafeInteger(step.seq)) {
           if (seen.has(step.seq)) return
           seen.add(step.seq)

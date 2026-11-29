@@ -38,11 +38,15 @@ test('compound scripts show executed command alongside optional description and 
 test('historical unparsed scripts keep executed command, workdir, exit code and actual output', () => {
   const args = { command: 'paths=(\n/repo/one\n/repo/two\n); for p in "${paths[@]}"; do cat "$p"; done', workdir: '/actual/root' }
   assert.deepEqual(shellSemantics('bash', args, report('actual output', { exitCode: 7 })), {
-    title: '执行了命令 paths=(; /repo/one; /repo/two; ); for p in "${paths[@]}"; do cat "$p"; done',
+    title: '执行了命令 paths=(\n/repo/one\n/repo/two\n); for p in "${paths[@]}"; do cat "$p"; done',
     workdir: '/actual/root',
     summary: '退出码：7',
     lines: [{ kind: 'text', text: 'actual output' }],
   })
+  const quoted = shellSemantics('bash', { command: 'python -c "print(\'a  b\')"' })
+  assert.equal(quoted.title, '执行了命令 python -c "print(\'a  b\')"')
+  const quotedNewline = shellSemantics('bash', { command: 'python -c "print(\'a\nb\')"' })
+  assert.equal(quotedNewline.title, '执行了命令 python -c "print(\'a\nb\')"')
   const long = shellSemantics('bash', { ...args, description: 'x'.repeat(1000), workdir: 'p'.repeat(1000) })
   assert.ok(long.title.startsWith('执行了命令 '))
   assert.equal(long.workSummary, 'x'.repeat(240) + '…')
