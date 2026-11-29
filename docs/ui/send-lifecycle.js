@@ -441,7 +441,7 @@ export function submissionView(projection, attempts) {
         : undefined
       const targetTask = lookupTask(targetTaskId) ?? lookupTask(attemptTaskValue) ?? lookupTask(parentTaskValue)
       const mergedTools = overlayTools.length ? mergeToolEvents(target.toolEvents, overlayTools) : target.toolEvents
-      const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
+      const baseRows = target.statusFacts ? conversationStatus(target.statusFacts) : (target.localStatus ?? [])
       const startedMs = Date.parse(executionStarted?.occurredAt)
       const executionEpoch = Number.isSafeInteger(executionStarted?.executionEpoch) ? executionStarted.executionEpoch : undefined
       const taskOp = typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value
@@ -479,7 +479,7 @@ export function submissionView(projection, attempts) {
         ? undefined
         : executionStarted
       const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask, { suppressSupersededStart: true })
-      const existingExecRow = baseRows.find(row => row.phase === 'execution')
+      const existingExecRow = (target.localStatus ?? baseRows).find(row => row.phase === 'execution')
       const existingGov = existingExecRow ? executionGovernanceByRow.get(existingExecRow) : undefined
       const candidateGov = execRow ? executionGovernanceByRow.get(execRow) : undefined
       const keepExistingExecRow = Boolean(

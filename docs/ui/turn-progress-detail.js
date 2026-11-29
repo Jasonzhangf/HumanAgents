@@ -35,8 +35,9 @@ export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
   const localExecutionRows = turn.statusFacts && !turn.localStatus?.some(row => row.error)
     ? (turn.localStatus ?? []).filter(row => row.phase === 'execution')
     : []
+  const freezeDurableRows = localExecutionRows.some(row => row.terminalPhase === 'final' && row.running === false)
   const statusRows = localExecutionRows.length
-    ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), ...localExecutionRows]
+    ? [...baseRows.filter(row => row.phase !== 'execution').map(row => (freezeDurableRows ? { ...row, running: false } : row)), ...localExecutionRows]
     : baseRows
   const nonToolRows = statusRows.filter(row => row.phase !== 'tool')
   if (nonToolRows.length) {

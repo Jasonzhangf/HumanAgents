@@ -663,9 +663,60 @@ test('progress drawer retains official request phases alongside merged execution
       executionTaskId: 't-same-clk',
       executionStarted: { kind: 'execution.started', operationId: 'op-same', executionEpoch: 1, seq: 1, occurredAt: at(2) },
     })
-    const sameClkRows = sameOpReplayView.turns.find(t => t.turnId === 'status:t-same-clk')?.localStatus ?? []
+    const sameOpReplayTurn = sameOpReplayView.turns.find(t => t.turnId === 'status:t-same-clk')
+    const sameClkRows = sameOpReplayTurn?.localStatus ?? []
     assert.equal(sameClkRows.find(r => r.phase === 'total')?.running, true, 'cached current execution.started must not freeze durable total clock')
     assert.equal(sameClkRows.find(r => r.phase === 'model-wait')?.running, true, 'cached current execution.started must not freeze durable model-wait clock')
+    const sameOpDetail = renderTurnProgressDetail(sameOpReplayTurn, { task: sameOpReplayView.tasks[0] })
+    const detailItems = find(sameOpDetail.content, 'progress-step-list')?.children ?? []
+    assert.equal(detailItems.find(node => node.dataset.phase === 'total')?.dataset.running, 'true', 'progress drawer must preserve durable total running clock')
+    assert.equal(detailItems.find(node => node.dataset.phase === 'model-wait')?.dataset.running, 'true', 'progress drawer must preserve durable model-wait running clock')
+    sameOpDetail.dispose()
+
+    // Multi-receipt clock preservation must hold regardless of receipt order
+    for (const receipts of [
+      [
+        {
+          key: 'k-ord-old', interactionId: 'i-ord-old', rawInput: '旧收据',
+          executionTaskId: 't-ord',
+          executionTerminal: { kind: 'execution.terminal', operationId: 'op-old', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+        },
+        {
+          key: 'k-ord-new', interactionId: 'i-ord-new', rawInput: '新恢复',
+          executionTaskId: 't-ord',
+          executionStarted: { kind: 'execution.started', operationId: 'op-new', executionEpoch: 2, seq: 1, occurredAt: at(2) },
+        },
+      ],
+      [
+        {
+          key: 'k-ord-new', interactionId: 'i-ord-new', rawInput: '新恢复',
+          executionTaskId: 't-ord',
+          executionStarted: { kind: 'execution.started', operationId: 'op-new', executionEpoch: 2, seq: 1, occurredAt: at(2) },
+        },
+        {
+          key: 'k-ord-old', interactionId: 'i-ord-old', rawInput: '旧收据',
+          executionTaskId: 't-ord',
+          executionTerminal: { kind: 'execution.terminal', operationId: 'op-old', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+        },
+      ],
+    ]) {
+      const ordView = submissionView({
+        turns: [{
+          turnId: 'status:t-ord', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-ord' },
+          statusFacts: {
+            state: 'running',
+            events: [
+              { kind: 'execution.started', taskId: { scope: 'task', value: 't-ord' }, operationId: 'op-new', executionEpoch: 2, seq: 1, occurredAt: at(2) },
+              { kind: 'provider.model', state: 'dispatched', taskId: { scope: 'task', value: 't-ord' }, operationId: 'op-new', executionEpoch: 2, requestId: 'req-ord', seq: 2, occurredAt: at(3) },
+            ],
+          },
+        }],
+        tasks: [{ taskId: { scope: 'task', value: 't-ord' }, operationId: { scope: 'operation', value: 'op-new' }, executionEpoch: 2, state: 'running' }],
+      }, receipts)
+      const ordRows = ordView.turns.find(t => t.turnId === 'status:t-ord')?.localStatus ?? []
+      assert.equal(ordRows.find(r => r.phase === 'total')?.running, true, 'earlier final receipt must not leave total clock frozen when newer start wins')
+      assert.equal(ordRows.find(r => r.phase === 'model-wait')?.running, true, 'earlier final receipt must not leave model-wait clock frozen when newer start wins')
+    }
   } finally { globalThis.document = previousDocument }
 })
 

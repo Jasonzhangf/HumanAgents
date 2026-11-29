@@ -140,28 +140,6 @@ const formatRawCommand = (command) => {
   return value
 }
 
-function genericAction(name) {
-  const label = name.length ? name : '未知'
-  const known = {
-    rg: '搜索文件内容',
-    grep: '搜索文件内容',
-    cat: '读取文件',
-    head: '读取文件开头节选',
-    tail: '读取文件末尾节选',
-    ls: '列出文件与目录',
-    find: '列出文件与目录',
-    pwd: '显示当前工作目录',
-    cd: '切换工作目录',
-    echo: '输出文本',
-    printf: '输出文本',
-    git: '执行 Git 命令',
-    rm: '删除文件',
-  }[name]
-  return known
-    ? { title: known, generic: true }
-    : { title: '执行 ' + bounded(label), generic: true }
-}
-
 function search(name, args) {
   const positional = [], patterns = [], globs = []
   let literal = false, files = false
