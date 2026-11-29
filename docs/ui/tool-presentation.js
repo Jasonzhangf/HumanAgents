@@ -433,6 +433,7 @@ export function turnTextEvents(turn = {}) {
     }
     coalesced.push({ ...item, lastSeq: item.seq })
   }
+  const hasAnyTool = toolSeqsByOp.size > 0 || (turn.toolEvents?.length ?? 0) > 0
   return coalesced
     .map(item => ({
       key: item.key,
@@ -444,8 +445,7 @@ export function turnTextEvents(turn = {}) {
     }))
     .filter((item, index, list) => {
       if (item.text.length === 0) return false
-      const opToolAfter = (toolSeqsByOp.get(item.opKey) ?? []).some(seq => seq > item.lastSeq)
-      if (!skipFinalDuplicate || index !== list.length - 1 || opToolAfter) return true
+      if (!skipFinalDuplicate || hasAnyTool || index !== list.length - 1) return true
       return item.text.trim() !== turnText
     })
     .map(({ lastSeq: _lastSeq, ...item }) => item)

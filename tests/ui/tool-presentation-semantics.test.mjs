@@ -492,6 +492,36 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
       ['Hello\n  ', 'c1', 'Later prose'],
     )
     dupHistory.dispose()
+
+    const nodesClosing = []
+    globalThis.document = { createElement(tag) {
+      const n = new Node(tag); n.style = {}; n.querySelectorAll = () => []; nodesClosing.push(n); return n
+    } }
+    const closingHistory = renderMainTopicHistoryDetail({ messageRefs: ['msg:2'], interactionId: 'i3' }, [{
+      turnId: 'msg:2', interactionId: 'i3', role: 'jenny', kind: 'message', text: 'Closing',
+      statusFacts: { state: 'answered', steps: [
+        { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Opening' },
+        helper,
+        { kind: 'response.streaming', seq: 3, requestId: 'r1', turnId: 't1', summary: 'Closing' },
+      ] },
+    }])
+    const closingBody = nodesClosing.find(n => n.className === 'tool-body')
+    assert.deepEqual(
+      closingBody.children.map(n => n.className === 'mt-live-prose' ? n.textContent : JSON.parse(n.dataset.toolKey).at(-1)),
+      ['Opening', 'c1', 'Closing'],
+    )
+    assert.equal(nodesClosing.some(n => n.className === 'mt-text' && n.textContent === 'Closing'), false)
+    closingHistory.dispose()
+
+    assert.deepEqual(turnTextEvents({
+      kind: 'message',
+      text: 'Opening',
+      statusFacts: {
+        state: 'answered',
+        events: [{ kind: 'provider.output', operationId: 'op-1', executionEpoch: 1, seq: 1, summary: 'Opening' }],
+      },
+      explicitSteps: [{ kind: 'tool.started', seq: 2, requestId: 'r2', turnId: 't2', tool: { kind: 'read-task-result', callId: 'c2' } }],
+    }).map(x => x.text), ['Opening'])
     assert.deepEqual(turnTextEvents({
       explicitSteps: [
         { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Hello' },

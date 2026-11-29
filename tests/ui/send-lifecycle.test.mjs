@@ -478,6 +478,41 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
   assert.deepEqual(reqTurn.statusFacts.events.map(e => e.summary), ['execution prose'])
   assert.equal(reqTurn.localStatus.find(r => r.phase === 'execution').running, true)
 
+  // Durable op-B running in projection cannot be frozen by stale cached op-A terminal
+  const opBRunning = submissionView({
+    turns: [{
+      turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      statusFacts: {
+        state: 'running',
+        events: [{ kind: 'execution.started', taskId: taskId('new'), operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:10:00Z' }],
+      },
+    }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionTerminal: { kind: 'execution.terminal', operationId: 'op-A', executionEpoch: 1, terminalPhase: 'final', state: 'succeeded', occurredAt: '2026-11-28T22:01:00Z' },
+    outputEvents: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'op-B', executionEpoch: 2, seq: 1, summary: 'op-B live' }],
+  })
+  assert.equal(opBRunning.turns[0].localStatus?.find(r => r.phase === 'execution'), undefined)
+
+  // Final blocked local receipt clears unfinished tool.started and helper steps when attempt.error exists
+  const blockedLocal = submissionView({
+    turns: [{ role: 'user', kind: 'message', interactionId: 'i', turnId: 'user:i' }],
+    tasks: [],
+  }, {
+    ...attempt,
+    interactionId: 'i',
+    key: 'k-blocked',
+    executionTaskId: 'new',
+    toolEvents: [execTool],
+    steps: [{ kind: 'tool.started', seq: 1, requestId: 'r1', turnId: 't1', tool: { kind: 'read-task-result', callId: 'c1' } }],
+    executionTerminal: { kind: 'execution.terminal', operationId: 'new-op', taskId: taskId('new'), seq: 5, executionEpoch: 1, terminalPhase: 'final', state: 'blocked' },
+    error: { code: 'transport.failed', message: 'read failed' },
+  })
+  const blockedReceipt = blockedLocal.turns.find(t => t.turnId === 'local-status:k-blocked')
+  assert.equal(blockedReceipt.toolEvents, undefined)
+  assert.deepEqual(blockedReceipt.explicitSteps, [])
+
   // Empty legacy summary and missing requestId backfill from live SSE without losing chunks or splitting coalescing
   const partialLegacy = {
     turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),

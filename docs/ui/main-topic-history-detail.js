@@ -25,7 +25,17 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
     article.append(element('strong', mainTopicActorLabel(turn.role), 'mt-turn-head'))
     const bubble = element('div', undefined, 'mt-bubble')
     if (turn.quote) bubble.append(element('blockquote', turn.quote, 'mt-quote'))
-    bubble.append(element('p', turn.text, 'mt-text'))
+    const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : turn.statusFacts?.steps
+    const metadata = explicitRequestMetadata(explicitSteps)
+    const allTools = [
+      ...(turn.toolEvents ?? []),
+      ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
+    ]
+    const textEvents = turnTextEvents(turn)
+    const timelineOwnsText = (allTools.length > 0 || textEvents.length > 1)
+      && typeof turn.text === 'string' && turn.text.trim() !== ''
+      && textEvents.some(item => item.text.trim() === turn.text.trim())
+    if (!timelineOwnsText) bubble.append(element('p', turn.text, 'mt-text'))
     if (turn.detailReadError) bubble.append(element('p', turn.detailReadError.message, 'conversation-status-error'))
     const statusRows = turn.statusFacts === undefined
       ? []
@@ -46,14 +56,7 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
       }
       bubble.append(status)
     }
-    const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : turn.statusFacts?.steps
-    const metadata = explicitRequestMetadata(explicitSteps)
     if (metadata) bubble.append(element('p', metadata.label, 'mt-request-metadata'))
-    const allTools = [
-      ...(turn.toolEvents ?? []),
-      ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
-    ]
-    const textEvents = turnTextEvents(turn)
     if (allTools.length || textEvents.length) {
       const tools = element('div', undefined, 'tool-body')
       bubble.append(tools)

@@ -1821,6 +1821,7 @@ export function createProviderExplicitBrainInterpreter(input: {
             }
             if (providerEvent.kind === 'output') {
               const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
+              const firstOutputChunk = !responseStreamingStepEmitted;
               if (!responseStreamingStepEmitted) {
                 responseStreamingStepEmitted = true;
                 if (delta === '') {
@@ -1841,7 +1842,7 @@ export function createProviderExplicitBrainInterpreter(input: {
                   ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
                 };
                 pendingOutputText += delta;
-                if (pendingOutputText.includes('\n') || pendingOutputText.length >= 80) flushOutputText();
+                if (firstOutputChunk || pendingOutputText.includes('\n') || pendingOutputText.length >= 80) flushOutputText();
               }
             }
           }

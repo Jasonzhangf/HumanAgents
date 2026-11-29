@@ -933,18 +933,24 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           attempt.error = finished ? undefined : attempt.processError
           if (finished) explicitStepStops.get(attempt.interactionId)?.()
           else if (!explicitStepStops.has(attempt.interactionId)) subscribeExplicitStepStream(attempt)
-          const taskId = attempt.executionTaskId
-            ?? (typeof attempt.landing?.taskId === 'string' ? attempt.landing.taskId : attempt.landing?.taskId?.value)
-            ?? (typeof attempt.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt.confirmation?.taskRef?.value)
-          const taskRow = taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
-          if (taskRow && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(taskRow.state)) {
-            executionStepStops.get(attempt.interactionId)?.()
-          }
         } catch (error) {
           attempt.error = error
           mainTopicReadFailures++
         }
       }))
+      const terminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+      for (const attempt of submissionAttempts) {
+        const id = attempt?.interactionId
+        if (!id) continue
+        const taskId = attempt.executionTaskId
+          ?? (typeof attempt.landing?.taskId === 'string' ? attempt.landing.taskId : attempt.landing?.taskId?.value)
+          ?? (typeof attempt.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt.confirmation?.taskRef?.value)
+        const taskRow = taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
+        if (taskRow && terminalStates.has(taskRow.state)) {
+          executionStepStops.get(id)?.()
+          explicitStepStops.get(id)?.()
+        }
+      }
       if (!submissionAttempts.some(attempt => attempt.error)) mainTopicReadFailures = 0
       const selection = workspaceShell.update(projection)
       if (!selection.available) {
@@ -1620,12 +1626,18 @@ function mergeOutputFact(events = [], event) {
  */
 function observeAttemptExecution(attempt, landing) {
   if (!attempt?.interactionId || !landing?.taskId || pageLeaving) return
+  if (!submissionAttempts.includes(attempt)) return
+  const landedTaskId = taskIdValue(landing.taskId)
+  const existingTask = (latestMainTopic?.tasks || []).find(item => taskIdValue(item?.taskId) === landedTaskId)
+  if (existingTask && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(existingTask.state)) {
+    return
+  }
   attempt.landing = landing
   attempt.landingError = undefined
   const id = attempt.interactionId
   executionStepStops.get(id)?.()
   let stopped = false
-  const stop = subscribeTaskStepStream(taskIdValue(landing.taskId), event => {
+  const stop = subscribeTaskStepStream(landedTaskId, event => {
     if (stopped || pageLeaving || attempt.interactionId !== id) return
     attempt.lastExecutionEvent = event
     if (typeof event.operationId === 'string') {

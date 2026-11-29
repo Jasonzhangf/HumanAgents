@@ -58,17 +58,36 @@ function mergeToolEvents(existing = [], live = []) {
   return merged
 }
 
-function buildExecutionRow(executionStarted, executionTerminal) {
-  const terminalStaleForStart = Boolean(
-    executionStarted && executionTerminal && (
-      (executionStarted.operationId && executionTerminal.operationId
-        && executionStarted.operationId !== executionTerminal.operationId)
-      || (Number.isSafeInteger(executionStarted.executionEpoch)
-        && Number.isSafeInteger(executionTerminal.executionEpoch)
-        && executionStarted.executionEpoch > executionTerminal.executionEpoch)
-    ),
-  )
-  const effectiveTerminal = terminalStaleForStart ? undefined : executionTerminal
+function isTerminalStaleForTarget(terminal, started, durableEvents = []) {
+  if (!terminal) return false
+  if (started && (
+    (started.operationId && terminal.operationId && started.operationId !== terminal.operationId)
+    || (Number.isSafeInteger(started.executionEpoch) && Number.isSafeInteger(terminal.executionEpoch)
+      && started.executionEpoch > terminal.executionEpoch)
+  )) {
+    return true
+  }
+  const terminalOp = terminal.operationId
+  if (!terminalOp || !durableEvents.length) return false
+  const lastDurable = durableEvents.findLast(e => e?.operationId)
+  if (!lastDurable || lastDurable.operationId === terminalOp) return false
+  if (Number.isSafeInteger(lastDurable.executionEpoch) && Number.isSafeInteger(terminal.executionEpoch)
+    && lastDurable.executionEpoch > terminal.executionEpoch) {
+    return true
+  }
+  const terminalIdx = durableEvents.findLastIndex(e => e?.operationId === terminalOp)
+  if (terminalIdx !== -1 && terminalIdx < durableEvents.length - 1) return true
+  const lastMs = Date.parse(lastDurable.occurredAt)
+  const termMs = Date.parse(terminal.occurredAt)
+  if (Number.isFinite(lastMs) && Number.isFinite(termMs) && lastMs >= termMs) return true
+  return !durableEvents.some(e => e?.kind === 'execution.terminal'
+    && e?.terminalPhase === 'final' && e?.operationId === lastDurable.operationId)
+}
+
+function buildExecutionRow(executionStarted, executionTerminal, durableEvents = []) {
+  const effectiveTerminal = isTerminalStaleForTarget(executionTerminal, executionStarted, durableEvents)
+    ? undefined
+    : executionTerminal
   if (effectiveTerminal) {
     return {
       key: 'execution-terminal', phase: 'execution', running: false,
@@ -258,9 +277,14 @@ export function submissionView(projection, attempts) {
     const executionLiveTools = liveTools.filter(event => !isExplicitHelperTool(event))
     const applyExecutionOverlay = (turnIndex, overlayTools = executionLiveTools) => {
       const target = turns[turnIndex]
+      const durableEvents = target.statusFacts?.events ?? []
       const mergedTools = overlayTools.length ? mergeToolEvents(target.toolEvents, overlayTools) : target.toolEvents
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
-      const execRow = buildExecutionRow(executionStarted, executionTerminal)
+      const targetActiveOp = durableEvents.findLast(e => e?.operationId)?.operationId
+      const startedForTarget = executionStarted && targetActiveOp && executionStarted.operationId && executionStarted.operationId !== targetActiveOp
+        ? undefined
+        : executionStarted
+      const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents)
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
@@ -375,24 +399,38 @@ export function submissionView(projection, attempts) {
       ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === attemptTaskValue)
       : undefined
     const settledStates = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled', 'stale'])
+    const isBlockedTerminal = durableTask?.state === 'blocked'
+      || (executionTerminal?.terminalPhase === 'final' && executionTerminal?.state === 'blocked')
     const isExecutionTerminallySettled = settledStates.has(durableTask?.state)
       || (executionTerminal?.terminalPhase === 'final' && settledStates.has(executionTerminal.state))
     const hasDurableTurn = officialIndex !== -1
       || taskExecutionIndex !== -1
       || related.some(turn => turn.role !== 'user')
     const suppressDuplicateDurablePayloads = Boolean(attempt.error) && hasDurableTurn
-    const localToolEvents = (suppressDuplicateDurablePayloads || isExecutionTerminallySettled) ? [] : liveTools
+    const blockedFailedKeys = isBlockedTerminal
+      ? new Set(liveTools.filter(e => e?.kind === 'provider.tool-result'
+        && (e.status === 'failed' || e.status === 'blocked' || e.error !== undefined))
+        .map(e => JSON.stringify([e?.taskId?.scope ?? '', typeof e?.taskId === 'string' ? e.taskId : e?.taskId?.value ?? '',
+          e?.operationId ?? '', Number.isSafeInteger(e?.executionEpoch) ? e.executionEpoch : '', e?.turnId ?? '', e?.requestId ?? '', e?.callId ?? ''])))
+      : null
+    const localToolEvents = (suppressDuplicateDurablePayloads || isExecutionTerminallySettled)
+      ? []
+      : (isBlockedTerminal
+        ? liveTools.filter(e => blockedFailedKeys.has(JSON.stringify([e?.taskId?.scope ?? '', typeof e?.taskId === 'string' ? e.taskId : e?.taskId?.value ?? '',
+          e?.operationId ?? '', Number.isSafeInteger(e?.executionEpoch) ? e.executionEpoch : '', e?.turnId ?? '', e?.requestId ?? '', e?.callId ?? ''])))
+        : liveTools)
     const localOutputEvents = suppressDuplicateDurablePayloads ? [] : (attempt.outputEvents ?? [])
     const localExplicitSteps = suppressDuplicateDurablePayloads
       ? []
-      : (isExecutionTerminallySettled
+      : (isExecutionTerminallySettled || isBlockedTerminal
         ? localSteps.filter(step => step?.kind !== 'tool.started' && step?.kind !== 'tool.finished')
         : localSteps)
     const localState = durableTask?.state || executionTerminal?.state || snapshot?.state || 'running'
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localExplicitSteps,
       ...(localToolEvents.length ? { toolEvents: localToolEvents } : {}),
-      ...(localOutputEvents.length ? { statusFacts: { state: localState, events: localOutputEvents } } : {}),
+      ...((localOutputEvents.length || durableTask || executionTerminal?.terminalPhase === 'final')
+        ? { statusFacts: { state: localState, ...(localOutputEvents.length ? { events: localOutputEvents } : {}) } } : {}),
       ...(showLocalClarification ? { clarification: buildClarificationControl() } : {}),
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,

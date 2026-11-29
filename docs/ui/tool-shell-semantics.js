@@ -129,8 +129,8 @@ function lex(command) {
 const bounded = (value, limit = 160) => value.length > limit ? value.slice(0, limit) + '…' : value
 const targets = (values, fallback) => values.length ? values.map((value) => bounded(value)).join('、') : fallback
 const formatRawCommand = (command) => {
-  let value = String(command ?? '').replace(/^\s+/, '')
-  while (value.length > 0 && /\s/.test(value.at(-1))) {
+  let value = String(command ?? '').replace(/^[ \t\r\n]+/, '')
+  while (value.length > 0 && /[ \t\r\n]/.test(value.at(-1))) {
     const trimmed = value.slice(0, -1)
     let backslashes = 0
     for (let i = trimmed.length - 1; i >= 0 && trimmed[i] === '\\'; i -= 1) backslashes += 1
