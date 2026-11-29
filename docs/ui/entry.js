@@ -557,8 +557,10 @@ function paintSubmission() {
           const item = submissionAttempts[index]
           const id = item?.interactionId
           const execTaskId = item?.executionTaskId
+          const parentTaskId = item?.parentTaskId
           const matchesRemoved = (id && (removed.has(`interaction:${id}`) || removed.has(id)))
             || (item?.syntheticRecovery && execTaskId && removed.has(`task:${execTaskId}`))
+            || (item?.syntheticRecovery && parentTaskId && removed.has(`task:${parentTaskId}`))
           if (matchesRemoved) {
             if (id) {
               explicitStepStops.get(id)?.()
@@ -602,8 +604,10 @@ function paintSubmission() {
           trackingAttempt.interactionId = linkedInteractionId
           trackingAttempt.syntheticRecovery = !task.sourceInteractionId && linkedInteractionId === `task:${targetId}`
         }
+        if (parentTaskId) trackingAttempt.parentTaskId = parentTaskId
         trackingAttempt.executionTaskId = targetId
         trackingAttempt.landing = { taskId: targetId }
+        trackingAttempt.pendingRecoveryAction = true
         observeAttemptExecution(trackingAttempt, trackingAttempt.landing, { allowBlockedPrestart: true })
       }
       let result
@@ -621,9 +625,11 @@ function paintSubmission() {
           result = await api.stopConversationTask(targetId)
         }
       } catch (error) {
+        if (trackingAttempt) trackingAttempt.pendingRecoveryAction = false
         if (trackingAttempt?.interactionId) executionStepStops.get(trackingAttempt.interactionId)?.()
         throw error
       }
+      if (trackingAttempt) trackingAttempt.pendingRecoveryAction = false
       if (trackingAttempt?.interactionId && result?.state && ['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
         executionStepStops.get(trackingAttempt.interactionId)?.()
       }
@@ -977,10 +983,10 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         if (!id) continue
         const taskRow = attemptTaskRow(attempt)
         const streamTaskId = taskRow ? (taskIdValue(taskRow.controlTaskId) || taskIdValue(taskRow.taskId)) : undefined
-        if (taskRow && terminalStates.has(taskRow.state)) {
+        if (!attempt.pendingRecoveryAction && taskRow && terminalStates.has(taskRow.state)) {
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
-        } else if (taskRow && streamTaskId && !executionStepStops.has(id)) {
+        } else if (taskRow && streamTaskId && !executionStepStops.has(id) && !terminalStates.has(taskRow.state)) {
           attempt.executionTaskId = streamTaskId
           observeAttemptExecution(attempt, attempt.landing ?? { taskId: streamTaskId })
         }
@@ -1659,6 +1665,7 @@ function mergeOutputFact(events = [], event) {
   const legacyUnprojected = event?.summary === '未投影'
     && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
     && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:')
+      && !String(ref).includes(':response.output_text.done:')
       && !String(ref).includes(':content_block_delta:')
       && !String(ref).includes(':openai.chat.completion:')
       && !String(ref).includes(':chat.completion.chunk:')
@@ -1752,6 +1759,16 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
     }
     if (event.kind === 'execution.terminal') {
       if (isOlderThanActiveStart(event)) return
+      const activeStart = attempt.executionStarted
+      const sameRunAsActiveStart = activeStart
+        && event.operationId && activeStart.operationId === event.operationId
+        && (activeStart.executionEpoch ?? null) === (event.executionEpoch ?? null)
+      const olderThanSameRunStart = sameRunAsActiveStart && (
+        (Number.isSafeInteger(event.seq) && Number.isSafeInteger(activeStart.seq) && event.seq < activeStart.seq)
+        || (Number.isFinite(Date.parse(event.occurredAt)) && Number.isFinite(Date.parse(activeStart.occurredAt))
+          && Date.parse(event.occurredAt) < Date.parse(activeStart.occurredAt))
+      )
+      if (olderThanSameRunStart) return
       attempt.operationId = event.operationId ?? attempt.operationId
       attempt.executionTerminal = event
       attempt.running = false

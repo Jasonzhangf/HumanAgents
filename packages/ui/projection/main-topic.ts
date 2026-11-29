@@ -453,7 +453,7 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   // is never attributed to a guessed chat turn. Its live status still shows
   // only while it is active.
   for (const task of visibleTaskInputs) {
-    if (task.sourceInteractionId !== undefined) continue
+    if (task.sourceInteractionId !== undefined || attachedTaskTurnIds.has(task.taskId.value)) continue
     // Completed unlinked work keeps its own answered questions. It is still
     // never attributed to a guessed chat turn.
     turns.push(...(ACTIVE_TASK_STATES.has(task.state) ? taskTurns(task) : consumedRequestTurns(task)))

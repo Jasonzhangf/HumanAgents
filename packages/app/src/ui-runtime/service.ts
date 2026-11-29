@@ -5769,6 +5769,7 @@ export class UiRuntimeService {
         const legacyUnprojected = event.summary === '未投影'
           && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
           && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:')
+            && !ref.includes(':response.output_text.done:')
             && !ref.includes(':content_block_delta:')
             && !ref.includes(':openai.chat.completion:')
             && !ref.includes(':chat.completion.chunk:')
@@ -6017,9 +6018,12 @@ export class UiRuntimeService {
 
   private explicitInteractionFacts(
     selection: ProductReadSelection,
+    snapshots: readonly RuntimeTaskSnapshotInput[],
   ): readonly ProductInteractionFact[] {
-    return this.explicitIntake.exportState().interactions.map((interaction) => {
-      const taskRef = this.explicitInteractionTaskRef(interaction);
+    const interactions = this.explicitIntake.exportState().interactions;
+    const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
+    return interactions.map((interaction) => {
+      const taskRef = taskRefs.get(interaction.interactionId);
       return {
         interactionId: interaction.interactionId,
         state: interaction.state,
@@ -6299,7 +6303,7 @@ export class UiRuntimeService {
         observedAt,
         taskList,
         agentActivity,
-        interactions: { ok: true, value: this.explicitInteractionFacts(selection) },
+        interactions: { ok: true, value: this.explicitInteractionFacts(selection, snapshots) },
         inspections: await this.productInspectionFacts(selected),
         memory: await this.productMemoryRead(),
       },
