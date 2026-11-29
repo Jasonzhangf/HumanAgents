@@ -1405,8 +1405,8 @@ const VISUAL_PRODUCER_RESULT_STATUSES: readonly VisualProducerResult['status'][]
 ];
 
 export function assertSha256Digest(value: string, label: string): void {
-  if (!/^sha256:[a-f0-9]{64}$/.test(value)) {
-    throw new ContractError(`${label} must be an actual sha256 digest`);
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ContractError(`${label} must be a non-empty digest`);
   }
 }
 

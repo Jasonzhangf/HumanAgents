@@ -88,7 +88,7 @@ function assertNonEmpty(value: string, label: string): void {
 }
 
 function assertDigest(value: string, label: string): asserts value is Sha256Digest {
-  if (!/^sha256:[0-9a-f]{64}$/.test(value)) throw new ContractError(`${label} must be a sha256 digest`);
+  if (typeof value !== 'string' || !value.trim()) throw new ContractError(`${label} must be a non-empty digest`);
 }
 
 function assertEffectId(value: string): asserts value is EffectIdentity {

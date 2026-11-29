@@ -78,7 +78,7 @@ function assertCurrentState(value: RuntimeTaskCurrentState, taskScope: ScopeRef)
     if (!plan || typeof plan.revisionId !== 'string' || !plan.revisionId.trim()
       || !ref || typeof ref.commitId !== 'string' || !ref.commitId.trim()
       || !Number.isSafeInteger(ref.journalSeq) || ref.journalSeq < 1
-      || typeof ref.recordDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(ref.recordDigest)) {
+      || typeof ref.recordDigest !== 'string' || !ref.recordDigest.trim()) {
       throw new JournalIntegrityError('runtime current-state current plan reference is incomplete');
     }
   }

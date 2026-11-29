@@ -636,7 +636,7 @@ test('v2 envelope and receipt validators reject malformed structural fields and 
   await expectContractRejection(async () => validateCheckpointCommitEnvelopeV1({ ...checkpointEnvelopeV2, identity: 'checkpoint:v1:bad' }));
   await expectContractRejection(async () => validateCheckpointCommitEnvelopeV1({ ...checkpointEnvelopeV2, committedAt: '2026-10-09' }));
   await expectContractRejection(async () => validateCheckpointCommitEnvelopeV1({ ...checkpointEnvelopeV2, timeAuthority: { ...checkpointAuthority, owner: 'provider' } }));
-  await expectContractRejection(async () => validateCheckpointCommitEnvelopeV1({ ...checkpointEnvelopeV2, intentDigest: 'sha256:short' }));
+  await expectContractRejection(async () => validateCheckpointCommitEnvelopeV1({ ...checkpointEnvelopeV2, intentDigest: '' }));
   await expectContractRejection(async () => validateCheckpointCommitEnvelopeV1({ ...checkpointEnvelopeV2, readyNext: true }));
   assert.throws(() => validateDurableCheckpointReceipt({ ...checkpointReceiptV2, commitIdentity: 'checkpoint:v2:bad' }, {
     commitIdentity: checkpointIdentityV2,

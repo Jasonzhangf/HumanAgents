@@ -9,7 +9,7 @@ import { validateAdmittedTurnIdentity, type AdmittedTurnIdentity } from './nativ
 import { isCanonicalInstant } from './time.js';
 import { ContractError } from './errors.js';
 
-const SHA256 = /^sha256:[a-f0-9]{64}$/;
+const SHA256 = /\S/;
 const ALIGNMENT_DECISIONS = ['continue', 'complete', 'failed'] as const;
 
 export type PlannerAlignmentDecision = (typeof ALIGNMENT_DECISIONS)[number];

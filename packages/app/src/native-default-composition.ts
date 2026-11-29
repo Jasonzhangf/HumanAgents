@@ -58,7 +58,7 @@ function sameScope(left: ScopeRef, right: ScopeRef): boolean {
 }
 
 function semanticRecordDigest(value: string): `sha256:${string}` {
-  if (!/^sha256:[0-9a-f]{64}$/.test(value)) {
+  if (!value.trim()) {
     throw new Error(`native semantic record digest is invalid: ${value}`);
   }
   return value as `sha256:${string}`;

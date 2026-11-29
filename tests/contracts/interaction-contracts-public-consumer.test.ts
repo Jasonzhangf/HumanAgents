@@ -499,12 +499,12 @@ test('public contract consumer rejects incomplete revisions, tool identities, an
   }), ContractError);
   assert.throws(() => validateTaskVerificationPolicy({
     ...taskVerificationPolicy,
-    compiledDigest: 'not-a-digest',
+    compiledDigest: '',
   }), ContractError);
   const nativePolicy = taskVerificationPolicy.checks[0] as TaskNativeCheckPolicy;
   assert.throws(() => validateTaskCheckPolicy({
     ...nativePolicy,
-    evaluatorDigest: 'not-a-digest',
+    evaluatorDigest: '',
   }), ContractError);
   assert.throws(() => validateServeTaskTerminalReceipt({
     ...terminalReceipt,

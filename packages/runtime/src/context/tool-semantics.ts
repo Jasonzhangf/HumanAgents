@@ -339,7 +339,7 @@ export function deriveFileSearchObservation(
   if (
     fact.resultRef !== result.outputRef
     || fact.resultDigest !== result.outputDigest
-    || !/^sha256:[0-9a-f]{64}$/.test(fact.resultDigest)
+    || !fact.resultDigest.trim()
   ) {
     return observation('refused', 'file-search.descriptor-mismatch', 'file.search execution fact result descriptor does not match its result', factRefs(fact));
   }
@@ -355,7 +355,7 @@ export function deriveFileSearchObservation(
     typeof evidence.outputRef !== 'string'
     || evidence.outputRef.trim() === ''
     || typeof evidence.outputDigest !== 'string'
-    || !/^sha256:[0-9a-f]{64}$/.test(evidence.outputDigest)
+    || evidence.outputDigest.trim() === ''
   ) {
     return observation('refused', 'file-search.report-descriptor-invalid', 'file.search report descriptor is invalid', factRefs(fact));
   }

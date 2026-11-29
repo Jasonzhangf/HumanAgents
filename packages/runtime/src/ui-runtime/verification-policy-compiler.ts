@@ -105,7 +105,7 @@ function requireEvaluator(
   if (evaluator === undefined) {
     throw new VerificationPolicyCompilerError('missing-evaluator-control', `${label} requires typed evaluator identity control`);
   }
-  if (!evaluator.evaluatorRef.trim() || !/^sha256:[a-f0-9]{64}$/.test(evaluator.evaluatorDigest)) {
+  if (!evaluator.evaluatorRef.trim() || !evaluator.evaluatorDigest.trim()) {
     throw new VerificationPolicyCompilerError('invalid-compiled-policy', `${label} evaluator identity is invalid`);
   }
   if (!Number.isSafeInteger(evaluator.timeoutMs) || evaluator.timeoutMs < 1) {

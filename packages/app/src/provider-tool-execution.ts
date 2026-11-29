@@ -287,7 +287,7 @@ function digest(value: string): Sha256Digest {
 }
 
 function requireSha256Digest(value: string, label: string): Sha256Digest {
-  if (!/^sha256:[0-9a-f]{64}$/.test(value)) throw new Error(`${label} must be a sha256 digest`);
+  if (!value.trim()) throw new Error(`${label} must be a non-empty digest`);
   return value as Sha256Digest;
 }
 

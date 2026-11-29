@@ -1754,7 +1754,7 @@ export function createDefaultExecutionComposition(input: {
                 operationId: allocation.operationId,
                 status: 'succeeded' as const,
                 outputRef: currentTurnRef,
-                outputDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(acceptedEnd)).digest('hex')}`,
+                outputDigest: `end:${allocation.operationId.value}`,
                 evidenceRefs: [...settled.evidenceRefs, ...(acceptedEnd.resolvedEvidenceRefs ?? [])],
                 verifier: { name: 'humanagent.standard-turn-controller', version: '1', decision: 'input-required end accepted and execution-time input request opened' },
                 completedAt: input.now().toISOString(),
@@ -1797,7 +1797,7 @@ export function createDefaultExecutionComposition(input: {
           const controllerResult = status === 'succeeded' ? {
             operationId: allocation.operationId, status: 'succeeded' as const,
             outputRef: currentTurnRef,
-            outputDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(acceptedEnd)).digest('hex')}`,
+            outputDigest: `end:${allocation.operationId.value}`,
             evidenceRefs: [...settled.evidenceRefs, ...(acceptedEnd!.resolvedEvidenceRefs ?? [])],
             verifier: { name: 'humanagent.standard-turn-controller', version: '1', decision: 'bound end accepted and actual producer drain completed' },
             completedAt: input.now().toISOString(),

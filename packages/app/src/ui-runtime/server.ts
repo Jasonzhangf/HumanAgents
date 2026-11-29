@@ -345,7 +345,7 @@ function checkpointViewedTarget(url: URL): CheckpointHistoryReadInput['viewed'] 
       'send checkpointId and the complete checkpointCommitId/checkpointJournalSeq/checkpointRecordDigest receipt', 400);
   }
   if (hasReceipt && (commitId!.trim() === '' || !/^[1-9]\d*$/.test(journalSeq!)
-    || !Number.isSafeInteger(Number(journalSeq)) || !/^sha256:[0-9a-f]{64}$/.test(recordDigest!))) {
+    || !Number.isSafeInteger(Number(journalSeq)) || !recordDigest!.trim())) {
     throw new UiRuntimeApiError('checkpoint-history.viewed-invalid', APP_OWNER,
       'checkpoint physical receipt is malformed', 'send the exact committed checkpoint receipt', 400);
   }

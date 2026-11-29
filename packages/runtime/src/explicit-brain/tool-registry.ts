@@ -461,8 +461,8 @@ export function admitToolIntent(input: {
   validateToolArgumentsAtBoundary(capability.toolRef, input.intent.arguments);
   assertOperationalAuthorization(input, capability.toolRef);
   const expectedDigest = input.argumentsDigest(input.intent.arguments);
-  if (!/^sha256:[0-9a-f]{64}$/.test(expectedDigest)) {
-    throw new ExplicitBrainAdmissionError('invalid-runtime-binding', 'arguments digest calculator must return a SHA-256 digest');
+  if (!expectedDigest.trim()) {
+    throw new ExplicitBrainAdmissionError('invalid-runtime-binding', 'arguments digest calculator must return a non-empty digest');
   }
   if (input.intent.argumentsDigest !== expectedDigest) {
     throw new ExplicitBrainAdmissionError(

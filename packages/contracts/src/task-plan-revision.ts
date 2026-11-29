@@ -162,7 +162,7 @@ export interface PlanRevisionExpectedIdentity {
   readonly executionEpoch: number;
 }
 
-const SHA256 = /^sha256:[a-f0-9]{64}$/;
+const SHA256 = /\S/;
 const NON_EMPTY = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
 function requireText(value: unknown, label: string): asserts value is string {

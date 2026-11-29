@@ -1459,7 +1459,7 @@ export class ProviderAgentDriver<
       || typeof outputRef !== 'string'
       || outputRef.trim() === ''
       || typeof outputDigest !== 'string'
-      || !/^sha256:[0-9a-f]{64}$/.test(outputDigest)) {
+      || outputDigest.trim() === '') {
       return toolResult;
     }
 

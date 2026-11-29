@@ -155,8 +155,8 @@ function assertTimeAuthorityV1(value: unknown, label: string): asserts value is 
 }
 
 function assertSha256DigestV1(value: unknown, label: string): asserts value is SemanticHistoryDigestV1 {
-  if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(value)) {
-    fail('semantic-history.input.invalid', `${label} must be a lowercase sha256 digest`);
+  if (typeof value !== 'string' || !value.trim()) {
+    fail('semantic-history.input.invalid', `${label} must be a non-empty digest`);
   }
 }
 

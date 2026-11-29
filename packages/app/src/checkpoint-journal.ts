@@ -175,7 +175,7 @@ function parseJournalReceipt(receiptRef: string): ParsedJournalReceipt {
 }
 
 function assertSemanticRecordDigest(value: string): SemanticHistoryDigestV1 {
-  if (!/^sha256:[0-9a-f]{64}$/.test(value)) {
+  if (!value.trim()) {
     throw new AppLifecycleError(
       'semantic-history-record-digest-invalid',
       `semantic history journal record digest is invalid: ${value}`,

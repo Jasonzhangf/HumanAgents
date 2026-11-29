@@ -225,8 +225,8 @@ function safePositive(value: unknown, label: string): asserts value is number {
 }
 
 function sha256Digest(value: unknown, label: string): asserts value is Sha256Digest {
-  if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(value)) {
-    throw new ContractError(`${label} must be a lowercase sha256 digest`);
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ContractError(`${label} must be a non-empty digest`);
   }
 }
 

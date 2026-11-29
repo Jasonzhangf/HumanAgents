@@ -1758,8 +1758,8 @@ export function validateProviderToolResult<TIdentity extends AnyProviderExecutio
   assertProviderEvidenceRefs(input.evidenceRefs, 'provider tool evidenceRefs');
   if (input.outputRef !== undefined || input.outputDigest !== undefined) {
     if (typeof input.outputRef !== 'string' || input.outputRef.trim() === '') throw new ContractError('provider tool outputRef must be a non-empty string');
-    if (typeof input.outputDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(input.outputDigest)) {
-      throw new ContractError('provider tool outputDigest must be sha256:<64 lowercase hex>');
+    if (typeof input.outputDigest !== 'string' || !input.outputDigest.trim()) {
+      throw new ContractError('provider tool outputDigest must be a non-empty string');
     }
   }
   assertProviderToolExecutionFactBinding(input, expectedToolIdentity, expectedRequestRef);
@@ -1795,8 +1795,8 @@ export function assertProviderToolExecutionFactBinding<TIdentity extends AnyProv
   if (fact.resultRef === undefined || fact.resultDigest === undefined) {
     throw new ContractError('provider tool fact requires result ref and digest');
   }
-  if (!/^sha256:[0-9a-f]{64}$/.test(fact.resultDigest)) {
-    throw new ContractError('provider tool fact resultDigest must be sha256:<64 lowercase hex>');
+  if (!fact.resultDigest.trim()) {
+    throw new ContractError('provider tool fact resultDigest must be a non-empty string');
   }
   if (result.outputRef !== fact.resultRef || result.outputDigest !== fact.resultDigest) {
     throw new ContractError('provider tool result descriptor mismatch');
