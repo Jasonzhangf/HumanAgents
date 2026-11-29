@@ -170,7 +170,7 @@ export class AgentIoRequestCoordinator {
     this.hooks = options.hooks;
     this.requestId = options.control.requestId;
     this.attemptId = options.control.attemptId;
-    this.control = { ...options.control, binding: structuredClone(options.lockedBinding) };
+    this.control = { ...options.control, binding: options.lockedBinding };
     this.data = options.data;
     this.budget = budget;
     this.policy = { ...DEFAULT_PROGRESS_POLICY, ...options.policy };
@@ -449,7 +449,7 @@ export class AgentIoRequestCoordinator {
     });
     const closure = this.incompleteClosure();
     await this.closeWith(closure);
-    return structuredClone(closure);
+    return closure;
   }
 
   async retrySettlementPublication(): Promise<AgentIoClosure | undefined> {
@@ -476,18 +476,18 @@ export class AgentIoRequestCoordinator {
     await this.clearSettlementIntent();
     this.pendingSettlement = undefined;
     this.pendingSettlementEvent = undefined;
-    this.closure = structuredClone(closure);
+    this.closure = closure;
     this.status = this.statusForClosure(closure);
     this.closed = true;
-    return structuredClone(this.closure);
+    return this.closure;
   }
 
   pendingSettlementClosure(): AgentIoClosure | undefined {
-    return this.pendingSettlement ? structuredClone(this.pendingSettlement) : undefined;
+    return this.pendingSettlement ? this.pendingSettlement : undefined;
   }
 
   async checkWatchdog(): Promise<AgentIoClosure | undefined> {
-    if (this.closed) return this.closure ? structuredClone(this.closure) : undefined;
+    if (this.closed) return this.closure ? this.closure : undefined;
     const now = this.nowMs();
     if (this.budget.totalTurns >= this.policy.maxTotalTurns) {
       return this.watchdogStop('max total turns reached');
@@ -511,8 +511,8 @@ export class AgentIoRequestCoordinator {
     return {
       requestId: this.requestId,
       attemptId: this.attemptId,
-      control: structuredClone(this.control),
-      data: structuredClone(this.data),
+      control: this.control,
+      data: this.data,
       status: this.status,
       attempt: {
         attemptId: this.attemptId,
@@ -534,11 +534,11 @@ export class AgentIoRequestCoordinator {
   }
 
   budgetRecord(): Readonly<AgentIoBudgetRecord> {
-    return structuredClone(this.budget);
+    return this.budget;
   }
 
   latestControlBlock(): Readonly<Partial<AgentControlBlock>> | undefined {
-    return this.latestControl ? structuredClone(this.latestControl) : undefined;
+    return this.latestControl ? this.latestControl : undefined;
   }
 
   private async watchdogStop(reason: string): Promise<AgentIoClosure> {
@@ -556,7 +556,7 @@ export class AgentIoRequestCoordinator {
       nextAction: 'settle through harness control',
     };
     await this.closeWith(closure);
-    return structuredClone(closure);
+    return closure;
   }
 
   private async closeWith(closure: AgentIoClosure): Promise<void> {
@@ -588,8 +588,8 @@ export class AgentIoRequestCoordinator {
   }
 
   private restorePendingSettlement(intent: AgentIoSettlementPublicationIntent): void {
-    this.pendingSettlement = structuredClone(intent.closure);
-    this.pendingSettlementEvent = structuredClone(intent.event);
+    this.pendingSettlement = intent.closure;
+    this.pendingSettlementEvent = intent.event;
     this.settlementIntentPersisted = true;
     this.closure = this.settlementDeliveryPendingClosure(intent.closure);
     this.status = 'incomplete';
@@ -598,9 +598,9 @@ export class AgentIoRequestCoordinator {
   }
 
   private async persistSettlementIntent(intent: AgentIoSettlementPublicationIntent): Promise<void> {
-    this.pendingSettlement = structuredClone(intent.closure);
-    this.pendingSettlementEvent = structuredClone(intent.event);
-    this.budget = { ...this.budget, pendingSettlement: structuredClone(intent) };
+    this.pendingSettlement = intent.closure;
+    this.pendingSettlementEvent = intent.event;
+    this.budget = { ...this.budget, pendingSettlement: intent };
     this.settlementIntentPersisted = false;
     this.closure = this.settlementIntentPersistencePendingClosure(intent.closure);
     this.status = 'incomplete';

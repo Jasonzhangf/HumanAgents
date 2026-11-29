@@ -372,7 +372,7 @@ export class ConfirmationLedger {
     if (existing && JSON.stringify(existing) !== JSON.stringify(input)) {
       throw new ExplicitBrainRouterError('confirmation-stale', `draft revision changed: ${input.draftId}`);
     }
-    this.revisions.set(input.draftId, structuredClone(input));
+    this.revisions.set(input.draftId, input);
   }
 
   /**
@@ -433,7 +433,7 @@ export class ConfirmationLedger {
 
   currentRevision(draftId: string): RegisteredDraftRevision | undefined {
     const revision = this.revisions.get(draftId);
-    return revision ? structuredClone(revision) : undefined;
+    return revision ? revision : undefined;
   }
 
   revisionConfirmation(draftId: string): DraftConfirmation | undefined {
@@ -547,8 +547,8 @@ export class ConfirmationLedger {
       );
     }
     return {
-      revision: structuredClone(revision),
-      confirmation: structuredClone(confirmation),
+      revision: revision,
+      confirmation: confirmation,
     };
   }
 
@@ -567,12 +567,12 @@ export class ConfirmationLedger {
 
   exportState(): ConfirmationLedgerState {
     return {
-      drafts: [...this.drafts.values()].map((draft) => structuredClone(draft)),
-      confirmations: [...this.confirmations.values()].map((confirmation) => structuredClone(confirmation)),
-      revisions: [...this.revisions.values()].map((revision) => structuredClone(revision)),
-      revisionConfirmations: [...this.revisionConfirmations.values()].map((confirmation) => structuredClone(confirmation)),
+      drafts: [...this.drafts.values()].map((draft) => draft),
+      confirmations: [...this.confirmations.values()].map((confirmation) => confirmation),
+      revisions: [...this.revisions.values()].map((revision) => revision),
+      revisionConfirmations: [...this.revisionConfirmations.values()].map((confirmation) => confirmation),
       closedDraftIds: [...this.closedDrafts],
-      finalSubmitBindings: [...this.finalSubmitBindings.values()].map((binding) => structuredClone(binding)),
+      finalSubmitBindings: [...this.finalSubmitBindings.values()].map((binding) => binding),
     };
   }
 
@@ -583,13 +583,13 @@ export class ConfirmationLedger {
     this.revisionConfirmations.clear();
     this.closedDrafts.clear();
     this.finalSubmitBindings.clear();
-    for (const draft of state.drafts) this.drafts.set(draft.draftId, structuredClone(draft));
+    for (const draft of state.drafts) this.drafts.set(draft.draftId, draft);
     for (const confirmation of state.confirmations) {
-      this.confirmations.set(confirmation.draftId, structuredClone(confirmation));
+      this.confirmations.set(confirmation.draftId, confirmation);
     }
-    for (const revision of state.revisions ?? []) this.revisions.set(revision.draftId, structuredClone(revision));
+    for (const revision of state.revisions ?? []) this.revisions.set(revision.draftId, revision);
     for (const confirmation of state.revisionConfirmations ?? []) {
-      this.revisionConfirmations.set(confirmation.draftId, structuredClone(confirmation));
+      this.revisionConfirmations.set(confirmation.draftId, confirmation);
     }
     for (const draftId of state.closedDraftIds ?? []) this.closedDrafts.add(draftId);
     for (const binding of state.finalSubmitBindings ?? []) {
@@ -685,14 +685,14 @@ export class RequirementSubmissionOwner {
   ) {}
 
   submittedReceipts(): readonly PersistedSubmittedReceipt[] {
-    return [...this.submitted.values()].map((receipt) => structuredClone(receipt));
+    return [...this.submitted.values()].map((receipt) => receipt);
   }
 
   restoreSubmittedReceipts(receipts: readonly PersistedSubmittedReceipt[]): void {
     this.submitted.clear();
     for (const receipt of receipts) {
       const key = `${receipt.interactionId}:${receipt.draftId}:${receipt.inputRevision}`;
-      this.submitted.set(key, structuredClone(receipt));
+      this.submitted.set(key, receipt);
     }
   }
 
@@ -711,7 +711,7 @@ export class RequirementSubmissionOwner {
     this.finalSubmissionIdentities.clear();
     this.finalIdempotency.clear();
     for (const receipt of receipts) {
-      const requirement = structuredClone(receipt.requirement);
+      const requirement = receipt.requirement;
       this.ledger.reserveFinalSubmit({
         idempotencyKey: receipt.idempotencyKey,
         revisionKey: receipt.revisionKey,
@@ -788,7 +788,7 @@ export class RequirementSubmissionOwner {
       if (!completedByKey.persistenceAcknowledged) {
         this.acknowledgeFinalIdempotency(completedByKey, revision.draftId);
       }
-      return { status: 'duplicate', requirement: structuredClone(completed) };
+      return { status: 'duplicate', requirement: completed };
     }
 
     const bindingByKey = this.ledger.finalSubmitBinding(input.idempotencyKey);
@@ -826,7 +826,7 @@ export class RequirementSubmissionOwner {
           alias.persistenceError ??= error;
           throw error;
         }
-        return { status: 'duplicate', requirement: structuredClone(completed) };
+        return { status: 'duplicate', requirement: completed };
       }
       throw new ExplicitBrainRouterError(
         'duplicate-submit',
@@ -859,7 +859,7 @@ export class RequirementSubmissionOwner {
       throw new ExplicitBrainRouterError('duplicate-submit', `durable requirement submission differs from the current revision: ${revision.draftId}`);
     }
     const pendingState = pending ?? {
-      envelope: structuredClone(envelope),
+      envelope: envelope,
       persistenceAcknowledged: durable !== undefined && (bindingByKey !== undefined || bindingByRevision !== undefined),
     };
     this.finalPending.set(revisionKey, pendingState);
@@ -897,14 +897,14 @@ export class RequirementSubmissionOwner {
       persistenceAcknowledged: true,
     });
     try {
-      this.onSubmitted?.(structuredClone(persistedReceipt));
+      this.onSubmitted?.(persistedReceipt);
     } catch (error) {
       this.finalSubmissions.delete(revisionKey);
       this.finalSubmissionIdentities.delete(revisionKey);
       this.finalIdempotency.delete(input.idempotencyKey);
       throw error;
     }
-    return { status: 'submitted', requirement: structuredClone(requirement) };
+    return { status: 'submitted', requirement: requirement };
   }
 
   private acknowledgeFinalEnvelope(pending: {
@@ -918,7 +918,7 @@ export class RequirementSubmissionOwner {
       return;
     }
     try {
-      this.onEnvelopeAppended(structuredClone(pending.envelope));
+      this.onEnvelopeAppended(pending.envelope);
       pending.persistenceAcknowledged = true;
       delete pending.persistenceError;
     } catch (error) {
@@ -944,7 +944,7 @@ export class RequirementSubmissionOwner {
       );
     }
     try {
-      this.onEnvelopeAppended(structuredClone(envelope));
+      this.onEnvelopeAppended(envelope);
       entry.persistenceAcknowledged = true;
       delete entry.persistenceError;
     } catch (error) {
@@ -1019,7 +1019,7 @@ export class RequirementSubmissionOwner {
       this.inbox.markConfirmed(envelope);
       await this.inbox.append(envelope);
       pendingState.appended = true;
-      this.onEnvelopeAppended?.(structuredClone(envelope));
+      this.onEnvelopeAppended?.(envelope);
     } else {
       pendingState.appended = true;
     }
@@ -1043,7 +1043,7 @@ export class RequirementSubmissionOwner {
     this.submitted.set(key, persistedReceipt);
     this.pending.delete(key);
     try {
-      this.onSubmitted?.(structuredClone(persistedReceipt));
+      this.onSubmitted?.(persistedReceipt);
     } catch (error) {
       // The receipt owner must stay consistent with the failed commit: the
       // submission is not durable yet, so keep the pending entry and the FIFO
@@ -1102,7 +1102,7 @@ export class ExecutionPolicyCompiler {
       policyId: definition.policyId,
       policyRevision: definition.policyRevision,
       policyHash: policyContentHash(definition),
-      definition: structuredClone(definition),
+      definition: definition,
     };
   }
 }

@@ -221,7 +221,7 @@ export class AgentRuntime {
       ) {
         throw new RuntimeError('agent output is not bound to the current runtime', this.errorContext());
       }
-      return structuredClone(output);
+      return output;
     } finally {
       this.submitInFlight = false;
     }
@@ -276,7 +276,7 @@ export class AgentRuntime {
     if (this.state !== 'settling') throw new RuntimeError(`agent runtime is no longer settling: ${this.state}`, this.errorContext());
     this.state = this.advance('settling', bounded.state);
     this.closure = bounded;
-    return structuredClone(bounded);
+    return bounded;
   }
 
   snapshot(): AgentRuntimeSnapshot {
@@ -288,20 +288,20 @@ export class AgentRuntime {
       operationId: this.operationId,
       organId: this.organId,
       state: this.state,
-      handle: this.handle ? structuredClone(this.handle) : undefined,
-      closure: this.closure ? structuredClone(this.closure) : undefined,
+      handle: this.handle ? this.handle : undefined,
+      closure: this.closure ? this.closure : undefined,
     };
   }
 
   staleEvents(): readonly LateEventRejection[] {
-    return structuredClone(this.stale);
+    return this.stale;
   }
 
   agentIoProviderBinding(): AgentIoProviderBinding {
     if (!this.binding.providerBinding) {
       throw new RuntimeError('agent runtime has no locked provider binding', this.errorContext());
     }
-    return structuredClone(this.binding.providerBinding);
+    return this.binding.providerBinding;
   }
 
   assertStopTarget(runtimeId: string, taskId: TaskId, executionEpoch: number): void {
@@ -343,19 +343,19 @@ export class AgentRuntime {
 
   recordStopAttention(operationId: OperationId, attention: Attention, originalFailure?: unknown): void {
     this.assertStopControlOwner(operationId);
-    this.stopAttentionRecord = { operationId, attention: structuredClone(attention), phase: 'publishing', originalResolved: false, originalFailure };
+    this.stopAttentionRecord = { operationId, attention: attention, phase: 'publishing', originalResolved: false, originalFailure };
   }
 
   pendingStopAttention(operationId: OperationId): Attention | undefined {
     if (this.stopAttentionRecord?.operationId.value !== operationId.value || this.stopAttentionRecord.phase !== 'publishing') return undefined;
-    return structuredClone(this.stopAttentionRecord.attention);
+    return this.stopAttentionRecord.attention;
   }
 
   claimStopAttentionPublication(operationId: OperationId): Attention {
     const record = this.requireStopAttention(operationId);
     if (record.phase !== 'publishing') throw new RuntimeError('agent runtime stop attention publication is not pending', this.errorContext());
     this.stopAttentionRecord = { ...record, phase: 'publication-in-flight' };
-    return structuredClone(record.attention);
+    return record.attention;
   }
 
   markStopAttentionPublicationFailed(operationId: OperationId): void {
@@ -395,7 +395,7 @@ export class AgentRuntime {
     this.stopAttentionRecord = {
       ...record,
       resolutionAttention: {
-        attention: structuredClone(attention),
+        attention: attention,
         published: false,
         publicationPhase: 'pending',
         originalFailure,
@@ -405,12 +405,12 @@ export class AgentRuntime {
 
   pendingStopAttentionResolution(operationId: OperationId): Attention | undefined {
     const resolution = this.requireStopAttention(operationId).resolutionAttention;
-    return resolution?.published || resolution?.publicationPhase !== 'pending' ? undefined : structuredClone(resolution.attention);
+    return resolution?.published || resolution?.publicationPhase !== 'pending' ? undefined : resolution.attention;
   }
 
   stopAttentionResolutionAttention(operationId: OperationId): Attention | undefined {
     const attention = this.requireStopAttention(operationId).resolutionAttention?.attention;
-    return attention ? structuredClone(attention) : undefined;
+    return attention ? attention : undefined;
   }
 
   assertStopAttentionResolutionBinding(
@@ -478,7 +478,7 @@ export class AgentRuntime {
       ...record,
       resolutionAttention: { ...record.resolutionAttention, publicationPhase: 'in-flight' },
     };
-    return structuredClone(record.resolutionAttention.attention);
+    return record.resolutionAttention.attention;
   }
 
   markStopAttentionResolutionPublicationFailed(operationId: OperationId, failure: unknown): void {
@@ -543,7 +543,7 @@ export class AgentRuntime {
 
   pendingStopSettlement(operationId: OperationId): PendingStopSettlement | undefined {
     return this.stopControlOperationId?.value === operationId.value && this.stopSettlement
-      ? structuredClone(this.stopSettlement)
+      ? this.stopSettlement
       : undefined;
   }
 
@@ -558,7 +558,7 @@ export class AgentRuntime {
 
   beginStop(runtimeId: string, executionEpoch: number, operationId: OperationId, ownerId: string, scope: ScopeRef): void {
     this.assertStopTarget(runtimeId, this.binding.taskId, executionEpoch);
-    const requestedBinding = { runtimeId, executionEpoch, ownerId, scope: structuredClone(scope) };
+    const requestedBinding = { runtimeId, executionEpoch, ownerId, scope: scope };
     if (this.stopControlOperationId) {
       if (this.stopControlOperationId.value === operationId.value && this.stopControlPhase === 'retryable') {
         const binding = this.stopControlBinding;
@@ -672,7 +672,7 @@ export class AgentRuntime {
       nextAction,
       conditionRef,
       failureRef,
-      evidenceRefs: structuredClone(closure.evidenceRefs),
+      evidenceRefs: closure.evidenceRefs,
     };
   }
 

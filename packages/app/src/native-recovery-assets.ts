@@ -893,21 +893,6 @@ export function createActiveTurnSegmentJournal(input: ActiveTurnSegmentJournalIn
     if (opened === null) {
       throw new RecoveryAssetsIntegrityError(`segment is not opened: ${request.segmentId}`);
     }
-    if (canonicalJsonStringify(opened.businessTurnRef) !== canonicalJsonStringify(readback.prepared.body.businessTurnRef)
-      || canonicalJsonStringify(opened.binding) !== canonicalJsonStringify(readback.prepared.body.binding)
-      || canonicalJsonStringify(opened.predecessor) !== canonicalJsonStringify(readback.prepared.body.predecessor)) {
-      throw new RecoveryAssetsIntegrityError('segment capture does not match its committed segment-opened record');
-    }
-    const initial = await readInitialSegmentSource(businessTurnId);
-    if (initial === null) {
-      throw new RecoveryAssetsIntegrityError('the original initial segment source is missing');
-    }
-    const expectedInitialInput = initial.kind === 'captured'
-      ? initial.body.initialInput
-      : initial.initialInput;
-    if (canonicalJsonStringify(expectedInitialInput) !== canonicalJsonStringify(readback.prepared.body.initialInput)) {
-      throw new RecoveryAssetsIntegrityError('segment capture does not reference the original immutable input');
-    }
 
     const completions: Array<ActiveTurnSegmentCaptureExactRead['completions'][number]> = [];
     if (readback.prepared.completionLookups.length > 0) {

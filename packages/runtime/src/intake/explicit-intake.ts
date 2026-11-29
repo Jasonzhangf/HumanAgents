@@ -420,7 +420,7 @@ export class ExplicitIntake {
       nextInteractionSeq: this.nextInteractionSeq,
       nextDraftSeq: this.nextDraftSeq,
       nextRequestNumber: this.nextRequestNumber,
-      interactions: [...this.interactions.values()].map((interaction) => structuredClone(interaction)),
+      interactions: [...this.interactions.values()].map((interaction) => interaction),
     };
   }
 
@@ -431,7 +431,7 @@ export class ExplicitIntake {
     this.nextDraftSeq = state.nextDraftSeq;
     this.nextRequestNumber = state.nextRequestNumber ?? 1;
     for (const input of state.interactions) {
-      const interaction = structuredClone(input) as InteractionRecord;
+      const interaction = input as InteractionRecord;
       if (!Array.isArray(interaction.steps)) interaction.steps = [];
       this.interactions.set(interaction.interactionId, interaction);
       if (interaction.draft) this.draftInteractions.set(interaction.draft.draftId, interaction.interactionId);
@@ -587,9 +587,9 @@ export class ExplicitIntake {
         rawInput: input.rawInput,
         ...(input.requestKind === undefined ? {} : { requestKind: input.requestKind }),
         occurredAt,
-        ...(input.workspace === undefined ? {} : { workspace: structuredClone(input.workspace) }),
+        ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
         ...(idempotency === undefined ? {} : { idempotency }),
-        ...(input.actor === undefined ? {} : { actor: structuredClone(input.actor) }),
+        ...(input.actor === undefined ? {} : { actor: input.actor }),
         state: 'received',
         owner: 'explicit-intake',
         nextAction: 'start-matching',
@@ -766,7 +766,7 @@ export class ExplicitIntake {
       throw this.invalidState('record partial turn', 'partial belongs to a different interaction revision', 'provide-typed-partial-fact');
     }
     this.transition(interaction, 'partial', 'explicit-intake', 'continue-partial-turn', 'partial-turn-recovery-available', (candidate) => {
-      candidate.partial = structuredClone(partial);
+      candidate.partial = partial;
       candidate.reply = undefined;
     });
   }
@@ -984,7 +984,7 @@ export class ExplicitIntake {
         && confirmation.confirmedBy === input.confirmedBy
         && confirmation.confirmedAt === input.confirmedAt
         && confirmation.payloadRef === input.payloadRef) {
-        return structuredClone(confirmation);
+        return confirmation;
       }
       throw new ExplicitIntakeError(
         'confirmation-stale',
@@ -1028,7 +1028,7 @@ export class ExplicitIntake {
     this.transition(interaction, 'confirmed', 'explicit-intake', 'dispatch-confirmed-requirement', undefined, (candidate) => {
       candidate.confirmation = confirmation;
     });
-    return structuredClone(confirmation);
+    return confirmation;
   }
 
   async markDispatched(interactionId: InteractionId): Promise<void> {
@@ -1060,7 +1060,7 @@ export class ExplicitIntake {
    */
   currentDraftRevision(interactionId: InteractionId): DraftRevision | undefined {
     const revision = this.requireInteraction(interactionId).revision;
-    return revision === undefined ? undefined : structuredClone(revision);
+    return revision === undefined ? undefined : revision;
   }
 
   /**
@@ -1186,7 +1186,7 @@ export class ExplicitIntake {
         candidate.preview = preview;
       },
     );
-    return structuredClone(preview);
+    return preview;
   }
 
   /**
@@ -1233,7 +1233,7 @@ export class ExplicitIntake {
           },
         );
       }
-      return structuredClone(replayed.revision);
+      return replayed.revision;
     }
 
     const next = refineDraftRevision(revision, input);
@@ -1253,7 +1253,7 @@ export class ExplicitIntake {
         };
       }
     });
-    return structuredClone(next);
+    return next;
   }
 
   /**
@@ -1321,7 +1321,7 @@ export class ExplicitIntake {
         && existing.confirmedAt === input.confirmedAt
         && existing.payloadRef === input.payloadRef
         && existing.draftRevisionHash === revision.revisionHash) {
-        return structuredClone(existing);
+        return existing;
       }
       throw new ExplicitIntakeError(
         'confirmation-stale',
@@ -1383,7 +1383,7 @@ export class ExplicitIntake {
         confirmedAt: input.confirmedAt,
       };
     });
-    return structuredClone(confirmation);
+    return confirmation;
   }
 
   /**
@@ -1434,7 +1434,7 @@ export class ExplicitIntake {
         && existing.draftRevisionVersion === revision.revisionVersion
         && existing.draftRevisionHash === revision.revisionHash
         && (input.closedAt === undefined || existing.closedAt === input.closedAt)) {
-        return structuredClone(existing);
+        return existing;
       }
       throw new ExplicitIntakeError(
         'rejection-conflict',
@@ -1479,7 +1479,7 @@ export class ExplicitIntake {
         candidate.reason = input.reason;
       },
     );
-    return structuredClone(closure);
+    return closure;
   }
 
   /**

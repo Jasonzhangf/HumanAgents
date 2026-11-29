@@ -475,9 +475,9 @@ export class ActiveTurnContext {
     currentTurnRef: string,
     records: readonly ActiveTurnJournalRecord[],
   ) {
-    this.binding = structuredClone(binding);
+    this.binding = binding;
     this.currentTurnRef = currentTurnRef;
-    this.records = structuredClone([...records]);
+    this.records = [...records];
   }
 
   /**
@@ -520,11 +520,11 @@ export class ActiveTurnContext {
   }
 
   get admittedTurn() {
-    return structuredClone(this.binding.admittedTurn);
+    return this.binding.admittedTurn;
   }
 
   get activeBinding(): ActiveTurnBinding {
-    return structuredClone(this.binding);
+    return this.binding;
   }
 
   currentBindingRef(): string {
@@ -532,15 +532,15 @@ export class ActiveTurnContext {
   }
 
   executionIdentity(): ActiveTurnProviderExecutionIdentityRef {
-    return structuredClone(this.binding.execution);
+    return this.binding.execution;
   }
 
   scope(): ScopeRef {
-    return structuredClone(this.binding.scope);
+    return this.binding.scope;
   }
 
   async registerInitialInput(content: RawAsset): Promise<void> {
-    const owned = structuredClone(content);
+    const owned = content;
     return this.mutate(async () => {
       assertSameScope(owned.ref.scope, this.binding.scope);
       const previous = this.initialInput();
@@ -559,7 +559,7 @@ export class ActiveTurnContext {
 
   initialInput(): RawAsset | undefined {
     const record = this.records.find((entry) => entry.kind === 'initial-input');
-    return record?.kind === 'initial-input' ? structuredClone(record.content) : undefined;
+    return record?.kind === 'initial-input' ? record.content : undefined;
   }
 
   async registerProviderRequest(input: {
@@ -578,7 +578,7 @@ export class ActiveTurnContext {
    * against the open binding and persists it.
    */
   async registerRequest(record: RuntimeRequestRecord): Promise<RuntimeRequestRecord> {
-    const owned = structuredClone(record);
+    const owned = record;
     return this.mutate(() => this.registerRequestRecord(owned));
   }
 
@@ -592,7 +592,7 @@ export class ActiveTurnContext {
    * producer sequence and durably commits before projecting.
    */
   async acceptRawFact(envelope: RawFactEnvelope): Promise<AcceptedRawFact> {
-    const owned = structuredClone(envelope);
+    const owned = envelope;
     return this.mutate(() => this.acceptRawFactRecord(owned));
   }
 
@@ -612,7 +612,7 @@ export class ActiveTurnContext {
     readonly binding: ChildCallBinding;
     readonly incarnation?: TaskRuntimeIncarnation;
   }): Promise<ChildInvocationRecord> {
-    const owned = structuredClone(input);
+    const owned = input;
     return this.mutate(() => this.openChildInvocationRecord(owned));
   }
 
@@ -648,7 +648,7 @@ export class ActiveTurnContext {
         readonly result: ReviewResult;
       }
   )): Promise<AcceptedChildDelivery> {
-    const owned = structuredClone(input);
+    const owned = input;
     return this.mutate(() => this.recordChildReturnRecord(owned));
   }
 
@@ -661,7 +661,7 @@ export class ActiveTurnContext {
    * parent acceptance may set `adoptedResultSeq`.
    */
   async recordChildAdoption(invocationId: string, delivery: AcceptedChildDelivery): Promise<void> {
-    const owned = structuredClone(delivery);
+    const owned = delivery;
     return this.mutate(() => this.recordChildAdoptionRecord(invocationId, owned));
   }
 
@@ -736,7 +736,7 @@ export class ActiveTurnContext {
     return {
       kind: 'live-accepted-prefix',
       source,
-      binding: structuredClone(this.binding),
+      binding: this.binding,
       ...(initialInput === undefined ? {} : { initialInput }),
       entries,
       requests,
@@ -765,7 +765,7 @@ export class ActiveTurnContext {
       if (this.captured.cut.pauseId !== input.pauseId) {
         fail('active-turn.capture.boundary-conflict', 'a frozen segment has one capture boundary');
       }
-      return structuredClone(this.captured);
+      return this.captured;
     }
     const entries = this.entries();
     const cut: TurnCaptureCut = {
@@ -786,8 +786,8 @@ export class ActiveTurnContext {
       completionRefs: [...input.completionRefs],
     };
     validateActiveTurnCaptureBody(body);
-    this.captured = structuredClone(body);
-    return structuredClone(this.captured);
+    this.captured = body;
+    return this.captured;
   }
 
   /** Register the entire producer, including its final durable acknowledgement. */
@@ -811,7 +811,7 @@ export class ActiveTurnContext {
   /** Close admission, await admitted producers and writes, then freeze once. */
   async prepareCapture(input: Parameters<ActiveTurnContext['capture']>[0]): Promise<ActiveTurnCaptureBody> {
     if (!this.capturePromise) {
-      const owned = structuredClone(input);
+      const owned = input;
       this.capturePromise = (async () => {
         await this.closeAndDrainProducers();
         return this.capture(owned);
@@ -821,7 +821,7 @@ export class ActiveTurnContext {
     if (body.cut.pauseId !== input.pauseId) {
       fail('active-turn.capture.boundary-conflict', 'a frozen segment has one capture boundary');
     }
-    return structuredClone(body);
+    return body;
   }
 
   controlRecordCount(): number { return this.records.length; }
@@ -846,7 +846,7 @@ export class ActiveTurnContext {
       () => undefined,
       (cause: unknown) => { this.mutationFailure ??= { cause }; },
     );
-    return result.then((value) => structuredClone(value));
+    return result.then((value) => value);
   }
 
   private nextSeq(): number {
@@ -919,9 +919,9 @@ export class ActiveTurnSegmentContext {
     initialInput: RawAsset,
     records: readonly ActiveTurnSegmentRecord[],
   ) {
-    this.segment = structuredClone(segment);
-    this.initialInputAsset = structuredClone(initialInput);
-    this.records = structuredClone([...records]);
+    this.segment = segment;
+    this.initialInputAsset = initialInput;
+    this.records = [...records];
   }
 
   static async open(input: OpenActiveTurnSegmentInput): Promise<ActiveTurnSegmentContext> {
@@ -937,27 +937,27 @@ export class ActiveTurnSegmentContext {
   }
 
   get segmentOpened(): ResumedTurnSegmentOpened {
-    return structuredClone(this.segment);
+    return this.segment;
   }
 
   segmentBinding(): ActiveTurnSegmentBinding {
-    return structuredClone(this.segment.binding);
+    return this.segment.binding;
   }
 
   executionIdentity(): ActiveTurnProviderExecutionIdentityRef {
-    return structuredClone(this.segment.binding.execution);
+    return this.segment.binding.execution;
   }
 
   scope(): ScopeRef {
-    return structuredClone(this.segment.binding.scope);
+    return this.segment.binding.scope;
   }
 
   originalInput(): RawAsset {
-    return structuredClone(this.initialInputAsset);
+    return this.initialInputAsset;
   }
 
   async registerRequest(record: RuntimeRequestRecord): Promise<RuntimeRequestRecord> {
-    const owned = structuredClone(record);
+    const owned = record;
     return this.mutate(() => registerRequestRecord(this.state(), owned));
   }
 
@@ -972,7 +972,7 @@ export class ActiveTurnSegmentContext {
   }
 
   async acceptRawFact(envelope: RawFactEnvelope): Promise<AcceptedRawFact> {
-    const owned = structuredClone(envelope);
+    const owned = envelope;
     return this.mutate(() => acceptRawFactRecord(this.state(), owned));
   }
 
@@ -983,17 +983,17 @@ export class ActiveTurnSegmentContext {
     readonly binding: ChildCallBinding;
     readonly incarnation?: TaskRuntimeIncarnation;
   }): Promise<ChildInvocationRecord> {
-    const owned = structuredClone(input);
+    const owned = input;
     return this.mutate(() => openChildInvocationRecord(this.state(), owned));
   }
 
   async recordChildReturn(input: RecordChildReturnInput): Promise<AcceptedChildDelivery> {
-    const owned = structuredClone(input);
+    const owned = input;
     return this.mutate(() => recordChildReturnRecord(this.state(), owned));
   }
 
   async recordChildAdoption(invocationId: string, delivery: AcceptedChildDelivery): Promise<void> {
-    const owned = structuredClone(delivery);
+    const owned = delivery;
     return this.mutate(() => recordChildAdoptionRecord(this.state(), invocationId, owned));
   }
 
@@ -1041,9 +1041,9 @@ export class ActiveTurnSegmentContext {
     ];
     return {
       kind: 'segment-live-accepted-prefix',
-      segment: structuredClone(this.segment),
-      binding: structuredClone(this.segment.binding),
-      initialInput: structuredClone(this.initialInputAsset),
+      segment: this.segment,
+      binding: this.segment.binding,
+      initialInput: this.initialInputAsset,
       entries,
       requests,
       childInvocations,
@@ -1066,7 +1066,7 @@ export class ActiveTurnSegmentContext {
       if (this.captured.cut.pauseId !== input.boundaryId) {
         fail('active-turn.segment-capture.boundary-conflict', 'a frozen segment has one capture boundary');
       }
-      return structuredClone(this.captured);
+      return this.captured;
     }
     const entries = this.entries();
     const cut: TurnCaptureCut = {
@@ -1088,8 +1088,8 @@ export class ActiveTurnSegmentContext {
       predecessor: this.segment.predecessor,
     };
     validateActiveTurnSegmentCaptureV2(body);
-    this.captured = structuredClone(body);
-    return structuredClone(this.captured);
+    this.captured = body;
+    return this.captured;
   }
 
   runProducer<T>(produce: () => T | Promise<T>): Promise<T> {
@@ -1139,6 +1139,6 @@ export class ActiveTurnSegmentContext {
       () => undefined,
       (cause: unknown) => { this.mutationFailure ??= { cause }; },
     );
-    return result.then((value) => structuredClone(value));
+    return result.then((value) => value);
   }
 }

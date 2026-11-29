@@ -392,12 +392,7 @@ export async function submitCheckpoint(input: SubmitCheckpointInput): Promise<Su
           throw new CheckpointSubmissionError('checkpoint closure fact was not acknowledged');
         }
       }
-      const readback = await input.closurePort.read(closure.closureId);
-      if (!readback || !('closureKind' in readback) || readback.closureKind !== 'checkpoint'
-        || !sameCheckpointClosureContent(readback, closure)) {
-        throw new CheckpointSubmissionError('bound checkpoint closure exact readback is absent or different');
-      }
-      return { state: 'committed', checkpoint: committed.checkpoint, closure: readback, reentry: readback.reentry, unresolvedOperations: unresolved };
+      return { state: 'committed', checkpoint: committed.checkpoint, closure, reentry: closure.reentry, unresolvedOperations: unresolved };
     }
     if (existing) {
       if (!('closureKind' in existing) || existing.closureKind !== 'checkpoint' || !sameCheckpointClosureContent(existing, closure)) {
@@ -644,15 +639,7 @@ export async function commitContextCorrection(
       prepared,
       command.basis.expectedControlReceipt,
     );
-    const readback = await port.readContextCorrection(
-      taskScope,
-      command.basis.commandId,
-    );
-    if (!readback || !sameJournalCommitRef(readback.commitRef, commitRef)
-      || !sameContextCorrectionRecord(readback.record, prepared)) {
-      throw new CheckpointSubmissionError('context correction exact readback is absent or different');
-    }
-    return { state: 'committed', record: readback.record, commitRef: readback.commitRef };
+    return { state: 'committed', record: prepared, commitRef };
   } catch (error) {
     throw asSubmissionError(error);
   }
