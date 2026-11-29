@@ -27,7 +27,7 @@ export function createDetailDisclosure(make, title, className = '') {
   let populated = false
   function open() {
     if (!populated) { populate?.(); populated = true }
-    if (!dialog.open) dialog.showModal()
+    if (!dialog.open && dialog.isConnected !== false) dialog.showModal()
   }
   function restoreFocus() {
     if (button.isConnected) button.focus({ preventScroll: true })

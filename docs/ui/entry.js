@@ -1677,6 +1677,7 @@ function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefi
   const localAttempt = () => (localAttemptKey && typeof submissionAttempts !== 'undefined'
     ? submissionAttempts.find(item => item?.key === localAttemptKey)
     : undefined)
+  const taskKey = (value) => value?.value ?? value
   const wrapper = element('div', undefined, 'stack progress-detail-host')
   const task = lookupTask(turn, scope)
   const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task, ...(clockOptions || {}) })
@@ -1692,15 +1693,32 @@ function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefi
     sync(view, nextScope) {
       if (!wrapper.isConnected) { disposeActiveProgressDetail(); return }
       const trackedAttempt = localAttempt()
-      const targetTaskId = turn.taskId?.value ?? turn.taskId ?? turn.attemptTaskId
-        ?? trackedAttempt?.executionTaskId ?? trackedAttempt?.parentTaskId
+      const candidateTaskIds = new Set(
+        [
+          taskKey(turn.taskId),
+          turn.attemptTaskId,
+          taskKey(task?.taskId),
+          taskKey(task?.controlTaskId),
+          trackedAttempt?.parentTaskId,
+          trackedAttempt?.executionTaskId,
+          taskKey(trackedAttempt?.landing?.taskId),
+        ].filter(Boolean),
+      )
+      for (const candidateTask of nextScope?.tasks ?? []) {
+        const tid = taskKey(candidateTask?.taskId)
+        const cid = taskKey(candidateTask?.controlTaskId)
+        if ((tid && candidateTaskIds.has(tid)) || (cid && candidateTaskIds.has(cid))) {
+          if (tid) candidateTaskIds.add(tid)
+          if (cid) candidateTaskIds.add(cid)
+        }
+      }
       const targetInteractionId = turn.interactionId ?? turn.attemptInteractionId ?? trackedAttempt?.interactionId
       const nextTurn = view?.turns?.find(item => item.turnId === turn.turnId)
-        ?? (targetTaskId
+        ?? (candidateTaskIds.size > 0
           ? view?.turns?.findLast(item =>
             isCandidateTurn(item)
             && item.role !== 'user'
-            && (item.taskId?.value ?? item.taskId) === targetTaskId
+            && candidateTaskIds.has(taskKey(item.taskId))
             && ['status', 'result', 'error', 'input-request'].includes(item.kind))
           : undefined)
         ?? (targetInteractionId

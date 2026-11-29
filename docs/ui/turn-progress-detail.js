@@ -89,7 +89,15 @@ export function renderTurnProgressDetail(turn, { readOutput, task, now, schedule
       clock.update([])
     }
     if (!nodes.length) nodes.push(element('p', '尚无实际步骤。', 'empty'))
-    content.replaceChildren(...nodes)
+    const keep = new Set(nodes)
+    for (const child of [...content.children]) {
+      if (!keep.has(child)) child.remove()
+    }
+    nodes.forEach((node, index) => {
+      const current = content.children[index]
+      if (current && current !== node) content.insertBefore(node, current)
+      else if (!current) content.append(node)
+    })
   }
 
   paint(turn, task)

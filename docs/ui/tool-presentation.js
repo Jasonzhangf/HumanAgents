@@ -92,7 +92,7 @@ function explainsCompletedResult(value) {
   return usefulSummary || usefulLine
 }
 
-function toolCard(row, readOutput, previous, finished, openState = undefined) {
+function toolCard(row, readOutput, previous, finished) {
   const card = previous?.node ?? element('section', undefined, 'tool-card')
   previous?.dispose()
   for (const child of [...card.children]) child.remove()
@@ -292,19 +292,21 @@ function toolCard(row, readOutput, previous, finished, openState = undefined) {
       })
       observer.observe(card)
     }
-    if (openState?.facts) facts.open()
-    if (openState?.report) reportDetail.open()
-    if (openState?.raw) rawDetail.open()
     return {
       node: card, targetKey, stateCache,
       openDialogs() { return { facts: Boolean(facts.dialog.open), report: Boolean(reportDetail.dialog.open), raw: Boolean(rawDetail.dialog.open) } },
+      restoreDialogs(state) {
+        if (state?.facts) facts.open()
+        if (state?.report) reportDetail.open()
+        if (state?.raw) rawDetail.open()
+      },
       dispose() { active = false; if (elapsedTimer !== undefined && typeof window !== 'undefined') window.clearInterval(elapsedTimer); observer?.disconnect(); rawDetail.dispose(); reportDetail.dispose(); facts.dispose() },
     }
   }
-  if (openState?.facts) facts.open()
   return {
     node: card, targetKey, stateCache,
     openDialogs() { return { facts: Boolean(facts.dialog.open), report: false, raw: false } },
+    restoreDialogs(state) { if (state?.facts) facts.open() },
     dispose() { active = false; if (elapsedTimer !== undefined && typeof window !== 'undefined') window.clearInterval(elapsedTimer); observer?.disconnect(); facts.dispose() },
   }
 }
@@ -545,17 +547,19 @@ export function renderToolBody(host, events, readOutput, { finished = false, isR
     const signature = JSON.stringify([effectiveFinished, { ...row, call: row.call && { ...row.call, arguments: undefined }, result: row.result && { ...row.result, arguments: undefined } }])
     const old = previous.get(row.key)
     let item
+    let pendingRestore
     if (old?.signature === signature && old.reader === readOutput) {
       item = old
     } else {
-      const openState = old?.openDialogs?.()
+      pendingRestore = old?.openDialogs?.()
       if (old) { old.dispose(); old.node.remove() }
-      item = { signature, reader: readOutput, ...toolCard(row, readOutput, old, rowFinished, openState) }
+      item = { signature, reader: readOutput, ...toolCard(row, readOutput, old, rowFinished) }
     }
     next.set(row.key, item)
     const atPosition = host.children[next.size - 1]
     if (atPosition && atPosition !== item.node) host.insertBefore(item.node, atPosition)
     else if (!atPosition) host.append(item.node)
+    if (pendingRestore) item.restoreDialogs?.(pendingRestore)
   }
   for (const [key, item] of previous) if (!next.has(key)) { item.dispose(); item.node.remove() }
   bodies.set(host, next)

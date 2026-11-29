@@ -1105,6 +1105,49 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
       assert.match(nodeText(modalContent.content), /等待模型响应[\s\S]*5 秒/)
       assert.equal(intervals.size, 0)
       modalContent.onClose()
+
+      // Drawer opened from local-status:* carrying control child transitions to durable parent result turn AND keeps facts dialog connected across pending->succeeded card rebuild
+      const parentTask = { taskId: { scope: 'task', value: 'visible-parent' }, controlTaskId: { scope: 'task', value: 'control-child' }, state: 'running' }
+      ctx.submissionAttempts = [{ key: 'k-child', interactionId: 'i-child', parentTaskId: 'visible-parent', executionTaskId: 'control-child', startedAt: at(1), toolEvents: [toolEvents[0]] }]
+      const childView = submissionView({ tasks: [parentTask], turns: [] }, ctx.submissionAttempts)
+      const childTurn = childView.turns.find(t => t.turnId === 'local-status:k-child')
+      const origShowModal = Node.prototype.showModal
+      Node.prototype.showModal = function showModalStrict() {
+        let cur = this
+        while (cur?.parent) cur = cur.parent
+        if (cur !== modalContent?.content) throw new Error('InvalidStateError: dialog not connected')
+        this.open = true
+      }
+      try {
+        ctx.openMainTopicProgressDetail(
+          new Node('button'),
+          childTurn,
+          { tasks: [parentTask] },
+          { now: () => nowMs, schedule: (fn) => { const id = nextIntervalId++; intervals.set(id, fn); return id }, cancel: (id) => { intervals.delete(id) } },
+        )
+        const originalToolBody = find(modalContent.content, 'tool-body')
+        await find(find(modalContent.content, 'tool-facts'), 'detail-disclosure-trigger').listeners.click()
+        assert.equal(find(find(modalContent.content, 'tool-facts'), 'detail-disclosure-dialog').open, true)
+        ctx.__parentResultTurn = {
+          turnId: 'result:visible-parent', taskId: { scope: 'task', value: 'visible-parent' }, role: 'jenny', kind: 'result',
+          toolEvents,
+          statusFacts: {
+            state: 'succeeded',
+            events: [
+              { kind: 'provider.model', state: 'dispatched', operationId: 'op-p', requestId: 'req-p', seq: 1, occurredAt: at(3) },
+              { kind: 'provider.output', operationId: 'op-p', requestId: 'req-p', seq: 2, occurredAt: at(9), summary: '父任务完成' },
+            ],
+          },
+        }
+        vm.runInContext("activeProgressDetail.sync({ turns: [__parentResultTurn] }, { tasks: [{ taskId: { scope: 'task', value: 'visible-parent' }, controlTaskId: { scope: 'task', value: 'control-child' }, state: 'succeeded' }] })", ctx)
+        assert.equal(find(modalContent.content, 'tool-body'), originalToolBody, 'toolBody must update in place without detaching open dialogs')
+        assert.equal(find(find(modalContent.content, 'tool-facts'), 'detail-disclosure-dialog').open, true, 'open facts dialog must stay open without throwing on rebuild')
+        assert.match(nodeText(modalContent.content), /等待模型响应[\s\S]*6 秒/)
+        assert.equal(intervals.size, 0)
+        modalContent.onClose()
+      } finally {
+        Node.prototype.showModal = origShowModal
+      }
     } finally { globalThis.document = previousDocument }
   }
 })
