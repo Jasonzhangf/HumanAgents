@@ -377,8 +377,15 @@ export function submissionView(projection, attempts) {
         ? undefined
         : executionStarted
       const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask)
-      const mergedLocalStatus = execRow
-        ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
+      const existingExecRow = baseRows.find(row => row.phase === 'execution')
+      const keepExistingResumed = Boolean(
+        existingExecRow?.resumedAfterTerminal === true && execRow && !execRow.resumedAfterTerminal && (
+          !execRow.endedAt || !existingExecRow.startedAt || Date.parse(execRow.endedAt) <= Date.parse(existingExecRow.startedAt)
+        ),
+      )
+      const winningExecRow = keepExistingResumed ? existingExecRow : execRow
+      const mergedLocalStatus = winningExecRow
+        ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), winningExecRow]
         : (baseRows.length ? target.localStatus : undefined)
       const outputKey = (event) => {
         const taskVal = typeof event.taskId === 'string' ? event.taskId : event.taskId?.value ?? null

@@ -331,5 +331,36 @@ test('progress drawer retains official request phases alongside merged execution
       false,
       'intermediate provider terminal during fresh recovery must keep live timeline active until final terminal arrives',
     )
+
+    // Second older receipt sharing the same task must not overwrite newer recovery receipt's execution row
+    const multiReceiptRecovery = submissionView({
+      turns: [{
+        turnId: 'status:t-rec', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-rec' },
+        statusFacts: {
+          state: 'blocked',
+          events: [
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-rec' }, operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-rec' }, state: 'blocked' }],
+    }, [
+      {
+        key: 'k-rec-new', interactionId: 'i-rec-new', rawInput: '恢复',
+        executionTaskId: 't-rec',
+        executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+        executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 7, terminalPhase: 'provider', state: 'succeeded', occurredAt: at(3) },
+      },
+      {
+        key: 'k-rec-old', interactionId: 'i-rec-old', rawInput: '旧输入',
+        executionTaskId: 't-rec',
+        executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+      },
+    ])
+    assert.equal(
+      isTurnToolActivityFinished(multiReceiptRecovery.turns.find(t => t.turnId === 'status:t-rec'), multiReceiptRecovery.tasks[0]),
+      false,
+      'older receipt sharing the task must not revert resumed live execution row back to finished',
+    )
   } finally { globalThis.document = previousDocument }
 })

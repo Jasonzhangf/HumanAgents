@@ -1017,9 +1017,10 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
-        } else if (taskRow && streamTaskId && !executionStepStops.has(id) && !terminalStates.has(taskRow.state)) {
+        } else if (taskRow && streamTaskId && !terminalStates.has(taskRow.state)
+          && (!executionStepStops.has(id) || attempt.executionStreamTaskId !== streamTaskId)) {
           attempt.executionTaskId = streamTaskId
-          observeAttemptExecution(attempt, attempt.landing ?? { taskId: streamTaskId })
+          observeAttemptExecution(attempt, { ...(attempt.landing ?? {}), taskId: streamTaskId })
         }
       }
       // Each receipt owns its read. One failed or waiting interaction does not
@@ -1727,10 +1728,18 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
   if (!allowBlockedPrestart && existingTask && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(existingTask.state)) {
     return
   }
-  attempt.landing = landing
-  attempt.landingError = undefined
+  const resolvedControlId = existingTask ? taskIdValue(existingTask.controlTaskId) : undefined
+  const streamTaskId = resolvedControlId || landedTaskId
   const id = attempt.interactionId
+  if (executionStepStops.has(id) && attempt.executionStreamTaskId === streamTaskId) {
+    return
+  }
+  attempt.landing = resolvedControlId ? { ...landing, taskId: streamTaskId } : landing
+  attempt.executionTaskId = streamTaskId
+  attempt.executionStreamTaskId = streamTaskId
+  attempt.landingError = undefined
   executionStepStops.get(id)?.()
+  attempt.executionStreamTaskId = streamTaskId
   let stopped = false
   const isOlderThanActiveStart = (event) => {
     const started = attempt.executionStarted
@@ -1743,7 +1752,7 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
     const startedMs = Date.parse(started.occurredAt)
     return Number.isFinite(eventMs) && Number.isFinite(startedMs) && eventMs < startedMs
   }
-  const stop = subscribeTaskStepStream(landedTaskId, event => {
+  const stop = subscribeTaskStepStream(streamTaskId, event => {
     if (stopped || pageLeaving || attempt.interactionId !== id) return
     attempt.lastExecutionEvent = event
     if (event.kind === 'execution.started') {
@@ -1808,7 +1817,10 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
   const cleanup = () => {
     stopped = true
     stop()
-    if (executionStepStops.get(id) === cleanup) executionStepStops.delete(id)
+    if (executionStepStops.get(id) === cleanup) {
+      executionStepStops.delete(id)
+      attempt.executionStreamTaskId = undefined
+    }
   }
   executionStepStops.set(id, cleanup)
 }
