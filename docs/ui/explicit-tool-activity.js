@@ -125,10 +125,11 @@ export function explicitToolActivityFinished(turn = {}) {
 
 export function isTurnToolActivityFinished(turn = {}, task) {
   const authoritativeState = task?.state ?? turn.statusFacts?.state
-  if (EXECUTION_TERMINAL_STATES.has(authoritativeState)) return true
   const executionRows = (turn.localStatus ?? []).filter((row) => row.phase === 'execution')
   const finalExecutionTerminal = executionRows.some((row) => row.terminalPhase === 'final' && !row.running)
   const executionActive = executionRows.some((row) => row.running || (row.terminalPhase && row.terminalPhase !== 'final'))
+  if (executionRows.some((row) => row.running && row.resumedAfterTerminal === true)) return false
+  if (EXECUTION_TERMINAL_STATES.has(authoritativeState)) return true
   const hasExecutionTools = Boolean(task)
     || executionRows.length > 0
     || (turn.toolEvents ?? []).some((event) => event?.toolClass !== 'internal-helper' && event?.taskId?.scope !== 'interaction')

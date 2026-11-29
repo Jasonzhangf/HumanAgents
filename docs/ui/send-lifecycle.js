@@ -108,6 +108,28 @@ function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetT
   return newerOther
 }
 
+function startSupersedesDurableTerminal(started, durableEvents = [], targetTask = undefined) {
+  if (!started) return false
+  const lastTerminal = durableEvents.findLast(e => e?.kind === 'execution.terminal')
+  if (!lastTerminal) {
+    const startedMs = Date.parse(started.occurredAt)
+    const updatedMs = Date.parse(targetTask?.updatedAt)
+    return Boolean(targetTask && activeTerminalStates.has(targetTask.state)
+      && Number.isFinite(startedMs) && Number.isFinite(updatedMs) && startedMs > updatedMs)
+  }
+  const sEpoch = Number.isSafeInteger(started.executionEpoch) ? started.executionEpoch : undefined
+  const tEpoch = Number.isSafeInteger(lastTerminal.executionEpoch) ? lastTerminal.executionEpoch : undefined
+  if (started.operationId && lastTerminal.operationId && started.operationId !== lastTerminal.operationId) {
+    if (sEpoch !== undefined && tEpoch !== undefined) return sEpoch >= tEpoch
+    return Date.parse(started.occurredAt) > Date.parse(lastTerminal.occurredAt)
+  }
+  if (sEpoch !== undefined && tEpoch !== undefined && sEpoch !== tEpoch) return sEpoch > tEpoch
+  if (Number.isSafeInteger(started.seq) && Number.isSafeInteger(lastTerminal.seq)) {
+    return started.seq > lastTerminal.seq
+  }
+  return Date.parse(started.occurredAt) > Date.parse(lastTerminal.occurredAt)
+}
+
 function buildExecutionRow(executionStarted, executionTerminal, durableEvents = [], targetTask = undefined) {
   const effectiveTerminal = isTerminalStaleForTarget(executionTerminal, executionStarted, durableEvents, targetTask)
     ? undefined
@@ -121,8 +143,10 @@ function buildExecutionRow(executionStarted, executionTerminal, durableEvents = 
     }
   }
   if (executionStarted) {
+    const resumedAfterTerminal = startSupersedesDurableTerminal(executionStarted, durableEvents, targetTask)
     return {
       key: 'execution-started', phase: 'execution', running: true,
+      ...(resumedAfterTerminal ? { resumedAfterTerminal: true } : {}),
       label: '任务已开始执行', startedAt: executionStarted.occurredAt, tone: 'warning',
     }
   }

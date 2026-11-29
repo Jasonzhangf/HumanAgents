@@ -379,13 +379,19 @@ export function turnTextEvents(turn = {}) {
     set.push(seq)
   }
   for (const event of turn.toolEvents ?? []) {
+    if (TURN_END_TOOLS.has(event?.toolId)) continue
     addToolSeq(eventOperationKey(event), event?.seq)
   }
   for (const event of turn.statusFacts?.events ?? []) {
-    if (event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result') addToolSeq(eventOperationKey(event), event.seq)
+    if ((event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result') && !TURN_END_TOOLS.has(event?.toolId)) {
+      addToolSeq(eventOperationKey(event), event.seq)
+    }
   }
   for (const step of explicitSteps) {
-    if (step?.kind === 'tool.started' || step?.kind === 'tool.finished') addToolSeq(eventOperationKey(step), step.seq)
+    if ((step?.kind === 'tool.started' || step?.kind === 'tool.finished')
+      && step.tool?.kind !== 'submit-turn' && step.tool?.kind !== 'select-skills') {
+      addToolSeq(eventOperationKey(step), step.seq)
+    }
   }
 
   const push = (source, item, seq, id, text, requestId, turnId) => {
@@ -434,7 +440,8 @@ export function turnTextEvents(turn = {}) {
     }
     coalesced.push({ ...item, lastSeq: item.seq })
   }
-  const hasAnyTool = toolSeqsByOp.size > 0 || (turn.toolEvents?.length ?? 0) > 0
+  const hasAnyTool = toolSeqsByOp.size > 0
+    || (turn.toolEvents?.some(event => !TURN_END_TOOLS.has(event?.toolId)) ?? false)
   return coalesced
     .map(item => ({
       key: item.key,

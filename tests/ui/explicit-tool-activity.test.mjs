@@ -286,5 +286,27 @@ test('progress drawer retains official request phases alongside merged execution
       true,
       'authoritative terminal task state must override stale live execution clock',
     )
+
+    const freshResumedAfterBlocked = submissionView({
+      turns: [{
+        turnId: 'status:t-rec', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-rec' },
+        statusFacts: {
+          state: 'blocked',
+          events: [
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-rec' }, operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-rec' }, state: 'blocked' }],
+    }, {
+      key: 'k-rec', interactionId: 'i-rec', rawInput: '恢复',
+      executionTaskId: 't-rec',
+      executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+    })
+    assert.equal(
+      isTurnToolActivityFinished(freshResumedAfterBlocked.turns.find(t => t.turnId === 'status:t-rec'), freshResumedAfterBlocked.tasks[0]),
+      false,
+      'fresh resumed execution.started newer than blocked durable terminal must keep live tool rendering active before refresh',
+    )
   } finally { globalThis.document = previousDocument }
 })
