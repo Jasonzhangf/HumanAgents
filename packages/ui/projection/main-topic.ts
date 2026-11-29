@@ -412,16 +412,21 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   }))
 
   const turns: MainTopicTurn[] = []
+  const visibleTasksById = new Map(visibleTaskInputs.map((task) => [task.taskId.value, task]))
   const tasksByInteraction = new Map<string, MainTopicTaskInput>()
   for (const task of visibleTaskInputs) {
     if (task.sourceInteractionId !== undefined) tasksByInteraction.set(task.sourceInteractionId, task)
   }
+  const interactionTask = (interaction: MainTopicInteractionInput): MainTopicTaskInput | undefined =>
+    tasksByInteraction.get(interaction.interactionId)
+    ?? (interaction.taskId === undefined ? undefined : visibleTasksById.get(interaction.taskId.value))
+  const attachedTaskTurnIds = new Set<string>()
 
   const interactions = [...input.interactions].sort((left, right) =>
     (left.occurredAt ?? '').localeCompare(right.occurredAt ?? ''))
   for (const interaction of interactions) {
     const explicitTurns = interactionTurns(interaction)
-    const task = tasksByInteraction.get(interaction.interactionId)
+    const task = interactionTask(interaction)
     const steps = interaction.steps ?? []
     // A linked task owns execution progress, while a real explicit-intake step
     // remains attached to the Jenny turn that produced it. Do not lose those
@@ -438,7 +443,11 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       })
     }
     turns.push(...explicitTurns)
-    if (task !== undefined) turns.push(...taskTurns(task, interaction.rawInput))
+    if (task !== undefined && (task.sourceInteractionId === undefined || task.sourceInteractionId === interaction.interactionId)
+      && !attachedTaskTurnIds.has(task.taskId.value)) {
+      attachedTaskTurnIds.add(task.taskId.value)
+      turns.push(...taskTurns(task, interaction.rawInput))
+    }
   }
   // A Task without an interaction join keeps its own answered questions, but it
   // is never attributed to a guessed chat turn. Its live status still shows
@@ -467,7 +476,7 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     turnsByInteraction.set(turn.interactionId, group)
   }
   for (const interaction of interactions) {
-    const task = tasksByInteraction.get(interaction.interactionId)
+    const task = interactionTask(interaction)
     const group = [
       ...(turnsByInteraction.get(interaction.interactionId) ?? []),
       ...(task === undefined ? [] : turns.filter((turn) =>

@@ -621,4 +621,27 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
     executionStarted: { kind: 'execution.started', operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
   })
   assert.equal(staleTaskRowOpA.turns[0].localStatus?.find(r => r.phase === 'execution')?.startedAt, '2026-11-28T22:05:00Z')
+
+  // Late op-A tool-result with later wall-clock time must not strip op-B start or erase op-B terminal even while task row names op-A
+  const lateToolResultWhileTaskOpA = submissionView({
+    turns: [{
+      turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      statusFacts: {
+        state: 'running',
+        events: [
+          { kind: 'execution.started', taskId: taskId('new'), operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
+          { kind: 'provider.tool-result', taskId: taskId('new'), operationId: 'op-A', executionEpoch: 1, occurredAt: '2026-11-28T22:07:00Z' },
+        ],
+      },
+    }],
+    tasks: [{ taskId: taskId('new'), state: 'running', operationId: { scope: 'operation', value: 'op-A' }, executionEpoch: 1 }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionStarted: { kind: 'execution.started', operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
+    executionTerminal: { kind: 'execution.terminal', operationId: 'op-B', executionEpoch: 2, terminalPhase: 'final', state: 'succeeded', occurredAt: '2026-11-28T22:06:00Z' },
+  })
+  const lateExecRow = lateToolResultWhileTaskOpA.turns[0].localStatus?.find(r => r.phase === 'execution')
+  assert.equal(lateExecRow?.running, false)
+  assert.equal(lateExecRow?.startedAt, '2026-11-28T22:05:00Z')
 })

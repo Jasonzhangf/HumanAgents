@@ -6429,8 +6429,9 @@ export class UiRuntimeService {
           || (message.ref.sourceId === 'explicit-intake' && message.ref.eventId === sessionId)),
     };
     if (!options.debugRequest || selectedTaskId !== undefined) return result;
+    const debugTaskRefs = this.explicitInteractionTaskRefs(allInteractions, facts.snapshots);
     const visibleInteractions = allInteractions.filter((interaction) =>
-      !this.isInteractionHiddenInFlow(interaction, this.explicitInteractionTaskRef(interaction), facts.snapshots));
+      !this.isInteractionHiddenInFlow(interaction, debugTaskRefs.get(interaction.interactionId), facts.snapshots));
     const currentInteraction = sessionId === undefined
       ? visibleInteractions.at(-1)
       : visibleInteractions.find((interaction) => interaction.interactionId === sessionId);

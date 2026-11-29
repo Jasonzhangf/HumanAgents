@@ -2038,7 +2038,7 @@ export async function projectDurableTaskInventory(input: {
 function providerEventSummary(event: ProviderEvent): string {
   if (event.kind === 'terminal') return `execution ${event.terminalState ?? 'unknown'}`;
   if (event.kind === 'error') return event.error?.message ?? 'provider error';
-  if (event.kind === 'output') return typeof event.summary === 'string' && event.summary.length > 0 ? event.summary : '未投影';
+  if (event.kind === 'output') return typeof event.summary === 'string' && event.summary.trim().length > 0 ? event.summary : '未投影';
   if (event.summary) return event.summary;
   if (event.outputRefs && event.outputRefs.length > 0) return `${event.kind}: ${event.outputRefs.join(', ')}`;
   return event.kind;
@@ -8050,7 +8050,7 @@ export class RuntimeTaskCoordinator {
         ...(event.externalResponseId === undefined ? {} : { externalResponseId: event.externalResponseId }),
         ...(event.responseModel === undefined ? {} : { responseModel: event.responseModel }),
         ...(outputRefs === undefined ? {} : { outputRefs }),
-      ...(event.kind === 'output' && !(typeof event.summary === 'string' && event.summary.length > 0)
+      ...(event.kind === 'output' && !(typeof event.summary === 'string' && event.summary.trim().length > 0)
         ? { unprojected: true }
         : {}),
       },

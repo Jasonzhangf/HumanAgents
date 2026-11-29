@@ -554,11 +554,17 @@ function paintSubmission() {
       const removed = new Set(result?.removedRoundKeys || [])
       if (removed.size > 0) {
         for (let index = submissionAttempts.length - 1; index >= 0; index -= 1) {
-          const id = submissionAttempts[index]?.interactionId
-          if (id && removed.has(`interaction:${id}`)) {
-            explicitStepStops.get(id)?.()
-            executionStepStops.get(id)?.()
-            liveExplicitToolEvents.delete(id)
+          const item = submissionAttempts[index]
+          const id = item?.interactionId
+          const execTaskId = item?.executionTaskId
+          const matchesRemoved = (id && (removed.has(`interaction:${id}`) || removed.has(id)))
+            || (item?.syntheticRecovery && execTaskId && removed.has(`task:${execTaskId}`))
+          if (matchesRemoved) {
+            if (id) {
+              explicitStepStops.get(id)?.()
+              executionStepStops.get(id)?.()
+              liveExplicitToolEvents.delete(id)
+            }
             submissionAttempts.splice(index, 1)
           }
         }
@@ -579,40 +585,47 @@ function paintSubmission() {
     onTaskAction: async (action, task) => {
       const targetId = task?.controlTaskId?.value
       if (!targetId) return
-      let result
-      if (action === 'recover') {
-        const pendingRefresh = setTimeout(() => { void refreshMainTopic() }, 800)
-        try {
-          result = await api.recoverConversationTask(targetId)
-        } finally {
-          clearTimeout(pendingRefresh)
-        }
-      } else if (action === 'resume') {
-        result = await api.resumeConversationTask(targetId, task.operationId?.value)
-      } else if (action === 'stop') {
-        result = await api.stopConversationTask(targetId)
-      }
-      if ((action === 'recover' || action === 'resume') && result?.state && !['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+      let trackingAttempt
+      if (action === 'recover' || action === 'resume') {
         const parentTaskId = taskIdValue(task.taskId)
         const linkedInteractionId = task.sourceInteractionId
           ?? latestMainTopic?.turns?.find(t => (taskIdValue(t?.taskId) === targetId || taskIdValue(t?.taskId) === parentTaskId) && t?.interactionId)?.interactionId
           ?? `task:${targetId}`
-        let attempt = submissionAttempts.find(item =>
+        trackingAttempt = submissionAttempts.find(item =>
           item.executionTaskId === targetId
           || item.executionTaskId === parentTaskId
           || taskIdValue(item?.landing?.taskId) === targetId
           || taskIdValue(item?.landing?.taskId) === parentTaskId
           || item.interactionId === linkedInteractionId)
-        if (!attempt) {
-          attempt = attemptRecord('', undefined, linkedInteractionId)
-          attempt.interactionId = linkedInteractionId
-          attempt.syntheticRecovery = !task.sourceInteractionId
-          attempt.executionTaskId = targetId
-          submissionAttempts.push(attempt)
+        if (!trackingAttempt) {
+          trackingAttempt = attemptRecord('', undefined, linkedInteractionId)
+          trackingAttempt.interactionId = linkedInteractionId
+          trackingAttempt.syntheticRecovery = !task.sourceInteractionId && linkedInteractionId === `task:${targetId}`
         }
-        attempt.executionTaskId = targetId
-        attempt.landing = { taskId: targetId }
-        executionStepStops.get(attempt.interactionId)?.()
+        trackingAttempt.executionTaskId = targetId
+        trackingAttempt.landing = { taskId: targetId }
+        observeAttemptExecution(trackingAttempt, trackingAttempt.landing, { allowBlockedPrestart: true })
+      }
+      let result
+      try {
+        if (action === 'recover') {
+          const pendingRefresh = setTimeout(() => { void refreshMainTopic() }, 800)
+          try {
+            result = await api.recoverConversationTask(targetId)
+          } finally {
+            clearTimeout(pendingRefresh)
+          }
+        } else if (action === 'resume') {
+          result = await api.resumeConversationTask(targetId, task.operationId?.value)
+        } else if (action === 'stop') {
+          result = await api.stopConversationTask(targetId)
+        }
+      } catch (error) {
+        if (trackingAttempt?.interactionId) executionStepStops.get(trackingAttempt.interactionId)?.()
+        throw error
+      }
+      if (trackingAttempt?.interactionId && result?.state && ['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+        executionStepStops.get(trackingAttempt.interactionId)?.()
       }
       await refreshMainTopic()
       if (action === 'recover' && result?.state === 'blocked') {
@@ -1669,13 +1682,13 @@ function mergeOutputFact(events = [], event) {
  * public events, so it is also the path for Alex, whose conversation has no
  * project dashboard scope. Each interaction owns its own stop handle.
  */
-function observeAttemptExecution(attempt, landing) {
+function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = false } = {}) {
   if (!attempt?.interactionId || !landing?.taskId || pageLeaving) return
   if (!submissionAttempts.includes(attempt)) return
   const landedTaskId = taskIdValue(landing.taskId)
   const existingTask = (latestMainTopic?.tasks || []).find(item =>
     taskIdValue(item?.taskId) === landedTaskId || taskIdValue(item?.controlTaskId) === landedTaskId)
-  if (existingTask && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(existingTask.state)) {
+  if (!allowBlockedPrestart && existingTask && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(existingTask.state)) {
     return
   }
   attempt.landing = landing
@@ -1699,16 +1712,28 @@ function observeAttemptExecution(attempt, landing) {
     attempt.lastExecutionEvent = event
     if (event.kind === 'execution.started') {
       if (isOlderThanActiveStart(event)) return
-      const sameStartedRun = attempt.executionStarted
+      const sameRun = attempt.executionStarted
         && event.operationId && attempt.executionStarted.operationId === event.operationId
         && (attempt.executionStarted.executionEpoch ?? null) === (event.executionEpoch ?? null)
-      if (sameStartedRun) return
+      const isExactReplay = sameRun && (
+        (Number.isSafeInteger(event.seq) && Number.isSafeInteger(attempt.executionStarted.seq)
+          && event.seq <= attempt.executionStarted.seq)
+        || (event.seq === undefined && event.occurredAt === attempt.executionStarted.occurredAt)
+      )
+      if (isExactReplay) return
       attempt.operationId = event.operationId ?? attempt.operationId
+      const coldResumeNewerSeq = sameRun && Number.isSafeInteger(event.seq) && Number.isSafeInteger(attempt.executionTerminal?.seq)
+        && event.seq > attempt.executionTerminal.seq
+      const coldResumeLaterMs = sameRun && Number.isFinite(Date.parse(event.occurredAt))
+        && Number.isFinite(Date.parse(attempt.executionTerminal?.occurredAt))
+        && Date.parse(event.occurredAt) > Date.parse(attempt.executionTerminal.occurredAt)
       if (attempt.executionTerminal && (!event.operationId
         || !attempt.executionTerminal.operationId
         || attempt.executionTerminal.operationId !== event.operationId
         || (Number.isSafeInteger(event.executionEpoch) && Number.isSafeInteger(attempt.executionTerminal.executionEpoch)
-          && event.executionEpoch > attempt.executionTerminal.executionEpoch))) {
+          && event.executionEpoch > attempt.executionTerminal.executionEpoch)
+        || coldResumeNewerSeq
+        || coldResumeLaterMs)) {
         attempt.executionTerminal = undefined
       }
       attempt.executionStarted = event
