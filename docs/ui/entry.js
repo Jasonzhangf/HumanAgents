@@ -24,7 +24,14 @@ import {
 } from './interaction-card-page.js'
 import { locationFromHash } from './product-location.js'
 import { entryConversationScope, entryWorkspaceSelection, entryProjectHref, mountEntryWorkspace } from './entry-workspace.js'
-import { submissionView, intakeFinished, draftReviewFromSnapshot, canContinueSubmission } from './send-lifecycle.js'
+import {
+  submissionView,
+  intakeFinished,
+  draftReviewFromSnapshot,
+  canContinueSubmission,
+  startSupersedesDurableTerminal,
+  isTerminalStaleForTarget,
+} from './send-lifecycle.js'
 import { applyTaskCardResult, createDispatchTracking, taskValue } from './dispatch-tracking.js'
 import { createTaskDecisionPrompt, decisionMatchesTaskScope } from './product-control-view.js'
 
@@ -997,7 +1004,15 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         const streamTaskId = taskRow ? (taskIdValue(taskRow.controlTaskId) || taskIdValue(taskRow.taskId)) : undefined
         const staleRecoverySnapshot = Number.isSafeInteger(attempt.recoveryAcceptedReadSeq)
           && readSeq <= attempt.recoveryAcceptedReadSeq
-        if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && taskRow && terminalStates.has(taskRow.state)) {
+        const durableEvents = taskRow
+          ? (projection.turns || []).find(turn => taskIdValue(turn?.taskId) === taskIdValue(taskRow.taskId) && turn?.statusFacts?.events)?.statusFacts?.events ?? []
+          : []
+        const hasFreshResumedStart = Boolean(
+          attempt.executionStarted
+          && (!attempt.executionTerminal || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
+          && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
+        )
+        if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
         } else if (taskRow && streamTaskId && !executionStepStops.has(id) && !terminalStates.has(taskRow.state)) {

@@ -60,7 +60,7 @@ function mergeToolEvents(existing = [], live = []) {
 
 const activeTerminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
 
-function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetTask = undefined) {
+export function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetTask = undefined) {
   if (!terminal) return false
   const terminalEpoch = Number.isSafeInteger(terminal.executionEpoch) ? terminal.executionEpoch : undefined
   const terminalMs = Date.parse(terminal.occurredAt)
@@ -108,7 +108,7 @@ function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetT
   return newerOther
 }
 
-function startSupersedesDurableTerminal(started, durableEvents = [], targetTask = undefined) {
+export function startSupersedesDurableTerminal(started, durableEvents = [], targetTask = undefined) {
   if (!started) return false
   const lastTerminal = durableEvents.findLast(e => e?.kind === 'execution.terminal')
   if (!lastTerminal) {
@@ -120,7 +120,10 @@ function startSupersedesDurableTerminal(started, durableEvents = [], targetTask 
   const sEpoch = Number.isSafeInteger(started.executionEpoch) ? started.executionEpoch : undefined
   const tEpoch = Number.isSafeInteger(lastTerminal.executionEpoch) ? lastTerminal.executionEpoch : undefined
   if (started.operationId && lastTerminal.operationId && started.operationId !== lastTerminal.operationId) {
-    if (sEpoch !== undefined && tEpoch !== undefined) return sEpoch >= tEpoch
+    if (sEpoch !== undefined && tEpoch !== undefined) {
+      if (sEpoch > tEpoch) return true
+      if (sEpoch < tEpoch) return false
+    }
     return Date.parse(started.occurredAt) > Date.parse(lastTerminal.occurredAt)
   }
   if (sEpoch !== undefined && tEpoch !== undefined && sEpoch !== tEpoch) return sEpoch > tEpoch

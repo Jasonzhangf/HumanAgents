@@ -487,7 +487,9 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     if (task.sourceInteractionId !== undefined || attachedTaskTurnIds.has(task.taskId.value)) continue
     // Completed unlinked work keeps its own answered questions. It is still
     // never attributed to a guessed chat turn.
-    turns.push(...(ACTIVE_TASK_STATES.has(task.state) ? taskTurns(task) : consumedRequestTurns(task)))
+    turns.push(...(ACTIVE_TASK_STATES.has(task.state) || (task.state === 'succeeded' && task.output.trim() === '' && (task.events?.length ?? 0) > 0)
+      ? taskTurns(task)
+      : consumedRequestTurns(task)))
   }
 
   for (const task of visibleTaskInputs) {
