@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { EvidenceRef, NextAction, ProviderBinding, ScopeRef } from '../../../contracts/src/index.js';
 import { OrchestrationError } from './errors.js';
 
@@ -164,17 +163,15 @@ export function retryCycleId(input: {
 }
 
 function candidateFingerprint(binding: ProviderBinding): string {
-  return `sha256:${createHash('sha256')
-    .update([
-      'bindingId', binding.bindingId,
-      'providerId', binding.providerId,
-      'protocol', binding.protocol,
-      'endpointRef', binding.endpointRef,
-      'modelRef', binding.modelRef,
-      'configDigest', binding.configDigest,
-      'capabilityDigest', binding.capabilityDigest,
-    ].join('\n'))
-    .digest('hex')}`;
+  return [
+    'bindingId', binding.bindingId,
+    'providerId', binding.providerId,
+    'protocol', binding.protocol,
+    'endpointRef', binding.endpointRef,
+    'modelRef', binding.modelRef,
+    'configDigest', binding.configDigest,
+    'capabilityDigest', binding.capabilityDigest,
+  ].join('\n');
 }
 
 export function candidateSetSnapshot(input: RetryCycleConfigSet): CandidateSetSnapshot {
@@ -265,7 +262,7 @@ export function createRetryCycleManager(options: {
   }
 
   function admissionDigest(snapshotItem: Omit<EpochAdmissionSnapshot, 'admissionDigest'>): string {
-    return `sha256:${createHash('sha256').update(JSON.stringify(snapshotItem)).digest('hex')}`;
+    return JSON.stringify(snapshotItem);
   }
 
   async function selectCandidate(record: RetryCycleControlRecord, nextAttempt: number, cycleId: string): Promise<RetryDispatchDecision> {

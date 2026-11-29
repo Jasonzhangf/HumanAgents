@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type {
   DraftConfirmation,
@@ -357,7 +356,7 @@ interface RevisionEditRecord {
 }
 
 function revisionEditRequestDigest(input: DraftRevisionInput): string {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify(input)).digest('hex')}`;
+  return canonicalJsonStringify(input);
 }
 
 /**
@@ -535,12 +534,12 @@ export class ExplicitIntake {
       );
     }
     if (idempotencyKey !== undefined && topicRef !== undefined) {
-      const requestDigest = `sha256:${createHash('sha256').update(canonicalJsonStringify({
+      const requestDigest = canonicalJsonStringify({
         inputRevision,
         sourceRef: input.sourceRef,
         rawInput: input.rawInput,
         requestKind: input.requestKind,
-      })).digest('hex')}`;
+      });
       const userRef = idempotencyUserRef;
       const workspaceRef = canonicalJsonStringify(input.workspace);
       const existing = [...this.interactions.values()].find((interaction) =>
@@ -568,12 +567,12 @@ export class ExplicitIntake {
     const occurredAt = input.occurredAt ?? this.now().toISOString();
     const idempotency = idempotencyKey === undefined || topicRef === undefined ? undefined : {
       key: idempotencyKey,
-      requestDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify({
+      requestDigest: canonicalJsonStringify({
         inputRevision,
         sourceRef: input.sourceRef,
         rawInput: input.rawInput,
         requestKind: input.requestKind,
-      })).digest('hex')}`,
+      }),
       userRef: idempotencyUserRef!,
       workspaceRef: canonicalJsonStringify(input.workspace),
       topicRef,

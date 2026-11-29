@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   ContractError, canonicalJsonStringify, isStandardTurnEndToolId,
   validateExplicitTurnEndInput, validateExplicitTurnEndAcceptedResult,
@@ -292,7 +291,7 @@ export function explicitTurnCheckpointGroupId(children: readonly string[]): stri
     throw new ContractError('checkpoint index group requires at least two children');
   }
   // A parent identifier stays bounded when its children are themselves index groups.
-  return `checkpoint-index:${createHash('sha256').update(canonicalJsonStringify(children)).digest('hex')}`;
+  return `checkpoint-index:${canonicalJsonStringify(children)}`;
 }
 
 export function planExplicitCheckpointGroups(

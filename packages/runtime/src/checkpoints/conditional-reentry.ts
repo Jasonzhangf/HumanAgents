@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   assertSameScope,
   id,
@@ -141,15 +140,11 @@ export interface ReentryCurrentFacts {
 export type ReentryCurrentRead = ReentryCurrentFacts | { readonly state: 'unknown'; readonly reason: string };
 
 export function conditionalReentryIdentity(command: ConfirmedReentryCommand): string {
-  return `conditional-reentry:${createHash('sha256').update(JSON.stringify([
-    command.taskScope.organId, command.taskScope.taskId, command.commandId,
-  ])).digest('hex')}`;
+  return `conditional-reentry:${command.taskScope.organId.value}:${command.taskScope.taskId?.value ?? ''}:${command.commandId}`;
 }
 
 export function contextCorrectionIdentity(command: ConfirmedContextCorrectionCommand): string {
-  return `context-correction:${createHash('sha256').update(JSON.stringify([
-    command.basis.taskScope.organId, command.basis.taskScope.taskId, command.basis.commandId,
-  ])).digest('hex')}`;
+  return `context-correction:${command.basis.taskScope.organId.value}:${command.basis.taskScope.taskId?.value ?? ''}:${command.basis.commandId}`;
 }
 
 export function assertConfirmedContextCorrectionCommand(command: ConfirmedContextCorrectionCommand): void {
@@ -201,7 +196,7 @@ function parseNextAction(value: string): NextAction {
 }
 
 function contextDigest(activeRefs: readonly string[], omittedRefs: readonly string[]): string {
-  return `sha256:${createHash('sha256').update(JSON.stringify({ activeRefs, omittedRefs })).digest('hex')}`;
+  return JSON.stringify({ activeRefs, omittedRefs });
 }
 
 function applyAcceptedCorrectionBases(
@@ -306,10 +301,10 @@ export function buildContextCorrection(input: {
   };
   const loopCheckpoint = {
     ...base,
-    digest: `sha256:${createHash('sha256').update(JSON.stringify({
+    digest: JSON.stringify({
       ...base,
       contextDigest: contextDigest(activeRefs, omittedRefs),
-    })).digest('hex')}`,
+    }),
   };
   const checkpointRef = { checkpointId: loopCheckpoint.checkpointId, digest: loopCheckpoint.digest };
   const correctedDurableContext = {
@@ -468,9 +463,9 @@ export function buildConditionalReentry(input: {
     sequence: current.context.loopCheckpoint.sequence + 1, predecessor,
     executionEpoch: epoch, observationScopeId, contextViewRef,
     eventWatermark: current.context.loopCheckpoint.eventWatermark };
-  const loopCheckpoint = { ...base, digest: `sha256:${createHash('sha256').update(JSON.stringify({
+  const loopCheckpoint = { ...base, digest: JSON.stringify({
     ...base, contextDigest: restoredContextDigest,
-  })).digest('hex')}` };
+  }) };
   const checkpointRef = { checkpointId: loopCheckpoint.checkpointId, digest: loopCheckpoint.digest };
   const restoredDurableContext = {
     ...targetContext.durableContext,

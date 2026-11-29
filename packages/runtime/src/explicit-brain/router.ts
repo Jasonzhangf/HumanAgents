@@ -26,7 +26,6 @@ import {
   validateExecutionPolicyDefinition,
   validateFinalSubmit,
 } from '../../../contracts/src/index.js';
-import { createHash } from 'node:crypto';
 import type { RequirementEnvelope } from '../../../contracts/src/index.js';
 import type { ExplicitIntake, RejectDraftInput } from '../intake/explicit-intake.js';
 import type { RequirementInbox } from '../intake/requirement-inbox.js';
@@ -1085,7 +1084,7 @@ export interface CompiledExecutionPolicy {
 }
 
 function policyContentHash(definition: ExecutionPolicyDefinition): string {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify(definition)).digest('hex')}`;
+  return canonicalJsonStringify(definition);
 }
 
 /**

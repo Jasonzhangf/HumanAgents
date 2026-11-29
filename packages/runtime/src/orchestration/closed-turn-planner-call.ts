@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { validateNativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import { projectAdmittedTurnIdentityV1 as projectSegmentIdentity } from '../context/semantic-history.js';
 import {
@@ -317,7 +316,7 @@ function stableStringify(value: unknown): string {
 }
 
 function digestOf(value: unknown): string {
-  return `sha256:${createHash('sha256').update(stableStringify(value)).digest('hex')}`;
+  return stableStringify(value);
 }
 
 function sameScopedId(left: { readonly value: string } | undefined, right: string): boolean {

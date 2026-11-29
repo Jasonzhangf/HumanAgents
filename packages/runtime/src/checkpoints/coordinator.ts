@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   assertEvidenceRef,
   assertSameScope,
@@ -243,7 +242,7 @@ export async function completeCheckpoint(
  * is deliberately distinct from `ContextView.contextDigest`, which keeps its existing meaning.
  */
 export function durableContextDigest(context: ContextBuildInput<JsonValue>): string {
-  return `sha256:${createHash('sha256').update(JSON.stringify(context)).digest('hex')}`;
+  return JSON.stringify(context);
 }
 
 function sameScopedIdValue(

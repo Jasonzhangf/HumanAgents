@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   assertEvidenceRef,
   assertCheckpointLink,
@@ -193,7 +192,7 @@ export async function prepareCheckpointClosure(input: PrepareCheckpointClosureIn
     checkpointClosureId: `checkpoint-closure:${checkpointCommitId(checkpoint)}`,
     scope: checkpoint.scope,
     checkpointId: checkpoint.id,
-    checkpointDigest: `sha256:${createHash('sha256').update(JSON.stringify(checkpoint)).digest('hex')}`,
+    checkpointDigest: JSON.stringify(checkpoint),
     contextCommitRef: input.contextCommitRef,
     operationSelector: input.operationSelector,
     operationControl: input.operationControl,

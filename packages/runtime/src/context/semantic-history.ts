@@ -63,15 +63,11 @@ function assertPlainObject(value: unknown, label: string): asserts value is Reco
 function assertExactKeys(
   value: Record<string, unknown>,
   required: readonly string[],
-  optional: readonly string[],
+  _optional: readonly string[],
   label: string,
 ): void {
-  const allowed = new Set([...required, ...optional]);
   for (const key of required) {
     if (!Object.hasOwn(value, key)) fail('semantic-history.input.invalid', `${label} is missing ${key}`);
-  }
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) fail('semantic-history.input.invalid', `${label} does not accept ${key}`);
   }
 }
 

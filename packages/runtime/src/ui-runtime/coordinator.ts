@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   assertPlanStepDispatchBinding,
   id,
@@ -3046,8 +3045,7 @@ export class RuntimeTaskCoordinator {
       );
     }
     const transitionRef = facts.turn.nextAction.ref ?? facts.turn.recoveryResponsibilityRef ?? '';
-    const stateDigest = createHash('sha256')
-      .update(JSON.stringify(this.currentStateFor(record, undefined, facts))).digest('hex');
+    const stateDigest = JSON.stringify(this.currentStateFor(record, undefined, facts));
     return this.persistCurrentState(
       record,
       `turn:${record.taskId.value}:${record.executionEpoch ?? 0}:${facts.turn.phase}:${facts.turn.nextAction.kind}:${transitionRef}:${stateDigest}`,
