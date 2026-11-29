@@ -213,6 +213,7 @@ export interface RuntimeTaskEvent {
   readonly kind: RuntimeTaskEventKind;
   readonly state: string;
   readonly summary: string;
+  readonly rawText?: string;
   readonly unprojected?: boolean;
   readonly evidenceRefs: readonly EvidenceRef[];
   /**
@@ -8050,9 +8051,19 @@ export class RuntimeTaskCoordinator {
         ...(event.externalResponseId === undefined ? {} : { externalResponseId: event.externalResponseId }),
         ...(event.responseModel === undefined ? {} : { responseModel: event.responseModel }),
         ...(outputRefs === undefined ? {} : { outputRefs }),
-      ...(event.kind === 'output' && !(typeof event.summary === 'string' && event.summary.trim().length > 0)
-        ? { unprojected: true }
-        : {}),
+        ...(event.kind === 'output'
+          ? (() => {
+            const rawText = typeof event.summary === 'string' ? event.summary : '';
+            const isWrapperRef = Array.isArray(outputRefs) && outputRefs.length > 0 && outputRefs.every((ref) =>
+              ref.includes(':response.content_part.added:')
+              || ref.includes(':response.content_part.done:')
+              || ref.includes(':response.output_item.done:')
+              || ref.includes(':response.function_call_arguments.done:'));
+            if (rawText.trim().length > 0) return { unprojected: false };
+            if (rawText.length > 0 && !isWrapperRef) return { rawText, unprojected: false };
+            return { unprojected: true };
+          })()
+          : {}),
       },
       event.kind === 'terminal' ? 'provider' : undefined,
     );
@@ -8521,6 +8532,7 @@ export class RuntimeTaskCoordinator {
       readonly externalResponseId?: string;
       readonly responseModel?: string;
       readonly outputRefs?: readonly string[];
+      readonly rawText?: string;
       readonly unprojected?: boolean;
       readonly zeroEffectAdmissionDenial?: true;
     },
@@ -8567,7 +8579,8 @@ export class RuntimeTaskCoordinator {
       ...(details?.externalResponseId === undefined ? {} : { externalResponseId: details.externalResponseId }),
       ...(details?.responseModel === undefined ? {} : { responseModel: details.responseModel }),
       ...(details?.outputRefs === undefined ? {} : { outputRefs: details.outputRefs }),
-      ...(details?.unprojected === true ? { unprojected: true } : {}),
+      ...(details?.rawText === undefined ? {} : { rawText: details.rawText }),
+      ...(details?.unprojected === undefined ? {} : { unprojected: details.unprojected }),
       ...(operation.boundPlanRevisionId === undefined ? {} : { boundPlanRevisionId: operation.boundPlanRevisionId }),
       ...(operation.boundPlanStepId === undefined ? {} : { boundPlanStepId: operation.boundPlanStepId }),
     };

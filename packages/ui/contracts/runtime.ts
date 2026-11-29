@@ -1010,6 +1010,7 @@ export interface RuntimeSseEvent {
   readonly kind: RuntimeSseEventKind;
   readonly state: string;
   readonly summary: string;
+  readonly rawText?: string;
   readonly unprojected?: boolean;
   readonly evidenceRefs: readonly EvidenceRef[];
   readonly callId?: string;
@@ -1052,6 +1053,7 @@ export interface ExplicitInteractionStepProjection {
   readonly seq: number;
   readonly kind: ExplicitInteractionStepKind;
   readonly summary: string;
+  readonly rawText?: string;
   readonly unprojected?: boolean;
   readonly occurredAt: string;
   readonly requestId?: string;

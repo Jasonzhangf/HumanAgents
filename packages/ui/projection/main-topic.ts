@@ -475,11 +475,22 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     group.push(turn)
     turnsByInteraction.set(turn.interactionId, group)
   }
+  const taskTurnOwnerByTaskId = new Map<string, string>()
   for (const interaction of interactions) {
     const task = interactionTask(interaction)
+    if (task === undefined) continue
+    if (task.sourceInteractionId === interaction.interactionId || !taskTurnOwnerByTaskId.has(task.taskId.value)) {
+      if (task.sourceInteractionId === interaction.interactionId || task.sourceInteractionId === undefined) {
+        taskTurnOwnerByTaskId.set(task.taskId.value, interaction.interactionId)
+      }
+    }
+  }
+  for (const interaction of interactions) {
+    const task = interactionTask(interaction)
+    const ownsSharedTaskTurns = task !== undefined && taskTurnOwnerByTaskId.get(task.taskId.value) === interaction.interactionId
     const group = [
       ...(turnsByInteraction.get(interaction.interactionId) ?? []),
-      ...(task === undefined ? [] : turns.filter((turn) =>
+      ...(!ownsSharedTaskTurns ? [] : turns.filter((turn) =>
         turn.interactionId === undefined && turn.taskId?.value === task.taskId.value)),
     ]
     const answer = [...group].reverse().find((turn) => turn.role === 'jenny' && turn.kind === 'message')

@@ -5766,16 +5766,19 @@ export class UiRuntimeService {
       if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
         'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) continue;
       if (event.kind === 'provider.output') {
-        const legacyUnprojected = event.summary === '未投影'
-          && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
-          && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:')
-            && !ref.includes(':response.output_text.done:')
-            && !ref.includes(':content_block_delta:')
-            && !ref.includes(':openai.chat.completion:')
-            && !ref.includes(':chat.completion.chunk:')
-            && !ref.includes(':text_delta:'));
-        const unprojected = event.unprojected === true || legacyUnprojected;
-        const text = !unprojected && typeof event.summary === 'string' ? event.summary : '';
+        const unprojected = event.unprojected === true
+          || (event.unprojected === undefined
+            && event.summary === '未投影'
+            && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
+            && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:')
+              && !ref.includes(':content_block_delta:')
+              && !ref.includes(':openai.chat.completion:')
+              && !ref.includes(':chat.completion.chunk:')
+              && !ref.includes(':text_delta:')));
+        const rawText = typeof event.rawText === 'string' && event.rawText.length > 0
+          ? event.rawText
+          : (typeof event.summary === 'string' ? event.summary : '');
+        const text = !unprojected ? rawText : '';
         projected.push({
           eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
           taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,

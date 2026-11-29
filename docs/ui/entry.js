@@ -588,6 +588,7 @@ function paintSubmission() {
       const targetId = task?.controlTaskId?.value
       if (!targetId) return
       let trackingAttempt
+      let recoveryToken
       if (action === 'recover' || action === 'resume') {
         const parentTaskId = taskIdValue(task.taskId)
         const linkedInteractionId = task.sourceInteractionId
@@ -607,6 +608,8 @@ function paintSubmission() {
         if (parentTaskId) trackingAttempt.parentTaskId = parentTaskId
         trackingAttempt.executionTaskId = targetId
         trackingAttempt.landing = { taskId: targetId }
+        recoveryToken = (trackingAttempt.recoveryActionSeq ?? 0) + 1
+        trackingAttempt.recoveryActionSeq = recoveryToken
         trackingAttempt.pendingRecoveryAction = true
         observeAttemptExecution(trackingAttempt, trackingAttempt.landing, { allowBlockedPrestart: true })
       }
@@ -625,13 +628,17 @@ function paintSubmission() {
           result = await api.stopConversationTask(targetId)
         }
       } catch (error) {
-        if (trackingAttempt) trackingAttempt.pendingRecoveryAction = false
-        if (trackingAttempt?.interactionId) executionStepStops.get(trackingAttempt.interactionId)?.()
+        if (trackingAttempt && trackingAttempt.recoveryActionSeq === recoveryToken) {
+          trackingAttempt.pendingRecoveryAction = false
+          if (trackingAttempt.interactionId) executionStepStops.get(trackingAttempt.interactionId)?.()
+        }
         throw error
       }
-      if (trackingAttempt) trackingAttempt.pendingRecoveryAction = false
-      if (trackingAttempt?.interactionId && result?.state && ['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
-        executionStepStops.get(trackingAttempt.interactionId)?.()
+      if (trackingAttempt && trackingAttempt.recoveryActionSeq === recoveryToken) {
+        trackingAttempt.pendingRecoveryAction = false
+        if (trackingAttempt.interactionId && result?.state && ['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+          executionStepStops.get(trackingAttempt.interactionId)?.()
+        }
       }
       await refreshMainTopic()
       if (action === 'recover' && result?.state === 'blocked') {
@@ -1662,17 +1669,20 @@ function mergeToolFact(events = [], event) {
 }
 
 function mergeOutputFact(events = [], event) {
-  const legacyUnprojected = event?.summary === '未投影'
-    && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
-    && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:')
-      && !String(ref).includes(':response.output_text.done:')
-      && !String(ref).includes(':content_block_delta:')
-      && !String(ref).includes(':openai.chat.completion:')
-      && !String(ref).includes(':chat.completion.chunk:')
-      && !String(ref).includes(':text_delta:'))
-  if (event?.kind !== 'provider.output' || event?.unprojected === true || legacyUnprojected) return events
-  const summary = typeof event.summary === 'string' ? event.summary : ''
-  if (summary === '') return events
+  const unprojected = event?.unprojected === true
+    || (event?.unprojected === undefined
+      && event?.summary === '未投影'
+      && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
+      && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:')
+        && !String(ref).includes(':content_block_delta:')
+        && !String(ref).includes(':openai.chat.completion:')
+        && !String(ref).includes(':chat.completion.chunk:')
+        && !String(ref).includes(':text_delta:')))
+  if (event?.kind !== 'provider.output' || unprojected) return events
+  const rawSummary = typeof event.rawText === 'string' && event.rawText.length > 0
+    ? event.rawText
+    : (typeof event.summary === 'string' ? event.summary : '')
+  if (rawSummary === '') return events
   const keyFn = (item) => {
     const seqOrId = Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null)
     if (Number.isSafeInteger(item.seq) && item.operationId) {
@@ -1680,7 +1690,7 @@ function mergeOutputFact(events = [], event) {
     }
     return JSON.stringify([factOpKey(item), item.turnId ?? null, item.requestId ?? null, seqOrId])
   }
-  return mergeOrderedOperationFact(events, { ...event, summary }, keyFn)
+  return mergeOrderedOperationFact(events, { ...event, summary: rawSummary }, keyFn)
 }
 
 /**
