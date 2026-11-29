@@ -295,9 +295,19 @@ export function submissionView(projection, attempts) {
         : undefined
       const mergedTools = overlayTools.length ? mergeToolEvents(target.toolEvents, overlayTools) : target.toolEvents
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
-      const targetActiveOp = durableEvents.findLast(e => e?.operationId)?.operationId
-        ?? (typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value)
-      const startedForTarget = executionStarted && targetActiveOp && executionStarted.operationId && executionStarted.operationId !== targetActiveOp
+      const lastDurableEvent = durableEvents.findLast(e => e?.operationId)
+      const executionEpoch = Number.isSafeInteger(executionStarted?.executionEpoch) ? executionStarted.executionEpoch : undefined
+      const lastDurableEpoch = Number.isSafeInteger(lastDurableEvent?.executionEpoch) ? lastDurableEvent.executionEpoch : undefined
+      const startedMs = Date.parse(executionStarted?.occurredAt)
+      const lastDurableMs = Date.parse(lastDurableEvent?.occurredAt)
+      const startedOlderThanDurable = Boolean(
+        executionStarted?.operationId && lastDurableEvent?.operationId && executionStarted.operationId !== lastDurableEvent.operationId
+        && ((executionEpoch !== undefined && lastDurableEpoch !== undefined && executionEpoch < lastDurableEpoch)
+          || (Number.isFinite(startedMs) && Number.isFinite(lastDurableMs) && startedMs < lastDurableMs)),
+      )
+      const taskOp = typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value
+      const startedMismatchesTaskOp = Boolean(executionStarted?.operationId && taskOp && executionStarted.operationId !== taskOp)
+      const startedForTarget = startedMismatchesTaskOp || startedOlderThanDurable
         ? undefined
         : executionStarted
       const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask)

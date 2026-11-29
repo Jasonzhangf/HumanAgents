@@ -129,7 +129,7 @@ try {
     const hasRecoverBtn = Boolean(host.querySelector('[data-task-action="recover"]'))
     const hasStopBtn = Boolean(host.querySelector('[data-task-action="stop"]'))
     const blockedToolErrorVisible = host.querySelectorAll('.tool-error').length === 1
-      && host.querySelectorAll('.tool-card[data-status="succeeded"]').length === 0
+      && host.querySelectorAll('.tool-card').length === 0
 
     host.querySelector('[data-remove-round-key="interaction:i-1"]').click()
     host.querySelector('[data-clear-main-topic-history="true"]').click()

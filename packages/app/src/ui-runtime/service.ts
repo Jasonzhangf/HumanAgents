@@ -5712,8 +5712,7 @@ export class UiRuntimeService {
       ? REMOVABLE_TASK_STATES.has(linkedTask.state)
       : REMOVABLE_INTERACTION_STATES.has(interaction.state);
     if (!removable) return false;
-    if (this.hiddenMainTopicRoundKeys.has(`interaction:${interaction.interactionId}`)) return true;
-    return taskId !== undefined && this.hiddenMainTopicRoundKeys.has(`task:${taskId.value}`);
+    return this.hiddenMainTopicRoundKeys.has(`interaction:${interaction.interactionId}`);
   }
 
   private isTaskHiddenInFlow(
@@ -5723,11 +5722,10 @@ export class UiRuntimeService {
   ): boolean {
     const task = snapshots.find((snapshot) => snapshot.taskId.value === taskValueId);
     if (task !== undefined && !REMOVABLE_TASK_STATES.has(task.state)) return false;
-    if (this.hiddenMainTopicRoundKeys.has(`task:${taskValueId}`)) return true;
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     const linked = interactions.filter((interaction) => taskRefs.get(interaction.interactionId)?.value === taskValueId);
-    return linked.length > 0
-      && linked.every((interaction) => this.isInteractionHiddenInFlow(interaction, taskRefs.get(interaction.interactionId), snapshots));
+    if (linked.length === 0) return this.hiddenMainTopicRoundKeys.has(`task:${taskValueId}`);
+    return linked.every((interaction) => this.isInteractionHiddenInFlow(interaction, taskRefs.get(interaction.interactionId), snapshots));
   }
 
   private projectExplicitStepsForMainTopic(
@@ -5766,7 +5764,10 @@ export class UiRuntimeService {
       if (event.kind === 'provider.output') {
         const legacyUnprojected = event.summary === '未投影'
           && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
-          && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:') && !ref.includes(':text_delta:'));
+          && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:')
+            && !ref.includes(':content_block_delta:')
+            && !ref.includes(':chat.completion.chunk:')
+            && !ref.includes(':text_delta:'));
         const unprojected = event.unprojected === true || legacyUnprojected;
         const text = !unprojected && typeof event.summary === 'string' ? event.summary : '';
         projected.push({

@@ -491,10 +491,10 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     }
     detailReadError.textContent = turn.detailReadError.message
   } else detailReadError?.remove()
-  // Persistent history and settled terminal rounds render zero tool cards on the
-  // main conversation surface (evidence remains in the detail drawer). Active
-  // live turns render prose and tool cards inline; a blocked turn awaiting
-  // operator recovery shows only its failing tool card without prior succeeded noise.
+  // Persistent history and settled/blocked turns render zero tool cards on the
+  // main conversation surface (full evidence remains in the detail drawer).
+  // Only active live turns (!finished) render prose and tool cards inline; a
+  // blocked turn renders at most a plain-text failure note in its disclosure.
   const allEvents = turn.kind === 'input-request' ? undefined : [
     ...(turn.toolEvents ?? []), ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId),
   ]
@@ -505,57 +505,49 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
   const finished = isTurnToolActivityFinished(turn, toolTask)
   const showBlockedFailureOnly = finished && currentTaskState === 'blocked'
-  const blockedCallKey = (event) => JSON.stringify([
-    event?.taskId?.scope ?? '',
-    typeof event?.taskId === 'string' ? event.taskId : event?.taskId?.value ?? '',
-    event?.operationId ?? '',
-    Number.isSafeInteger(event?.executionEpoch) ? event.executionEpoch : '',
-    event?.turnId ?? '',
-    event?.requestId ?? '',
-    event?.callId ?? '',
-  ])
-  const failedCallKeys = showBlockedFailureOnly
-    ? new Set((allEvents ?? []).filter(event => event?.kind === 'provider.tool-result'
+  const failedResults = showBlockedFailureOnly
+    ? (allEvents ?? []).filter(event => event?.kind === 'provider.tool-result'
       && (event.status === 'failed' || event.status === 'blocked' || event.error !== undefined))
-      .map(blockedCallKey))
-    : null
-  const events = showBlockedFailureOnly
-    ? (allEvents ?? []).filter(event => failedCallKeys.has(blockedCallKey(event)))
-    : allEvents
-  const showLiveTimeline = (!finished && ((events?.length ?? 0) > 0 || textEvents.length > 0))
-    || (showBlockedFailureOnly && (events?.length ?? 0) > 0)
+    : []
+  const showLiveTimeline = !finished && ((allEvents?.length ?? 0) > 0 || textEvents.length > 0)
   if (showLiveTimeline) {
+    toolDetails?.remove()
     if (!tools) {
       tools = element('div', undefined, 'tool-body')
     }
-    renderToolBody(tools, events ?? [], readToolOutput, {
-      finished,
+    renderToolBody(tools, allEvents ?? [], readToolOutput, {
+      finished: false,
       hideTransientErrors: true,
       taskState: currentTaskState,
       statusEvents: turn.statusFacts?.events,
-      textEvents: showBlockedFailureOnly ? [] : textEvents,
+      textEvents,
     })
     if (tools.hidden || tools.children.length === 0) {
       disposeToolBody(tools)
       tools.remove()
-      toolDetails?.remove()
-    } else if (!finished) {
-      toolDetails?.remove()
-      if (tools.parentElement !== bubble) bubble.append(tools)
-    } else {
-      if (!toolDetails) {
-        toolDetails = element('details', undefined, 'mt-tool-details')
-        toolDetails.append(element('summary', '查看执行步骤'))
-        bubble.append(toolDetails)
-      }
-      if (tools.parentElement !== toolDetails) toolDetails.append(tools)
+    } else if (tools.parentElement !== bubble) {
+      bubble.append(tools)
     }
   } else {
     if (tools) {
       disposeToolBody(tools)
       tools.remove()
     }
-    toolDetails?.remove()
+    if (failedResults.length > 0) {
+      const latestFailed = failedResults.at(-1)
+      const errorText = [latestFailed?.error?.code, latestFailed?.error?.message || latestFailed?.summary]
+        .filter(Boolean).join(' · ') || '工具执行未完成'
+      if (!toolDetails) {
+        toolDetails = element('details', undefined, 'mt-tool-details')
+        toolDetails.append(element('summary', '查看执行步骤'))
+        bubble.append(toolDetails)
+      }
+      const existingError = toolDetails.querySelector('.tool-error')
+      if (existingError) existingError.textContent = errorText
+      else toolDetails.append(element('p', errorText, 'tool-error'))
+    } else {
+      toolDetails?.remove()
+    }
   }
   bubble.querySelector('.mt-task-actions')?.remove()
   topicState.taskActionFeedback ??= new Map()

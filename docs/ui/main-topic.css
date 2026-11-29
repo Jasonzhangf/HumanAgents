@@ -525,9 +525,11 @@
 .tool-path, .tool-error, .tool-read-feedback { overflow-wrap: anywhere; }
 .tool-work-summary, .tool-workdir { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .tool-card[data-status="failed"] .tool-state,
-.tool-card[data-status="blocked"] .tool-state,
 .tool-error { color: var(--danger); }
-.tool-card:is([data-status="failed"], [data-status="blocked"]) { border: 1.5px solid var(--danger, #a52b27); }
+.tool-card[data-status="blocked"] .tool-state,
+.tool-card[data-status="cancelled"] .tool-state { color: var(--warning, #b45309); }
+.tool-card[data-status="failed"] { border: 1.5px solid var(--danger, #a52b27); }
+.tool-card:is([data-status="blocked"], [data-status="cancelled"], [data-status="unknown"]) { border: 1.5px solid var(--warning, #b45309); }
 .tool-card[data-status="unknown"] .tool-state { color: var(--muted); }
 .tool-card .tool-error { margin: 0 0 4px; font-size: .85rem; line-height: 1.35; }
 .tool-kind-chip { display: inline-block; margin-bottom: 6px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .72rem; }

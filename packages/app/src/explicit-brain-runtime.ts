@@ -1822,6 +1822,18 @@ export function createProviderExplicitBrainInterpreter(input: {
             }
             if (providerEvent.kind === 'output') {
               const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
+              if (!useEndProtocol) {
+                if (!responseStreamingStepEmitted) {
+                  responseStreamingStepEmitted = true;
+                  request.onStep?.({
+                    kind: 'response.streaming',
+                    summary: '模型正在输出',
+                    ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                    ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                  });
+                }
+                continue;
+              }
               if (!responseStreamingStepEmitted) {
                 responseStreamingStepEmitted = true;
                 if (delta === '') {

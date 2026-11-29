@@ -570,4 +570,20 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
   const blockedClockTurn = blockedClock.turns.find(t => t.turnId === 'local-status:k-blocked-clock')
   assert.equal(blockedClockTurn.localStatus[0].running, false)
   assert.equal(blockedClockTurn.localStatus[0].tone, 'danger')
+
+  // Newer live op-B executionStarted clock is preserved when durableEvents still ends at an older op-A event
+  const freshOpBStarted = submissionView({
+    turns: [{
+      turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      statusFacts: { state: 'running', events: [{ kind: 'execution.started', taskId: taskId('new'), operationId: 'op-A', executionEpoch: 1, occurredAt: '2026-11-28T22:01:00Z' }] },
+    }],
+    tasks: [{ taskId: taskId('new'), state: 'running' }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionStarted: { kind: 'execution.started', operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
+  })
+  const execRowOpB = freshOpBStarted.turns[0].localStatus?.find(r => r.phase === 'execution')
+  assert.equal(execRowOpB?.startedAt, '2026-11-28T22:05:00Z')
+  assert.equal(execRowOpB?.running, true)
 })

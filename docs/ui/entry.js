@@ -592,6 +592,25 @@ function paintSubmission() {
       } else if (action === 'stop') {
         result = await api.stopConversationTask(targetId)
       }
+      if ((action === 'recover' || action === 'resume') && result?.state && !['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+        const linkedInteractionId = task.sourceInteractionId
+          ?? latestMainTopic?.turns?.find(t => taskIdValue(t?.taskId) === targetId && t?.interactionId)?.interactionId
+        let attempt = submissionAttempts.find(item =>
+          item.executionTaskId === targetId
+          || taskIdValue(item?.landing?.taskId) === targetId
+          || (linkedInteractionId && item.interactionId === linkedInteractionId))
+        if (!attempt && linkedInteractionId) {
+          attempt = attemptRecord('', undefined, linkedInteractionId)
+          attempt.interactionId = linkedInteractionId
+          attempt.executionTaskId = targetId
+          submissionAttempts.push(attempt)
+        }
+        if (attempt) {
+          attempt.executionTaskId = targetId
+          attempt.landing = attempt.landing ?? { taskId: targetId }
+          executionStepStops.get(attempt.interactionId)?.()
+        }
+      }
       await refreshMainTopic()
       if (action === 'recover' && result?.state === 'blocked') {
         const hasUnknownMutating = Array.isArray(result.checkpoint?.recoveryFact?.toolEffects)
@@ -922,19 +941,30 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         }
       }
       const terminalStates = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
-      const isTaskSettled = (attempt) => {
+      const attemptTaskRow = (attempt) => {
         const taskId = attempt?.executionTaskId
           ?? (typeof attempt?.landing?.taskId === 'string' ? attempt.landing.taskId : attempt?.landing?.taskId?.value)
           ?? (typeof attempt?.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt?.confirmation?.taskRef?.value)
-        const taskRow = taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
+          ?? (attempt?.interactionId
+            ? taskIdValue((projection.tasks || []).find(item => item.sourceInteractionId === attempt.interactionId)?.taskId)
+            : undefined)
+        return taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
+      }
+      const isTaskSettled = (attempt) => {
+        const taskRow = attemptTaskRow(attempt)
         return Boolean(taskRow && terminalStates.has(taskRow.state))
       }
       for (const attempt of submissionAttempts) {
         const id = attempt?.interactionId
         if (!id) continue
-        if (isTaskSettled(attempt)) {
+        const taskRow = attemptTaskRow(attempt)
+        const activeTaskId = taskRow ? taskIdValue(taskRow.taskId) : undefined
+        if (taskRow && terminalStates.has(taskRow.state)) {
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
+        } else if (taskRow && activeTaskId && !executionStepStops.has(id)) {
+          attempt.executionTaskId = activeTaskId
+          observeAttemptExecution(attempt, attempt.landing ?? { taskId: activeTaskId })
         }
       }
       // Each receipt owns its read. One failed or waiting interaction does not
@@ -1610,7 +1640,10 @@ function mergeToolFact(events = [], event) {
 function mergeOutputFact(events = [], event) {
   const legacyUnprojected = event?.summary === '未投影'
     && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
-    && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:') && !String(ref).includes(':text_delta:'))
+    && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:')
+      && !String(ref).includes(':content_block_delta:')
+      && !String(ref).includes(':chat.completion.chunk:')
+      && !String(ref).includes(':text_delta:'))
   if (event?.kind !== 'provider.output' || event?.unprojected === true || legacyUnprojected) return events
   const summary = typeof event.summary === 'string' ? event.summary : ''
   if (summary === '') return events
@@ -1643,18 +1676,23 @@ function observeAttemptExecution(attempt, landing) {
   const id = attempt.interactionId
   executionStepStops.get(id)?.()
   let stopped = false
+  const isOlderThanActiveStart = (event) => {
+    const started = attempt.executionStarted
+    if (!started || !event?.operationId || !started.operationId || event.operationId === started.operationId) return false
+    if (Number.isSafeInteger(event.executionEpoch) && Number.isSafeInteger(started.executionEpoch)
+      && event.executionEpoch < started.executionEpoch) {
+      return true
+    }
+    const eventMs = Date.parse(event.occurredAt)
+    const startedMs = Date.parse(started.occurredAt)
+    return Number.isFinite(eventMs) && Number.isFinite(startedMs) && eventMs < startedMs
+  }
   const stop = subscribeTaskStepStream(landedTaskId, event => {
     if (stopped || pageLeaving || attempt.interactionId !== id) return
     attempt.lastExecutionEvent = event
-    if (typeof event.operationId === 'string') {
-      if (attempt.executionTerminal?.operationId
-        && attempt.executionTerminal.operationId !== event.operationId
-        && event.kind !== 'execution.terminal') {
-        attempt.executionTerminal = undefined
-      }
-      attempt.operationId = event.operationId
-    }
     if (event.kind === 'execution.started') {
+      if (isOlderThanActiveStart(event)) return
+      attempt.operationId = event.operationId ?? attempt.operationId
       if (attempt.executionTerminal && (!event.operationId
         || !attempt.executionTerminal.operationId
         || attempt.executionTerminal.operationId !== event.operationId
@@ -1664,6 +1702,8 @@ function observeAttemptExecution(attempt, landing) {
       }
       attempt.executionStarted = event
       paintSubmission()
+    } else if (typeof event.operationId === 'string' && !attempt.operationId) {
+      attempt.operationId = event.operationId
     }
     if (typeof event.taskId?.value === 'string') attempt.executionTaskId = event.taskId.value
     if (event.kind === 'provider.output') {
@@ -1675,13 +1715,20 @@ function observeAttemptExecution(attempt, landing) {
       paintSubmission()
     }
     if (event.kind === 'execution.terminal') {
+      if (isOlderThanActiveStart(event)) return
+      attempt.operationId = event.operationId ?? attempt.operationId
       attempt.executionTerminal = event
       attempt.running = false
       paintSubmission()
       void refreshMainTopic({ forceUsage: event.terminalPhase === 'final' })
     }
   })
-  executionStepStops.set(id, () => { stopped = true; stop() })
+  const cleanup = () => {
+    stopped = true
+    stop()
+    if (executionStepStops.get(id) === cleanup) executionStepStops.delete(id)
+  }
+  executionStepStops.set(id, cleanup)
 }
 
 function value(form, name) {
