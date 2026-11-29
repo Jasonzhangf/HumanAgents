@@ -1761,10 +1761,7 @@ export function createProviderExplicitBrainInterpreter(input: {
         let pendingOutputText = '';
         let activeOutputMeta: { readonly turnId?: string; readonly requestId?: string } = {};
         const flushOutputText = (): void => {
-          if (pendingOutputText.trim() === '') {
-            pendingOutputText = '';
-            return;
-          }
+          if (pendingOutputText.length === 0) return;
           request.onStep?.({
             kind: 'response.streaming',
             summary: pendingOutputText,
@@ -1837,7 +1834,7 @@ export function createProviderExplicitBrainInterpreter(input: {
             if (delta.length > 0) {
               const metaChanged = (providerEvent.turnId !== undefined && providerEvent.turnId !== activeOutputMeta.turnId)
                 || (providerEvent.requestId !== undefined && providerEvent.requestId !== activeOutputMeta.requestId);
-              if (metaChanged && pendingOutputText.trim() !== '') flushOutputText();
+              if (metaChanged && pendingOutputText.length > 0) flushOutputText();
               activeOutputMeta = {
                 ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                 ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),

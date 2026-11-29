@@ -1558,12 +1558,27 @@ function mergeToolFact(events = [], event) {
 function mergeOutputFact(events = [], event) {
   if (event?.kind !== 'provider.output') return events
   const summary = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : ''
-  if (summary.trim() === '') return events
-  const eventId = event.eventId || `output:${event.seq ?? events.length}`
-  return [
-    ...events.filter(item => (item.eventId || `output:${item.seq}`) !== eventId),
-    { ...event, eventId, summary },
-  ].sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0))
+  if (summary === '') return events
+  const opKey = (item) => JSON.stringify([
+    typeof item.taskId === 'string' ? item.taskId : item.taskId?.value ?? null,
+    item.operationId ?? null,
+    Number.isSafeInteger(item.executionEpoch) ? item.executionEpoch : null,
+  ])
+  const eventKey = (item) => JSON.stringify([
+    opKey(item),
+    item.turnId ?? null,
+    item.requestId ?? null,
+    item.eventId ?? item.seq ?? null,
+  ])
+  const targetKey = eventKey(event)
+  const next = [...events.filter(item => eventKey(item) !== targetKey), { ...event, summary }]
+  const opRank = new Map()
+  for (const item of next) {
+    const ok = opKey(item)
+    if (!opRank.has(ok)) opRank.set(ok, opRank.size)
+  }
+  return next.sort((left, right) =>
+    (opRank.get(opKey(left)) - opRank.get(opKey(right))) || ((left.seq ?? 0) - (right.seq ?? 0)))
 }
 
 /**

@@ -20,6 +20,7 @@ export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
     const intakeFinished = explicitToolActivityFinished(turn)
     renderToolBody(toolBody, toolEvents, readOutput, {
       finished: execFinished,
+      statusEvents: turn.statusFacts?.events,
       isRowFinished: (row) => (row.call?.toolClass ?? row.result?.toolClass) === 'internal-helper'
         ? intakeFinished
         : execFinished,

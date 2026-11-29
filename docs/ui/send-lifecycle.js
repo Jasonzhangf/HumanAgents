@@ -225,39 +225,81 @@ export function submissionView(projection, attempts) {
       options: latestClarification?.options ?? [],
       submit: attempt.onAnswer,
     })
-    if (officialIndex !== -1 && !attempt.error) {
-      const target = turns[officialIndex]
+    const officialTaskValue = officialIndex !== -1 ? turns[officialIndex]?.taskId?.value : undefined
+    const attemptTaskValue = (typeof attempt.confirmation?.taskRef === 'string'
+      ? attempt.confirmation.taskRef
+      : attempt.confirmation?.taskRef?.value)
+      ?? attempt.executionTaskId
+      ?? attempt.landing?.taskId?.value
+      ?? officialTaskValue
+    const taskExecutionIndex = attemptTaskValue
+      ? turns.findIndex(turn => turn.role !== 'user'
+        && turn.taskId?.value === attemptTaskValue
+        && ['status', 'result', 'error'].includes(turn.kind))
+      : -1
+    const applyExecutionOverlay = (turnIndex) => {
+      const target = turns[turnIndex]
       const mergedTools = liveTools.length ? mergeToolEvents(target.toolEvents, liveTools) : target.toolEvents
-      const mergedSteps = target.statusFacts?.steps?.length
-        ? target.statusFacts.steps
-        : (localSteps.length ? localSteps : target.explicitSteps)
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
       const execRow = buildExecutionRow(executionStarted, executionTerminal)
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
+      const outputKey = (event) => JSON.stringify([
+        typeof event.taskId === 'string' ? event.taskId : event.taskId?.value ?? null,
+        event.operationId ?? null,
+        Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null,
+        event.turnId ?? null,
+        event.requestId ?? null,
+        event.eventId ?? event.seq ?? null,
+      ])
+      const existingEvents = target.statusFacts?.events ?? []
+      const existingOutputKeys = new Set(existingEvents.filter(e => e.kind === 'provider.output').map(outputKey))
+      const mergedStatusEvents = attempt.outputEvents?.length
+        ? (() => {
+          const combined = [
+            ...existingEvents,
+            ...attempt.outputEvents.filter(item => !existingOutputKeys.has(outputKey(item))),
+          ]
+          const opRank = new Map()
+          const opOf = (event) => JSON.stringify([event.operationId ?? null, Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null])
+          for (const event of combined) {
+            const ok = opOf(event)
+            if (!opRank.has(ok)) opRank.set(ok, opRank.size)
+          }
+          return combined.sort((a, b) => (opRank.get(opOf(a)) - opRank.get(opOf(b))) || ((a.seq ?? 0) - (b.seq ?? 0)))
+        })()
+        : target.statusFacts?.events
+      turns[turnIndex] = {
+        ...target,
+        ...(mergedStatusEvents ? { statusFacts: { ...(target.statusFacts ?? {}), events: mergedStatusEvents } } : {}),
+        ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
+        ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
+      }
+    }
+    if (officialIndex !== -1 && !attempt.error) {
+      const target = turns[officialIndex]
+      const mergedSteps = target.statusFacts?.steps?.length
+        ? target.statusFacts.steps
+        : (localSteps.length ? localSteps : target.explicitSteps)
       const showOfficialClarification = (target.statusFacts?.state === 'awaiting-clarification'
           || !intakeFinished.has(target.statusFacts?.state))
         && snapshot?.state === 'awaiting-clarification'
         && !staleClarificationSnapshot
         && !hasSettledDurableReply
         && latestClarification?.answer === undefined
-      const mergedStatusEvents = attempt.outputEvents?.length
-        ? [
-          ...(target.statusFacts?.events ?? []),
-          ...attempt.outputEvents.filter(item => !(target.statusFacts?.events ?? []).some(existing =>
-            existing.kind === 'provider.output' && existing.seq === item.seq)),
-        ].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
-        : target.statusFacts?.events
       turns[officialIndex] = {
         ...target,
-        ...(mergedStatusEvents ? { statusFacts: { ...(target.statusFacts ?? {}), events: mergedStatusEvents } } : {}),
-        ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
-        ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
         ...(showOfficialClarification ? { clarification: buildClarificationControl() } : {}),
         ...(canContinue ? { onContinue: attempt.onContinue } : {}),
       }
+      const executionOwnerIndex = taskExecutionIndex !== -1 ? taskExecutionIndex : officialIndex
+      applyExecutionOverlay(executionOwnerIndex)
+      continue
+    }
+    if (taskExecutionIndex !== -1 && !attempt.error) {
+      applyExecutionOverlay(taskExecutionIndex)
       continue
     }
     if (finished && related.length > 0 && !attempt.error && liveTools.length === 0

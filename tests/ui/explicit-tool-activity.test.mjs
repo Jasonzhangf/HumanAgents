@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, explicitToolRows } from '../../docs/ui/explicit-tool-activity.js'
+import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, explicitToolRows, isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
 import { submissionView } from '../../docs/ui/send-lifecycle.js'
 import { renderTurnProgressDetail } from '../../docs/ui/turn-progress-detail.js'
 
@@ -250,5 +250,41 @@ test('progress drawer retains official request phases alongside merged execution
     assert.equal(mergedProse.length, 1)
     assert.equal(mergedProse[0].textContent, 'Hello world {"answer":42}')
     mergedDetail.dispose()
+
+    // Cross-op seq preservation & single execution owner & stale receipt terminal override
+    const multiOpProjection = submissionView({
+      turns: [
+        { turnId: 'draft:i-single', interactionId: 'i-single', role: 'jenny', kind: 'draft', taskId: { scope: 'task', value: 't-single' },
+          statusFacts: { state: 'dispatched', steps: [] } },
+        { turnId: 'status:t-single', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-single' },
+          statusFacts: { state: 'running', events: [
+            { kind: 'provider.output', eventId: 'o1-a', operationId: 'op-1', executionEpoch: 1, seq: 10, requestId: 'r1', turnId: 't1', summary: 'old-before' },
+          ] } },
+      ],
+    }, {
+      key: 'k-single', interactionId: 'i-single', rawInput: '检查', executionStarted: { kind: 'execution.started', occurredAt: at(1) },
+      executionTaskId: 't-single',
+      outputEvents: [
+        { kind: 'provider.output', eventId: 'o1-b', operationId: 'op-1', executionEpoch: 1, seq: 11, requestId: 'r1', turnId: 't1', summary: ' ' },
+        { kind: 'provider.output', eventId: 'o1-c', operationId: 'op-1', executionEpoch: 1, seq: 12, requestId: 'r1', turnId: 't1', summary: 'old-after\nnext' },
+        { kind: 'provider.output', eventId: 'o2-a', operationId: 'op-2', executionEpoch: 1, seq: 10, requestId: 'r2', turnId: 't2', summary: 'new-op-ten' },
+      ],
+    })
+    const draftProse = find(renderTurnProgressDetail(multiOpProjection.turns[0]).content, 'tool-body')
+    assert.equal(draftProse, undefined, 'execution output must not duplicate onto draft turn when status turn owns execution')
+    const execDetail = renderTurnProgressDetail(multiOpProjection.turns[1])
+    const execTexts = find(execDetail.content, 'tool-body').children.filter(node => node.className === 'mt-live-prose').map(n => n.textContent)
+    assert.deepEqual(execTexts, ['old-before old-after\nnext', 'new-op-ten'])
+    execDetail.dispose()
+
+    assert.equal(
+      isTurnToolActivityFinished({
+        turnId: 'status:t-stale',
+        localStatus: [{ key: 'execution-started', phase: 'execution', running: true }],
+        statusFacts: { state: 'running', events: [] },
+      }, { taskId: { scope: 'task', value: 't-stale' }, state: 'stopped' }),
+      true,
+      'authoritative terminal task state must override stale live execution clock',
+    )
   } finally { globalThis.document = previousDocument }
 })

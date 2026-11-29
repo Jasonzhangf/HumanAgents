@@ -295,45 +295,74 @@ export function disposeToolBody(host) {
 
 const IGNORED_STEP_SUMMARIES = new Set(['模型正在输出', '模型正在思考', '内置工具已调用', '内置工具已返回', '未投影'])
 
+const eventOperationKey = (item) => item?.operationId
+  ? JSON.stringify([item.operationId, Number.isSafeInteger(item.executionEpoch) ? item.executionEpoch : 0])
+  : ''
+
 /** Collect chronological model prose chunks from execution events and explicit steps. */
 export function turnTextEvents(turn = {}) {
   const raw = []
   const seen = new Set()
   const turnText = typeof turn.text === 'string' ? turn.text.trim() : ''
   const skipFinalDuplicate = turn.kind === 'message' || turn.kind === 'result'
-  const toolSeqs = new Set([
-    ...(turn.toolEvents ?? []).map(event => event?.seq),
-    ...(turn.statusFacts?.events ?? []).filter(event => event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result').map(event => event?.seq),
-    ...(turn.explicitSteps ?? turn.statusFacts?.steps ?? []).filter(step => step?.kind === 'tool.started' || step?.kind === 'tool.finished').map(step => step?.seq),
-  ].filter(seq => Number.isSafeInteger(seq)))
+  const opOrder = new Map()
+  const noteOp = (item) => {
+    const ok = eventOperationKey(item)
+    if (ok !== '' && !opOrder.has(ok)) opOrder.set(ok, opOrder.size)
+    return ok
+  }
+  const toolSeqsByOp = new Map()
+  const addToolSeq = (ok, seq) => {
+    if (!Number.isSafeInteger(seq)) return
+    let set = toolSeqsByOp.get(ok)
+    if (!set) { set = []; toolSeqsByOp.set(ok, set) }
+    set.push(seq)
+  }
+  for (const event of turn.toolEvents ?? []) {
+    const ok = noteOp(event)
+    addToolSeq(ok, event?.seq)
+  }
+  for (const event of turn.statusFacts?.events ?? []) {
+    const ok = noteOp(event)
+    if (event?.kind === 'provider.tool' || event?.kind === 'provider.tool-result') addToolSeq(ok, event.seq)
+  }
+  for (const step of turn.explicitSteps ?? turn.statusFacts?.steps ?? []) {
+    const ok = noteOp(step)
+    if (step?.kind === 'tool.started' || step?.kind === 'tool.finished') addToolSeq(ok, step.seq)
+  }
 
-  const push = (source, seq, id, text, requestId, turnId) => {
+  const push = (source, item, seq, id, text, requestId, turnId) => {
     const rawText = typeof text === 'string' ? text : ''
-    if (!rawText.trim() || IGNORED_STEP_SUMMARIES.has(rawText.trim())) return
-    if (skipFinalDuplicate && turnText && rawText.trim() === turnText) return
+    if (rawText === '' || IGNORED_STEP_SUMMARIES.has(rawText.trim())) return
+    const ok = noteOp(item)
     const key = `text:${id}`
     if (seen.has(key)) return
     seen.add(key)
-    raw.push({ key, source, seq: Number.isSafeInteger(seq) ? seq : 0, text: rawText, requestId, turnId })
+    raw.push({
+      key, source, opKey: ok, opRank: ok === '' ? 0 : (opOrder.get(ok) ?? 0),
+      seq: Number.isSafeInteger(seq) ? seq : 0, order: raw.length,
+      text: rawText, requestId, turnId,
+    })
   }
   for (const event of turn.statusFacts?.events ?? []) {
     if (event?.kind !== 'provider.output') continue
-    push('event', event.seq, `event:${event.eventId ?? event.seq}:${event.requestId ?? ''}`, event.summary, event.requestId, event.turnId)
+    const composite = event.eventId ?? `${event.operationId ?? ''}:${event.executionEpoch ?? 0}:${event.seq}`
+    push('event', event, event.seq, `event:${composite}:${event.requestId ?? ''}`, event.summary, event.requestId, event.turnId)
   }
   for (const step of turn.explicitSteps ?? turn.statusFacts?.steps ?? []) {
     if (step?.kind !== 'response.streaming') continue
-    push('step', step.seq, `step:${step.seq}:${step.requestId ?? ''}`, step.summary, step.requestId, step.turnId)
+    push('step', step, step.seq, `step:${step.seq}:${step.requestId ?? ''}`, step.summary, step.requestId, step.turnId)
   }
-  raw.sort((a, b) => a.seq - b.seq)
-  const sortedToolSeqs = [...toolSeqs].sort((a, b) => a - b)
+  raw.sort((a, b) => (a.opRank - b.opRank) || (a.seq - b.seq) || (a.order - b.order))
   const coalesced = []
   for (const item of raw) {
     const previous = coalesced.at(-1)
-    const toolBetween = previous
-      && sortedToolSeqs.some(seq => seq > previous.seq && seq < item.seq)
+    const opToolSeqs = toolSeqsByOp.get(item.opKey) ?? []
+    const toolBetween = previous && opToolSeqs.some(seq => seq > previous.lastSeq && seq < item.seq)
     if (previous
       && !toolBetween
       && previous.source === item.source
+      && previous.opKey === item.opKey
       && previous.requestId === item.requestId
       && previous.turnId === item.turnId) {
       previous.text = `${previous.text}${item.text}`
@@ -343,7 +372,7 @@ export function turnTextEvents(turn = {}) {
     coalesced.push({ ...item, lastSeq: item.seq })
   }
   return coalesced
-    .map(item => ({ key: item.key, seq: item.seq, text: item.text.trim() }))
+    .map(item => ({ key: item.key, opKey: item.opKey, seq: item.seq, text: item.text.trim() }))
     .filter(item => item.text !== '' && (!skipFinalDuplicate || item.text !== turnText))
 }
 
@@ -364,24 +393,35 @@ export function renderToolBody(host, events, readOutput, { finished = false, isR
     const hasFailure = row.result.status === 'failed' || row.result.error !== undefined
     return !(hasFailure && isSupersededEvent(superseded, row.result))
   })
+  const opRank = new Map()
+  for (const source of [...(Array.isArray(timeline) ? timeline : []), ...events]) {
+    const ok = eventOperationKey(source)
+    if (ok !== '' && !opRank.has(ok)) opRank.set(ok, opRank.size)
+  }
+  const rankOf = (ok) => (ok === '' ? 0 : (opRank.get(ok) ?? 0))
   const entries = [
-    ...rows.map((row, index) => ({
-      kind: 'tool',
-      key: row.key,
-      seq: row.call?.seq ?? row.result?.seq ?? index,
-      order: index,
-      row,
-    })),
+    ...rows.map((row, index) => {
+      const ref = row.call ?? row.result
+      return {
+        kind: 'tool',
+        key: row.key,
+        opRank: rankOf(eventOperationKey(ref)),
+        seq: ref?.seq ?? index,
+        order: index,
+        row,
+      }
+    }),
     ...(Array.isArray(textEvents) ? textEvents.map((item, index) => ({
       kind: 'text',
       key: item.key,
+      opRank: rankOf(item.opKey ?? ''),
       seq: Number.isSafeInteger(item.seq) ? item.seq : 0,
       order: rows.length + index,
       item,
     })) : []),
   ]
   if (Array.isArray(textEvents) && textEvents.length > 0) {
-    entries.sort((a, b) => (a.seq - b.seq) || (a.order - b.order))
+    entries.sort((a, b) => (a.opRank - b.opRank) || (a.seq - b.seq) || (a.order - b.order))
   }
   for (const entry of entries) {
     if (entry.kind === 'text') {
