@@ -475,13 +475,23 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     group.push(turn)
     turnsByInteraction.set(turn.interactionId, group)
   }
+  const requestedHidden = new Set(input.hiddenRoundKeys ?? [])
+  const isInteractionHidden = (interaction: MainTopicInteractionInput, task: MainTopicTaskInput | undefined): boolean => {
+    const removable = task !== undefined
+      ? REMOVABLE_TASK_STATES.has(task.state)
+      : REMOVABLE_INTERACTION_STATES.has(interaction.state)
+    return removable && requestedHidden.has(`interaction:${interaction.interactionId}`)
+  }
   const taskTurnOwnerByTaskId = new Map<string, string>()
-  for (const interaction of interactions) {
-    const task = interactionTask(interaction)
-    if (task === undefined) continue
-    if (task.sourceInteractionId === interaction.interactionId || !taskTurnOwnerByTaskId.has(task.taskId.value)) {
-      if (task.sourceInteractionId === interaction.interactionId || task.sourceInteractionId === undefined) {
-        taskTurnOwnerByTaskId.set(task.taskId.value, interaction.interactionId)
+  for (const visibleOnly of [true, false]) {
+    for (const interaction of interactions) {
+      const task = interactionTask(interaction)
+      if (task === undefined) continue
+      if (visibleOnly && isInteractionHidden(interaction, task)) continue
+      if (task.sourceInteractionId === interaction.interactionId || !taskTurnOwnerByTaskId.has(task.taskId.value)) {
+        if (task.sourceInteractionId === interaction.interactionId || task.sourceInteractionId === undefined) {
+          taskTurnOwnerByTaskId.set(task.taskId.value, interaction.interactionId)
+        }
       }
     }
   }
@@ -543,9 +553,14 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   // Decorate only the current task card. Historical questions keep their own
   // answer lifecycle and never inherit the task's subsequent live phase.
   for (const task of visibleTaskInputs) {
-    const last = [...turns].reverse().find((turn) => turn.taskId?.value === task.taskId.value && turn.role === 'jenny' && turn.detailReadError === undefined
+    const matchesTask = (turn: MainTopicTurn) =>
+      turn.taskId?.value === task.taskId.value && turn.role === 'jenny' && turn.detailReadError === undefined
       && (turn.kind !== 'input-request' || (turn.requestId === task.inputRequest?.requestId
-        && turn.expectedRevision === task.inputRequest?.expectedRevision)))
+        && turn.expectedRevision === task.inputRequest?.expectedRevision))
+    const last = [...turns].reverse().find((turn) => matchesTask(turn) && turn.interactionId === undefined)
+      ?? [...turns].reverse().find((turn) => matchesTask(turn)
+        && task.sourceInteractionId !== undefined && turn.interactionId === task.sourceInteractionId)
+      ?? [...turns].reverse().find(matchesTask)
     const index = last === undefined ? -1 : turns.indexOf(last)
     if (index < 0) continue
     turns[index] = { ...turns[index]!,
@@ -563,7 +578,6 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     } }
   }
 
-  const requestedHidden = new Set(input.hiddenRoundKeys ?? [])
   const activeHidden = new Set(
     rounds.filter((round) => round.removable === true && requestedHidden.has(round.roundKey))
       .map((round) => round.roundKey),

@@ -636,7 +636,9 @@ function paintSubmission() {
       }
       if (trackingAttempt && trackingAttempt.recoveryActionSeq === recoveryToken) {
         trackingAttempt.pendingRecoveryAction = false
-        if (trackingAttempt.interactionId && result?.state && ['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+        if (result?.state && !['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+          trackingAttempt.recoveryAcceptedReadSeq = mainTopicReadSeq
+        } else if (trackingAttempt.interactionId && result?.state && ['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
           executionStepStops.get(trackingAttempt.interactionId)?.()
         }
       }
@@ -923,6 +925,8 @@ function scheduleMainTopicPoll(projection) {
   }, Math.min(1500 * 2 ** mainTopicReadFailures, 15000))
 }
 
+let mainTopicReadSeq = 0
+
 async function refreshMainTopic({ forceUsage = false } = {}) {
   if (pageLeaving) return undefined
   if (!conversationScope) {
@@ -939,6 +943,7 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
   }
   mainTopicRefreshing = (async () => {
     try {
+      const readSeq = ++mainTopicReadSeq
       const projection = await api.readMainTopic()
       if (pageLeaving) return projection
       latestMainTopic = projection
@@ -990,7 +995,9 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         if (!id) continue
         const taskRow = attemptTaskRow(attempt)
         const streamTaskId = taskRow ? (taskIdValue(taskRow.controlTaskId) || taskIdValue(taskRow.taskId)) : undefined
-        if (!attempt.pendingRecoveryAction && taskRow && terminalStates.has(taskRow.state)) {
+        const staleRecoverySnapshot = Number.isSafeInteger(attempt.recoveryAcceptedReadSeq)
+          && readSeq <= attempt.recoveryAcceptedReadSeq
+        if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && taskRow && terminalStates.has(taskRow.state)) {
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
         } else if (taskRow && streamTaskId && !executionStepStops.has(id) && !terminalStates.has(taskRow.state)) {
