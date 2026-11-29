@@ -530,6 +530,13 @@ function syncComposerIdentity(projection) {
     submitButton.setAttribute('aria-label', mode.value === 'once' ? `发送给 ${agentName}` : '保存执行计划')
   }
 }
+let activeProgressDetail = null
+function disposeActiveProgressDetail() {
+  if (!activeProgressDetail) return
+  activeProgressDetail.dispose()
+  activeProgressDetail = null
+}
+
 function paintSubmission() {
   if (pageLeaving || (!latestMainTopic && submissionAttempts.length === 0)) return
   const projection = latestMainTopic || { turns: [] }
@@ -551,7 +558,8 @@ function paintSubmission() {
       ...(failure ? { dispatchError: failure } : {}),
     }
   })
-  renderMainTopic(mainTopicHost, submissionView({ ...projection, turns }, attempts), {
+  const view = submissionView({ ...projection, turns }, attempts)
+  renderMainTopic(mainTopicHost, view, {
     onOpenDecision: (request) => openEntryDecision(request),
     onOpenDetail: (trigger, turn) => openMainTopicProgressDetail(trigger, turn, latestMainTopic),
     onOpenHistoryDetail: openMainTopicHistoryDetail,
@@ -667,6 +675,7 @@ function paintSubmission() {
     dispatchExecutionObserved: dispatchTracking.executionObserved,
     readToolOutput: api.readToolOutput,
   })
+  activeProgressDetail?.sync(view, projection)
 }
 
 function acceptSubmission(id, attempt) {
@@ -906,6 +915,7 @@ function disposeEntryPage(event) {
   if (!shouldDisposeEntryPage(event)) return
   if (pageLeaving) return
   pageLeaving = true
+  disposeActiveProgressDetail()
   workspaceShell.dispose()
   dispatchTracking.dispose()
   mainTopicUsage.clear()
@@ -1034,7 +1044,8 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         if (rowTaskId) trackedTaskIds.add(rowTaskId)
         if (rowControlTaskId) trackedTaskIds.add(rowControlTaskId)
       }
-      for (const attempt of submissionAttempts) {
+      for (let index = submissionAttempts.length - 1; index >= 0; index -= 1) {
+        const attempt = submissionAttempts[index]
         const id = attempt?.interactionId
         if (!id) continue
         const taskRow = attemptTaskRow(attempt)
@@ -1073,6 +1084,12 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
             || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
           && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
         )
+        if (attempt.syntheticRecovery && !attempt.pendingRecoveryAction && !staleRecoverySnapshot && (!taskRow || (terminalStates.has(taskRow.state) && !hasFreshResumedStart))) {
+          executionStepStops.get(id)?.()
+          explicitStepStops.get(id)?.()
+          submissionAttempts.splice(index, 1)
+          continue
+        }
         if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
           attempt.executionStarted = undefined
           executionStepStops.get(id)?.()
@@ -1633,20 +1650,60 @@ function openMainTopicHistoryDetail(trigger, round, turns, host = mainTopicHost)
   } })
 }
 
-function openMainTopicProgressDetail(trigger, turn, scope) {
-  const turnTaskId = turn.taskId?.value ?? turn.taskId
-  const task = turn.dispatchTask ?? (turnTaskId
-    ? scope?.tasks?.find(item => (item.taskId?.value ?? item.taskId) === turnTaskId)
-    : undefined)
-  const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task })
-  const { content } = detail
-  if (turn.taskId) {
-    const link = element('a', '打开完整任务看板', 'button button--sm')
-    link.href = taskDashboardHref(turn.taskId.value, { kind: 'task', projectKey: scope.projectKey, mode: scope.mode })
-    content.append(link)
+function progressDetailSignature(turn, task) {
+  if (!turn) return ''
+  return JSON.stringify({
+    turnId: turn.turnId,
+    taskState: task?.state ?? null,
+    text: turn.text ?? null,
+    localStatus: turn.localStatus ?? null,
+    statusFacts: turn.statusFacts ?? null,
+    toolEvents: turn.toolEvents ?? null,
+    explicitSteps: turn.explicitSteps ?? null,
+  })
+}
+
+function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefined) {
+  disposeActiveProgressDetail()
+  const lookupTask = (targetTurn, targetScope) => {
+    const turnTaskId = targetTurn?.taskId?.value ?? targetTurn?.taskId
+    return targetTurn?.dispatchTask ?? (turnTaskId
+      ? targetScope?.tasks?.find(item => (item.taskId?.value ?? item.taskId) === turnTaskId)
+      : undefined)
   }
-  openTechnicalDetail({ title: '执行进度详情', content, trigger, onClose: () => {
-    detail.dispose()
+  const wrapper = element('div', undefined, 'stack progress-detail-host')
+  const task = lookupTask(turn, scope)
+  let current = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task, ...(clockOptions || {}) })
+  let lastSignature = progressDetailSignature(turn, task)
+  const link = turn.taskId ? (() => {
+    const anchor = element('a', '打开完整任务看板', 'button button--sm')
+    anchor.href = taskDashboardHref(turn.taskId.value, { kind: 'task', projectKey: scope?.projectKey, mode: scope?.mode })
+    return anchor
+  })() : undefined
+  wrapper.replaceChildren(current.content, ...(link ? [link] : []))
+  activeProgressDetail = {
+    sync(view, nextScope) {
+      if (!wrapper.isConnected) { disposeActiveProgressDetail(); return }
+      const nextTurn = view?.turns?.find(item => item.turnId === turn.turnId)
+      if (!nextTurn) {
+        current.dispose()
+        return
+      }
+      const nextTask = lookupTask(nextTurn, nextScope)
+      const nextSignature = progressDetailSignature(nextTurn, nextTask)
+      if (nextSignature === lastSignature) return
+      const openStates = [...(wrapper.querySelectorAll?.('details') ?? [])].map(node => Boolean(node.open))
+      current.dispose()
+      current = renderTurnProgressDetail(nextTurn, { readOutput: api.readToolOutput, task: nextTask, ...(clockOptions || {}) })
+      lastSignature = nextSignature
+      const nextDetails = [...(current.content.querySelectorAll?.('details') ?? [])]
+      nextDetails.forEach((node, idx) => { if (openStates[idx]) node.open = true })
+      wrapper.replaceChildren(current.content, ...(link ? [link] : []))
+    },
+    dispose() { current.dispose() },
+  }
+  openTechnicalDetail({ title: '执行进度详情', content: wrapper, trigger, onClose: () => {
+    disposeActiveProgressDetail()
     // A normal poll may replace the clicked button while this layer is open.
     if (!trigger.isConnected) {
       mainTopicHost.querySelector(`[data-turn-id="${CSS.escape(turn.turnId)}"] .conversation-status-detail`)?.focus()

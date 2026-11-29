@@ -157,6 +157,39 @@ function durableFinalSupersedesStart(started, durableEvents = [], targetTask = u
   return !startSupersedesDurableTerminal(started, durableEvents, targetTask)
 }
 
+function hasSupersededStart(started, durableEvents = [], targetTask = undefined) {
+  if (!started?.operationId) return false
+  const startedMs = Date.parse(started.occurredAt)
+  const executionEpoch = Number.isSafeInteger(started.executionEpoch) ? started.executionEpoch : undefined
+  const newerDurableOther = durableEvents.some(e => {
+    if (!e?.operationId || e.operationId === started.operationId) return false
+    const eEpoch = Number.isSafeInteger(e.executionEpoch) ? e.executionEpoch : undefined
+    if (executionEpoch !== undefined && eEpoch !== undefined) {
+      if (eEpoch > executionEpoch) return true
+      if (eEpoch < executionEpoch) return false
+    }
+    if (e.kind !== 'execution.started') return false
+    const eMs = Date.parse(e.occurredAt)
+    return Number.isFinite(eMs) && Number.isFinite(startedMs) && eMs > startedMs
+  })
+  if (newerDurableOther) return true
+  const taskOp = typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value
+  if (!taskOp || started.operationId === taskOp || activeTerminalStates.has(targetTask?.state)) return false
+  const taskEpoch = Number.isSafeInteger(targetTask?.executionEpoch) ? targetTask.executionEpoch : undefined
+  const taskOpStart = durableEvents.findLast(e => e?.operationId === taskOp && e?.kind === 'execution.started')
+  const effectiveTaskEpoch = taskEpoch ?? (Number.isSafeInteger(taskOpStart?.executionEpoch) ? taskOpStart.executionEpoch : undefined)
+  const taskOpStartMs = Date.parse(taskOpStart?.occurredAt)
+  const taskEpochOlder = executionEpoch !== undefined && effectiveTaskEpoch !== undefined && effectiveTaskEpoch < executionEpoch
+  const taskMsOlder = Number.isFinite(taskOpStartMs) && Number.isFinite(startedMs) && taskOpStartMs < startedMs
+  return Boolean(
+    (executionEpoch !== undefined && effectiveTaskEpoch !== undefined && effectiveTaskEpoch > executionEpoch)
+    || (!taskEpochOlder && !taskMsOlder && (
+      (Number.isFinite(taskOpStartMs) && Number.isFinite(startedMs) && taskOpStartMs >= startedMs)
+      || taskOpStart !== undefined
+    )),
+  )
+}
+
 function recordExecutionGovernance(row, event, started, phaseRank, targetTask = undefined) {
   if (!row || !event) return row
   const taskOperationId = typeof targetTask?.operationId === 'string'
@@ -172,6 +205,8 @@ function recordExecutionGovernance(row, event, started, phaseRank, targetTask = 
     occurredAt: event.occurredAt ?? started?.occurredAt,
     phaseRank,
     resumedAfterTerminal: row.resumedAfterTerminal === true,
+    sourceEvent: event,
+    sourceStarted: started,
   })
   return row
 }
@@ -504,48 +539,27 @@ export function submissionView(projection, attempts) {
         ? (mergedStatusEvents ? { ...target.statusFacts, events: mergedStatusEvents } : target.statusFacts)
         : undefined
       const baseRows = effectiveStatusFacts ? conversationStatus(effectiveStatusFacts) : (target.localStatus ?? [])
-      const startedMs = Date.parse(executionStarted?.occurredAt)
-      const executionEpoch = Number.isSafeInteger(executionStarted?.executionEpoch) ? executionStarted.executionEpoch : undefined
-      const taskOp = typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value
-      const taskEpoch = Number.isSafeInteger(targetTask?.executionEpoch) ? targetTask.executionEpoch : undefined
-      const newerDurableOther = executionStarted?.operationId
-        ? durableEvents.some(e => {
-          if (!e?.operationId || e.operationId === executionStarted.operationId) return false
-          const eEpoch = Number.isSafeInteger(e.executionEpoch) ? e.executionEpoch : undefined
-          if (executionEpoch !== undefined && eEpoch !== undefined) {
-            if (eEpoch > executionEpoch) return true
-            if (eEpoch < executionEpoch) return false
-          }
-          if (e.kind !== 'execution.started') return false
-          const eMs = Date.parse(e.occurredAt)
-          return Number.isFinite(eMs) && Number.isFinite(startedMs) && eMs > startedMs
-        })
-        : false
-      const taskOpStart = taskOp
-        ? durableEvents.findLast(e => e?.operationId === taskOp && e?.kind === 'execution.started')
-        : undefined
-      const effectiveTaskEpoch = taskEpoch ?? (Number.isSafeInteger(taskOpStart?.executionEpoch) ? taskOpStart.executionEpoch : undefined)
-      const taskOpStartMs = Date.parse(taskOpStart?.occurredAt)
-      const taskEpochOlder = executionEpoch !== undefined && effectiveTaskEpoch !== undefined && effectiveTaskEpoch < executionEpoch
-      const taskMsOlder = Number.isFinite(taskOpStartMs) && Number.isFinite(startedMs) && taskOpStartMs < startedMs
-      const taskOpStrictlyNewer = Boolean(
-        executionStarted?.operationId && taskOp && executionStarted.operationId !== taskOp
-        && !activeTerminalStates.has(targetTask?.state)
-        && ((executionEpoch !== undefined && effectiveTaskEpoch !== undefined && effectiveTaskEpoch > executionEpoch)
-          || (!taskEpochOlder && !taskMsOlder && (
-            (Number.isFinite(taskOpStartMs) && Number.isFinite(startedMs) && taskOpStartMs >= startedMs)
-            || taskOpStart !== undefined
-          ))),
-      )
-      const startedForTarget = newerDurableOther || taskOpStrictlyNewer
+      const startedForTarget = hasSupersededStart(executionStarted, durableEvents, targetTask)
         ? undefined
         : executionStarted
       const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask, { suppressSupersededStart: true })
       const existingExecRow = (target.localStatus ?? baseRows).find(row => row.phase === 'execution')
       const existingGov = existingExecRow ? executionGovernanceByRow.get(existingExecRow) : undefined
+      const existingStillValid = Boolean(existingGov) && (() => {
+        if (existingExecRow.key === 'execution-terminal') {
+          if (isTerminalStaleForTarget(existingGov.sourceEvent, existingGov.sourceStarted, durableEvents, targetTask)) return false
+          if (existingExecRow.terminalPhase !== 'final' && durableFinalSupersedesStart(existingGov.sourceEvent, durableEvents, targetTask)) return false
+          return true
+        }
+        if (existingExecRow.key === 'execution-started') {
+          return !hasSupersededStart(existingGov.sourceStarted, durableEvents, targetTask)
+            && !durableFinalSupersedesStart(existingGov.sourceStarted, durableEvents, targetTask)
+        }
+        return true
+      })()
       const candidateGov = execRow ? executionGovernanceByRow.get(execRow) : undefined
       const keepExistingExecRow = Boolean(
-        existingGov && (!execRow || !executionGovernanceSupersedes(candidateGov, existingGov)),
+        existingStillValid && (!execRow || !executionGovernanceSupersedes(candidateGov, existingGov)),
       )
       const winningExecRow = keepExistingExecRow ? existingExecRow : execRow
       const freezeDurableRows = winningExecRow?.terminalPhase === 'final' && winningExecRow.running === false
@@ -591,15 +605,8 @@ export function submissionView(projection, attempts) {
       applyExecutionOverlay(taskExecutionIndex, executionLiveTools)
       continue
     }
-    if ((attempt.syntheticRecovery || (finished && related.length > 0)) && !attempt.error
-      && liveTools.length === 0 && !executionStarted && !executionTerminal && !(attempt.outputEvents?.length)) continue
-    const showLocalClarification = snapshot?.state === 'awaiting-clarification'
-      && !staleClarificationSnapshot
-      && !hasSettledDurableReply
-      && !executionStarted
-      && !executionTerminal
-      && latestClarification?.answer === undefined
-      && !related.some(turn => turn.statusFacts && turn.statusFacts.state !== 'awaiting-clarification')
+    if (finished && related.length > 0 && !attempt.error && liveTools.length === 0
+      && !executionStarted && !executionTerminal && !(attempt.outputEvents?.length)) continue
     const durableTask = (attemptTaskValue ? projection.tasks?.find(task => {
       const tid = typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value
       const cid = typeof task?.controlTaskId === 'string' ? task.controlTaskId : task?.controlTaskId?.value
@@ -607,6 +614,16 @@ export function submissionView(projection, attempts) {
     }) : undefined)
       ?? (parentTaskValue ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === parentTaskValue) : undefined)
     const settledStates = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled', 'stale'])
+    if (attempt.syntheticRecovery && (!durableTask || settledStates.has(durableTask.state))) continue
+    if (attempt.syntheticRecovery && !attempt.error && liveTools.length === 0
+      && !executionStarted && !executionTerminal && !(attempt.outputEvents?.length)) continue
+    const showLocalClarification = snapshot?.state === 'awaiting-clarification'
+      && !staleClarificationSnapshot
+      && !hasSettledDurableReply
+      && !executionStarted
+      && !executionTerminal
+      && latestClarification?.answer === undefined
+      && !related.some(turn => turn.statusFacts && turn.statusFacts.state !== 'awaiting-clarification')
     const isBlockedTerminal = durableTask?.state === 'blocked'
       || (executionTerminal?.terminalPhase === 'final' && executionTerminal?.state === 'blocked')
     const isExecutionTerminallySettled = settledStates.has(durableTask?.state)

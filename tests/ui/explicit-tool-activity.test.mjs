@@ -82,8 +82,8 @@ test('message cards and progress details share the explicit-turn completion rule
 class Node {
   constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; this.textContent = ''; this.hidden = false; this.isConnected = true; this.listeners = {}; this.style = {} }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node) } }
-  replaceChildren(...nodes) { this.children = []; this.append(...nodes) }
-  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined }
+  replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes) }
+  remove() { if (this.parent) { const idx = this.parent.children.indexOf(this); if (idx !== -1) this.parent.children.splice(idx, 1) } this.parent = undefined }
   setAttribute(name, value) { this[name] = value }
   addEventListener(name, fn) { this.listeners[name] = fn }
   showModal() { this.open = true }
@@ -745,6 +745,56 @@ test('progress drawer retains official request phases alongside merged execution
       ordResults.push(ordRows.map(r => ({ key: r.key, running: r.running, endedAt: r.endedAt })))
     }
     assert.deepEqual(ordResults[0], ordResults[1])
+
+    // Exact reviewer case: newer receipt carries only epoch-2 provider.output while durable projection still holds epoch-1 events
+    const epoch2OutputOnlyResults = []
+    for (const receipts of [
+      [
+        {
+          key: 'k-ep1', interactionId: 'i-ep1', rawInput: '旧收据',
+          executionTaskId: 't-ep2out',
+          executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+          executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(4) },
+        },
+        {
+          key: 'k-ep2', interactionId: 'i-ep2', rawInput: '新输出先到',
+          executionTaskId: 't-ep2out',
+          outputEvents: [{ kind: 'provider.output', eventId: 'ep2-out', taskId: { scope: 'task', value: 't-ep2out' }, operationId: 'op-2', executionEpoch: 2, requestId: 'req-2', seq: 1, occurredAt: at(6), summary: 'epoch2' }],
+        },
+      ],
+      [
+        {
+          key: 'k-ep2', interactionId: 'i-ep2', rawInput: '新输出先到',
+          executionTaskId: 't-ep2out',
+          outputEvents: [{ kind: 'provider.output', eventId: 'ep2-out', taskId: { scope: 'task', value: 't-ep2out' }, operationId: 'op-2', executionEpoch: 2, requestId: 'req-2', seq: 1, occurredAt: at(6), summary: 'epoch2' }],
+        },
+        {
+          key: 'k-ep1', interactionId: 'i-ep1', rawInput: '旧收据',
+          executionTaskId: 't-ep2out',
+          executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+          executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(4) },
+        },
+      ],
+    ]) {
+      const epView = submissionView({
+        turns: [{
+          turnId: 'status:t-ep2out', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-ep2out' },
+          statusFacts: {
+            state: 'running',
+            events: [
+              { kind: 'execution.started', taskId: { scope: 'task', value: 't-ep2out' }, operationId: 'op-1', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+              { kind: 'provider.model', state: 'dispatched', taskId: { scope: 'task', value: 't-ep2out' }, operationId: 'op-1', executionEpoch: 1, requestId: 'req-1', seq: 2, occurredAt: at(3) },
+            ],
+          },
+        }],
+        tasks: [{ taskId: { scope: 'task', value: 't-ep2out' }, operationId: { scope: 'operation', value: 'op-2' }, executionEpoch: 2, state: 'running' }],
+      }, receipts)
+      const rows = epView.turns.find(t => t.turnId === 'status:t-ep2out')?.localStatus ?? []
+      assert.equal(rows.some(r => r.phase === 'execution' && r.terminalPhase === 'final'), false, 'stale epoch-1 final row must be invalidated once epoch-2 output merges')
+      assert.equal(rows.find(r => r.phase === 'total')?.running, true)
+      epoch2OutputOnlyResults.push(rows.map(r => ({ key: r.key, running: r.running, endedAt: r.endedAt })))
+    }
+    assert.deepEqual(epoch2OutputOnlyResults[0], epoch2OutputOnlyResults[1])
   } finally { globalThis.document = previousDocument }
 })
 
@@ -899,5 +949,87 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
     subscriptions.get('c-cold')({ kind: 'provider.output', taskId: taskRef('c-cold'), operationId: 'op-cold', seq: 1, summary: '冷启动实时流' })
     const statusEvents = painted.find(t => t.turnId === 'status:t-cold')?.statusFacts?.events ?? []
     assert.equal(statusEvents.some(e => e.summary === '冷启动实时流'), true)
+
+    // After durable settlement and round removal, observer must be cleaned up without resurrecting ghost local-status cards
+    projection.tasks[0].state = 'succeeded'
+    await vm.runInContext('refreshMainTopic()', ctx)
+    assert.equal(submissionAttempts.length, 0, 'settled synthetic observer must be cleared from submissionAttempts')
+    projection.tasks = []
+    projection.turns = []
+    await vm.runInContext('refreshMainTopic()', ctx)
+    assert.equal(painted.length, 0, 'removed round must never come back as a ghost local-status card')
+  }
+
+  // Open progress drawer syncs when runtime state settles without waiting for drawer close
+  {
+    const previousDocument = globalThis.document
+    globalThis.document = { createElement: tag => new Node(tag) }
+    try {
+      const detailStart = entrySource.indexOf('let activeProgressDetail = null')
+      const detailEnd = entrySource.indexOf('\nfunction paintSubmission(', detailStart)
+      const openStart = entrySource.indexOf('function progressDetailSignature(')
+      const openEnd = entrySource.indexOf('\n/**\n * Move a confirmed new-task', openStart)
+      const detailSource = entrySource.slice(detailStart, detailEnd)
+      const openSource = entrySource.slice(openStart, openEnd)
+      const intervals = new Map()
+      let nextIntervalId = 1
+      let nowMs = Date.parse(at(10))
+      let modalContent
+      const ctx = vm.createContext({
+        renderTurnProgressDetail,
+        element: (tag, text, className) => {
+          const n = new Node(tag)
+          if (className) n.className = className
+          if (text !== undefined) n.textContent = text
+          return n
+        },
+        api: { readToolOutput: async () => '' },
+        taskDashboardHref: (id) => `#${id}`,
+        openTechnicalDetail: ({ content, onClose }) => { modalContent = { content, onClose } },
+        mainTopicHost: { querySelector: () => null },
+        CSS: { escape: value => value },
+      })
+      vm.runInContext(`${detailSource}\n${openSource}`, ctx)
+      const runningTurn = {
+        turnId: 'status:t-open', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-open' },
+        statusFacts: {
+          state: 'running',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', seq: 1, occurredAt: at(2) },
+            { kind: 'provider.model', state: 'dispatched', taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', requestId: 'req-1', seq: 2, occurredAt: at(3) },
+          ],
+        },
+      }
+      ctx.openMainTopicProgressDetail(
+        new Node('button'),
+        runningTurn,
+        { tasks: [{ taskId: { scope: 'task', value: 't-open' }, state: 'running' }] },
+        {
+          now: () => nowMs,
+          schedule: (fn) => { const id = nextIntervalId++; intervals.set(id, fn); return id },
+          cancel: (id) => { intervals.delete(id) },
+        },
+      )
+      assert.equal(intervals.size, 1)
+      const settledTurn = {
+        turnId: 'status:t-open', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-open' },
+        statusFacts: {
+          state: 'succeeded',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', seq: 1, occurredAt: at(2) },
+            { kind: 'provider.model', state: 'dispatched', taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', requestId: 'req-1', seq: 2, occurredAt: at(3) },
+            { kind: 'provider.output', taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', requestId: 'req-1', seq: 3, occurredAt: at(10), summary: '完成' },
+            { kind: 'execution.terminal', terminalPhase: 'final', state: 'succeeded', taskId: { scope: 'task', value: 't-open' }, operationId: 'op-1', seq: 4, occurredAt: at(11) },
+          ],
+        },
+      }
+      nowMs = Date.parse(at(12))
+      ctx.__settledTurn = settledTurn
+      vm.runInContext("activeProgressDetail.sync({ turns: [__settledTurn] }, { tasks: [{ taskId: { scope: 'task', value: 't-open' }, state: 'succeeded' }] })", ctx)
+      assert.equal(intervals.size, 0, 'settled update must cancel open drawer interval immediately')
+      const settledText = nodeText(modalContent.content)
+      assert.match(settledText, /等待模型响应[\s\S]*7 秒/)
+      modalContent.onClose()
+    } finally { globalThis.document = previousDocument }
   }
 })
