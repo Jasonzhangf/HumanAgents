@@ -96,3 +96,17 @@ test('production static dispatcher serves every presentation plugin as JavaScrip
     assert.match(response.body, new RegExp(`export function ${exported}\\(`))
   }
 })
+
+test('explicit streaming keeps literal model prose matching status labels when unprojected is false', async () => {
+  const { turnTextEvents } = await import('../../docs/ui/tool-presentation.js')
+  const kept = turnTextEvents({
+    kind: 'status',
+    explicitSteps: [
+      { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: '模型正在输出', unprojected: true },
+      { kind: 'response.streaming', seq: 2, requestId: 'r1', turnId: 't1', summary: '原文为：', unprojected: false },
+      { kind: 'response.streaming', seq: 3, requestId: 'r1', turnId: 't1', summary: '模型正在输出', unprojected: false },
+      { kind: 'response.streaming', seq: 4, requestId: 'r1', turnId: 't1', summary: '。', unprojected: false },
+    ],
+  })
+  assert.equal(kept.map(e => e.text).join(''), '原文为：模型正在输出。')
+})

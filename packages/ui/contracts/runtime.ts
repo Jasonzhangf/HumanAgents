@@ -1052,6 +1052,7 @@ export interface ExplicitInteractionStepProjection {
   readonly seq: number;
   readonly kind: ExplicitInteractionStepKind;
   readonly summary: string;
+  readonly unprojected?: boolean;
   readonly occurredAt: string;
   readonly requestId?: string;
   readonly turnId?: string;

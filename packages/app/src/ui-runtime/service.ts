@@ -5740,14 +5740,18 @@ export class UiRuntimeService {
         if (firstReasoning.has(key)) continue;
         firstReasoning.add(key);
       }
-      const rawSummary = typeof step.summary === 'string' && !mechanical.has(step.summary) ? step.summary : '';
+      const rawSummary = typeof step.summary === 'string'
+        && (step.unprojected === false || (step.unprojected !== true && (step.kind !== 'response.streaming' && mechanical.has(step.summary) ? false : !mechanical.has(step.summary))))
+        ? step.summary
+        : '';
       projected.push({
         seq: step.seq,
         kind: step.kind,
         occurredAt: step.occurredAt,
+        ...(step.unprojected === undefined ? {} : { unprojected: step.unprojected }),
         ...(step.requestId === undefined ? {} : { requestId: step.requestId }),
         ...(step.turnId === undefined ? {} : { turnId: step.turnId }),
-        summary: rawSummary,
+        summary: step.unprojected === true ? '' : rawSummary,
         ...(step.tool === undefined ? {} : { tool: step.tool }),
       });
     }
@@ -5766,6 +5770,7 @@ export class UiRuntimeService {
           && Array.isArray(event.outputRefs) && event.outputRefs.length > 0
           && event.outputRefs.every((ref) => !ref.includes(':response.output_text.delta:')
             && !ref.includes(':content_block_delta:')
+            && !ref.includes(':openai.chat.completion:')
             && !ref.includes(':chat.completion.chunk:')
             && !ref.includes(':text_delta:'));
         const unprojected = event.unprojected === true || legacyUnprojected;
@@ -5979,13 +5984,14 @@ export class UiRuntimeService {
     // actor when the real HTTP entry decoded them. Absence stays absent: an
     // interaction with no event time is not shown with a fake task time, and an
     // interaction with no human actor is never relabeled human.
+    const taskRefs = this.explicitInteractionTaskRefs(interactions, tasks);
     const recentInputs = interactions
       .filter((interaction) => interaction.occurredAt !== undefined
-        && !this.isInteractionHiddenInFlow(interaction, this.explicitInteractionTaskRef(interaction), tasks))
+        && !this.isInteractionHiddenInFlow(interaction, taskRefs.get(interaction.interactionId), tasks))
       .sort((left, right) => (right.occurredAt ?? '').localeCompare(left.occurredAt ?? ''))
       .slice(0, 5)
       .map((interaction) => {
-        const taskRef = this.explicitInteractionTaskRef(interaction);
+        const taskRef = taskRefs.get(interaction.interactionId);
         return {
           text: interaction.rawInput,
           receivedAt: interaction.occurredAt!,

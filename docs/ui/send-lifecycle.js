@@ -62,10 +62,13 @@ const activeTerminalStates = new Set(['succeeded', 'completed', 'failed', 'block
 
 function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetTask = undefined) {
   if (!terminal) return false
+  const terminalEpoch = Number.isSafeInteger(terminal.executionEpoch) ? terminal.executionEpoch : undefined
+  const terminalMs = Date.parse(terminal.occurredAt)
   if (started && (
-    (started.operationId && terminal.operationId && started.operationId !== terminal.operationId)
-    || (Number.isSafeInteger(started.executionEpoch) && Number.isSafeInteger(terminal.executionEpoch)
-      && started.executionEpoch > terminal.executionEpoch)
+    (started.operationId && terminal.operationId && started.operationId !== terminal.operationId
+      && !((Number.isSafeInteger(started.executionEpoch) && terminalEpoch !== undefined && started.executionEpoch < terminalEpoch)
+        || (Number.isFinite(Date.parse(started.occurredAt)) && Number.isFinite(terminalMs) && Date.parse(started.occurredAt) < terminalMs)))
+    || (Number.isSafeInteger(started.executionEpoch) && terminalEpoch !== undefined && started.executionEpoch > terminalEpoch)
   )) {
     return true
   }
@@ -73,26 +76,34 @@ function isTerminalStaleForTarget(terminal, started, durableEvents = [], targetT
   const taskOp = typeof targetTask?.operationId === 'string'
     ? targetTask.operationId
     : targetTask?.operationId?.value
-  if (terminalOp && taskOp && taskOp !== terminalOp && !activeTerminalStates.has(targetTask?.state)) {
+  const taskEpoch = Number.isSafeInteger(targetTask?.executionEpoch) ? targetTask.executionEpoch : undefined
+  if (terminalEpoch !== undefined && taskEpoch !== undefined && taskEpoch > terminalEpoch) {
     return true
   }
-  if (Number.isSafeInteger(targetTask?.executionEpoch) && Number.isSafeInteger(terminal.executionEpoch)
-    && targetTask.executionEpoch > terminal.executionEpoch) {
-    return true
+  if (terminalOp && taskOp && taskOp !== terminalOp && !activeTerminalStates.has(targetTask?.state)) {
+    const taskOpDurable = durableEvents.findLast(e => e?.operationId === taskOp)
+    const taskOpDurableMs = Date.parse(taskOpDurable?.occurredAt)
+    const taskOpProvedNewer = (taskEpoch !== undefined && terminalEpoch !== undefined && taskEpoch > terminalEpoch)
+      || (Number.isFinite(taskOpDurableMs) && Number.isFinite(terminalMs) && taskOpDurableMs > terminalMs)
+    if (taskOpProvedNewer) return true
   }
   if (!terminalOp || !durableEvents.length) return false
-  const lastDurable = durableEvents.findLast(e => e?.operationId)
-  if (!lastDurable || lastDurable.operationId === terminalOp) return false
-  if (Number.isSafeInteger(lastDurable.executionEpoch) && Number.isSafeInteger(terminal.executionEpoch)
-    && lastDurable.executionEpoch > terminal.executionEpoch) {
-    return true
-  }
   const terminalIdx = durableEvents.findLastIndex(e => e?.operationId === terminalOp)
-  if (terminalIdx !== -1 && terminalIdx < durableEvents.length - 1) return true
-  const lastMs = Date.parse(lastDurable.occurredAt)
-  const termMs = Date.parse(terminal.occurredAt)
-  if (Number.isFinite(lastMs) && Number.isFinite(termMs) && lastMs > termMs) return true
-  return false
+  const newerOther = durableEvents.some((event, index) => {
+    if (!event?.operationId || event.operationId === terminalOp) return false
+    const eventEpoch = Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : undefined
+    if (eventEpoch !== undefined && terminalEpoch !== undefined) {
+      if (eventEpoch > terminalEpoch) return true
+      if (eventEpoch < terminalEpoch) return false
+    }
+    const eventMs = Date.parse(event.occurredAt)
+    if (Number.isFinite(eventMs) && Number.isFinite(terminalMs)) {
+      if (eventMs > terminalMs) return true
+      if (eventMs < terminalMs) return false
+    }
+    return event.kind === 'execution.started' && terminalIdx !== -1 && index > terminalIdx
+  })
+  return newerOther
 }
 
 function buildExecutionRow(executionStarted, executionTerminal, durableEvents = [], targetTask = undefined) {
@@ -181,7 +192,7 @@ export function submissionView(projection, attempts) {
   for (const attempt of pending) {
     const id = attempt.interactionId
     const belongs = turn => id && (turn.interactionId === id || turn.turnId === `user:${id}` || turn.turnId === `draft:${id}`)
-    if (!turns.some(turn => turn.role === 'user' && belongs(turn))) turns.push({
+    if (!attempt.syntheticRecovery && !turns.some(turn => turn.role === 'user' && belongs(turn))) turns.push({
       turnId: `local-user:${attempt.key}`, role: 'user', kind: 'message', text: attempt.rawInput,
     })
     const snapshot = attempt.snapshot
@@ -277,11 +288,16 @@ export function submissionView(projection, attempts) {
       ?? officialTaskValue
       ?? confirmationTaskValue
     const taskExecutionIndex = attemptTaskValue
-      ? turns.findLastIndex(turn => turn.role !== 'user'
-        && turn.taskId?.value === attemptTaskValue
-        && !turn.detailReadError
-        && !String(turn.turnId ?? '').startsWith('detail-read-error:')
-        && ['status', 'result', 'error', 'input-request'].includes(turn.kind))
+      ? turns.findLastIndex(turn => {
+        const turnTaskId = typeof turn.taskId === 'string' ? turn.taskId : turn.taskId?.value
+        const linkedTask = turnTaskId ? projection.tasks?.find(t => (typeof t?.taskId === 'string' ? t.taskId : t?.taskId?.value) === turnTaskId) : undefined
+        const linkedControlId = typeof linkedTask?.controlTaskId === 'string' ? linkedTask.controlTaskId : linkedTask?.controlTaskId?.value
+        return turn.role !== 'user'
+          && (turnTaskId === attemptTaskValue || linkedControlId === attemptTaskValue)
+          && !turn.detailReadError
+          && !String(turn.turnId ?? '').startsWith('detail-read-error:')
+          && ['status', 'result', 'error', 'input-request'].includes(turn.kind)
+      })
       : -1
     const isExplicitHelperTool = (event) => event?.toolClass === 'internal-helper' || event?.taskId?.scope === 'interaction'
     const explicitLiveTools = liveTools.filter(isExplicitHelperTool)
@@ -291,23 +307,35 @@ export function submissionView(projection, attempts) {
       const durableEvents = target.statusFacts?.events ?? []
       const targetTaskId = typeof target.taskId === 'string' ? target.taskId : target.taskId?.value
       const targetTask = (targetTaskId ?? attemptTaskValue)
-        ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === (targetTaskId ?? attemptTaskValue))
+        ? projection.tasks?.find(task => {
+          const tid = typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value
+          const cid = typeof task?.controlTaskId === 'string' ? task.controlTaskId : task?.controlTaskId?.value
+          return (targetTaskId && (tid === targetTaskId || cid === targetTaskId))
+            || (attemptTaskValue && (tid === attemptTaskValue || cid === attemptTaskValue))
+        })
         : undefined
       const mergedTools = overlayTools.length ? mergeToolEvents(target.toolEvents, overlayTools) : target.toolEvents
       const baseRows = target.localStatus ?? (target.statusFacts ? conversationStatus(target.statusFacts) : [])
-      const lastDurableEvent = durableEvents.findLast(e => e?.operationId)
-      const executionEpoch = Number.isSafeInteger(executionStarted?.executionEpoch) ? executionStarted.executionEpoch : undefined
-      const lastDurableEpoch = Number.isSafeInteger(lastDurableEvent?.executionEpoch) ? lastDurableEvent.executionEpoch : undefined
       const startedMs = Date.parse(executionStarted?.occurredAt)
-      const lastDurableMs = Date.parse(lastDurableEvent?.occurredAt)
-      const startedOlderThanDurable = Boolean(
-        executionStarted?.operationId && lastDurableEvent?.operationId && executionStarted.operationId !== lastDurableEvent.operationId
-        && ((executionEpoch !== undefined && lastDurableEpoch !== undefined && executionEpoch < lastDurableEpoch)
-          || (Number.isFinite(startedMs) && Number.isFinite(lastDurableMs) && startedMs < lastDurableMs)),
-      )
+      const executionEpoch = Number.isSafeInteger(executionStarted?.executionEpoch) ? executionStarted.executionEpoch : undefined
       const taskOp = typeof targetTask?.operationId === 'string' ? targetTask.operationId : targetTask?.operationId?.value
-      const startedMismatchesTaskOp = Boolean(executionStarted?.operationId && taskOp && executionStarted.operationId !== taskOp)
-      const startedForTarget = startedMismatchesTaskOp || startedOlderThanDurable
+      const taskEpoch = Number.isSafeInteger(targetTask?.executionEpoch) ? targetTask.executionEpoch : undefined
+      const newerDurableOther = executionStarted?.operationId
+        ? durableEvents.some(e => {
+          if (!e?.operationId || e.operationId === executionStarted.operationId) return false
+          const eEpoch = Number.isSafeInteger(e.executionEpoch) ? e.executionEpoch : undefined
+          if (executionEpoch !== undefined && eEpoch !== undefined && eEpoch > executionEpoch) return true
+          const eMs = Date.parse(e.occurredAt)
+          return Number.isFinite(eMs) && Number.isFinite(startedMs) && eMs > startedMs
+        })
+        : false
+      const taskOpStrictlyNewer = Boolean(
+        executionStarted?.operationId && taskOp && executionStarted.operationId !== taskOp
+        && ((executionEpoch !== undefined && taskEpoch !== undefined && taskEpoch > executionEpoch)
+          || durableEvents.some(e => e?.operationId === taskOp && Number.isFinite(Date.parse(e.occurredAt))
+            && Number.isFinite(startedMs) && Date.parse(e.occurredAt) > startedMs)),
+      )
+      const startedForTarget = newerDurableOther || taskOpStrictlyNewer
         ? undefined
         : executionStarted
       const execRow = buildExecutionRow(startedForTarget, executionTerminal, durableEvents, targetTask)

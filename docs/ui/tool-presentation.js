@@ -391,7 +391,7 @@ export function turnTextEvents(turn = {}) {
   const push = (source, item, seq, id, text, requestId, turnId) => {
     if (item?.unprojected === true) return
     const rawText = typeof text === 'string' ? text : ''
-    if (rawText === '' || (source === 'step' && IGNORED_STEP_SUMMARIES.has(rawText.trim()))) return
+    if (rawText === '' || (source === 'step' && item?.unprojected !== false && IGNORED_STEP_SUMMARIES.has(rawText.trim()))) return
     const ok = eventOperationKey(item)
     const key = `text:${id}`
     if (seen.has(key)) return

@@ -501,7 +501,8 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     })
   }
   for (const task of visibleTaskInputs) {
-    if (task.sourceInteractionId !== undefined) continue
+    if (task.sourceInteractionId !== undefined
+      || rounds.some((round) => round.taskId?.value === task.taskId.value)) continue
     const group = turns.filter((turn) => turn.taskId?.value === task.taskId.value)
     const result = group.find((turn) => turn.kind === 'result')
     const summaryText = task.latestSummary?.trim()

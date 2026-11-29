@@ -586,4 +586,39 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
   const execRowOpB = freshOpBStarted.turns[0].localStatus?.find(r => r.phase === 'execution')
   assert.equal(execRowOpB?.startedAt, '2026-11-28T22:05:00Z')
   assert.equal(execRowOpB?.running, true)
+
+  // Late op-A tool-result appended at the end of durableEvents must not erase op-B terminal
+  const lateOpAResultVsOpBTerminal = submissionView({
+    turns: [{
+      turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      statusFacts: {
+        state: 'running',
+        events: [
+          { kind: 'execution.started', taskId: taskId('new'), operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
+          { kind: 'provider.tool-result', taskId: taskId('new'), operationId: 'op-A', executionEpoch: 1, occurredAt: '2026-11-28T22:01:30Z' },
+        ],
+      },
+    }],
+    tasks: [{ taskId: taskId('new'), state: 'running', operationId: { scope: 'operation', value: 'op-B' }, executionEpoch: 2 }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionStarted: { kind: 'execution.started', operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
+    executionTerminal: { kind: 'execution.terminal', operationId: 'op-B', executionEpoch: 2, terminalPhase: 'final', state: 'succeeded', occurredAt: '2026-11-28T22:06:00Z' },
+  })
+  assert.equal(lateOpAResultVsOpBTerminal.turns[0].localStatus?.find(r => r.phase === 'execution')?.running, false)
+
+  // Newer live op-B executionStarted clock wins even when targetTask.operationId still names op-A without higher epoch
+  const staleTaskRowOpA = submissionView({
+    turns: [{
+      turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+      statusFacts: { state: 'running', events: [{ kind: 'execution.started', taskId: taskId('new'), operationId: 'op-A', executionEpoch: 1, occurredAt: '2026-11-28T22:01:00Z' }] },
+    }],
+    tasks: [{ taskId: taskId('new'), state: 'running', operationId: { scope: 'operation', value: 'op-A' }, executionEpoch: 1 }],
+  }, {
+    ...attempt,
+    executionTaskId: 'new',
+    executionStarted: { kind: 'execution.started', operationId: 'op-B', executionEpoch: 2, occurredAt: '2026-11-28T22:05:00Z' },
+  })
+  assert.equal(staleTaskRowOpA.turns[0].localStatus?.find(r => r.phase === 'execution')?.startedAt, '2026-11-28T22:05:00Z')
 })

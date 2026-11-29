@@ -593,23 +593,26 @@ function paintSubmission() {
         result = await api.stopConversationTask(targetId)
       }
       if ((action === 'recover' || action === 'resume') && result?.state && !['blocked', 'failed', 'stopped', 'cancelled', 'succeeded', 'completed', 'stale'].includes(result.state)) {
+        const parentTaskId = taskIdValue(task.taskId)
         const linkedInteractionId = task.sourceInteractionId
-          ?? latestMainTopic?.turns?.find(t => taskIdValue(t?.taskId) === targetId && t?.interactionId)?.interactionId
+          ?? latestMainTopic?.turns?.find(t => (taskIdValue(t?.taskId) === targetId || taskIdValue(t?.taskId) === parentTaskId) && t?.interactionId)?.interactionId
+          ?? `task:${targetId}`
         let attempt = submissionAttempts.find(item =>
           item.executionTaskId === targetId
+          || item.executionTaskId === parentTaskId
           || taskIdValue(item?.landing?.taskId) === targetId
-          || (linkedInteractionId && item.interactionId === linkedInteractionId))
-        if (!attempt && linkedInteractionId) {
+          || taskIdValue(item?.landing?.taskId) === parentTaskId
+          || item.interactionId === linkedInteractionId)
+        if (!attempt) {
           attempt = attemptRecord('', undefined, linkedInteractionId)
           attempt.interactionId = linkedInteractionId
+          attempt.syntheticRecovery = !task.sourceInteractionId
           attempt.executionTaskId = targetId
           submissionAttempts.push(attempt)
         }
-        if (attempt) {
-          attempt.executionTaskId = targetId
-          attempt.landing = attempt.landing ?? { taskId: targetId }
-          executionStepStops.get(attempt.interactionId)?.()
-        }
+        attempt.executionTaskId = targetId
+        attempt.landing = { taskId: targetId }
+        executionStepStops.get(attempt.interactionId)?.()
       }
       await refreshMainTopic()
       if (action === 'recover' && result?.state === 'blocked') {
@@ -948,7 +951,9 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           ?? (attempt?.interactionId
             ? taskIdValue((projection.tasks || []).find(item => item.sourceInteractionId === attempt.interactionId)?.taskId)
             : undefined)
-        return taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
+        return taskId
+          ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId || taskIdValue(item?.controlTaskId) === taskId)
+          : undefined
       }
       const isTaskSettled = (attempt) => {
         const taskRow = attemptTaskRow(attempt)
@@ -958,18 +963,18 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         const id = attempt?.interactionId
         if (!id) continue
         const taskRow = attemptTaskRow(attempt)
-        const activeTaskId = taskRow ? taskIdValue(taskRow.taskId) : undefined
+        const streamTaskId = taskRow ? (taskIdValue(taskRow.controlTaskId) || taskIdValue(taskRow.taskId)) : undefined
         if (taskRow && terminalStates.has(taskRow.state)) {
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
-        } else if (taskRow && activeTaskId && !executionStepStops.has(id)) {
-          attempt.executionTaskId = activeTaskId
-          observeAttemptExecution(attempt, attempt.landing ?? { taskId: activeTaskId })
+        } else if (taskRow && streamTaskId && !executionStepStops.has(id)) {
+          attempt.executionTaskId = streamTaskId
+          observeAttemptExecution(attempt, attempt.landing ?? { taskId: streamTaskId })
         }
       }
       // Each receipt owns its read. One failed or waiting interaction does not
       // overwrite or delay another input's status.
-      await Promise.all(submissionAttempts.filter(attempt => attempt.interactionId && !attempt.submitting).map(async attempt => {
+      await Promise.all(submissionAttempts.filter(attempt => attempt.interactionId && !attempt.submitting && !attempt.syntheticRecovery).map(async attempt => {
         try {
           attempt.snapshot = await api.inspectExplicitInteraction(attempt.interactionId)
           const draft = draftReviewFromSnapshot(attempt.snapshot)
@@ -1642,6 +1647,7 @@ function mergeOutputFact(events = [], event) {
     && Array.isArray(event?.outputRefs) && event.outputRefs.length > 0
     && event.outputRefs.every(ref => !String(ref).includes(':response.output_text.delta:')
       && !String(ref).includes(':content_block_delta:')
+      && !String(ref).includes(':openai.chat.completion:')
       && !String(ref).includes(':chat.completion.chunk:')
       && !String(ref).includes(':text_delta:'))
   if (event?.kind !== 'provider.output' || event?.unprojected === true || legacyUnprojected) return events
@@ -1667,7 +1673,8 @@ function observeAttemptExecution(attempt, landing) {
   if (!attempt?.interactionId || !landing?.taskId || pageLeaving) return
   if (!submissionAttempts.includes(attempt)) return
   const landedTaskId = taskIdValue(landing.taskId)
-  const existingTask = (latestMainTopic?.tasks || []).find(item => taskIdValue(item?.taskId) === landedTaskId)
+  const existingTask = (latestMainTopic?.tasks || []).find(item =>
+    taskIdValue(item?.taskId) === landedTaskId || taskIdValue(item?.controlTaskId) === landedTaskId)
   if (existingTask && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(existingTask.state)) {
     return
   }
@@ -1692,12 +1699,16 @@ function observeAttemptExecution(attempt, landing) {
     attempt.lastExecutionEvent = event
     if (event.kind === 'execution.started') {
       if (isOlderThanActiveStart(event)) return
+      const sameStartedRun = attempt.executionStarted
+        && event.operationId && attempt.executionStarted.operationId === event.operationId
+        && (attempt.executionStarted.executionEpoch ?? null) === (event.executionEpoch ?? null)
+      if (sameStartedRun) return
       attempt.operationId = event.operationId ?? attempt.operationId
       if (attempt.executionTerminal && (!event.operationId
         || !attempt.executionTerminal.operationId
         || attempt.executionTerminal.operationId !== event.operationId
         || (Number.isSafeInteger(event.executionEpoch) && Number.isSafeInteger(attempt.executionTerminal.executionEpoch)
-          && event.executionEpoch >= attempt.executionTerminal.executionEpoch))) {
+          && event.executionEpoch > attempt.executionTerminal.executionEpoch))) {
         attempt.executionTerminal = undefined
       }
       attempt.executionStarted = event

@@ -174,6 +174,7 @@ export type ExplicitInteractionStepKind =
 export interface ExplicitInteractionStepInput {
   readonly kind: ExplicitInteractionStepKind;
   readonly summary: string;
+  readonly unprojected?: boolean;
   readonly requestId?: string;
   readonly turnId?: string;
   readonly helperCallId?: string;

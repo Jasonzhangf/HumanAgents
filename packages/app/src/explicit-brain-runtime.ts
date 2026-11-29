@@ -1766,6 +1766,7 @@ export function createProviderExplicitBrainInterpreter(input: {
           request.onStep?.({
             kind: 'response.streaming',
             summary: pendingOutputText,
+            unprojected: false,
             ...(activeOutputMeta.turnId === undefined ? {} : { turnId: activeOutputMeta.turnId }),
             ...(activeOutputMeta.requestId === undefined ? {} : { requestId: activeOutputMeta.requestId }),
           });
@@ -1828,6 +1829,7 @@ export function createProviderExplicitBrainInterpreter(input: {
                   request.onStep?.({
                     kind: 'response.streaming',
                     summary: '模型正在输出',
+                    unprojected: true,
                     ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                     ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
                   });
@@ -1840,6 +1842,7 @@ export function createProviderExplicitBrainInterpreter(input: {
                   request.onStep?.({
                     kind: 'response.streaming',
                     summary: '模型正在输出',
+                    unprojected: true,
                     ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                     ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
                   });
