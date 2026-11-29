@@ -1,7 +1,7 @@
 import { api, appendPairingEntry, clearNode, element, formatTime, taskControlHref } from './runtime-shell.js'
 import { conversationStatus, createConversationStatusClock } from './conversation-status.js'
 import * as callUsageFooter from './call-usage-footer.js'
-import { renderToolBody, disposeToolBody } from './tool-presentation.js'
+import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
 import { taskForTurn, taskValue, renderDispatchCard } from './dispatch-tracking.js'
 import { explicitRequestMetadata, explicitStepsWithToolEvents, isTurnToolActivityFinished } from './explicit-tool-activity.js'
 import { taskBlocker, userFacingErrorReason } from './task-blocker.js'
@@ -491,30 +491,41 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     }
     detailReadError.textContent = turn.detailReadError.message
   } else detailReadError?.remove()
-  // Per-round tool calls stay collapsed out of the active main conversation
-  // stream so the conversation keeps its compact status/summary interface.
+  // Persistent history rounds render zero tool cards. Active live turns render
+  // narrative prose and tool cards inline; failed/blocked turns retain the
+  // actionable failed card so operators can recover or inspect why it stalled.
   const events = turn.kind === 'input-request' ? undefined : [
     ...(turn.toolEvents ?? []), ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId),
   ]
+  const textEvents = turn.kind === 'input-request' ? [] : turnTextEvents(turn)
   let tools = bubble.querySelector('.tool-body')
   let toolDetails = bubble.querySelector('.mt-tool-details')
   const toolTask = turn.dispatchTask ?? (turn.taskId ? project.tasks?.find(task => taskValue(task.taskId) === taskValue(turn.taskId)) : undefined)
   const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
   const finished = isTurnToolActivityFinished(turn, toolTask)
-  if (finished && events?.length) {
+  const keepFailedCards = turn.kind === 'error'
+    || ['blocked', 'failed', 'stale', 'stopped'].includes(currentTaskState)
+    || Boolean(toolTask?.error)
+  const showLiveTimeline = (!finished && ((events?.length ?? 0) > 0 || textEvents.length > 0))
+    || (finished && keepFailedCards && (events?.length ?? 0) > 0)
+  if (showLiveTimeline) {
     if (!tools) {
       tools = element('div', undefined, 'tool-body')
     }
-    renderToolBody(tools, events, readToolOutput, {
+    renderToolBody(tools, events ?? [], readToolOutput, {
       finished,
       hideTransientErrors: true,
       taskState: currentTaskState,
       statusEvents: turn.statusFacts?.events,
+      textEvents,
     })
     if (tools.hidden || tools.children.length === 0) {
       disposeToolBody(tools)
       tools.remove()
       toolDetails?.remove()
+    } else if (!finished) {
+      toolDetails?.remove()
+      if (tools.parentElement !== bubble) bubble.append(tools)
     } else {
       if (!toolDetails) {
         toolDetails = element('details', undefined, 'mt-tool-details')

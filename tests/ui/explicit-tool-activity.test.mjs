@@ -46,7 +46,8 @@ test('skill selection stays request metadata and internal reads become typed sem
   assert.equal(call.kind, 'provider.tool')
   assert.equal(call.toolId, 'humanagent.internal.read-task-result')
   assert.deepEqual(call.taskId, { scope: 'interaction', value: 'interaction-1' })
-  assert.equal(explicitStepsWithToolEvents([end], 'interaction-1').length, 0)
+  const [submit] = explicitStepsWithToolEvents([end], 'interaction-1')
+  assert.equal(submit.toolId, 'humanagent.internal.submit-turn')
 })
 
 test('continuation distinguishes the runtime blocker from a published result and a real release', () => {
@@ -191,5 +192,42 @@ test('progress drawer retains official request phases alongside merged execution
       assert.match(listText, new RegExp(expectedLabel))
       detail.dispose()
     }
+
+    const proseTurn = {
+      turnId: 'turn-prose',
+      role: 'jenny',
+      kind: 'status',
+      text: '',
+      toolEvents: [
+        {
+          kind: 'provider.tool', toolId: 'file.read', callId: 'call-prose', seq: 2,
+          taskId: { scope: 'task', value: 't-prose' }, operationId: 'op-prose', executionEpoch: 1,
+          turnId: 'turn-prose', requestId: 'req-prose', arguments: { path: 'SKILL.md' },
+        },
+        {
+          kind: 'provider.tool-result', toolId: 'file.read', callId: 'call-prose', seq: 3,
+          taskId: { scope: 'task', value: 't-prose' }, operationId: 'op-prose', executionEpoch: 1,
+          turnId: 'turn-prose', requestId: 'req-prose', status: 'succeeded',
+        },
+      ],
+      statusFacts: {
+        state: 'running',
+        events: [
+          { kind: 'provider.model', state: 'dispatched', seq: 0, occurredAt: at(0), requestId: 'req-prose', turnId: 'turn-prose' },
+          { kind: 'provider.output', seq: 1, occurredAt: at(1), requestId: 'req-prose', turnId: 'turn-prose', summary: '先检查 Skill 定义，再读取规则文件。' },
+          { kind: 'provider.output', seq: 1, occurredAt: at(1), requestId: 'req-prose', turnId: 'turn-prose', summary: '{"command":"ls -la"}' },
+        ],
+      },
+    }
+    const proseDetail = renderTurnProgressDetail(proseTurn)
+    const bodyChildren = proseDetail.content.children.map((node) => node.className)
+    assert.ok(bodyChildren.indexOf('tool-body') !== -1)
+    assert.ok(bodyChildren.indexOf('progress-timing-details') > bodyChildren.indexOf('tool-body'),
+      'tool and prose timeline must appear above folded request timings')
+    const timelineNodes = find(proseDetail.content, 'tool-body').children
+    assert.equal(timelineNodes[0].className, 'mt-live-prose')
+    assert.equal(timelineNodes[0].textContent, '先检查 Skill 定义，再读取规则文件。')
+    assert.equal(timelineNodes[1].className, 'tool-card')
+    proseDetail.dispose()
   } finally { globalThis.document = previousDocument }
 })

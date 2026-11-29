@@ -5695,6 +5695,125 @@ export class UiRuntimeService {
     return taskRefs;
   }
 
+  private isInteractionHiddenInFlow(
+    interactionId: string,
+    taskId?: TaskId,
+  ): boolean {
+    if (this.hiddenMainTopicRoundKeys.has(`interaction:${interactionId}`)) return true;
+    return taskId !== undefined && this.hiddenMainTopicRoundKeys.has(`task:${taskId.value}`);
+  }
+
+  private isTaskHiddenInFlow(
+    taskValueId: string,
+    interactions: readonly ExplicitIntakeState['interactions'][number][],
+    snapshots: readonly RuntimeTaskSnapshotInput[],
+  ): boolean {
+    if (this.hiddenMainTopicRoundKeys.has(`task:${taskValueId}`)) return true;
+    const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
+    const linkedIds = interactions
+      .filter((interaction) => taskRefs.get(interaction.interactionId)?.value === taskValueId)
+      .map((interaction) => interaction.interactionId);
+    return linkedIds.length > 0
+      && linkedIds.every((interactionId) => this.hiddenMainTopicRoundKeys.has(`interaction:${interactionId}`));
+  }
+
+  private projectExplicitStepsForMainTopic(
+    steps: readonly ExplicitInteractionStep[],
+  ): NonNullable<Parameters<typeof projectMainTopic>[0]['interactions'][number]['steps']> {
+    const mechanical = new Set(['内置工具已调用', '内置工具已返回', '模型正在思考', '模型正在输出']);
+    const firstReasoning = new Set<string>();
+    const projected: Array<NonNullable<Parameters<typeof projectMainTopic>[0]['interactions'][number]['steps']>[number]> = [];
+    for (const step of steps) {
+      if (step.kind === 'response.reasoning') {
+        const key = JSON.stringify([step.requestId, step.turnId]);
+        if (firstReasoning.has(key)) continue;
+        firstReasoning.add(key);
+      }
+      const rawSummary = typeof step.summary === 'string' && !mechanical.has(step.summary) ? step.summary : '';
+      if (step.kind === 'response.streaming') {
+        const previous = projected.at(-1);
+        if (previous?.kind === 'response.streaming'
+          && previous.requestId === step.requestId
+          && previous.turnId === step.turnId) {
+          if (rawSummary !== '') {
+            projected[projected.length - 1] = {
+              ...previous,
+              summary: `${previous.summary}${rawSummary}`,
+            };
+          }
+          continue;
+        }
+      }
+      projected.push({
+        seq: step.seq,
+        kind: step.kind,
+        occurredAt: step.occurredAt,
+        ...(step.requestId === undefined ? {} : { requestId: step.requestId }),
+        ...(step.turnId === undefined ? {} : { turnId: step.turnId }),
+        summary: rawSummary,
+        ...(step.tool === undefined ? {} : { tool: step.tool }),
+      });
+    }
+    return projected;
+  }
+
+  private projectTaskEventsForMainTopic(
+    rawEvents: readonly RuntimeTaskEvent[],
+  ): NonNullable<Parameters<typeof projectMainTopic>[0]['tasks'][number]['events']> {
+    const projected: Array<NonNullable<Parameters<typeof projectMainTopic>[0]['tasks'][number]['events']>[number]> = [];
+    for (const event of rawEvents) {
+      if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
+        'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) continue;
+      if (event.kind === 'provider.output') {
+        const text = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : '';
+        const previous = projected.at(-1);
+        if (previous?.kind === 'provider.output'
+          && previous.taskId.value === event.taskId.value
+          && previous.operationId === event.operationId
+          && previous.executionEpoch === event.executionEpoch
+          && previous.requestId === event.requestId
+          && previous.turnId === event.turnId) {
+          if (text !== '') {
+            projected[projected.length - 1] = {
+              ...previous,
+              summary: `${previous.summary}${text}`,
+            };
+          }
+          continue;
+        }
+        projected.push({
+          eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
+          taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
+          kind: event.kind, state: event.state, summary: text, evidenceRefs: event.evidenceRefs,
+          ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+          ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+        });
+        continue;
+      }
+      projected.push({
+        eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
+        taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
+        kind: event.kind, state: event.state,
+        summary: event.kind === 'execution.retry' ? event.summary : '', evidenceRefs: event.evidenceRefs,
+        ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+        ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+        ...(event.callId === undefined ? {} : { callId: event.callId }),
+        ...(event.toolId === undefined ? {} : { toolId: event.toolId }),
+        ...(event.arguments === undefined ? {} : { arguments: event.arguments }),
+        ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
+        ...(event.outputDigest === undefined ? {} : { outputDigest: event.outputDigest }),
+        ...(event.status === undefined ? {} : { status: event.status }),
+        ...(event.error === undefined ? {} : { error: event.error }),
+        ...(event.attemptNumber === undefined ? {} : { attemptNumber: event.attemptNumber }),
+        ...(event.maxAttempts === undefined ? {} : { maxAttempts: event.maxAttempts }),
+        ...(event.retryDeadlineAt === undefined ? {} : { retryDeadlineAt: event.retryDeadlineAt }),
+        ...(event.retryDelayMs === undefined ? {} : { retryDelayMs: event.retryDelayMs }),
+        ...(event.terminalPhase === undefined ? {} : { terminalPhase: event.terminalPhase }),
+      });
+    }
+    return projected;
+  }
+
   /** Rebuild the Jenny conversation from persisted interactions and task facts. */
   async readMainTopic(): Promise<MainTopicProjection> {
     const snapshots = await this.snapshotsWithIdentitySource();
@@ -5703,24 +5822,13 @@ export class UiRuntimeService {
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     const interactionFacts = interactions.map((interaction) => {
       const taskId = taskRefs.get(interaction.interactionId);
-      const firstResponses = new Set<string>();
       const draft = interaction.draft;
       const changeTarget = draft?.matchedTasks.find((match) => match.relation === 'current')?.taskId.value;
       return {
         interactionId: interaction.interactionId,
         rawInput: interaction.rawInput,
         state: interaction.state,
-        steps: interaction.steps.filter((step) => {
-          if (!['response.reasoning', 'response.streaming'].includes(step.kind)) return true;
-          const key = JSON.stringify([step.kind, step.requestId, step.turnId]);
-          if (firstResponses.has(key)) return false;
-          firstResponses.add(key);
-          return true;
-        })
-          .map(({ seq, kind, occurredAt, requestId, turnId, tool }) => ({
-            seq, kind, occurredAt, requestId, turnId, summary: '',
-            ...(tool === undefined ? {} : { tool }),
-          })),
+        steps: this.projectExplicitStepsForMainTopic(interaction.steps),
         ...(interaction.occurredAt === undefined ? {} : { occurredAt: interaction.occurredAt }),
         ...(interaction.reply === undefined ? {} : { reply: interaction.reply }),
         ...(interaction.partial === undefined ? {} : { partial: interaction.partial }),
@@ -5750,35 +5858,7 @@ export class UiRuntimeService {
       const durable = coordinatorSnapshots.get(snapshot.taskId.value);
       const sources = interactions.filter((interaction) => taskRefs.get(interaction.interactionId)?.value === snapshot.taskId.value);
       const sourceInteraction = sources.length === 1 ? sources[0] : undefined;
-      const firstOutputs = new Set<string>();
-      const events = (detailReadError === undefined ? execution?.events ?? [] : []).filter((event) => {
-        if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
-          'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) return false;
-        if (event.kind !== 'provider.output') return true;
-        const key = JSON.stringify([event.taskId, event.operationId, event.executionEpoch, event.requestId, event.turnId]);
-        if (firstOutputs.has(key)) return false;
-        firstOutputs.add(key);
-        return true;
-      }).map((event) => ({
-        eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
-        taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
-        kind: event.kind, state: event.state,
-        summary: event.kind === 'execution.retry' ? event.summary : '', evidenceRefs: event.evidenceRefs,
-        ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
-        ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
-        ...(event.callId === undefined ? {} : { callId: event.callId }),
-        ...(event.toolId === undefined ? {} : { toolId: event.toolId }),
-        ...(event.arguments === undefined ? {} : { arguments: event.arguments }),
-        ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
-        ...(event.outputDigest === undefined ? {} : { outputDigest: event.outputDigest }),
-        ...(event.status === undefined ? {} : { status: event.status }),
-        ...(event.error === undefined ? {} : { error: event.error }),
-        ...(event.attemptNumber === undefined ? {} : { attemptNumber: event.attemptNumber }),
-        ...(event.maxAttempts === undefined ? {} : { maxAttempts: event.maxAttempts }),
-        ...(event.retryDeadlineAt === undefined ? {} : { retryDeadlineAt: event.retryDeadlineAt }),
-        ...(event.retryDelayMs === undefined ? {} : { retryDelayMs: event.retryDelayMs }),
-        ...(event.terminalPhase === undefined ? {} : { terminalPhase: event.terminalPhase }),
-      }));
+      const events = this.projectTaskEventsForMainTopic(detailReadError === undefined ? execution?.events ?? [] : []);
       const rawOperationId = execution?.operationId ?? snapshot.operationId;
       const operationId = controlTaskId !== undefined && typeof rawOperationId === 'string' && rawOperationId.length > 0
         ? id('operation', rawOperationId)
@@ -5909,7 +5989,8 @@ export class UiRuntimeService {
     // interaction with no event time is not shown with a fake task time, and an
     // interaction with no human actor is never relabeled human.
     const recentInputs = interactions
-      .filter((interaction) => interaction.occurredAt !== undefined)
+      .filter((interaction) => interaction.occurredAt !== undefined
+        && !this.isInteractionHiddenInFlow(interaction.interactionId, this.explicitInteractionTaskRef(interaction)))
       .sort((left, right) => (right.occurredAt ?? '').localeCompare(left.occurredAt ?? ''))
       .slice(0, 5)
       .map((interaction) => {
@@ -5963,6 +6044,9 @@ export class UiRuntimeService {
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     return interactions.flatMap((interaction) => {
       const recordedTaskRef = taskRefs.get(interaction.interactionId);
+      if (this.isInteractionHiddenInFlow(interaction.interactionId, recordedTaskRef)) {
+        return [];
+      }
       // A task session only carries interactions the owner actually bound to
       // that task. An unbound draft, clarification or status query stays in the
       // project overview; the selected task id is never a fallback owner.
@@ -6303,7 +6387,11 @@ export class UiRuntimeService {
     const facts = await this.productBoardReadFacts(selection);
     const boardIndex = composeProductBoardIndex(facts.input);
     const selectedTaskId = selection.taskId;
-    const taskEvents: readonly ProductTaskEventFact[] = selectedTaskId === undefined
+    const allInteractions = this.explicitIntake.exportState().interactions;
+    const hiddenSelectedTask = selectedTaskId !== undefined
+      && this.isTaskHiddenInFlow(selectedTaskId.value, allInteractions, facts.snapshots);
+    const visibleToolEvents = hiddenSelectedTask ? [] : toolEvents;
+    const taskEvents: readonly ProductTaskEventFact[] = selectedTaskId === undefined || hiddenSelectedTask
       ? []
       : facts.snapshots
           .filter((snapshot) => snapshot.taskId.value === selectedTaskId.value)
@@ -6314,7 +6402,7 @@ export class UiRuntimeService {
       organId: this.options.organId,
       messages: this.explicitInteractionMessages(selection, this.options.organId, facts.snapshots),
       taskEvents,
-    }), ...toolEvents.map(toolEvent => ({
+    }), ...visibleToolEvents.map(toolEvent => ({
       ref: { eventId: toolEvent.eventId, sourceId: 'runtime-task-event', scope: { organId: this.options.organId, taskId: toolEvent.scope.taskId } },
       targetRef: { kind: 'interaction' as const, taskRef: toolEvent.scope.taskId, scope: toolEvent.scope },
       actor: { kind: 'unknown' as const, sourceKind: 'runtime-task-event', sourceRef: toolEvent.kind },
@@ -6334,7 +6422,7 @@ export class UiRuntimeService {
     });
     const result: ProductSessionReadWithDebug = {
       boardIndex,
-      ...(selectedTaskId === undefined ? {} : { toolEvents }),
+      ...(selectedTaskId === undefined ? {} : { toolEvents: visibleToolEvents }),
       ...(usage.ok ? { usage: usage.value } : { usage: null, usageFailure: usage.failure }),
       messages: sessionId === undefined
         ? messages
@@ -6344,9 +6432,11 @@ export class UiRuntimeService {
           || (message.ref.sourceId === 'explicit-intake' && message.ref.eventId === sessionId)),
     };
     if (!options.debugRequest || selectedTaskId !== undefined) return result;
+    const visibleInteractions = allInteractions.filter((interaction) =>
+      !this.isInteractionHiddenInFlow(interaction.interactionId, this.explicitInteractionTaskRef(interaction)));
     const currentInteraction = sessionId === undefined
-      ? this.explicitIntake.exportState().interactions.at(-1)
-      : this.explicitIntake.exportState().interactions.find((interaction) => interaction.interactionId === sessionId);
+      ? visibleInteractions.at(-1)
+      : visibleInteractions.find((interaction) => interaction.interactionId === sessionId);
     if (currentInteraction === undefined) {
       return { ...result, debug: {
         request: { ok: false, failure: {

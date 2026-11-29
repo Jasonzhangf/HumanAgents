@@ -12,7 +12,7 @@ const text = (value) => JSON.stringify(value)
 
 // Audit receipt: loop keywords and array entries became fictitious commands.
 // Impact: misleading primary action. Cheap exact-shape tests execute no shell.
-test('compound scripts use the supplied action instead of interpreting shell grammar', () => {
+test('compound scripts show executed command alongside optional description and workdir', () => {
   const description = 'Collect git metadata (branch, last commit, worktrees, branches) per repo'
   for (const command of [
     'cd "$HOME/github" && for repo in *; do if [ -d "$repo/.git" ]; then git -C "$repo" status; fi; done',
@@ -26,27 +26,28 @@ test('compound scripts use the supplied action instead of interpreting shell gra
   ]) {
     const args = { command, description, workdir: '/workspace/repos' }
     const before = JSON.stringify(args)
-    assert.deepEqual(shellSemantics('bash', args), {
-      title: description,
-      workdir: '/workspace/repos',
-      lines: [],
-    }, command)
+    const view = shellSemantics('bash', args)
+    assert.ok(view.title.startsWith('执行了命令 '), command)
+    assert.equal(view.workSummary, description)
+    assert.equal(view.workdir, '/workspace/repos')
+    assert.deepEqual(view.lines, [])
     assert.equal(JSON.stringify(args), before)
   }
 })
 
-test('historical scripts without description have bounded honest intent and actual result', () => {
+test('historical unparsed scripts keep executed command, workdir, exit code and actual output', () => {
   const args = { command: 'paths=(\n/repo/one\n/repo/two\n); for p in "${paths[@]}"; do cat "$p"; done', workdir: '/actual/root' }
   assert.deepEqual(shellSemantics('bash', args, report('actual output', { exitCode: 7 })), {
-    title: '执行脚本',
+    title: '执行了命令 paths=(; /repo/one; /repo/two; ); for p in "${paths[@]}"; do cat "$p"; done',
     workdir: '/actual/root',
     summary: '退出码：7',
     lines: [{ kind: 'text', text: 'actual output' }],
   })
   const long = shellSemantics('bash', { ...args, description: 'x'.repeat(1000), workdir: 'p'.repeat(1000) })
-  assert.equal(long.title, 'x'.repeat(240) + '…')
+  assert.ok(long.title.startsWith('执行了命令 '))
+  assert.equal(long.workSummary, 'x'.repeat(240) + '…')
   assert.equal(long.workdir, 'p'.repeat(240) + '…')
-  assert.equal(shellSemantics('bash', { ...args, description: '  ' }).title, '执行脚本')
+  assert.equal(shellSemantics('bash', { ...args, description: '  ' }).workSummary, undefined)
 })
 
 test('a description does not replace understood simple command and pipeline details', () => {
@@ -85,16 +86,15 @@ test('quoted metacharacters stay literal and complex syntax keeps a safe executa
   assert.ok(quoted.subject.includes('a|b > c; d'))
   assert.doesNotMatch(text(quoted), /管道|重定向/)
   for (const [command, title] of [
-    ['rg "$PATTERN" src', /搜索/],
-    ['cat $(find .)', /读取文件/],
-    ['cat `pwd`', /读取文件/],
-    ['cat *.txt', /读取文件/],
-    ['cat <(echo hi)', /读取文件/],
-    ["cat 'unclosed", /读取文件/],
+    ['rg "$PATTERN" src', /^执行了命令 rg "\$PATTERN" src/],
+    ['cat $(find .)', /^执行了命令 cat \$\(find \.\)/],
+    ['cat `pwd`', /^执行了命令 cat `pwd`/],
+    ['cat *.txt', /^执行了命令 cat \*\.txt/],
+    ['cat <(echo hi)', /^执行了命令 cat <\(echo hi\)/],
+    ["cat 'unclosed", /^执行了命令 cat 'unclosed/],
   ]) {
     const view = card(command)
     assert.match(view.title, title, command)
-    assert.notEqual(view.title, '执行命令', command)
   }
   const sequence = card('cat a; rm b')
   assert.match(sequence.title, /读取文件/)
@@ -130,15 +130,14 @@ test('static options describe search intent, lists, input and writes without arg
   ]) assert.equal(card(command, report()).subject, subject, command)
   assert.match(card('rg --files src', report('src/a.ts')).title, /文件名/)
   assert.doesNotMatch(card('rg --files src', report('src/a.ts')).summary ?? '', /搜索命中/)
-  for (const [command, title] of [
-    ['rg --unknown value TODO src', /搜索/],
-    ['grep -f patterns src', /搜索/],
+  for (const [command, expectedTitle] of [
+    ['rg --unknown value TODO src', /^执行了命令 rg --unknown value TODO src$/],
+    ['grep -f patterns src', /^执行了命令 grep -f patterns src$/],
     ['cat a || cat b', /读取文件/],
-    ['git status &&', /状态/],
+    ['git status &&', /^执行了命令 git status &&$/],
   ]) {
     const view = card(command)
-    assert.match(view.title, title, command)
-    assert.ok(view.subject, command)
+    assert.match(view.title, expectedTitle, command)
   }
   assert.match(card('cat a 2> err').subject, /读取 a/)
   assert.doesNotMatch(JSON.stringify(card('cat a 2> err')), /输出到 err/)
@@ -184,18 +183,26 @@ test('pending, missing, empty, failed and interrupted reports retain their real 
   assert.match(card('cat a', report('', { exitCode: null, timedOut: true, aborted: true, signal: 'SIGTERM' })).summary, /超时.*取消.*SIGTERM/)
 })
 
-test('description replaces unexpanded command chains without mechanical placeholder spam', () => {
+test('unparsed commands show executed command args and output preview without mechanical placeholder spam', () => {
   const command = 'pwd; ls -a "$(pwd)" | head -50; echo \'---\'; ls -a /Users/fanzhang/.humanagent 2>/dev/null | head -30'
   const view = shellSemantics('bash', {
     command,
     description: '确认工作区根目录与 .humanagent 目录',
     workdir: '/workspace/project',
-  }, report())
-  assert.equal(view.title, '确认工作区根目录与 .humanagent 目录')
+  }, report('recv receive_id=123\n{\n  "count": 1\n}'))
+  assert.equal(view.title, `执行了命令 ${command}`)
+  assert.equal(view.workSummary, '确认工作区根目录与 .humanagent 目录')
   assert.equal(view.subject, undefined)
   assert.equal(view.workdir, '/workspace/project')
   assert.equal(view.summary, undefined)
+  assert.equal(view.lines[0].text, 'recv receive_id=123')
   assert.doesNotMatch(JSON.stringify(view), /无法完整解析|未展开|整体退出码|不能由整体退出码确认|输出为空/)
+
+  const uncategorized = shellSemantics('bash', {
+    command: 'collab recv --timeout 0; zterm exec 2 --timeout 5000',
+  }, report('count: 1'))
+  assert.equal(uncategorized.title, '执行了命令 collab recv --timeout 0; zterm exec 2 --timeout 5000')
+  assert.equal(uncategorized.lines[0].text, 'count: 1')
 })
 
 test('newlines and safe descriptor redirection omit mechanical disclaimers', () => {

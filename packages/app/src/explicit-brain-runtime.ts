@@ -1758,15 +1758,35 @@ export function createProviderExplicitBrainInterpreter(input: {
           assignmentId: `explicit-interpret-${identity}`,
           payload: {},
         });
+        let pendingOutputText = '';
+        let activeOutputMeta: { readonly turnId?: string; readonly requestId?: string } = {};
+        const flushOutputText = (): void => {
+          if (pendingOutputText.trim() === '') {
+            pendingOutputText = '';
+            return;
+          }
+          request.onStep?.({
+            kind: 'response.streaming',
+            summary: pendingOutputText,
+            ...(activeOutputMeta.turnId === undefined ? {} : { turnId: activeOutputMeta.turnId }),
+            ...(activeOutputMeta.requestId === undefined ? {} : { requestId: activeOutputMeta.requestId }),
+          });
+          pendingOutputText = '';
+        };
         while (true) {
           const exhausted = observations.exhausted();
           if (exhausted !== undefined) throw new Error(`interaction request budget exhausted: ${exhausted}`);
           const step = await observations.next();
           if (step.kind === 'deadline') continue;
-          if (step.step.done) { observationDrained = true; break; }
+          if (step.step.done) {
+            flushOutputText();
+            observationDrained = true;
+            break;
+          }
           const providerEvent = step.step.value.providerEvent;
           observations.note(providerEvent);
           if (providerEvent.kind === 'tool') {
+            flushOutputText();
             const result = providerEvent.toolResult;
             const call = result ?? providerEvent.toolCall;
             const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
@@ -1801,14 +1821,30 @@ export function createProviderExplicitBrainInterpreter(input: {
               ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
             });
           }
-          if (!responseStreamingStepEmitted && providerEvent.kind === 'output') {
-            responseStreamingStepEmitted = true;
-            request.onStep?.({
-              kind: 'response.streaming',
-              summary: '模型正在输出',
-              ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
-              ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-            });
+          if (providerEvent.kind === 'output') {
+            const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
+            if (!responseStreamingStepEmitted) {
+              responseStreamingStepEmitted = true;
+              if (delta === '') {
+                request.onStep?.({
+                  kind: 'response.streaming',
+                  summary: '模型正在输出',
+                  ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                  ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                });
+              }
+            }
+            if (delta.length > 0) {
+              const metaChanged = (providerEvent.turnId !== undefined && providerEvent.turnId !== activeOutputMeta.turnId)
+                || (providerEvent.requestId !== undefined && providerEvent.requestId !== activeOutputMeta.requestId);
+              if (metaChanged && pendingOutputText.trim() !== '') flushOutputText();
+              activeOutputMeta = {
+                ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+              };
+              pendingOutputText += delta;
+              if (pendingOutputText.includes('\n') || pendingOutputText.length >= 80) flushOutputText();
+            }
           }
         }
         settleAttempted = true;

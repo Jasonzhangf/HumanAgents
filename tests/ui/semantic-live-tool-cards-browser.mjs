@@ -55,6 +55,7 @@ const taskStreamUrls = []
 let interactionCount = 0
 const taskStreamOpens = new Map()
 let releaseTools = false
+let releaseToolResults = false
 let releaseResults = false
 
 await mkdir(evidence, { recursive: true })
@@ -87,8 +88,10 @@ try {
       // records them. Gates let the browser observe the real interval between
       // each live fact instead of only a final mock terminal.
       const events = [toolEvent(index, 'execution.started', 9, { summary: '任务已开始执行' })]
-      if (opens > 1 && releaseTools) events.push(bashCall, bashCall, fileCall)
-      if (opens > 1 && releaseResults) events.push(bashResult, fileResult,
+      if (opens > 1 && releaseTools) events.push(
+        toolEvent(index, 'provider.output', 9, { summary: '正在检查项目发布条件并核对配置。' }),
+        bashCall, bashCall, fileCall)
+      if (opens > 1 && releaseToolResults) events.push(bashResult, fileResult,
         toolEvent(index, 'provider.tool-result', 50, {
           callId: `bash-live-${index}`, toolId: 'bash', requestId: `other-request-${index}`,
           operationId: `other-operation-${index}`, status: 'failed',
@@ -99,14 +102,20 @@ try {
         }),
         toolEvent(index, 'provider.tool-result', 61, {
           callId: `end-live-${index}`, toolId: 'humanagent.turn.end', status: 'succeeded',
-        }),
+        }))
+      if (opens > 1 && releaseResults) events.push(
         toolEvent(index, 'execution.terminal', 70, { summary: '本轮执行结束', terminalPhase: 'final' }))
       const body = `retry: 2000\n${events.map(event => sendSse(event.kind, event)).join('')}`
       return route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' },
         body })
     }
     if (pathname.endsWith('/tool-output')) return route.fulfill(json(report))
+    if (pathname === '/fixture/release-tool-results') {
+      releaseToolResults = true
+      return route.fulfill(json({ released: true }))
+    }
     if (pathname === '/fixture/release-result') {
+      releaseToolResults = true
       releaseResults = true
       return route.fulfill(json({ released: true }))
     }
@@ -204,13 +213,15 @@ try {
   await page.waitForTimeout(1200)
   assert.notEqual(await startedClock.innerText(), startedFirst, 'execution-started receipt clock advances while tool events are pending')
   await page.evaluate(async () => { await fetch('/fixture/release-tools') })
-  await page.waitForTimeout(500)
-  assert.equal(await page.locator('.mt-stream .tool-card').count(), 0,
-    'active execution rounds keep main conversation compact without rendering inline tool cards')
+  const firstBashCard = page.locator('.mt-stream .tool-card[data-tool-id="bash"]').first()
+  await firstBashCard.waitFor({ timeout: 8000 })
+  assert.equal(await firstBashCard.getAttribute('data-status'), 'pending')
+  await page.locator('.mt-stream .mt-live-prose', { hasText: '正在检查项目发布条件并核对配置。' }).waitFor({ timeout: 8000 })
+  assert.match(await page.locator('.mt-stream .tool-card[data-tool-class="internal-helper"]').innerText(), /读取任务结果.*预算任务/s)
   assert.equal(await page.locator('textarea[name=rawInput]').isEnabled(), true,
     'a running first input does not lock the composer')
   assert.equal(await page.locator('#entry-form button[type="submit"]').isEnabled(), true)
-  receipt.checks.push('Alex task SSE shows single started state and omits inline tool cards during execution rounds')
+  receipt.checks.push('Alex live stream renders prose and tool cards inline during active execution')
   await page.screenshot({ path: join(evidence, 'live-tools-running.png'), fullPage: true })
 
   await page.locator('textarea[name=rawInput]').fill(sameInput)
@@ -224,17 +235,11 @@ try {
   assert.equal(await page.locator('#entry-form button[type="submit"]').isEnabled(), true)
   receipt.checks.push('second input stays independent while the first task runs and another receipt waits for clarification')
 
-  await page.evaluate(async () => { await fetch('/fixture/release-result') })
-  const toolDetails = page.locator('[data-turn-id="turn-live"] details.mt-tool-details')
-  await toolDetails.waitFor({ timeout: 8000 })
-  await toolDetails.locator(':scope > summary').click()
-  const firstBashCard = page.locator('.tool-card[data-tool-id="bash"]').first()
-  await firstBashCard.waitFor({ timeout: 8000 })
+  await page.evaluate(async () => { await fetch('/fixture/release-tool-results') })
   await page.waitForFunction(() => document.querySelector('.tool-card[data-tool-id="bash"]')?.dataset.status === 'succeeded', undefined, { timeout: 8000 })
   const bashBorder = await firstBashCard.evaluate(node => getComputedStyle(node).borderTopColor)
   assert.notEqual(bashBorder, 'rgba(0, 0, 0, 0)')
   assert.doesNotMatch(await firstBashCard.innerText(), /执行成功/)
-  assert.match(await page.locator('.tool-card[data-tool-class="internal-helper"]').innerText(), /读取任务结果.*预算任务/s)
   assert.equal(await page.locator('.tool-card[data-tool-id="humanagent.turn.end"]').count(), 0)
   const activeBashText = await firstBashCard.innerText()
   assert.doesNotMatch(activeBashText, /不同请求的迟到结果|late\.other-request/)
@@ -254,8 +259,11 @@ try {
   await firstBashCard.locator('.tool-read-output').click()
   await page.waitForFunction(() => document.querySelector('.tool-card[data-tool-id="bash"] .tool-output')?.textContent.includes('实时工具输出'),
     undefined, { timeout: 8000 })
+
+  await page.evaluate(async () => { await fetch('/fixture/release-result') })
   await page.getByText('项目发布条件核对完成：全部检查通过。', { exact: false }).waitFor({ timeout: 8000 })
-  receipt.checks.push('settled turn folds execution steps cleanly with border status semantics and returns conclusion summary; late and turn-end facts do not become cards')
+  await page.waitForFunction(() => document.querySelectorAll('.mt-stream .tool-card').length === 0, undefined, { timeout: 8000 })
+  receipt.checks.push('live tools render with green/red borders and preview while running, and settled turn omits persistent tool cards')
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 })

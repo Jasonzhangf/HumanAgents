@@ -97,6 +97,8 @@ function toolCard(row, readOutput, previous, finished) {
   if (toolId) card.dataset.toolId = toolId
   if (execution?.runtimeId) card.dataset.runtimeId = execution.runtimeId
   const semantic = element('div', undefined, 'tool-semantic')
+  const commandPreview = toolId === 'bash' ? element('pre', '', 'tool-command-preview') : undefined
+  if (commandPreview) commandPreview.hidden = true
   let immediateSemantics
   function present(report) {
     const value = toolSemantics(toolId, argumentsValue, report)
@@ -107,7 +109,19 @@ function toolCard(row, readOutput, previous, finished) {
     if (value.workSummary && value.workSummary !== value.subject && value.workSummary !== value.title) {
       semantic.append(element('p', value.workSummary, 'tool-work-summary'))
     }
+    if (value.workdir) semantic.append(element('p', `工作目录：${value.workdir}`, 'tool-workdir'))
     if (value.summary && report !== undefined) semantic.append(element('p', value.summary, 'tool-summary'))
+    if (commandPreview) {
+      if (report !== undefined && value.lines?.length) {
+        const previewRows = value.lines.slice(0, 4).map(line => line.text)
+        const moreCount = value.lines.length > 4 ? `\n… 还有 ${value.lines.length - 4} 行（见完整结果）` : ''
+        commandPreview.textContent = previewRows.join('\n') + moreCount
+        commandPreview.hidden = false
+      } else {
+        commandPreview.textContent = ''
+        commandPreview.hidden = true
+      }
+    }
     if (!RAW_TEXT_TOOLS.has(toolId) && value.lines?.length) {
       const diff = DIFF_TOOLS.has(toolId)
       const lines = value.lines.filter(line => !bodyPlaceholders.has(line.text)
@@ -135,6 +149,7 @@ function toolCard(row, readOutput, previous, finished) {
   }
   if (Object.hasOwn(ACTOR, execution?.role)) card.append(element('span', ACTOR[execution.role], 'tool-actor muted'))
   card.append(semantic)
+  if (commandPreview) card.append(commandPreview)
   if (card.dataset.toolClass === 'internal-helper') card.append(element('span', '内部步骤', 'tool-kind-chip'))
   const status = row.result?.status
   const state = row.result
@@ -272,8 +287,53 @@ export function disposeToolBody(host) {
   bodies.delete(host)
 }
 
+const IGNORED_STEP_SUMMARIES = new Set(['模型正在输出', '模型正在思考', '内置工具已调用', '内置工具已返回', '未投影'])
+
+function isRawToolPayloadLeak(text) {
+  if (!text.startsWith('{')) return false
+  if (/"(?:command|file_path|old_string|new_string|decision|skillIds|taskId)"\s*:/.test(text)) return true
+  if (!text.endsWith('}')) return false
+  try {
+    const parsed = JSON.parse(text)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+  } catch {
+    return false
+  }
+}
+
+/** Collect chronological model prose chunks from execution events and explicit steps. */
+export function turnTextEvents(turn = {}) {
+  const result = []
+  const seen = new Set()
+  const turnText = typeof turn.text === 'string' ? turn.text.trim() : ''
+  const skipFinalDuplicate = turn.kind === 'message' || turn.kind === 'result'
+  const push = (seq, id, text) => {
+    const trimmed = typeof text === 'string' ? text.trim() : ''
+    if (!trimmed || IGNORED_STEP_SUMMARIES.has(trimmed) || isRawToolPayloadLeak(trimmed)) return
+    if (skipFinalDuplicate && turnText && trimmed === turnText) return
+    const key = `text:${id}`
+    if (seen.has(key)) return
+    seen.add(key)
+    result.push({ key, seq: Number.isSafeInteger(seq) ? seq : 0, text: trimmed })
+  }
+  for (const event of turn.statusFacts?.events ?? []) {
+    if (event?.kind !== 'provider.output') continue
+    push(event.seq, `event:${event.eventId ?? event.seq}:${event.requestId ?? ''}`, event.summary)
+  }
+  for (const step of turn.explicitSteps ?? turn.statusFacts?.steps ?? []) {
+    if (step?.kind !== 'response.streaming') continue
+    push(step.seq, `step:${step.seq}:${step.requestId ?? ''}`, step.summary)
+  }
+  return result.sort((a, b) => a.seq - b.seq)
+}
+
+function proseCard(entry) {
+  const node = element('p', entry.text, 'mt-live-prose')
+  return { node, dispose() { node.remove() } }
+}
+
 // Keep open results and details through unchanged polling; no execution state.
-export function renderToolBody(host, events, readOutput, { finished = false, isRowFinished, hideTransientErrors = false, taskState, statusEvents } = {}) {
+export function renderToolBody(host, events, readOutput, { finished = false, isRowFinished, hideTransientErrors = false, taskState, statusEvents, textEvents = [] } = {}) {
   const previous = bodies.get(host) ?? new Map()
   const next = new Map()
   const timeline = Array.isArray(statusEvents) && statusEvents.length > 0 ? statusEvents : events
@@ -283,7 +343,37 @@ export function renderToolBody(host, events, readOutput, { finished = false, isR
     const hasFailure = row.result.status === 'failed' || row.result.error !== undefined
     return !(hasFailure && isSupersededEvent(superseded, row.result))
   })
-  for (const row of rows) {
+  const entries = [
+    ...rows.map((row, index) => ({
+      kind: 'tool',
+      key: row.key,
+      seq: row.call?.seq ?? row.result?.seq ?? index,
+      order: index,
+      row,
+    })),
+    ...(Array.isArray(textEvents) ? textEvents.map((item, index) => ({
+      kind: 'text',
+      key: item.key,
+      seq: Number.isSafeInteger(item.seq) ? item.seq : 0,
+      order: rows.length + index,
+      item,
+    })) : []),
+  ]
+  if (Array.isArray(textEvents) && textEvents.length > 0) {
+    entries.sort((a, b) => (a.seq - b.seq) || (a.order - b.order))
+  }
+  for (const entry of entries) {
+    if (entry.kind === 'text') {
+      const signature = JSON.stringify(['text', entry.item.text])
+      const old = previous.get(entry.key)
+      const item = old?.signature === signature ? old : { signature, ...proseCard(entry.item) }
+      next.set(entry.key, item)
+      const atPosition = host.children[next.size - 1]
+      if (atPosition && atPosition !== item.node) host.insertBefore(item.node, atPosition)
+      else if (!atPosition) host.append(item.node)
+      continue
+    }
+    const row = entry.row
     const rowFinished = typeof isRowFinished === 'function' ? isRowFinished(row, finished) : finished
     // Journal events are immutable; arguments need no eager JSON copy to poll.
     const signature = JSON.stringify([rowFinished, { ...row, call: row.call && { ...row.call, arguments: undefined }, result: row.result && { ...row.result, arguments: undefined } }])

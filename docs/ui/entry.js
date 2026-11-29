@@ -451,7 +451,7 @@ export function mergeLiveExplicitToolEvents(recorded = [], live = []) {
 
 export function liveToolEvent(step, interactionId) {
   if (step.kind !== 'tool.started' && step.kind !== 'tool.finished') return undefined
-  if (step.tool?.kind === 'select-skills' || step.tool?.kind === 'submit-turn') return undefined
+  if (step.tool?.kind === 'select-skills') return undefined
   const toolId = step.tool?.kind ? `humanagent.internal.${step.tool.kind}` : undefined
   if (!toolId || !step.tool?.callId) return undefined
   return {
@@ -1555,6 +1555,17 @@ function mergeToolFact(events = [], event) {
     .sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0))
 }
 
+function mergeOutputFact(events = [], event) {
+  if (event?.kind !== 'provider.output') return events
+  const summary = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : ''
+  if (summary.trim() === '') return events
+  const eventId = event.eventId || `output:${event.seq ?? events.length}`
+  return [
+    ...events.filter(item => (item.eventId || `output:${item.seq}`) !== eventId),
+    { ...event, eventId, summary },
+  ].sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0))
+}
+
 /**
  * Continue an accepted task on its task-scoped execution stream. This stream
  * supports subscription before the first operation exists and replays the same
@@ -1577,6 +1588,10 @@ function observeAttemptExecution(attempt, landing) {
     }
     if (typeof event.operationId === 'string') attempt.operationId = event.operationId
     if (typeof event.taskId?.value === 'string') attempt.executionTaskId = event.taskId.value
+    if (event.kind === 'provider.output') {
+      attempt.outputEvents = mergeOutputFact(attempt.outputEvents, event)
+      paintSubmission()
+    }
     if (event.kind === 'provider.tool' || event.kind === 'provider.tool-result') {
       attempt.toolEvents = mergeToolFact(attempt.toolEvents, event)
       paintSubmission()

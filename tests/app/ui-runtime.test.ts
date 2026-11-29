@@ -13458,6 +13458,11 @@ test('POST /api/main-topic/history/remove hides finished rounds cleanly without 
     };
     assert.deepEqual(clearedBody.removedRoundKeys, [`interaction:${secondId}`]);
     assert.equal(clearedBody.projection.rounds.some((r) => r.roundKey === `task:${createdTask.taskId.value}`), true);
+    const sessionAfterClearRes = await fetch(`${server.url}/api/product/session?projectKey=${encodeURIComponent(paths.projectKey)}&mode=fake`);
+    assert.equal(sessionAfterClearRes.status, 200);
+    const sessionAfterClear = await sessionAfterClearRes.json() as { readonly messages: readonly { readonly ref?: { readonly eventId?: string } }[] };
+    assert.equal(sessionAfterClear.messages.some((m) => m.ref?.eventId?.startsWith(secondId)), false, 'removed history round must also be omitted from session ledger messages');
+    assert.equal(service.dashboard().recentInputs.some((entry) => entry.text === '2+2?'), false, 'removed history round must also be omitted from recentInputs');
 
     // P2 rollback check: failed journal persist must keep round visible in memory.
     const rollbackInput = await fetch(`${server.url}/api/explicit/inputs`, {

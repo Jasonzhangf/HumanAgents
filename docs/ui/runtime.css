@@ -1107,6 +1107,15 @@ pre {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.progress-timing-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 4px 0;
+}
+.progress-timing-details[open] > summary {
+  margin-bottom: 8px;
+}
 .quick-create-policy {
   display: flex;
   align-items: center;

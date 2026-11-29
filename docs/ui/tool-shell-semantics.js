@@ -128,6 +128,10 @@ function lex(command) {
 
 const bounded = (value, limit = 160) => value.length > limit ? value.slice(0, limit) + '…' : value
 const targets = (values, fallback) => values.length ? values.map((value) => bounded(value)).join('、') : fallback
+const formatRawCommand = (command) => String(command ?? '')
+  .trim()
+  .replace(/\s*\r?\n\s*/g, '; ')
+  .replace(/[ \t]+/g, ' ')
 
 function genericAction(name) {
   const label = name.length ? name : '未知'
@@ -214,12 +218,12 @@ function action(words, input) {
   }
   if ((['npm', 'pnpm', 'yarn', 'bun'].includes(name) && /^(?:run )?(?:test|test:[\w:-]+)(?: |$)/.test(args.join(' '))) || (name === 'node' && args[0] === '--test') || ['pytest', 'vitest', 'jest'].includes(name) || (name === 'cargo' && args[0] === 'test')) return { title: '运行测试', subject: '运行测试' }
   if ((['npm', 'pnpm', 'yarn', 'bun'].includes(name) && /^(?:run )?build(?::[\w:-]+)?(?: |$)/.test(args.join(' '))) || ['make', 'cmake', 'tsc'].includes(name) || (name === 'cargo' && args[0] === 'build')) return { title: '构建项目', subject: '构建项目' }
-  return { title: '执行命令', subject: '执行 ' + bounded(name) + ' 命令' }
+  return undefined
 }
 
 function describe(command) {
   const parsed = lex(command)
-  if (!parsed.items.length) return { title: '执行命令' }
+  if (!parsed.items.length) return { title: '执行了命令', unparsed: true }
   const stages = [{ words: [], redirects: [] }]
   let pipeline = false, sequence = false, unexpanded = parsed.incomplete
   for (let i = 0; i < parsed.items.length; i++) {
@@ -228,7 +232,7 @@ function describe(command) {
     if (['|', '&&', '||', ';', '&'].includes(token.op)) {
       if (!stage.words.length) {
         if (i === parsed.items.length - 1) { unexpanded = true; continue }
-        return { ...genericAction(parsed.items.find((item) => item.word)?.word ?? ''), sequence: true, unexpanded: true }
+        return { unparsed: true, sequence: true, unexpanded: true }
       }
       if (token.op === '|') pipeline = true
       else sequence = true
@@ -244,18 +248,17 @@ function describe(command) {
       stage.redirects.push({ target: target.word, append: token.op === '>>', fd: token.fd })
       continue
     }
-    // Stop at grammar this reader does not interpret. Do not turn loop bodies,
-    // assignment values or a substituted executable into a list of actions.
-    // This is a presentation boundary, not shell validation or execution policy.
+    // Stop at grammar this reader does not interpret cleanly so the UI shows the
+    // literal executed command instead of inventing partial stage titles.
     if (!stage.words.length && (token.unsafe
-      || /^(?:for|while|until|if|then|else|elif|fi|do|done|case|esac|select|function|export)$/.test(token.word)
+      || /^(?:for|while|until|if|then|else|elif|fi|do|done|case|esac|select|function|export|set)$/.test(token.word)
       || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(token.word))) {
-      return { title: '执行脚本', compound: true, sequence: true, unexpanded: true }
+      return { unparsed: true, compound: true, sequence: true, unexpanded: true }
     }
     stage.words.push(token)
   }
   if (!stages.at(-1).words.length) {
-    if (stages.length === 1) return { ...genericAction(parsed.items.find((item) => item.word)?.word ?? ''), sequence, unexpanded: true }
+    if (stages.length === 1) return { unparsed: true, sequence, unexpanded: true }
     stages.pop()
     unexpanded = true
   }
@@ -264,12 +267,13 @@ function describe(command) {
     const unsafe = stage.words.some((word) => word.unsafe)
     if (unsafe) unexpanded = true
     const words = stage.words.map((word) => word.word)
-    return unsafe ? genericAction(words[0]) : action(words, stage.input) ?? genericAction(words[0])
+    return unsafe ? undefined : action(words, stage.input)
   })
-  if (!actions[0]) return { ...genericAction(''), sequence, unexpanded }
+  if (unexpanded || actions.some((item) => item === undefined)) {
+    return { unparsed: true, pipeline, sequence, redirects: stages.flatMap((stage) => stage.redirects), unexpanded }
+  }
   const parts = []
   for (let i = 0; i < stages.length; i++) {
-    if (!actions[i]) continue
     const label = actions[i].subject || actions[i].title
     if (!label) continue
     const connector = stages[i].connector === '&&' ? '成功后' : stages[i].connector === '||' ? '失败后' : ''
@@ -285,14 +289,15 @@ function describe(command) {
     pipeline,
     sequence,
     redirects: stages.flatMap((stage) => stage.redirects),
-    unexpanded,
+    unexpanded: false,
   }
 }
 
 /** Pure bash presentation plugin; the complete report belongs in folded details. */
 export function shellSemantics(toolId, args, report) {
   if (toolId !== 'bash') return { title: '执行工具' }
-  const info = describe(typeof args?.command === 'string' ? args.command : '')
+  const rawCommand = typeof args?.command === 'string' ? args.command : ''
+  const info = describe(rawCommand)
   const summary = []
   const exit = Number.isInteger(report?.exitCode) ? report.exitCode : undefined
   const interrupted = report?.timedOut === true || report?.aborted === true || typeof report?.signal === 'string'
@@ -331,11 +336,20 @@ export function shellSemantics(toolId, args, report) {
   const workdir = typeof args?.workdir === 'string' && args.workdir.trim() !== ''
     ? bounded(args.workdir.trim(), 240)
     : undefined
-  const preferDescription = Boolean(workSummary) && (info.compound || info.sequence || info.pipeline || info.unexpanded || info.generic)
+  if (info.unparsed) {
+    const formatted = formatRawCommand(rawCommand)
+    const title = formatted ? `执行了命令 ${bounded(formatted, 200)}` : '执行了命令'
+    return {
+      title,
+      ...(workSummary && workSummary !== formatted ? { workSummary } : {}),
+      ...(workdir ? { workdir } : {}),
+      ...(summary.length ? { summary: summary.join('；') } : {}),
+      lines,
+    }
+  }
+  const preferDescription = Boolean(workSummary) && (info.pipeline || info.sequence)
   const title = preferDescription ? workSummary : info.title
-  const subject = preferDescription && (info.compound || info.unexpanded || info.generic)
-    ? undefined
-    : info.subject
+  const subject = info.subject
   return {
     title,
     ...(subject ? { subject } : {}),

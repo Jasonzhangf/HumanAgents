@@ -49,6 +49,7 @@ export function explicitStepsWithToolEvents(steps = [], interactionId) {
     'read-task-result': 'humanagent.internal.read-task-result',
     'project-snapshot': 'humanagent.internal.project-snapshot',
     'resume-task': 'humanagent.internal.resume-task',
+    'submit-turn': 'humanagent.internal.submit-turn',
   }
   return steps.flatMap(step => {
     if (step.kind !== 'tool.started' && step.kind !== 'tool.finished') return []

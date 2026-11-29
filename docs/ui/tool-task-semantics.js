@@ -155,6 +155,15 @@ export function taskSemantics(toolId, args, report) {
     field('任务', input.title)
     field('继续状态', ownLabel(CONTINUATION_LABELS, input.continuation, input.continuation))
     explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.submit-turn') {
+    title = '提交本轮判断'
+    const decisionLabels = {
+      answer: '直接答复', 'status-query': '汇报任务状态', clarification: '请用户补充信息',
+      create: '整理新任务', append: '整理追加要求', change: '整理变更要求', partial: '本轮部分完成，可继续',
+    }
+    const kind = ownLabel(decisionLabels, input.decision, input.decision)
+    subject = [kind, string(input.title)].filter(Boolean).join(' · ') || undefined
+    explained = Boolean(subject)
   } else if (toolId === 'humanagent.turn.end' || toolId === 'humanagent_turn_end') {
     title = '提交本轮结果与后续安排'
     const turnSummary = record(input.summary)

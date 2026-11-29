@@ -242,8 +242,16 @@ export function submissionView(projection, attempts) {
         && !staleClarificationSnapshot
         && !hasSettledDurableReply
         && latestClarification?.answer === undefined
+      const mergedStatusEvents = attempt.outputEvents?.length
+        ? [
+          ...(target.statusFacts?.events ?? []),
+          ...attempt.outputEvents.filter(item => !(target.statusFacts?.events ?? []).some(existing =>
+            existing.kind === 'provider.output' && existing.seq === item.seq)),
+        ].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+        : target.statusFacts?.events
       turns[officialIndex] = {
         ...target,
+        ...(mergedStatusEvents ? { statusFacts: { ...(target.statusFacts ?? {}), events: mergedStatusEvents } } : {}),
         ...(mergedLocalStatus ? { localStatus: mergedLocalStatus } : {}),
         ...(mergedTools?.length ? { toolEvents: mergedTools } : {}),
         ...(mergedSteps?.length ? { explicitSteps: mergedSteps } : {}),
@@ -264,6 +272,7 @@ export function submissionView(projection, attempts) {
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localSteps,
       ...(liveTools.length ? { toolEvents: liveTools } : {}),
+      ...(attempt.outputEvents?.length ? { statusFacts: { state: snapshot?.state || 'running', events: attempt.outputEvents } } : {}),
       ...(showLocalClarification ? { clarification: buildClarificationControl() } : {}),
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,
