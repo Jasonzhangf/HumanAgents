@@ -438,10 +438,17 @@ export function turnTextEvents(turn = {}) {
       key: item.key,
       opKey: item.opKey,
       seq: item.seq,
+      lastSeq: item.lastSeq,
       text: item.text,
       ...(item.occurredAt ? { occurredAt: item.occurredAt } : {}),
     }))
-    .filter(item => item.text.length > 0 && (!skipFinalDuplicate || item.text.trim() !== turnText))
+    .filter((item, index, list) => {
+      if (item.text.length === 0) return false
+      const opToolAfter = (toolSeqsByOp.get(item.opKey) ?? []).some(seq => seq > item.lastSeq)
+      if (!skipFinalDuplicate || index !== list.length - 1 || opToolAfter) return true
+      return item.text.trim() !== turnText
+    })
+    .map(({ lastSeq: _lastSeq, ...item }) => item)
 }
 
 function proseCard(entry, previous) {

@@ -555,7 +555,12 @@ function paintSubmission() {
       if (removed.size > 0) {
         for (let index = submissionAttempts.length - 1; index >= 0; index -= 1) {
           const id = submissionAttempts[index]?.interactionId
-          if (id && removed.has(`interaction:${id}`)) submissionAttempts.splice(index, 1)
+          if (id && removed.has(`interaction:${id}`)) {
+            explicitStepStops.get(id)?.()
+            executionStepStops.get(id)?.()
+            liveExplicitToolEvents.delete(id)
+            submissionAttempts.splice(index, 1)
+          }
         }
         const savedReceipts = Array.isArray(window.history.state?.entryReceipts)
           ? window.history.state.entryReceipts.filter((item) => item?.interactionId && !removed.has(`interaction:${item.interactionId}`))
@@ -926,7 +931,15 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           else pendingDrafts.delete(attempt.interactionId)
           const finished = intakeFinished.has(attempt.snapshot.state) && !canContinueSubmission(attempt.snapshot)
           attempt.error = finished ? undefined : attempt.processError
-          if (!finished && !explicitStepStops.has(attempt.interactionId)) subscribeExplicitStepStream(attempt)
+          if (finished) explicitStepStops.get(attempt.interactionId)?.()
+          else if (!explicitStepStops.has(attempt.interactionId)) subscribeExplicitStepStream(attempt)
+          const taskId = attempt.executionTaskId
+            ?? (typeof attempt.landing?.taskId === 'string' ? attempt.landing.taskId : attempt.landing?.taskId?.value)
+            ?? (typeof attempt.confirmation?.taskRef === 'string' ? attempt.confirmation.taskRef : attempt.confirmation?.taskRef?.value)
+          const taskRow = taskId ? (projection.tasks || []).find(item => taskIdValue(item?.taskId) === taskId) : undefined
+          if (taskRow && ['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'].includes(taskRow.state)) {
+            executionStepStops.get(attempt.interactionId)?.()
+          }
         } catch (error) {
           attempt.error = error
           mainTopicReadFailures++
@@ -1615,11 +1628,25 @@ function observeAttemptExecution(attempt, landing) {
   const stop = subscribeTaskStepStream(taskIdValue(landing.taskId), event => {
     if (stopped || pageLeaving || attempt.interactionId !== id) return
     attempt.lastExecutionEvent = event
+    if (typeof event.operationId === 'string') {
+      if (attempt.executionTerminal?.operationId
+        && attempt.executionTerminal.operationId !== event.operationId
+        && event.kind !== 'execution.terminal') {
+        attempt.executionTerminal = undefined
+      }
+      attempt.operationId = event.operationId
+    }
     if (event.kind === 'execution.started') {
+      if (attempt.executionTerminal && (!event.operationId
+        || !attempt.executionTerminal.operationId
+        || attempt.executionTerminal.operationId !== event.operationId
+        || (Number.isSafeInteger(event.executionEpoch) && Number.isSafeInteger(attempt.executionTerminal.executionEpoch)
+          && event.executionEpoch >= attempt.executionTerminal.executionEpoch))) {
+        attempt.executionTerminal = undefined
+      }
       attempt.executionStarted = event
       paintSubmission()
     }
-    if (typeof event.operationId === 'string') attempt.operationId = event.operationId
     if (typeof event.taskId?.value === 'string') attempt.executionTaskId = event.taskId.value
     if (event.kind === 'provider.output') {
       attempt.outputEvents = mergeOutputFact(attempt.outputEvents, event)

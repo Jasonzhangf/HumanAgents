@@ -474,6 +474,24 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
       toolBody.children.map(n => n.className === 'mt-live-prose' ? n.textContent : JSON.parse(n.dataset.toolKey).at(-1)),
       ['Prose before helper', 'c1', 'Prose after helper'],
     )
+    const nodesDup = []
+    globalThis.document = { createElement(tag) {
+      const n = new Node(tag); n.style = {}; n.querySelectorAll = () => []; nodesDup.push(n); return n
+    } }
+    const dupHistory = renderMainTopicHistoryDetail({ messageRefs: ['msg:1'], interactionId: 'i2' }, [{
+      turnId: 'msg:1', interactionId: 'i2', role: 'jenny', kind: 'message', text: 'Hello',
+      statusFacts: { state: 'answered', steps: [
+        { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Hello\n  ' },
+        helper,
+        { kind: 'response.streaming', seq: 3, requestId: 'r1', turnId: 't1', summary: 'Later prose' },
+      ] },
+    }])
+    const dupBody = nodesDup.find(n => n.className === 'tool-body')
+    assert.deepEqual(
+      dupBody.children.map(n => n.className === 'mt-live-prose' ? n.textContent : JSON.parse(n.dataset.toolKey).at(-1)),
+      ['Hello\n  ', 'c1', 'Later prose'],
+    )
+    dupHistory.dispose()
     assert.deepEqual(turnTextEvents({
       explicitSteps: [
         { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Hello' },

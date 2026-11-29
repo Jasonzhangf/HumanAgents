@@ -461,14 +461,22 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
     turnId: 'input-request:q', role: 'jenny', kind: 'input-request', taskId: taskId('new'),
     statusFacts: { state: 'waiting', events: [] },
   }
-  const waitingView = submissionView({ turns: [draft, inputReq] }, {
+  const waitingView = submissionView({ turns: [draft, inputReq, {
+    turnId: 'detail-read-error:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+    detailReadError: { message: 'detail read failed' },
+  }] }, {
     ...attempt,
     interactionId: 'i',
     executionTaskId: 'new',
-    outputEvents: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, seq: 2, summary: 'execution prose' }],
+    executionStarted: { kind: 'execution.started', operationId: 'op-2', executionEpoch: 1, occurredAt: '2026-11-28T22:05:00Z' },
+    executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, terminalPhase: 'final', occurredAt: '2026-11-28T22:01:00Z' },
+    outputEvents: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'op-2', executionEpoch: 1, seq: 2, summary: 'execution prose' }],
   })
   assert.equal(waitingView.turns.find(t => t.turnId === 'draft:i').statusFacts.events, undefined)
-  assert.deepEqual(waitingView.turns.find(t => t.turnId === 'input-request:q').statusFacts.events.map(e => e.summary), ['execution prose'])
+  assert.equal(waitingView.turns.find(t => t.turnId === 'detail-read-error:new').statusFacts, undefined)
+  const reqTurn = waitingView.turns.find(t => t.turnId === 'input-request:q')
+  assert.deepEqual(reqTurn.statusFacts.events.map(e => e.summary), ['execution prose'])
+  assert.equal(reqTurn.localStatus.find(r => r.phase === 'execution').running, true)
 
   // Empty legacy summary and missing requestId backfill from live SSE without losing chunks or splitting coalescing
   const partialLegacy = {

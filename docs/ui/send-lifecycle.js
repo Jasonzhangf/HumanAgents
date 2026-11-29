@@ -59,12 +59,22 @@ function mergeToolEvents(existing = [], live = []) {
 }
 
 function buildExecutionRow(executionStarted, executionTerminal) {
-  if (executionTerminal) {
+  const terminalStaleForStart = Boolean(
+    executionStarted && executionTerminal && (
+      (executionStarted.operationId && executionTerminal.operationId
+        && executionStarted.operationId !== executionTerminal.operationId)
+      || (Number.isSafeInteger(executionStarted.executionEpoch)
+        && Number.isSafeInteger(executionTerminal.executionEpoch)
+        && executionStarted.executionEpoch > executionTerminal.executionEpoch)
+    ),
+  )
+  const effectiveTerminal = terminalStaleForStart ? undefined : executionTerminal
+  if (effectiveTerminal) {
     return {
       key: 'execution-terminal', phase: 'execution', running: false,
-      terminalPhase: executionTerminal.terminalPhase,
-      label: executionTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
-      startedAt: executionStarted?.occurredAt, endedAt: executionTerminal.occurredAt, tone: 'success',
+      terminalPhase: effectiveTerminal.terminalPhase,
+      label: effectiveTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
+      startedAt: executionStarted?.occurredAt, endedAt: effectiveTerminal.occurredAt, tone: 'success',
     }
   }
   if (executionStarted) {
@@ -239,6 +249,8 @@ export function submissionView(projection, attempts) {
     const taskExecutionIndex = attemptTaskValue
       ? turns.findLastIndex(turn => turn.role !== 'user'
         && turn.taskId?.value === attemptTaskValue
+        && !turn.detailReadError
+        && !String(turn.turnId ?? '').startsWith('detail-read-error:')
         && ['status', 'result', 'error', 'input-request'].includes(turn.kind))
       : -1
     const isExplicitHelperTool = (event) => event?.toolClass === 'internal-helper' || event?.taskId?.scope === 'interaction'

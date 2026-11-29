@@ -129,14 +129,15 @@ function lex(command) {
 const bounded = (value, limit = 160) => value.length > limit ? value.slice(0, limit) + '…' : value
 const targets = (values, fallback) => values.length ? values.map((value) => bounded(value)).join('、') : fallback
 const formatRawCommand = (command) => {
-  const value = String(command ?? '').replace(/^\s+/, '')
-  const trailing = /\s+$/.exec(value)
-  if (!trailing) return value
-  const head = value.slice(0, trailing.index)
-  let backslashes = 0
-  for (let i = head.length - 1; i >= 0 && head[i] === '\\'; i -= 1) backslashes += 1
-  if (backslashes % 2 === 1 && trailing[0].startsWith(' ')) return `${head} `
-  return head
+  let value = String(command ?? '').replace(/^\s+/, '')
+  while (value.length > 0 && /\s/.test(value.at(-1))) {
+    const trimmed = value.slice(0, -1)
+    let backslashes = 0
+    for (let i = trimmed.length - 1; i >= 0 && trimmed[i] === '\\'; i -= 1) backslashes += 1
+    if (backslashes % 2 === 1) break
+    value = trimmed
+  }
+  return value
 }
 
 function genericAction(name) {
