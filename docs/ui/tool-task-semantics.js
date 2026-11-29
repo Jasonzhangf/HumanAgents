@@ -200,9 +200,16 @@ export function taskSemantics(toolId, args, report) {
   const bounded = lines.length > MAX_LINES
     ? [...lines.slice(0, MAX_LINES - 1), { kind: 'context', text: '更多内容见完整报告' }]
     : lines
+  const purposeText = string(input.purpose)?.trim() || string(input.description)?.trim()
+  const clippedTitle = clip(title)
+  const clippedSubject = subject === undefined ? undefined : clip(subject)
+  const clippedPurpose = purposeText ? clip(purposeText) : undefined
   return {
-    title: clip(title),
-    ...(subject === undefined ? {} : { subject: clip(subject) }),
+    title: clippedTitle,
+    ...(clippedSubject === undefined ? {} : { subject: clippedSubject }),
+    ...(clippedPurpose && clippedPurpose !== clippedSubject && clippedPurpose !== clippedTitle
+      ? { workSummary: clippedPurpose }
+      : {}),
     ...(summary === undefined ? {} : { summary: clip(summary) }),
     lines: bounded,
   }

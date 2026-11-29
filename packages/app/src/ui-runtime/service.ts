@@ -561,7 +561,7 @@ type ServiceExecutionPorts = Pick<
 type ServiceCoordinatorCallbacks = Pick<
   RuntimeTaskCoordinator,
   'publishCurrentTurnState' | 'closedTurnPlannerPool' | 'recordProviderRequestIdentity'
-  | 'openTaskInputRequest'
+  | 'openTaskInputRequest' | 'updateTaskTitle'
 >;
 
 /**
@@ -3890,6 +3890,7 @@ export class UiRuntimeService {
       closedTurnPlannerPool: (taskId) => this.coordinator.closedTurnPlannerPool(taskId),
       recordProviderRequestIdentity: (event) => this.coordinator.recordProviderRequestIdentity(event),
       openTaskInputRequest: (input) => this.coordinator.openTaskInputRequest(input),
+      updateTaskTitle: (taskId, title) => this.coordinator.updateTaskTitle(taskId, title),
     });
     this.resolveColdExecutionResumeRequest = executionPorts?.resolveColdExecutionResumeRequest;
     this.contextCorrectionPort = executionPorts?.executeConfirmedTaskContextCorrection;
@@ -5519,7 +5520,7 @@ export class UiRuntimeService {
       const envelope = this.requirementInbox.find(candidate.draftId);
       return [{
         taskId,
-        title: candidate.normalizedInput,
+        title: envelope?.title ?? candidate.normalizedInput,
         state: 'created' as const,
         requirementQueue: candidate.queue,
         requirementAdmission: 'queued' as const,
@@ -10475,8 +10476,12 @@ export class UiRuntimeService {
         }));
     const isTaskInputUpdate = consumed.taskRef !== undefined
       && (consumed.intent === 'append' || consumed.intent === 'change');
-    if (isTaskInputUpdate) this.coordinator.appendTaskInput(task.taskId, consumed);
-    else if (consumed.intent === 'create') await this.establishNewTaskIdentity(consumed, task.taskId);
+    if (isTaskInputUpdate) {
+      this.coordinator.appendTaskInput(task.taskId, consumed);
+      if (consumed.title !== undefined && consumed.title.trim().length > 0) {
+        this.coordinator.updateTaskTitle(task.taskId, consumed.title);
+      }
+    } else if (consumed.intent === 'create') await this.establishNewTaskIdentity(consumed, task.taskId);
     await this.explicitIntake.markDraftDispatched(consumed.draftId);
     this.persistExplicitBrainState();
     const requirement: InboxReceipt = {
@@ -10744,6 +10749,8 @@ export class UiRuntimeService {
     // typed final receipt and receive no fabricated identity.
     if (!isTaskInputUpdate && consumed.intent === 'create') {
       await this.establishNewTaskIdentity(consumed, task.taskId);
+    } else if (isTaskInputUpdate && consumed.title !== undefined && consumed.title.trim().length > 0) {
+      this.coordinator.updateTaskTitle(task.taskId, consumed.title);
     }
     // A genuine new-task create is the user's single explicit confirmation.
     // When the real task-scoped grant authority is bound and this task has no

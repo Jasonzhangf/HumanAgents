@@ -365,6 +365,10 @@ export function createDefaultExecutionComposition(input: {
   readonly now: () => Date;
   readonly currentState: RuntimeTaskCurrentStatePort;
   readonly publishCurrentTurnState: (taskId: RuntimeExecutionAllocation['taskId']) => Promise<unknown>;
+  readonly onTaskTitle?: (input: {
+    readonly taskId: RuntimeExecutionAllocation['taskId'];
+    readonly title: string;
+  }) => void;
   /**
    * Opens the one execution-time input request from the accepted standard-turn
    * end. The composition owns the model fact; the injected callback owns the
@@ -1018,7 +1022,12 @@ export function createDefaultExecutionComposition(input: {
       };
       const endExecutor = createStandardTurnEndWireExecutor(endOwner, createStandardTurnEndExecutor({
         owner: endOwner,
-        route: (command) => { acceptedEnd = command; },
+        route: (command) => {
+          acceptedEnd = command;
+          if (typeof command.taskTitle === 'string' && command.taskTitle.trim().length > 0) {
+            input.onTaskTitle?.({ taskId: allocation.taskId, title: command.taskTitle });
+          }
+        },
       }));
       if (retainedIntent) {
         // Re-resolve the actual successful end call from immutable accepted

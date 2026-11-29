@@ -98,6 +98,8 @@ export interface StandardTurnEndSummary {
 export interface StandardTurnEndPayload {
   readonly outcome: StandardTurnEndOutcome;
   readonly summary: StandardTurnEndSummary;
+  /** Optional concise task title (at most 50 characters) returned by the model. */
+  readonly taskTitle?: string;
   /** Required only for `input-required`; forbidden on every other outcome. */
   readonly inputRequest?: StandardTurnInputRequest;
   readonly deliveryRefs?: readonly string[];
@@ -465,6 +467,9 @@ export function validateStandardTurnEndPayload(input: StandardTurnEndPayload): v
     throw new ContractError('standard-turn-end.retired-delivery-text');
   }
   validateOutcome(input.outcome);
+  if (input.taskTitle !== undefined) {
+    requireNonEmptyString(input.taskTitle, 'standard-turn-end.taskTitle');
+  }
   const summary = input.summary;
   if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) {
     throw new ContractError('standard-turn-end.summary');

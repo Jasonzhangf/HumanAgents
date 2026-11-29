@@ -2679,6 +2679,33 @@ export class RuntimeTaskCoordinator {
     return this.snapshot(record);
   }
 
+  /**
+   * Update only the display title of a task (at most 50 Unicode code points)
+   * without altering its directive or execution identity. Safe to call when
+   * a model turn returns a concise taskTitle.
+   */
+  updateTaskTitle(taskId: TaskId, rawTitle: string): RuntimeTaskSnapshot {
+    const record = this.requireTask(taskId);
+    const collapsed = rawTitle.replace(/\s+/gu, ' ').trim();
+    if (!collapsed) {
+      throw new RuntimeTaskControlError('task.title.required', RUNTIME_OWNER, 'task title cannot be empty', 'provide a task title');
+    }
+    const title = Array.from(collapsed).slice(0, 50).join('');
+    if (title === record.title) return this.snapshot(record);
+    const updatedAt = this.now().toISOString();
+    this.journal?.append({
+      kind: 'task.updated',
+      taskId,
+      title,
+      directive: record.directive,
+      directiveRevision: record.directiveRevision,
+      updatedAt,
+    });
+    record.title = title;
+    record.updatedAt = updatedAt;
+    return this.snapshot(record);
+  }
+
   deleteTask(taskId: TaskId): { readonly taskId: TaskId; readonly deleted: true } {
     const record = this.requireTask(taskId);
     if (record.release?.state === 'prepared' || record.stopping || record.state === 'running' || record.state === 'settling') {

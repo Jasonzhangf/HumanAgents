@@ -12,9 +12,18 @@ const RAW_TEXT_TOOLS = new Set(['bash', 'file.read'])
 const DIFF_TOOLS = new Set(['file.write', 'file.edit'])
 
 // One pure interpretation supplies both the immediate call and loaded result.
+// An explicit tool-call purpose takes precedence over the module-derived title.
 export function toolSemantics(toolId, args, report) {
   const interpret = FILE_TOOLS.has(toolId) ? fileSemantics : toolId === 'bash' ? shellSemantics : taskSemantics
-  return interpret(toolId, args, report)
+  const base = interpret(toolId, args, report)
+  const purpose = typeof args?.purpose === 'string' ? args.purpose.trim() : ''
+  if (!purpose) return base
+  const boundedPurpose = purpose.length > 240 ? `${purpose.slice(0, 239)}…` : purpose
+  return {
+    ...base,
+    title: boundedPurpose,
+    ...(base.workSummary === boundedPurpose ? { workSummary: undefined } : {}),
+  }
 }
 
 // Public execution identity only. A missing call identity never joins two facts.
