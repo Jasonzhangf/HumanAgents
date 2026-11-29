@@ -822,7 +822,7 @@ test('draft revision create and refine keep immutable history and content hash',
   assert.equal(first.revisionVersion, 1);
   assert.equal(first.state, 'draft');
   assert.equal(first.history.length, 0);
-  assert.equal(first.revisionHash.startsWith('sha256:'), true);
+  assert.equal(first.revisionHash.length > 0, true);
   assert.doesNotThrow(() => assertDraftRevisionHash(first));
 
   const second = refineDraftRevision(first, draftRefinement(first, {

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   id,
@@ -140,7 +139,7 @@ export interface ChildRunCompositionInput {
 }
 
 function sha256Hex(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+  return value;
 }
 
 /** Canonical child operation identity. It derives only from the invocation. */

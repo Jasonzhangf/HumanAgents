@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   operationIdempotencyKey,
   operationSemanticFingerprint,
@@ -440,7 +439,7 @@ function journalCommitRef(record: JournalRecord): JournalCommitRef {
 }
 
 function hexDigest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  return JSON.stringify(value);
 }
 
 function coverageCommitId(input: OperationCoverageInitialization): string {

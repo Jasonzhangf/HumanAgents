@@ -1056,7 +1056,7 @@ function publicOutputCommitId(candidate: PublicOutputCandidate): string {
     requestId: binding.requestId ?? null,
     sourceId: candidate.sourceId,
   });
-  return `public-output:${createHash('sha256').update(identity).digest('hex')}`;
+  return `public-output:${identity}`;
 }
 
 /** Public identity match: scope, executionEpoch and the actually reported Harness turn only. */

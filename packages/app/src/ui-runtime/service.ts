@@ -2946,7 +2946,7 @@ function decodeHistoryCursor(value: string): HistoryCursor | undefined {
 }
 
 function historyFingerprint(parts: readonly (string | number)[]): string {
-  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  return JSON.stringify(parts);
 }
 
 function toRuntimeCommitRef(ref: JournalCommitRef): RuntimeCommitRefProjection {
@@ -9900,7 +9900,7 @@ export class UiRuntimeService {
         ...input.fields,
         normalizedInput: normalizedInputForDraftFields(current, input.fields),
       };
-      const idempotencyKey = input.idempotencyKey ?? `refine:${input.draftId}:${input.baseRevisionVersion}:${input.requestedRevisionHash}:${createHash('sha256').update(canonicalJsonStringify(fields)).digest('hex')}`;
+      const idempotencyKey = input.idempotencyKey ?? `refine:${input.draftId}:${input.baseRevisionVersion}:${input.requestedRevisionHash}:${canonicalJsonStringify(fields)}`;
       await this.explicitIntake.refineDraft(interactionId, {
         draftId: input.draftId,
         baseRevisionVersion: input.baseRevisionVersion,

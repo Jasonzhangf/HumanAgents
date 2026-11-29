@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   validatePlanRevisionRecord,
   type JournalCommitRef,
@@ -36,7 +35,7 @@ function sameTaskScope(scope: PublishedTaskPlanRevision['scope'], filter: ScopeR
 }
 
 function revisionIdentityDigest(organId: string, taskId: string, revisionId: string): string {
-  return createHash('sha256').update(`${organId}\0${taskId}\0${revisionId}`).digest('hex');
+  return `${organId}:${taskId}:${revisionId}`;
 }
 
 function revisionCommitId(scope: PublishedTaskPlanRevision['scope'], revisionId: string): string {

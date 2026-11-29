@@ -58,7 +58,7 @@ export function providerRetryConfigFromEffective(
       OWNER,
     );
   }
-  const configDigest = `sha256:${createHash('sha256').update(candidates.map((candidate) => candidate.binding.bindingId).join('|')).digest('hex')}`;
+  const configDigest = candidates.map((candidate) => candidate.binding.bindingId).join('|') || 'empty';
   return {
     configRevision: 'execution.providerRetry',
     configDigest,

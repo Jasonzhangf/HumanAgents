@@ -441,8 +441,6 @@ export function occurrenceExecutionIdentity(
   return {
     taskId: id('task', `scheduled-task-${token}`),
     operationId: id('operation', `scheduled-operation-${token}`),
-    inputArtifactDigest: `sha256:${createHash('sha256')
-      .update(canonicalJsonStringify({ occurrenceId, policyHash, dueAt }))
-      .digest('hex')}`,
+    inputArtifactDigest: canonicalJsonStringify({ occurrenceId, policyHash, dueAt }),
   };
 }

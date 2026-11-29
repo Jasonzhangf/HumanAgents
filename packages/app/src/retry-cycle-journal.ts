@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { JsonlOrganJournal, type JournalRecord } from '../../adapters/jsonl/src/index.js';
 import { id } from '../../contracts/src/index.js';
 import type {
@@ -87,7 +86,7 @@ export function createJsonlRetryCycleJournalPort(input: {
       const existing = findCycle(cycleId, all);
       if (existing && JSON.stringify(existing) === JSON.stringify(record)) return structuredClone(existing);
       const commitId = existing
-        ? `retry-cycle-version:${cycleId}:${createHash('sha256').update(JSON.stringify(record)).digest('hex').slice(0, 16)}`
+        ? `retry-cycle-version:${cycleId}:${JSON.stringify(record)}`
         : cycleId;
       await journal.append({
         commitId,

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { canonicalJsonStringify } from '../../contracts/src/explicit-brain.js';
 import { ContractError } from '../../contracts/src/errors.js';
 import { canonicalInspectionDefinitionContent } from './i2-history.js';
@@ -11,7 +10,7 @@ import {
 } from '../../contracts/src/task-plan-revision.js';
 
 function snapshotDigest(snapshot: PublishedTaskPlanRevision['snapshot']): TaskPlanDigest {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify(snapshot)).digest('hex')}`;
+  return canonicalJsonStringify(snapshot) as TaskPlanDigest;
 }
 
 /** Constructs the content identity from the full immutable snapshot; array order remains author-declared. */

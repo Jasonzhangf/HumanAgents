@@ -56,7 +56,7 @@ export class OccurrenceTerminalError extends Error {
 }
 
 function digestOf(domain: string, value: unknown): string {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify({ domain, value })).digest('hex')}`;
+  return canonicalJsonStringify({ domain, value });
 }
 
 /**

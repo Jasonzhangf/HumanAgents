@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   JsonlOrganJournal,
   JournalIntegrityError,
@@ -123,7 +122,7 @@ function transitionCommitId(taskScope: ScopeRef, transitionId: string): string {
     taskScope.taskId?.scope ?? null, taskScope.taskId?.value ?? null,
     transitionId,
   ]);
-  return `runtime-current-state:${createHash('sha256').update(identity).digest('hex')}`;
+  return `runtime-current-state:${identity}`;
 }
 
 function sameTransition(left: RuntimeTaskCurrentStatePayload, right: RuntimeTaskCurrentStateTransition): boolean {

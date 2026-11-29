@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   validateCheckpointControlGrant,
   validateCheckpointControlGrantRequest,
@@ -96,9 +95,7 @@ export function readTaskBusinessRegistration(input: {
 }
 
 function commandCommitId(scope: ScopeRef, requestId: string): string {
-  return `task-grant:v1:${createHash('sha256')
-    .update(`${scope.organId.value}\0${scope.taskId?.value ?? ''}\0${requestId}`)
-    .digest('hex')}`;
+  return `task-grant:v1:${scope.organId.value}:${scope.taskId?.value ?? ''}:${requestId}`;
 }
 
 function sameGrantCommand(grant: CheckpointControlGrant, request: CheckpointControlGrantRequest): boolean {
@@ -121,9 +118,7 @@ function sameCapability(left: CheckpointControlCapabilityRef, right: CheckpointC
 }
 
 function businessCommitId(scope: ScopeRef, requestRef: string): string {
-  return `task-business:v1:${createHash('sha256')
-    .update(`${scope.organId.value}\0${scope.taskId?.value ?? ''}\0${requestRef}`)
-    .digest('hex')}`;
+  return `task-business:v1:${scope.organId.value}:${scope.taskId?.value ?? ''}:${requestRef}`;
 }
 
 /**

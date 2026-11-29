@@ -1,5 +1,4 @@
 /// <reference path="./node-modules.d.ts" />
-import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   validateDraftConfirmation,
@@ -113,7 +112,7 @@ function hashableContent(revision: DraftRevision | Omit<DraftRevision, 'revision
 }
 
 export function draftRevisionHash(revision: DraftRevision | Omit<DraftRevision, 'revisionHash'>): string {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify(hashableContent(revision))).digest('hex')}`;
+  return canonicalJsonStringify(hashableContent(revision));
 }
 
 export function draftRevisionRef(revision: DraftRevision): DraftRevisionRef {

@@ -1,5 +1,4 @@
 /// <reference path="./node-modules.d.ts" />
-import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   validateBusinessCycleClosedRecord,
@@ -70,7 +69,7 @@ export function computeInspectionDefinitionDigest(content: InspectionDefinitionC
     i2Error(error);
   }
   const canonical = canonicalJsonStringify(canonicalInspectionDefinitionContent(content));
-  return `sha256:${createHash('sha256').update(canonical).digest('hex')}`;
+  return canonical;
 }
 
 /** Unique identity `(product task scope, definitionId, definitionVersion)`. */

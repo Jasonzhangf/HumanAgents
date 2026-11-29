@@ -34,7 +34,6 @@ import {
 } from '../../contracts/src/index.js';
 import { AppLifecycleError } from './errors.js';
 import { admitAgentProvider } from './agent-provider-admission.js';
-import { createHash } from 'node:crypto';
 import type {
   PreparedExecutionStop,
   PreparedExecutionStopPreparationLease,
@@ -43,7 +42,7 @@ import type {
 const AGENT_PROVIDER_OWNER = 'humanagent.app.agent-provider-binding';
 
 function digest(value: string): string {
-  return `sha256:${createHash('sha256').update(value).digest('hex')}`;
+  return value;
 }
 
 export interface AgentProviderPortFactoryInput {

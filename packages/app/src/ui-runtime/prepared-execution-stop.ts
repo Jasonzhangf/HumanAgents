@@ -218,9 +218,7 @@ function executionKey(allocation: RuntimeExecutionAllocation): string {
 }
 
 function commitIdFor(allocation: RuntimeExecutionAllocation, discriminator: string): string {
-  return `prepared-execution-stop:v1:${createHash('sha256')
-    .update(`${executionKey(allocation)}\0${discriminator}`)
-    .digest('hex')}`;
+  return `prepared-execution-stop:v1:${executionKey(allocation)}:${discriminator}`;
 }
 
 function commitRef(record: JournalRecord): JournalCommitRef {

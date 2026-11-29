@@ -135,7 +135,9 @@ function digestCommitFact(
 }
 
 function validateCommitId(commitId: string): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(commitId)) throw new JournalIntegrityError('invalid journal commitId');
+  if (typeof commitId !== 'string' || !commitId.trim() || commitId.includes('\n') || commitId.includes('\r')) {
+    throw new JournalIntegrityError('invalid journal commitId');
+  }
 }
 
 function checkpointKey(checkpoint: Checkpoint): string {
@@ -694,9 +696,7 @@ export function createJsonlEventPublicationJournal(input: {
       }, async (plan, append) => {
         if (!plan.append) return plan.event;
         const appended = await append({
-          commitId: `event-publication:${createHash('sha256')
-            .update(`${input.event.streamId.length}:${input.event.streamId}${input.event.messageId.length}:${input.event.messageId}`)
-            .digest('hex')}`,
+          commitId: `event-publication:${input.event.streamId.length}:${input.event.streamId}:${input.event.messageId}`,
           kind: 'event',
           scope: plan.event.scope,
           payload: {

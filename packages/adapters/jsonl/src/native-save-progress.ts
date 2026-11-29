@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import { validateJournalCommitRef, type JournalCommitRef } from '../../../contracts/src/i2-history.js';
 import {
@@ -35,7 +34,7 @@ interface StoredProgress {
 }
 
 function digest(domain: string, value: unknown): string {
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify({ domain, value })).digest('hex')}`;
+  return canonicalJsonStringify({ domain, value });
 }
 
 async function keyDigest(key: NativeSaveKey): Promise<string> {

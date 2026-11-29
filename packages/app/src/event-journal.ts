@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   JsonlOrganJournal,
   JournalIntegrityError,
@@ -79,7 +78,7 @@ export function publishJsonlOperationEvent(
 }
 
 function commitId(kind: PersistedKind, identity: string): string {
-  return `${kind}:${createHash('sha256').update(identity).digest('hex')}`;
+  return `${kind}:${identity}`;
 }
 
 function recordIdentity(record: Pick<EventRecord, 'streamId' | 'messageId'>): string {

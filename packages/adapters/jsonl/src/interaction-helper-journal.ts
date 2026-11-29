@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import type { JournalCommitRef } from '../../../contracts/src/i2-history.js';
 import {
@@ -154,22 +153,18 @@ function turnIdentityKey(identity: InteractionTurnIdentity): string {
 }
 
 function commitId(kind: DurableHandoffKind, identityKey: string): string {
-  return `interaction-helper:${kind}:${createHash('sha256').update(identityKey).digest('hex')}`;
+  return `interaction-helper:${kind}:${identityKey}`;
 }
 
 function callCheckpointCommitId(
   phase: InteractionHelperCallCheckpointPhase,
   identityKey: string,
 ): string {
-  return `interaction-helper:call-checkpoint:${phase}:${createHash('sha256')
-    .update(identityKey)
-    .digest('hex')}`;
+  return `interaction-helper:call-checkpoint:${phase}:${identityKey}`;
 }
 
 function semanticCheckpointCommitId(identityKey: string): string {
-  return `interaction-helper:semantic-checkpoint:${createHash('sha256')
-    .update(identityKey)
-    .digest('hex')}`;
+  return `interaction-helper:semantic-checkpoint:${identityKey}`;
 }
 
 function commitRef(record: JournalRecord): JournalCommitRef {
@@ -889,5 +884,5 @@ function validateCheckpointIndexRef(ref: ExplicitTurnCheckpointIndexRef): void {
 }
 
 function checkpointIndexCommitId(ref: ExplicitTurnCheckpointIndexRef): string {
-  return `interaction:checkpoint-index:${createHash('sha256').update(canonicalJsonStringify(ref)).digest('hex')}`;
+  return `interaction:checkpoint-index:${canonicalJsonStringify(ref)}`;
 }

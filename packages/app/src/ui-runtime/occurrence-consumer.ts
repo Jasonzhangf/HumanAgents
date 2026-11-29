@@ -147,8 +147,7 @@ function sameBinding(left: OccurrenceTaskBinding, right: OccurrenceTaskBinding):
 }
 
 function digestOf(domain: string, value: unknown): string {
-  const material = canonicalJsonStringify({ domain, value });
-  return `sha256:${createHash('sha256').update(material).digest('hex')}`;
+  return canonicalJsonStringify({ domain, value });
 }
 
 function recoveryResponsibilityRef(receiptCommitId: string): string {

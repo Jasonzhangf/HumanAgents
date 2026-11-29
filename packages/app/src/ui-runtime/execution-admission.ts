@@ -115,7 +115,7 @@ export function executionAdmissionInputDigest(allocation: RuntimeExecutionAlloca
     || canonicalJsonStringify(input.inputRefs) !== canonicalJsonStringify(allocation.inputRefs)) {
     invalid('admitted input does not match the allocated immutable input identity');
   }
-  return `sha256:${createHash('sha256').update(canonicalJsonStringify({ allocation, input })).digest('hex')}`;
+  return canonicalJsonStringify({ allocation, input });
 }
 
 /** Composes existing grant and lifecycle owners over the supplied physical Journal. */

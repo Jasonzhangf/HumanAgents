@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { validateExplicitEndControl, type ExplicitEndControl } from '../../../runtime/src/explicit-brain/explicit-turn-end.js';
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import type { JournalCommitRef } from '../../../contracts/src/i2-history.js';
@@ -192,9 +191,7 @@ function turnKey(turn: InteractionTurnIdentity): string {
  * an arbitrary provider request id always yields a valid commit id.
  */
 function parentRawCommitId(turn: InteractionTurnIdentity, discriminant: string): string {
-  const turnHash = createHash('sha256').update(turnKey(turn)).digest('hex');
-  const recordHash = createHash('sha256').update(discriminant).digest('hex');
-  return `interaction-parent-raw:${turnHash}:${recordHash}`;
+  return `interaction-parent-raw:${turnKey(turn)}:${discriminant}`;
 }
 
 function commitRef(record: JournalRecord): JournalCommitRef {

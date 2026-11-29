@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { JsonlOrganJournal, type JournalRecord } from '../../adapters/jsonl/src/index.js';
 import {
   assertScope,
@@ -202,7 +201,7 @@ function recordIdentity(record: I2Record): unknown {
 }
 
 function commitIdOf(record: I2Record): string {
-  return `i2-history:${createHash('sha256').update(canonicalJsonStringify(recordIdentity(record))).digest('hex')}`;
+  return `i2-history:${canonicalJsonStringify(recordIdentity(record))}`;
 }
 
 interface ResolvedRecord {

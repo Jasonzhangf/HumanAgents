@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type {
   ScopeRef,
   TaskIdentityAppendInput,
@@ -28,7 +27,7 @@ function sameTaskScope(scope: TaskIdentityRecord['scope'], filter: ScopeRef): bo
 }
 
 function identityCommitId(scope: TaskIdentityRecord['scope']): string {
-  return `task-identity:${createHash('sha256').update(`${scope.organId.value}\0${scope.taskId.value}`).digest('hex')}`;
+  return `task-identity:${scope.organId.value}:${scope.taskId.value}`;
 }
 
 function identityFromRecord(record: JournalRecord): TaskIdentityRecord | undefined {

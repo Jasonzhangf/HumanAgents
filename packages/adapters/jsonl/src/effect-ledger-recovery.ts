@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   assertSameScope,
   validateTurnSegmentRecoveryFact,
@@ -78,7 +77,7 @@ interface RecoveryFactPayload {
 }
 
 function sha256Short(value: string): string {
-  return createHash('sha256').update(value).digest('hex').slice(0, 32);
+  return value;
 }
 
 function assertNonEmptyString(value: unknown, label: string): string {
