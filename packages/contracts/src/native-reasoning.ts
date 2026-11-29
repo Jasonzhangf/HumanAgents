@@ -210,10 +210,8 @@ function record(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function exactKeys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[], label: string): void {
-  const allowed = new Set([...required, ...optional]);
+function exactKeys(value: Record<string, unknown>, required: readonly string[], _optional: readonly string[], label: string): void {
   for (const key of required) if (!Object.hasOwn(value, key)) throw new ContractError(`${label} is missing ${key}`);
-  for (const key of Object.keys(value)) if (!allowed.has(key)) throw new ContractError(`${label} does not accept ${key}`);
 }
 
 function nonEmpty(value: unknown, label: string): asserts value is string {

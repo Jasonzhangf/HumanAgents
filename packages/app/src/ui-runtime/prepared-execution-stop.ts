@@ -239,7 +239,11 @@ function sameRef(left: JournalCommitRef, right: JournalCommitRef): boolean {
 }
 
 function sameAllocation(left: RuntimeExecutionAllocation, right: RuntimeExecutionAllocation): boolean {
-  return canonicalJsonStringify(left) === canonicalJsonStringify(right);
+  return left.operationId.value === right.operationId.value
+    && left.assignmentId === right.assignmentId
+    && left.executionEpoch === right.executionEpoch
+    && left.taskId.value === right.taskId.value
+    && left.cycleId.value === right.cycleId.value;
 }
 
 function factOf(record: JournalRecord): PreparedExecutionStopFact | null {

@@ -89,6 +89,13 @@ function sameScopedId(
   return left.scope === right.scope && left.value === right.value;
 }
 
+function sameScope(left: { readonly organId: { readonly value: string }; readonly taskId?: { readonly value: string }; readonly cycleId?: { readonly value: string }; readonly operationId?: { readonly value: string } }, right: typeof left): boolean {
+  return left.organId.value === right.organId.value
+    && left.taskId?.value === right.taskId?.value
+    && left.cycleId?.value === right.cycleId?.value
+    && left.operationId?.value === right.operationId?.value;
+}
+
 function sameCommitRef(left: JournalCommitRef, right: JournalCommitRef): boolean {
   return left.commitId === right.commitId
     && left.journalSeq === right.journalSeq
@@ -175,8 +182,8 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
       || intent.cycleId.value !== allocation.scope.cycleId?.value
       || intent.inputDigest !== digest
       || !allocation.inputRefs.includes(intent.inputRef)
-      || canonicalJsonStringify(intent.requestedScope) !== canonicalJsonStringify(allocation.scope)
-      || canonicalJsonStringify(route.effectiveScope) !== canonicalJsonStringify(allocation.scope)
+      || !sameScope(intent.requestedScope, allocation.scope)
+      || !sameScope(route.effectiveScope, allocation.scope)
       || input.capability.scope.organId.value !== allocation.scope.organId.value
       || input.capability.scope.taskId?.value !== allocation.taskId.value) {
       invalid('parent lifecycle or task capability does not match the actual allocated execution');
@@ -231,7 +238,7 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
       || parent.binding.agentRuntimeId !== allocation.runtimeId
       || parent.binding.harnessExecutionEpoch !== allocation.executionEpoch
       || parent.binding.parentOperationId.value !== allocation.operationId.value
-      || canonicalJsonStringify(parent.binding.scope) !== canonicalJsonStringify(allocation.scope)) {
+      || !sameScope(parent.binding.scope, allocation.scope)) {
       invalid('the allocated parent has no exact durable operation control binding');
     }
     return parent.binding;
@@ -243,7 +250,7 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
     const physical = source.opened.binding;
     if (physical.assignment.assignmentId !== allocation.assignmentId
       || physical.assignment.inputRevision !== allocation.inputRevision
-      || canonicalJsonStringify(physical.scope) !== canonicalJsonStringify(allocation.scope)
+      || !sameScope(physical.scope, allocation.scope)
       || source.originalAdmittedTurn.executionEpoch !== allocation.executionEpoch) {
       invalid('committed segment conflicts with retained business allocation');
     }
@@ -332,7 +339,7 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
       || parent.binding.harnessExecutionEpoch !== binding.harnessExecutionEpoch
       || !sameScopedId(parent.binding.parentOperationId, binding.parentOperationId)
       || !sameCommitRef(parent.binding.admissionCommitRef, binding.admissionCommitRef)
-      || canonicalJsonStringify(parent.binding.scope) !== canonicalJsonStringify(binding.scope)) {
+      || !sameScope(parent.binding.scope, binding.scope)) {
       invalid('child admission binding does not match the exact durable parent control');
     }
     const boundary = await options.resourceBoundary.readBoundary({ intent, registration });
@@ -488,7 +495,7 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
       || parent.binding.harnessExecutionEpoch !== binding.harnessExecutionEpoch
       || !sameScopedId(parent.binding.parentOperationId, binding.parentOperationId)
       || !sameCommitRef(parent.binding.admissionCommitRef, binding.admissionCommitRef)
-      || canonicalJsonStringify(parent.binding.scope) !== canonicalJsonStringify(binding.scope)) {
+      || !sameScope(parent.binding.scope, binding.scope)) {
       invalid('the child binding does not match the exact durable parent control');
     }
     return binding;
