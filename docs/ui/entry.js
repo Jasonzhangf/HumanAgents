@@ -1007,6 +1007,33 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
         const taskRow = attemptTaskRow(attempt)
         return Boolean(taskRow && terminalStates.has(taskRow.state))
       }
+      const trackedTaskIds = new Set()
+      for (const attempt of submissionAttempts) {
+        const row = attemptTaskRow(attempt)
+        const tid = row ? taskIdValue(row.taskId) : undefined
+        const cid = row ? taskIdValue(row.controlTaskId) : undefined
+        if (tid) trackedTaskIds.add(tid)
+        if (cid) trackedTaskIds.add(cid)
+        if (attempt.executionTaskId) trackedTaskIds.add(attempt.executionTaskId)
+        if (attempt.parentTaskId) trackedTaskIds.add(attempt.parentTaskId)
+      }
+      for (const task of projection.tasks || []) {
+        if (!task || terminalStates.has(task.state)) continue
+        const rowTaskId = taskIdValue(task.taskId)
+        const rowControlTaskId = taskIdValue(task.controlTaskId)
+        if (!rowTaskId && !rowControlTaskId) continue
+        if ((rowTaskId && trackedTaskIds.has(rowTaskId)) || (rowControlTaskId && trackedTaskIds.has(rowControlTaskId))) continue
+        const observerId = task.sourceInteractionId || `observe:${rowControlTaskId || rowTaskId}`
+        if (submissionAttempts.some(attempt => attempt.interactionId === observerId)) continue
+        const restored = attemptRecord('', undefined, observerId)
+        restored.interactionId = observerId
+        restored.syntheticRecovery = true
+        restored.parentTaskId = rowTaskId || rowControlTaskId
+        restored.executionTaskId = rowControlTaskId || rowTaskId
+        restored.landing = { taskId: rowControlTaskId || rowTaskId }
+        if (rowTaskId) trackedTaskIds.add(rowTaskId)
+        if (rowControlTaskId) trackedTaskIds.add(rowControlTaskId)
+      }
       for (const attempt of submissionAttempts) {
         const id = attempt?.interactionId
         if (!id) continue

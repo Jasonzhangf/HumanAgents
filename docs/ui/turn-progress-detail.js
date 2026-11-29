@@ -1,11 +1,11 @@
 import { element, formatTime } from './runtime-api.js'
-import { conversationStatus, conversationStatusTime } from './conversation-status.js'
+import { conversationStatus, conversationStatusTime, createConversationStatusClock } from './conversation-status.js'
 import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, isTurnToolActivityFinished } from './explicit-tool-activity.js'
 import { sanitizeUserVisibleText } from './step-labels.js'
 import { userFacingErrorReason } from './task-blocker.js'
 import { disposeToolBody, renderToolBody, turnTextEvents } from './tool-presentation.js'
 
-export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
+export function renderTurnProgressDetail(turn, { readOutput, task, now, schedule, cancel } = {}) {
   const content = element('div', undefined, 'stack progress-detail-body')
   const explicitSteps = turn.explicitSteps ?? turn.statusFacts?.steps
   const metadata = explicitRequestMetadata(explicitSteps)
@@ -39,17 +39,20 @@ export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
   const statusRows = localExecutionRows.length
     ? [...baseRows.filter(row => row.phase !== 'execution').map(row => (freezeDurableRows ? { ...row, running: false } : row)), ...localExecutionRows]
     : baseRows
+  let clock
   const nonToolRows = statusRows.filter(row => row.phase !== 'tool')
   if (nonToolRows.length) {
     const list = element('ol', undefined, 'progress-step-list')
+    const clockBindings = []
     for (const row of nonToolRows) {
       const item = element('li', undefined, 'progress-step')
       item.dataset.phase = row.phase
       item.dataset.tone = row.tone
       item.dataset.running = String(row.running)
       item.append(element('span', row.label))
-      const time = conversationStatusTime(row)
-      if (time) item.append(element('span', time))
+      const timeNode = element('span', conversationStatusTime(row))
+      item.append(timeNode)
+      clockBindings.push({ row, node: timeNode })
       if (row.statusLabel) item.append(element('span', row.statusLabel))
       if (row.error) {
         const reason = userFacingErrorReason(row.error)
@@ -59,6 +62,8 @@ export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
       if (row.startedAt) item.append(element('time', formatTime(row.startedAt)))
       list.append(item)
     }
+    clock = createConversationStatusClock(content, { now, schedule, cancel })
+    clock.update(clockBindings)
     const hasToolContent = Boolean(toolBody && toolBody.children.length > 0)
     const hasProblem = nonToolRows.some(row => row.tone === 'danger' || row.error || row.phase === 'retry')
     if (hasToolContent && !hasProblem) {
@@ -70,5 +75,5 @@ export function renderTurnProgressDetail(turn, { readOutput, task } = {}) {
     }
   }
   if (!content.children.length) content.append(element('p', '尚无实际步骤。', 'empty'))
-  return { content, dispose() { if (toolBody) disposeToolBody(toolBody) } }
+  return { content, dispose() { clock?.dispose(); if (toolBody) disposeToolBody(toolBody) } }
 }

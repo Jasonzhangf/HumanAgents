@@ -273,8 +273,10 @@ test('progress drawer retains official request phases alongside merged execution
         { kind: 'provider.output', eventId: 'o2-a', operationId: 'op-2', executionEpoch: 1, seq: 10, requestId: 'r2', turnId: 't2', summary: 'new-op-ten' },
       ],
     })
-    const draftProse = find(renderTurnProgressDetail(multiOpProjection.turns[0]).content, 'tool-body')
+    const draftDetail = renderTurnProgressDetail(multiOpProjection.turns[0])
+    const draftProse = find(draftDetail.content, 'tool-body')
     assert.equal(draftProse, undefined, 'execution output must not duplicate onto draft turn when status turn owns execution')
+    draftDetail.dispose()
     const execDetail = renderTurnProgressDetail(multiOpProjection.turns[1])
     const execTexts = find(execDetail.content, 'tool-body').children.filter(node => node.className === 'mt-live-prose').map(n => n.textContent)
     assert.deepEqual(execTexts, ['old-before old-after\nnext', 'new-op-ten'])
@@ -673,7 +675,28 @@ test('progress drawer retains official request phases alongside merged execution
     assert.equal(detailItems.find(node => node.dataset.phase === 'model-wait')?.dataset.running, 'true', 'progress drawer must preserve durable model-wait running clock')
     sameOpDetail.dispose()
 
-    // Multi-receipt clock preservation must hold regardless of receipt order
+    let nowMs = Date.parse(at(10))
+    let tickFn
+    let cancelled = 0
+    const liveDetail = renderTurnProgressDetail(sameOpReplayTurn, {
+      task: sameOpReplayView.tasks[0],
+      now: () => nowMs,
+      schedule: (fn) => { tickFn = fn; return 77 },
+      cancel: () => { cancelled++ },
+    })
+    assert.ok(tickFn, 'open progress drawer with running rows must schedule live clock')
+    const timerNode = (phase) => find(liveDetail.content, 'progress-step-list').children.find(node => node.dataset.phase === phase).children[1]
+    assert.equal(timerNode('total').textContent, '8 秒')
+    assert.equal(timerNode('model-wait').textContent, '7 秒')
+    nowMs += 2000
+    tickFn()
+    assert.equal(timerNode('total').textContent, '10 秒')
+    assert.equal(timerNode('model-wait').textContent, '9 秒')
+    liveDetail.dispose()
+    assert.ok(cancelled >= 1, 'disposing progress drawer must cancel scheduled live clock')
+
+    // Multi-receipt clock preservation and live provider.output status computation must hold regardless of receipt order
+    const ordResults = []
     for (const receipts of [
       [
         {
@@ -685,6 +708,7 @@ test('progress drawer retains official request phases alongside merged execution
           key: 'k-ord-new', interactionId: 'i-ord-new', rawInput: '新恢复',
           executionTaskId: 't-ord',
           executionStarted: { kind: 'execution.started', operationId: 'op-new', executionEpoch: 2, seq: 1, occurredAt: at(2) },
+          outputEvents: [{ kind: 'provider.output', eventId: 'ord-out', taskId: { scope: 'task', value: 't-ord' }, operationId: 'op-new', executionEpoch: 2, requestId: 'req-ord', seq: 3, occurredAt: at(6), summary: '实时片段' }],
         },
       ],
       [
@@ -692,6 +716,7 @@ test('progress drawer retains official request phases alongside merged execution
           key: 'k-ord-new', interactionId: 'i-ord-new', rawInput: '新恢复',
           executionTaskId: 't-ord',
           executionStarted: { kind: 'execution.started', operationId: 'op-new', executionEpoch: 2, seq: 1, occurredAt: at(2) },
+          outputEvents: [{ kind: 'provider.output', eventId: 'ord-out', taskId: { scope: 'task', value: 't-ord' }, operationId: 'op-new', executionEpoch: 2, requestId: 'req-ord', seq: 3, occurredAt: at(6), summary: '实时片段' }],
         },
         {
           key: 'k-ord-old', interactionId: 'i-ord-old', rawInput: '旧收据',
@@ -715,8 +740,11 @@ test('progress drawer retains official request phases alongside merged execution
       }, receipts)
       const ordRows = ordView.turns.find(t => t.turnId === 'status:t-ord')?.localStatus ?? []
       assert.equal(ordRows.find(r => r.phase === 'total')?.running, true, 'earlier final receipt must not leave total clock frozen when newer start wins')
-      assert.equal(ordRows.find(r => r.phase === 'model-wait')?.running, true, 'earlier final receipt must not leave model-wait clock frozen when newer start wins')
+      assert.equal(ordRows.find(r => r.phase === 'model-wait')?.running, false, 'live provider.output on newer receipt must close model-wait regardless of receipt order')
+      assert.equal(ordRows.find(r => r.phase === 'model-wait')?.endedAt, at(6))
+      ordResults.push(ordRows.map(r => ({ key: r.key, running: r.running, endedAt: r.endedAt })))
     }
+    assert.deepEqual(ordResults[0], ordResults[1])
   } finally { globalThis.document = previousDocument }
 })
 
@@ -726,7 +754,7 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
   const refreshEnd = entrySource.indexOf('\nlet latestRuntimeStatus = null', refreshStart)
   const observeStart = entrySource.indexOf('function observeAttemptExecution(')
   const observeEnd = entrySource.indexOf('\nfunction value(', observeStart)
-  const mergeStart = entrySource.indexOf('function mergeOrderedOperationFact(')
+  const mergeStart = entrySource.indexOf('const factOpKey =')
   const mergeEnd = entrySource.indexOf('\n/**\n * Continue an accepted task', mergeStart)
   const refreshSource = entrySource.slice(refreshStart, refreshEnd)
   const observeSource = entrySource.slice(observeStart, observeEnd)
@@ -803,5 +831,73 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
     assert.equal(attempt.executionTaskId, 'authoritative', `late event on closed provisional stream must not overwrite authoritative task (${state})`)
     const authEvents = painted.find(t => t.turnId === 'status:authoritative')?.statusFacts?.events ?? []
     assert.equal(authEvents.some(e => e.summary === 'STALE_PROSE'), false)
+  }
+
+  // Cold open without saved receipt must still open an active SSE observer when intake settled via durable draft
+  {
+    const subscriptions = new Map()
+    const submissionAttempts = []
+    let inspectedExplicit = 0
+    const taskRef = (value) => ({ scope: 'task', value })
+    const projection = {
+      tasks: [{ taskId: taskRef('t-cold'), controlTaskId: taskRef('c-cold'), sourceInteractionId: 'i-cold', state: 'running', updatedAt: at(2) }],
+      turns: [
+        { turnId: 'user:i-cold', interactionId: 'i-cold', role: 'user', kind: 'message', text: '运行中' },
+        { turnId: 'draft:i-cold', interactionId: 'i-cold', role: 'jenny', kind: 'draft', taskId: taskRef('t-cold') },
+        { turnId: 'status:t-cold', taskId: taskRef('t-cold'), role: 'jenny', kind: 'status', statusFacts: { state: 'running', events: [] } },
+      ],
+    }
+    let painted = []
+    const ctx = vm.createContext({
+      pageLeaving: false,
+      conversationScope: {},
+      mainTopicUsageForce: false,
+      mainTopicRefreshing: null,
+      latestMainTopic: null,
+      dispatchTracking: { sync() {} },
+      api: {
+        readMainTopic: async () => projection,
+        inspectExplicitInteraction: async () => { inspectedExplicit++; return { state: 'confirmed', steps: [] } },
+      },
+      window: { history: { state: {}, replaceState() {} }, location: { href: 'http://localhost/' } },
+      submissionAttempts,
+      attemptRecord: (rawInput, submission, key) => {
+        const record = { key, rawInput, rawDraft: rawInput, startedAt: at(0), submission, steps: [], running: true, submitting: false }
+        submissionAttempts.push(record)
+        return record
+      },
+      executionStepStops: new Map(),
+      explicitStepStops: new Map(),
+      workspaceShell: { update: () => ({ available: true }) },
+      template: { hosts: { composer: {} } },
+      mainTopicHost: { replaceChildren() {}, append() {} },
+      mainTopicReadSeq: 0,
+      mainTopicUsage: { refresh() {}, clear() {} },
+      mainTopicReadFailures: 0,
+      mainTopicRefreshQueued: false,
+      intakeFinished: new Set(['confirmed']),
+      canContinueSubmission: () => false,
+      draftReviewFromSnapshot: () => undefined,
+      pendingDrafts: new Map(),
+      taskIdValue: (value) => value?.value ?? value,
+      syncComposerIdentity() {},
+      refreshEntryDecision() {},
+      mainTopicUsageScope() {},
+      scheduleMainTopicPoll() {},
+      paintSubmission: () => { painted = submissionView(projection, submissionAttempts).turns },
+      isTerminalStaleForTarget,
+      startSupersedesDurableTerminal,
+      subscribeTaskStepStream(taskId, callback) {
+        subscriptions.set(taskId, callback)
+        return () => {}
+      },
+    })
+    vm.runInContext(`${refreshSource}\n${mergeSource}\n${observeSource}`, ctx)
+    await vm.runInContext('refreshMainTopic()', ctx)
+    assert.equal(subscriptions.has('c-cold'), true, 'cold open with settled draft must open SSE stream for active task')
+    assert.equal(inspectedExplicit, 0, 'synthetic task observer must not poll explicit interaction endpoint')
+    subscriptions.get('c-cold')({ kind: 'provider.output', taskId: taskRef('c-cold'), operationId: 'op-cold', seq: 1, summary: '冷启动实时流' })
+    const statusEvents = painted.find(t => t.turnId === 'status:t-cold')?.statusFacts?.events ?? []
+    assert.equal(statusEvents.some(e => e.summary === '冷启动实时流'), true)
   }
 })
