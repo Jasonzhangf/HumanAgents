@@ -35,10 +35,6 @@ import { ContractError } from './errors.js';
 export type AgentMessageClass = 'control' | 'data' | 'observation';
 export type PermissionRevision = string;
 
-export function isAgentMessageClass(value: unknown): value is AgentMessageClass {
-  return value === 'control' || value === 'data' || value === 'observation';
-}
-
 export interface RuntimeBinding {
   readonly runtimeId: string;
   readonly agentInstanceId: string;
@@ -1345,32 +1341,6 @@ export function validateSchedulerLease(input: SchedulerLease): void {
   assertValidTime(input.expiresAt, 'expiresAt');
   if (Date.parse(input.expiresAt) <= Date.parse(input.acquiredAt)) throw new ContractError('lease expiresAt must be later than acquiredAt');
   if (!LEASE_STATES.includes(input.state)) throw new ContractError(`unknown lease state: ${input.state}`);
-}
-
-export function validateAcpServerBinding(input: AcpServerBinding): void {
-  nonEmpty(input.bindingRef, 'bindingRef');
-  nonEmpty(input.principalRef, 'principalRef');
-  nonEmpty(input.scopeRef, 'scopeRef');
-  nonEmpty(input.permissionRevision, 'permissionRevision');
-  nonEmpty(input.bindingDigest, 'bindingDigest');
-  if (input.allowedSessionKinds.length === 0) throw new ContractError('allowedSessionKinds cannot be empty');
-  for (const kind of input.allowedSessionKinds) {
-    if (!ACP_SESSION_KINDS.includes(kind)) throw new ContractError(`unknown allowed session kind: ${kind}`);
-  }
-  assertRefList(input.allowedCapabilities, 'allowedCapabilities');
-}
-
-export function validateAcpDriverBinding(input: AcpDriverBinding): void {
-  nonEmpty(input.bindingRef, 'bindingRef');
-  nonEmpty(input.externalPeerRef, 'externalPeerRef');
-  assertPositiveSafeInteger(input.executionEpoch, 'executionEpoch');
-  nonEmpty(input.delegationProofRef, 'delegationProofRef');
-  nonEmpty(input.permissionRevision, 'permissionRevision');
-  assertRefList(input.delegatedCapabilities, 'delegatedCapabilities');
-  if (input.taskId !== undefined || input.assignmentId !== undefined) {
-    assertScopedTask(input.taskId, 'taskId');
-    nonEmpty(input.assignmentId, 'assignmentId');
-  }
 }
 
 export function occurrenceIdempotencyKey(occurrence: Pick<Occurrence, 'subscriptionId' | 'scheduleRevision' | 'occurrenceOrdinal'>): string {

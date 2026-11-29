@@ -194,6 +194,20 @@ function parentRawCommitId(turn: InteractionTurnIdentity, discriminant: string):
   return `interaction-parent-raw:${turnKey(turn)}:${discriminant}`;
 }
 
+function sameExecution(
+  left: InteractionParentProviderExecutionIdentityRef,
+  right: InteractionParentProviderExecutionIdentityRef,
+): boolean {
+  return left.runtimeId === right.runtimeId
+    && left.organId.value === right.organId.value
+    && left.operationId.value === right.operationId.value
+    && left.executionEpoch === right.executionEpoch;
+}
+
+function sameProviderBinding(left: { readonly bindingId: string; readonly providerId: string; readonly modelRef: string }, right: typeof left): boolean {
+  return left.bindingId === right.bindingId && left.providerId === right.providerId && left.modelRef === right.modelRef;
+}
+
 function commitRef(record: JournalRecord): JournalCommitRef {
   if (record.commitId === undefined) {
     throw new JournalIntegrityError('interaction parent raw record is not committed');
@@ -474,7 +488,7 @@ function readParentRawPayload(record: JournalRecord): ParentRawPayload | null {
     assertInteractionParentExecution(execution, turn);
     validateExplicitEndControl(fact);
     if (!sameTurnIdentity(turn, fact.attempt.turn)
-      || canonicalJsonStringify(execution) !== canonicalJsonStringify(fact.attempt.execution)) {
+      || !sameExecution(execution, fact.attempt.execution)) {
       throw new JournalIntegrityError('explicit end control identity mismatch');
     }
     return { kind: INTERACTION_PARENT_RAW_RECORD_TYPE, discriminant, turn, execution, fact };
@@ -514,7 +528,7 @@ function readParentRawPayload(record: JournalRecord): ParentRawPayload | null {
     assertTurn(turn);
     assertInteractionParentExecution(execution, turn);
     assertResourceCloseFact(fact, turn);
-    if (canonicalJsonStringify(fact.execution) !== canonicalJsonStringify(execution)) {
+    if (!sameExecution(fact.execution, execution)) {
       throw new JournalIntegrityError('interaction parent resource close execution does not match its record execution');
     }
     return { kind: INTERACTION_PARENT_RAW_RECORD_TYPE, discriminant, turn, execution, fact };
@@ -526,7 +540,7 @@ function readParentRawPayload(record: JournalRecord): ParentRawPayload | null {
     assertTurn(turn);
     assertInteractionParentExecution(execution, turn);
     assertOwnerReconciliationFact(fact, turn);
-    if (canonicalJsonStringify(fact.execution) !== canonicalJsonStringify(execution)) {
+    if (!sameExecution(fact.execution, execution)) {
       throw new JournalIntegrityError(
         'interaction parent owner reconciliation execution does not match its record execution',
       );
@@ -549,7 +563,7 @@ function readParentRawPayload(record: JournalRecord): ParentRawPayload | null {
     assertTurn(turn);
     assertInteractionParentExecution(execution, turn);
     assertAbandonmentFact(fact, turn);
-    if (canonicalJsonStringify(fact.execution) !== canonicalJsonStringify(execution)) {
+    if (!sameExecution(fact.execution, execution)) {
       throw new JournalIntegrityError(
         'interaction parent turn abandonment execution does not match its record execution',
       );
@@ -563,7 +577,7 @@ function readParentRawPayload(record: JournalRecord): ParentRawPayload | null {
     assertTurn(turn);
     assertInteractionParentExecution(execution, turn);
     assertParseFailureFact(fact, turn);
-    if (canonicalJsonStringify(fact.execution) !== canonicalJsonStringify(execution)) {
+    if (!sameExecution(fact.execution, execution)) {
       throw new JournalIntegrityError(
         'interaction parent turn parse failure execution does not match its record execution',
       );
@@ -577,7 +591,7 @@ function readParentRawPayload(record: JournalRecord): ParentRawPayload | null {
     assertTurn(turn);
     assertInteractionParentExecution(execution, turn);
     assertExecutionFailureFact(fact, turn);
-    if (canonicalJsonStringify(fact.execution) !== canonicalJsonStringify(execution)) {
+    if (!sameExecution(fact.execution, execution)) {
       throw new JournalIntegrityError(
         'interaction parent epoch failure execution does not match its record execution',
       );
@@ -670,7 +684,7 @@ function decodeTurn(records: readonly JournalRecord[], turn: InteractionTurnIden
           'interaction parent resource close requires the original committed provider binding',
         );
       }
-      if (canonicalJsonStringify(committedBinding) !== canonicalJsonStringify(payload.fact.providerBinding)) {
+      if (!sameProviderBinding(committedBinding, payload.fact.providerBinding)) {
         throw new JournalIntegrityError(
           'interaction parent resource close binding does not match the committed turn input binding',
         );

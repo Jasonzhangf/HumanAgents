@@ -13,7 +13,7 @@ import {
   validateAgentModeState, validateAgentModeTransition, validateContextReplacement, validateContextView,
   validateModeCapabilityProfile, validateModeLease, validateObservationBatch, validateObservationDelta, validateObservationScope,
   validateAgentRequestEnvelope, validateAgentResult, validateAgentSettleReceipt, validateAgentStopReceipt,
-  validateAcpDriverBinding, validateAcpServerBinding, validateAgentMessageEnvelope, validateAgentProviderBinding, validateAgentRequestControl,
+  validateAgentMessageEnvelope, validateAgentProviderBinding, validateAgentRequestControl,
   validateCheckpointClosureRecord, validateCheckpointReentryRecord, validateControlProbeRecord, validateControlWatchdogPolicy, validateInteractionClosure,
   validateEventConsumerCursor, validateEventConsumerReceipt, validateEventHandlerCommit, validateEventRetryObligation, validateExecutionBinding,
   validateGoalRecord, validateOccurrence, validateProviderBinding, validateProviderCapabilities,
@@ -1293,8 +1293,6 @@ test('framework runtime, provider, message, and ACP bindings validate positively
   assert.doesNotThrow(() => validateRuntimeBinding(runtimeBinding()));
   assert.doesNotThrow(() => validateAgentProviderBinding(providerBindingFramework()));
   assert.doesNotThrow(() => validateAgentMessageEnvelope(messageEnvelope()));
-  assert.doesNotThrow(() => validateAcpServerBinding(serverBinding()));
-  assert.doesNotThrow(() => validateAcpDriverBinding(driverBinding()));
 
   assert.throws(() => validateRuntimeBinding({ ...runtimeBinding(), executionEpoch: 0 }), ContractError);
   assert.throws(() => validateRuntimeBinding({ ...runtimeBinding(), assignmentId: '   ' }), ContractError);
@@ -1303,9 +1301,6 @@ test('framework runtime, provider, message, and ACP bindings validate positively
   assert.throws(() => validateAgentProviderBinding({ ...providerBindingFramework(), capabilityDigest: '' }), ContractError);
   assert.throws(() => validateAgentMessageEnvelope({ ...messageEnvelope(), class: 'nonsense' as never }), ContractError);
   assert.throws(() => validateAgentMessageEnvelope({ ...messageEnvelope(), payloadRef: '' }), ContractError);
-  assert.throws(() => validateAcpServerBinding({ ...serverBinding(), allowedSessionKinds: [] }), ContractError);
-  assert.throws(() => validateAcpDriverBinding({ ...driverBinding(), taskId: undefined, assignmentId: 'dangling' }), ContractError);
-  assert.throws(() => validateAcpDriverBinding({ ...driverBinding(), delegationProofRef: '' }), ContractError);
 });
 
 test('agent request control and runtime binding fingerprints reject task/interaction forgery', () => {
