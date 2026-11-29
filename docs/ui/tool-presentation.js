@@ -405,8 +405,11 @@ export function turnTextEvents(turn = {}) {
   for (const event of turn.statusFacts?.events ?? []) {
     if (event?.kind !== 'provider.output') continue
     const seqOrId = Number.isSafeInteger(event.seq) ? event.seq : (event.eventId ?? '')
-    const composite = `${eventOperationKey(event)}:${seqOrId}`
-    push('event', event, event.seq, `event:${composite}:${event.turnId ?? ''}:${event.requestId ?? ''}`, event.summary, event.requestId, event.turnId)
+    const ok = eventOperationKey(event)
+    const id = Number.isSafeInteger(event.seq) && event.operationId
+      ? `event:${ok}:${seqOrId}`
+      : `event:${ok}:${seqOrId}:${event.turnId ?? ''}:${event.requestId ?? ''}`
+    push('event', event, event.seq, id, event.summary, event.requestId, event.turnId)
   }
   for (const step of explicitSteps) {
     if (step?.kind !== 'response.streaming') continue
@@ -485,7 +488,7 @@ export function renderToolBody(host, events, readOutput, { finished = false, isR
       item,
     })) : []),
   ]
-  if (Array.isArray(textEvents) && textEvents.length > 0) {
+  if ((Array.isArray(textEvents) && textEvents.length > 0) || opRank.size > 1) {
     entries.sort((a, b) => (a.opRank - b.opRank) || (a.seq - b.seq) || (a.order - b.order))
   }
   for (const entry of entries) {

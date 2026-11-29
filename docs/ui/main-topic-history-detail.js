@@ -1,5 +1,5 @@
 import { api, element } from './runtime-shell.js'
-import { renderToolBody, disposeToolBody } from './tool-presentation.js'
+import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
 import { mainTopicActorLabel } from './main-topic.js'
 import { explicitToolActivityFinished, renderExplicitToolActivity } from './explicit-tool-activity.js'
 import { conversationStatus, elapsedSeconds } from './conversation-status.js'
@@ -47,10 +47,15 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
       bubble.append(status)
     }
     renderExplicitToolActivity(bubble, turn.statusFacts?.steps, true)
-    if (turn.toolEvents?.length) {
+    const textEvents = turnTextEvents(turn)
+    if (turn.toolEvents?.length || textEvents.length) {
       const tools = element('div', undefined, 'tool-body')
       bubble.append(tools)
-      renderToolBody(tools, turn.toolEvents, readOutput, { finished: explicitToolActivityFinished(turn) })
+      renderToolBody(tools, turn.toolEvents ?? [], readOutput, {
+        finished: explicitToolActivityFinished(turn),
+        statusEvents: turn.statusFacts?.events,
+        textEvents,
+      })
     }
     article.append(bubble)
     content.append(article)

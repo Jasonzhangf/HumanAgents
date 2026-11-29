@@ -1564,12 +1564,13 @@ function mergeOutputFact(events = [], event) {
     item.operationId ?? null,
     Number.isSafeInteger(item.executionEpoch) ? item.executionEpoch : null,
   ])
-  const eventKey = (item) => JSON.stringify([
-    opKey(item),
-    item.turnId ?? null,
-    item.requestId ?? null,
-    Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null),
-  ])
+  const eventKey = (item) => {
+    const seqOrId = Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null)
+    if (Number.isSafeInteger(item.seq) && item.operationId) {
+      return JSON.stringify([opKey(item), seqOrId])
+    }
+    return JSON.stringify([opKey(item), item.turnId ?? null, item.requestId ?? null, seqOrId])
+  }
   const opFirstOrder = new Map()
   const opMinTime = new Map()
   const noteOp = (item) => {

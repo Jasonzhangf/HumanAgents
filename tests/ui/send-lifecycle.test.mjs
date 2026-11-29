@@ -423,4 +423,36 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
   assert.ok(errorReceipt)
   assert.equal(errorReceipt.toolEvents, undefined)
   assert.equal(errorReceipt.statusFacts, undefined)
+
+  // Stopped task without a durable status turn + legacy projection without requestId
+  const stoppedNoTurn = submissionView({
+    turns: [{ role: 'user', kind: 'message', interactionId: 'i', turnId: 'user:i' }],
+    tasks: [{ taskId: taskId('new'), state: 'stopped' }],
+  }, {
+    ...attempt,
+    interactionId: 'i',
+    key: 'k-stopped',
+    executionTaskId: 'new',
+    toolEvents: [execTool],
+    executionTerminal: { kind: 'execution.terminal', operationId: 'new-op', taskId: taskId('new'), seq: 5, executionEpoch: 1, terminalPhase: 'final', state: 'stopped' },
+    error: { code: 'transport.failed', message: 'read failed' },
+  })
+  assert.equal(stoppedNoTurn.turns.find(t => t.turnId === 'local-status:k-stopped').toolEvents, undefined)
+
+  const legacyStatus = {
+    turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+    statusFacts: { state: 'running', events: [{
+      kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1,
+      seq: 4, summary: 'Testing.',
+    }] },
+  }
+  const dedupedLegacy = submissionView({ turns: [legacyStatus] }, {
+    ...attempt,
+    executionTaskId: 'new',
+    outputEvents: [{
+      kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1,
+      requestId: 'req-1', turnId: 'turn-1', eventId: 'new-op-4', seq: 4, summary: 'Testing.',
+    }],
+  })
+  assert.equal(dedupedLegacy.turns[0].statusFacts.events.filter(e => e.kind === 'provider.output').length, 1)
 })

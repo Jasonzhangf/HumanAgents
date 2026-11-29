@@ -424,6 +424,18 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
   assert.deepEqual(host.children.map(label), ['old-tool', 'new prose', 'new-tool'])
   disposeToolBody(host)
 
+  // Replayed tool-only calls across operations still follow timeline op order.
+  renderToolBody(host, [fact('new-tool', 2, 'provider.tool'), fact('old-tool', 9, 'provider.tool')], null, {
+    statusEvents: [
+      { ...fact('old-tool', 1, 'execution.started'), callId: undefined, toolId: undefined },
+      fact('old-tool', 9, 'provider.tool'),
+      { ...fact('new-tool', 1, 'execution.started'), callId: undefined, toolId: undefined },
+      fact('new-tool', 2, 'provider.tool'),
+    ],
+  })
+  assert.deepEqual(host.children.map(label), ['old-tool', 'new-tool'])
+  disposeToolBody(host)
+
   const explicitSteps = [
     { kind: 'response.streaming', seq: 1, summary: 'r1 prose', turnId: 'turn1', requestId: 'r1' },
     { kind: 'tool.started', seq: 2, turnId: 'turn1', requestId: 'r1', tool: { kind: 'read-task-result', callId: 'c1' } },
@@ -437,4 +449,26 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
   })
   assert.deepEqual(host.children.map(callLabel), ['r1 prose', 'c1', 'r2 prose before call', 'c2', 'r2 prose after call'])
   disposeToolBody(host)
+
+  const { renderMainTopicHistoryDetail } = await import('../../docs/ui/main-topic-history-detail.js')
+  const nodes = []
+  const prevDoc = globalThis.document
+  globalThis.document = { createElement(tag) {
+    const n = new Node(tag)
+    n.style = {}
+    n.querySelectorAll = () => []
+    nodes.push(n)
+    return n
+  } }
+  try {
+    const prose = { kind: 'provider.output', seq: 1, operationId: 'op', executionEpoch: 1, summary: 'Prose before tool' }
+    const detail = renderMainTopicHistoryDetail({ messageRefs: ['result:t'] }, [{
+      turnId: 'result:t', role: 'task', kind: 'result', text: 'Final result',
+      statusFacts: { state: 'succeeded', events: [prose] },
+    }])
+    assert.equal(nodes.some(n => n.className === 'mt-live-prose' && n.textContent === 'Prose before tool'), true)
+    detail.dispose()
+  } finally {
+    globalThis.document = prevDoc
+  }
 })

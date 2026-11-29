@@ -252,14 +252,21 @@ export function submissionView(projection, attempts) {
       const mergedLocalStatus = execRow
         ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), execRow]
         : (baseRows.length ? target.localStatus : undefined)
-      const outputKey = (event) => JSON.stringify([
-        typeof event.taskId === 'string' ? event.taskId : event.taskId?.value ?? null,
-        event.operationId ?? null,
-        Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null,
-        event.turnId ?? null,
-        event.requestId ?? null,
-        Number.isSafeInteger(event.seq) ? event.seq : (event.eventId ?? null),
-      ])
+      const outputKey = (event) => {
+        const taskVal = typeof event.taskId === 'string' ? event.taskId : event.taskId?.value ?? null
+        const epoch = Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null
+        if (Number.isSafeInteger(event.seq) && event.operationId) {
+          return JSON.stringify([taskVal, event.operationId, epoch, event.seq])
+        }
+        return JSON.stringify([
+          taskVal,
+          event.operationId ?? null,
+          epoch,
+          event.turnId ?? null,
+          event.requestId ?? null,
+          Number.isSafeInteger(event.seq) ? event.seq : (event.eventId ?? null),
+        ])
+      }
       const existingEvents = target.statusFacts?.events ?? []
       const existingOutputKeys = new Set(existingEvents.filter(e => e.kind === 'provider.output').map(outputKey))
       const mergedStatusEvents = attempt.outputEvents?.length
@@ -337,17 +344,24 @@ export function submissionView(projection, attempts) {
       && !executionTerminal
       && latestClarification?.answer === undefined
       && !related.some(turn => turn.statusFacts && turn.statusFacts.state !== 'awaiting-clarification')
+    const durableTask = attemptTaskValue
+      ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === attemptTaskValue)
+      : undefined
+    const settledStates = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled', 'stale'])
+    const isExecutionTerminallySettled = settledStates.has(durableTask?.state)
+      || (executionTerminal?.terminalPhase === 'final' && settledStates.has(executionTerminal.state))
     const hasDurableTurn = officialIndex !== -1
       || taskExecutionIndex !== -1
       || related.some(turn => turn.role !== 'user')
     const suppressDuplicateDurablePayloads = Boolean(attempt.error) && hasDurableTurn
-    const localToolEvents = suppressDuplicateDurablePayloads ? [] : liveTools
+    const localToolEvents = (suppressDuplicateDurablePayloads || isExecutionTerminallySettled) ? [] : liveTools
     const localOutputEvents = suppressDuplicateDurablePayloads ? [] : (attempt.outputEvents ?? [])
     const localExplicitSteps = suppressDuplicateDurablePayloads ? [] : localSteps
+    const localState = durableTask?.state || executionTerminal?.state || snapshot?.state || 'running'
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localExplicitSteps,
       ...(localToolEvents.length ? { toolEvents: localToolEvents } : {}),
-      ...(localOutputEvents.length ? { statusFacts: { state: snapshot?.state || 'running', events: localOutputEvents } } : {}),
+      ...(localOutputEvents.length ? { statusFacts: { state: localState, events: localOutputEvents } } : {}),
       ...(showLocalClarification ? { clarification: buildClarificationControl() } : {}),
       localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
           label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,
