@@ -506,6 +506,7 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   const finished = isTurnToolActivityFinished(turn, toolTask)
   const showBlockedFailureOnly = finished && currentTaskState === 'blocked'
   const blockedCallKey = (event) => JSON.stringify([
+    event?.taskId?.scope ?? '',
     typeof event?.taskId === 'string' ? event.taskId : event?.taskId?.value ?? '',
     event?.operationId ?? '',
     Number.isSafeInteger(event?.executionEpoch) ? event.executionEpoch : '',

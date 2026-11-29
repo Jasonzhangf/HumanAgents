@@ -237,9 +237,9 @@ export function submissionView(projection, attempts) {
       ?? officialTaskValue
       ?? confirmationTaskValue
     const taskExecutionIndex = attemptTaskValue
-      ? turns.findIndex(turn => turn.role !== 'user'
+      ? turns.findLastIndex(turn => turn.role !== 'user'
         && turn.taskId?.value === attemptTaskValue
-        && ['status', 'result', 'error'].includes(turn.kind))
+        && ['status', 'result', 'error', 'input-request'].includes(turn.kind))
       : -1
     const isExplicitHelperTool = (event) => event?.toolClass === 'internal-helper' || event?.taskId?.scope === 'interaction'
     const explicitLiveTools = liveTools.filter(isExplicitHelperTool)
@@ -268,11 +268,26 @@ export function submissionView(projection, attempts) {
         ])
       }
       const existingEvents = target.statusFacts?.events ?? []
-      const existingOutputKeys = new Set(existingEvents.filter(e => e.kind === 'provider.output').map(outputKey))
+      const liveOutputByKey = new Map(
+        (attempt.outputEvents ?? []).map(item => [outputKey(item), item]),
+      )
+      const hasNonEmptyOutput = (event) => typeof event?.summary === 'string' && event.summary.length > 0 && event.summary !== '未投影'
       const mergedStatusEvents = attempt.outputEvents?.length
         ? (() => {
+          const enrichedExisting = existingEvents.map(event => {
+            if (event?.kind !== 'provider.output') return event
+            const liveMatch = liveOutputByKey.get(outputKey(event))
+            if (!liveMatch) return event
+            return {
+              ...event,
+              ...(event.requestId === undefined && liveMatch.requestId !== undefined ? { requestId: liveMatch.requestId } : {}),
+              ...(event.turnId === undefined && liveMatch.turnId !== undefined ? { turnId: liveMatch.turnId } : {}),
+              ...(!hasNonEmptyOutput(event) && hasNonEmptyOutput(liveMatch) ? { summary: liveMatch.summary } : {}),
+            }
+          })
+          const existingOutputKeys = new Set(enrichedExisting.filter(e => e.kind === 'provider.output').map(outputKey))
           const combined = [
-            ...existingEvents,
+            ...enrichedExisting,
             ...attempt.outputEvents.filter(item => !existingOutputKeys.has(outputKey(item))),
           ]
           const opOf = (event) => JSON.stringify([event.operationId ?? null, Number.isSafeInteger(event.executionEpoch) ? event.executionEpoch : null])
@@ -284,7 +299,7 @@ export function submissionView(projection, attempts) {
             const ms = typeof event.occurredAt === 'string' ? Date.parse(event.occurredAt) : NaN
             if (Number.isFinite(ms) && (!opMinTime.has(ok) || ms < opMinTime.get(ok))) opMinTime.set(ok, ms)
           }
-          for (const event of existingEvents) noteOp(event)
+          for (const event of enrichedExisting) noteOp(event)
           for (const event of combined) noteOp(event)
           const orderedOps = [...opFirstOrder.keys()].sort((a, b) => {
             const ta = opMinTime.get(a)
@@ -356,7 +371,11 @@ export function submissionView(projection, attempts) {
     const suppressDuplicateDurablePayloads = Boolean(attempt.error) && hasDurableTurn
     const localToolEvents = (suppressDuplicateDurablePayloads || isExecutionTerminallySettled) ? [] : liveTools
     const localOutputEvents = suppressDuplicateDurablePayloads ? [] : (attempt.outputEvents ?? [])
-    const localExplicitSteps = suppressDuplicateDurablePayloads ? [] : localSteps
+    const localExplicitSteps = suppressDuplicateDurablePayloads
+      ? []
+      : (isExecutionTerminallySettled
+        ? localSteps.filter(step => step?.kind !== 'tool.started' && step?.kind !== 'tool.finished')
+        : localSteps)
     const localState = durableTask?.state || executionTerminal?.state || snapshot?.state || 'running'
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
       explicitSteps: localExplicitSteps,

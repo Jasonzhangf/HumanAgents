@@ -1412,7 +1412,7 @@ const LIVE_PROGRESS_OBSERVE_MS = 750
  * only mirrors them. The stream closes itself on the final terminal event so a
  * finished task does not reconnect.
  */
-function subscribeStepStream(url, onEvent) {
+function subscribeStepStream(url, onEvent, { closeOnFinal = true } = {}) {
   if (!url || typeof EventSource === 'undefined') return () => {}
   let stream
   try {
@@ -1441,7 +1441,7 @@ function subscribeStepStream(url, onEvent) {
         seq: Number.isSafeInteger(payload.seq) ? payload.seq : undefined,
       }
       onEvent(event)
-      if (kind === 'execution.terminal' && payload.terminalPhase === 'final') stop()
+      if (closeOnFinal && kind === 'execution.terminal' && payload.terminalPhase === 'final') stop()
     })
   }
   stream.onopen = () => { if (!pageLeaving) void refreshMainTopic() }
@@ -1449,11 +1449,11 @@ function subscribeStepStream(url, onEvent) {
 }
 
 function subscribeExecutionStepStream(operationId, onEvent) {
-  return subscribeStepStream(operationId ? api.eventsUrl(operationId) : undefined, onEvent)
+  return subscribeStepStream(operationId ? api.eventsUrl(operationId) : undefined, onEvent, { closeOnFinal: true })
 }
 
 function subscribeTaskStepStream(taskId, onEvent) {
-  return subscribeStepStream(taskId ? api.taskEventsUrl(taskId) : undefined, onEvent)
+  return subscribeStepStream(taskId ? api.taskEventsUrl(taskId) : undefined, onEvent, { closeOnFinal: false })
 }
 
 function openMainTopicHistoryDetail(trigger, round, turns, host = mainTopicHost) {
@@ -1544,37 +1544,18 @@ async function landOnSubmittedTask(identity) {
   }
 }
 
-function mergeToolFact(events = [], event) {
-  if (event?.kind !== 'provider.tool' && event?.kind !== 'provider.tool-result') return events
-  if (String(event.toolId).startsWith('humanagent.turn.end')
-    || String(event.toolId).startsWith('humanagent_turn_end')) return events
-  const key = JSON.stringify([event.kind, event.taskId?.scope, event.taskId?.value,
-    event.operationId, event.executionEpoch, event.turnId, event.requestId, event.callId])
-  return [...events.filter(item => JSON.stringify([item.kind, item.taskId?.scope, item.taskId?.value,
-    item.operationId, item.executionEpoch, item.turnId, item.requestId, item.callId]) !== key), event]
-    .sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0))
-}
+const factOpKey = (item) => JSON.stringify([
+  item.taskId?.scope ?? null,
+  typeof item.taskId === 'string' ? item.taskId : item.taskId?.value ?? null,
+  item.operationId ?? null,
+  Number.isSafeInteger(item.executionEpoch) ? item.executionEpoch : null,
+])
 
-function mergeOutputFact(events = [], event) {
-  if (event?.kind !== 'provider.output') return events
-  const summary = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : ''
-  if (summary === '') return events
-  const opKey = (item) => JSON.stringify([
-    typeof item.taskId === 'string' ? item.taskId : item.taskId?.value ?? null,
-    item.operationId ?? null,
-    Number.isSafeInteger(item.executionEpoch) ? item.executionEpoch : null,
-  ])
-  const eventKey = (item) => {
-    const seqOrId = Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null)
-    if (Number.isSafeInteger(item.seq) && item.operationId) {
-      return JSON.stringify([opKey(item), seqOrId])
-    }
-    return JSON.stringify([opKey(item), item.turnId ?? null, item.requestId ?? null, seqOrId])
-  }
+function mergeOrderedOperationFact(events = [], event, keyFn) {
   const opFirstOrder = new Map()
   const opMinTime = new Map()
   const noteOp = (item) => {
-    const ok = opKey(item)
+    const ok = factOpKey(item)
     if (!opFirstOrder.has(ok)) opFirstOrder.set(ok, opFirstOrder.size)
     const ms = typeof item.occurredAt === 'string' ? Date.parse(item.occurredAt) : NaN
     if (Number.isFinite(ms) && (!opMinTime.has(ok) || ms < opMinTime.get(ok))) opMinTime.set(ok, ms)
@@ -1588,10 +1569,34 @@ function mergeOutputFact(events = [], event) {
     return opFirstOrder.get(a) - opFirstOrder.get(b)
   })
   const opRank = new Map(orderedOps.map((ok, index) => [ok, index]))
-  const targetKey = eventKey(event)
-  const next = [...events.filter(item => eventKey(item) !== targetKey), { ...event, summary }]
+  const targetKey = keyFn(event)
+  const next = [...events.filter(item => keyFn(item) !== targetKey), event]
   return next.sort((left, right) =>
-    (opRank.get(opKey(left)) - opRank.get(opKey(right))) || ((left.seq ?? 0) - (right.seq ?? 0)))
+    (opRank.get(factOpKey(left)) - opRank.get(factOpKey(right))) || ((left.seq ?? 0) - (right.seq ?? 0)))
+}
+
+function mergeToolFact(events = [], event) {
+  if (event?.kind !== 'provider.tool' && event?.kind !== 'provider.tool-result') return events
+  if (String(event.toolId).startsWith('humanagent.turn.end')
+    || String(event.toolId).startsWith('humanagent_turn_end')) return events
+  const keyFn = (item) => JSON.stringify([
+    item.kind, factOpKey(item), item.turnId ?? null, item.requestId ?? null, item.callId ?? null,
+  ])
+  return mergeOrderedOperationFact(events, event, keyFn)
+}
+
+function mergeOutputFact(events = [], event) {
+  if (event?.kind !== 'provider.output') return events
+  const summary = typeof event.summary === 'string' && event.summary !== '未投影' ? event.summary : ''
+  if (summary === '') return events
+  const keyFn = (item) => {
+    const seqOrId = Number.isSafeInteger(item.seq) ? item.seq : (item.eventId ?? null)
+    if (Number.isSafeInteger(item.seq) && item.operationId) {
+      return JSON.stringify([factOpKey(item), seqOrId])
+    }
+    return JSON.stringify([factOpKey(item), item.turnId ?? null, item.requestId ?? null, seqOrId])
+  }
+  return mergeOrderedOperationFact(events, { ...event, summary }, keyFn)
 }
 
 /**

@@ -17,6 +17,7 @@ function isHealthyProgressionEvent(event, taskState) {
 function supersededEventKey(event) {
   const taskValue = typeof event?.taskId === 'string' ? event.taskId : event?.taskId?.value ?? ''
   return JSON.stringify([
+    event?.taskId?.scope ?? '',
     taskValue,
     event?.operationId ?? '',
     event?.executionEpoch ?? '',

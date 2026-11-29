@@ -521,6 +521,7 @@
 .tool-highlights { margin: 8px 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
 .tool-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .tool-card p { margin: 8px 0; }
+.tool-title { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-path, .tool-error, .tool-read-feedback { overflow-wrap: anywhere; }
 .tool-work-summary, .tool-workdir { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .tool-card[data-status="failed"] .tool-state,

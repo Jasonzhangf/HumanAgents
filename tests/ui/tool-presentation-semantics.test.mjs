@@ -461,12 +461,30 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
     return n
   } }
   try {
-    const prose = { kind: 'provider.output', seq: 1, operationId: 'op', executionEpoch: 1, summary: 'Prose before tool' }
-    const detail = renderMainTopicHistoryDetail({ messageRefs: ['result:t'] }, [{
-      turnId: 'result:t', role: 'task', kind: 'result', text: 'Final result',
-      statusFacts: { state: 'succeeded', events: [prose] },
+    const prose1 = { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Prose before helper' }
+    const helper = { kind: 'tool.started', seq: 2, requestId: 'r1', turnId: 't1', tool: { kind: 'read-task-result', callId: 'c1' } }
+    const prose2 = { kind: 'response.streaming', seq: 3, requestId: 'r1', turnId: 't1', summary: 'Prose after helper' }
+    const detail = renderMainTopicHistoryDetail({ messageRefs: ['result:t'], interactionId: 'i' }, [{
+      turnId: 'result:t', interactionId: 'i', role: 'jenny', kind: 'message', text: 'Final result',
+      statusFacts: { state: 'answered', steps: [prose1, helper, prose2] },
     }])
-    assert.equal(nodes.some(n => n.className === 'mt-live-prose' && n.textContent === 'Prose before tool'), true)
+    const toolBody = nodes.find(n => n.className === 'tool-body')
+    assert.ok(toolBody)
+    assert.deepEqual(
+      toolBody.children.map(n => n.className === 'mt-live-prose' ? n.textContent : JSON.parse(n.dataset.toolKey).at(-1)),
+      ['Prose before helper', 'c1', 'Prose after helper'],
+    )
+    assert.deepEqual(turnTextEvents({
+      explicitSteps: [
+        { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: 'Hello' },
+        { kind: 'response.streaming', seq: 2, requestId: 'r1', turnId: 't1', summary: '\n  ' },
+      ],
+    }).map(x => x.text), ['Hello\n  '])
+    assert.deepEqual(turnTextEvents({
+      explicitSteps: [
+        { kind: 'response.streaming', seq: 1, requestId: 'r1', turnId: 't1', summary: '\n  ' },
+      ],
+    }).map(x => x.text), ['\n  '])
     detail.dispose()
   } finally {
     globalThis.document = prevDoc

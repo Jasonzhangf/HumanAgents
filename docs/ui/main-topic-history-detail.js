@@ -1,7 +1,7 @@
 import { api, element } from './runtime-shell.js'
 import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
 import { mainTopicActorLabel } from './main-topic.js'
-import { explicitToolActivityFinished, renderExplicitToolActivity } from './explicit-tool-activity.js'
+import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished } from './explicit-tool-activity.js'
 import { conversationStatus, elapsedSeconds } from './conversation-status.js'
 
 // Membership and ordering come only from the owner's round references.
@@ -46,12 +46,18 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
       }
       bubble.append(status)
     }
-    renderExplicitToolActivity(bubble, turn.statusFacts?.steps, true)
+    const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : turn.statusFacts?.steps
+    const metadata = explicitRequestMetadata(explicitSteps)
+    if (metadata) bubble.append(element('p', metadata.label, 'mt-request-metadata'))
+    const allTools = [
+      ...(turn.toolEvents ?? []),
+      ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
+    ]
     const textEvents = turnTextEvents(turn)
-    if (turn.toolEvents?.length || textEvents.length) {
+    if (allTools.length || textEvents.length) {
       const tools = element('div', undefined, 'tool-body')
       bubble.append(tools)
-      renderToolBody(tools, turn.toolEvents ?? [], readOutput, {
+      renderToolBody(tools, allTools, readOutput, {
         finished: explicitToolActivityFinished(turn),
         statusEvents: turn.statusFacts?.events,
         textEvents,

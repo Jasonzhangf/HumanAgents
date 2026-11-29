@@ -244,4 +244,5 @@ test('supersededEventSet isolates transient failures by operationId even when se
   assert.equal(isSupersededEvent(superseded, op1Fail), true)
   assert.equal(isSupersededEvent(superseded, op2Fail), false)
   assert.equal(isSupersededEvent(superseded, { ...op2Fail, eventId: 'copy' }), false)
+  assert.equal(isSupersededEvent(superseded, { ...op1Fail, taskId: { scope: 'interaction', value: 'task' } }), false)
 })

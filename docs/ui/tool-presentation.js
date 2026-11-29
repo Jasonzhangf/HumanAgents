@@ -438,10 +438,10 @@ export function turnTextEvents(turn = {}) {
       key: item.key,
       opKey: item.opKey,
       seq: item.seq,
-      text: item.text.trim(),
+      text: item.text,
       ...(item.occurredAt ? { occurredAt: item.occurredAt } : {}),
     }))
-    .filter(item => item.text !== '' && (!skipFinalDuplicate || item.text !== turnText))
+    .filter(item => item.text.length > 0 && (!skipFinalDuplicate || item.text.trim() !== turnText))
 }
 
 function proseCard(entry, previous) {

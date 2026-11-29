@@ -455,4 +455,36 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
     }],
   })
   assert.equal(dedupedLegacy.turns[0].statusFacts.events.filter(e => e.kind === 'provider.output').length, 1)
+
+  // Waiting input-request owns execution overlay rather than falling back onto draft
+  const inputReq = {
+    turnId: 'input-request:q', role: 'jenny', kind: 'input-request', taskId: taskId('new'),
+    statusFacts: { state: 'waiting', events: [] },
+  }
+  const waitingView = submissionView({ turns: [draft, inputReq] }, {
+    ...attempt,
+    interactionId: 'i',
+    executionTaskId: 'new',
+    outputEvents: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, seq: 2, summary: 'execution prose' }],
+  })
+  assert.equal(waitingView.turns.find(t => t.turnId === 'draft:i').statusFacts.events, undefined)
+  assert.deepEqual(waitingView.turns.find(t => t.turnId === 'input-request:q').statusFacts.events.map(e => e.summary), ['execution prose'])
+
+  // Empty legacy summary and missing requestId backfill from live SSE without losing chunks or splitting coalescing
+  const partialLegacy = {
+    turnId: 'status:new', role: 'jenny', kind: 'status', taskId: taskId('new'),
+    statusFacts: {
+      state: 'running',
+      events: [{ kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, seq: 4, summary: '' }],
+    },
+  }
+  const healedLegacy = submissionView({ turns: [partialLegacy] }, {
+    ...attempt,
+    executionTaskId: 'new',
+    outputEvents: [
+      { kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, requestId: 'req-1', seq: 4, summary: 'Hello ' },
+      { kind: 'provider.output', taskId: taskId('new'), operationId: 'new-op', executionEpoch: 1, requestId: 'req-1', seq: 5, summary: 'world' },
+    ],
+  })
+  assert.deepEqual(healedLegacy.turns[0].statusFacts.events.map(e => [e.requestId, e.summary]), [['req-1', 'Hello '], ['req-1', 'world']])
 })

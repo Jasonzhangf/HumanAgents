@@ -47,6 +47,8 @@ test('historical unparsed scripts keep executed command, workdir, exit code and 
   assert.equal(quoted.title, '执行了命令 python -c "print(\'a  b\')"')
   const quotedNewline = shellSemantics('bash', { command: 'python -c "print(\'a\nb\')"' })
   assert.equal(quotedNewline.title, '执行了命令 python -c "print(\'a\nb\')"')
+  const trailingEscaped = shellSemantics('bash', { command: 'eval echo hello\\ ' })
+  assert.equal(trailingEscaped.title, '执行了命令 eval echo hello\\ ')
   const long = shellSemantics('bash', { ...args, description: 'x'.repeat(1000), workdir: 'p'.repeat(1000) })
   assert.ok(long.title.startsWith('执行了命令 '))
   assert.equal(long.workSummary, 'x'.repeat(240) + '…')

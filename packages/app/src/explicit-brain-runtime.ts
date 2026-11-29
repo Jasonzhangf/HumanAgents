@@ -1770,79 +1770,83 @@ export function createProviderExplicitBrainInterpreter(input: {
           });
           pendingOutputText = '';
         };
-        while (true) {
-          const exhausted = observations.exhausted();
-          if (exhausted !== undefined) throw new Error(`interaction request budget exhausted: ${exhausted}`);
-          const step = await observations.next();
-          if (step.kind === 'deadline') continue;
-          if (step.step.done) {
-            flushOutputText();
-            observationDrained = true;
-            break;
-          }
-          const providerEvent = step.step.value.providerEvent;
-          observations.note(providerEvent);
-          if (providerEvent.kind === 'tool') {
-            flushOutputText();
-            const result = providerEvent.toolResult;
-            const call = result ?? providerEvent.toolCall;
-            const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
-              : call?.toolId === TASK_RESULT_READ_TOOL.toolId ? 'read-task-result'
-              : call?.toolId === PROJECT_SNAPSHOT_TOOL.toolId ? 'project-snapshot'
-              : call?.toolId === EXPLICIT_END_TOOL.toolId ? 'submit-turn' : undefined;
-            if (kind !== undefined && call !== undefined) {
-              const key = JSON.stringify([providerEvent.requestId, call.callId]);
-              const detail = result === undefined ? undefined : toolDetails.get(key);
-              if (detail !== undefined) toolDetails.delete(key);
-              request.onStep?.({
-                kind: result === undefined ? 'tool.started' : 'tool.finished',
-                summary: result === undefined ? '内置工具已调用' : '内置工具已返回',
-                ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
-                ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-                tool: {
-                  kind,
-                  callId: call.callId,
-                  ...(result === undefined ? {} : { status: result.status }),
-                  ...(result?.error === undefined ? {} : { errorCode: result.error.code }),
-                  ...(detail === undefined ? {} : { detail }),
-                },
-              });
+        try {
+          while (true) {
+            const exhausted = observations.exhausted();
+            if (exhausted !== undefined) throw new Error(`interaction request budget exhausted: ${exhausted}`);
+            const step = await observations.next();
+            if (step.kind === 'deadline') continue;
+            if (step.step.done) {
+              flushOutputText();
+              observationDrained = true;
+              break;
             }
-          }
-          if (!responseReasoningStepEmitted && providerEvent.kind === 'model') {
-            responseReasoningStepEmitted = true;
-            request.onStep?.({
-              kind: 'response.reasoning',
-              summary: '模型正在思考',
-              ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
-              ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-            });
-          }
-          if (providerEvent.kind === 'output') {
-            const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
-            if (!responseStreamingStepEmitted) {
-              responseStreamingStepEmitted = true;
-              if (delta === '') {
+            const providerEvent = step.step.value.providerEvent;
+            observations.note(providerEvent);
+            if (providerEvent.kind === 'tool') {
+              flushOutputText();
+              const result = providerEvent.toolResult;
+              const call = result ?? providerEvent.toolCall;
+              const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
+                : call?.toolId === TASK_RESULT_READ_TOOL.toolId ? 'read-task-result'
+                : call?.toolId === PROJECT_SNAPSHOT_TOOL.toolId ? 'project-snapshot'
+                : call?.toolId === EXPLICIT_END_TOOL.toolId ? 'submit-turn' : undefined;
+              if (kind !== undefined && call !== undefined) {
+                const key = JSON.stringify([providerEvent.requestId, call.callId]);
+                const detail = result === undefined ? undefined : toolDetails.get(key);
+                if (detail !== undefined) toolDetails.delete(key);
                 request.onStep?.({
-                  kind: 'response.streaming',
-                  summary: '模型正在输出',
+                  kind: result === undefined ? 'tool.started' : 'tool.finished',
+                  summary: result === undefined ? '内置工具已调用' : '内置工具已返回',
                   ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                   ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                  tool: {
+                    kind,
+                    callId: call.callId,
+                    ...(result === undefined ? {} : { status: result.status }),
+                    ...(result?.error === undefined ? {} : { errorCode: result.error.code }),
+                    ...(detail === undefined ? {} : { detail }),
+                  },
                 });
               }
             }
-            if (delta.length > 0) {
-              const metaChanged = (providerEvent.turnId !== undefined && providerEvent.turnId !== activeOutputMeta.turnId)
-                || (providerEvent.requestId !== undefined && providerEvent.requestId !== activeOutputMeta.requestId);
-              if (metaChanged && pendingOutputText.length > 0) flushOutputText();
-              activeOutputMeta = {
+            if (!responseReasoningStepEmitted && providerEvent.kind === 'model') {
+              responseReasoningStepEmitted = true;
+              request.onStep?.({
+                kind: 'response.reasoning',
+                summary: '模型正在思考',
                 ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                 ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-              };
-              pendingOutputText += delta;
-              if (pendingOutputText.includes('\n') || pendingOutputText.length >= 80) flushOutputText();
+              });
+            }
+            if (providerEvent.kind === 'output') {
+              const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
+              if (!responseStreamingStepEmitted) {
+                responseStreamingStepEmitted = true;
+                if (delta === '') {
+                  request.onStep?.({
+                    kind: 'response.streaming',
+                    summary: '模型正在输出',
+                    ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                    ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                  });
+                }
+              }
+              if (delta.length > 0) {
+                const metaChanged = (providerEvent.turnId !== undefined && providerEvent.turnId !== activeOutputMeta.turnId)
+                  || (providerEvent.requestId !== undefined && providerEvent.requestId !== activeOutputMeta.requestId);
+                if (metaChanged && pendingOutputText.length > 0) flushOutputText();
+                activeOutputMeta = {
+                  ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                  ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                };
+                pendingOutputText += delta;
+                if (pendingOutputText.includes('\n') || pendingOutputText.length >= 80) flushOutputText();
+              }
             }
           }
+        } finally {
+          flushOutputText();
         }
         settleAttempted = true;
         const closure = await driver.settle({ runtimeId, executionEpoch });
