@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12095,11 +12095,19 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
       { path: 'humanagent-structure-assessment.md', content: secondMarkdown, assetRef: secondDescriptor.assetRef, digest: secondDescriptor.digest },
     ]);
 
+    const caseInsensitiveVolume = await realpath(join(workspaceRoot, 'HUMANAGENT-STRUCTURE-ASSESSMENT.MD')).catch(() => undefined)
+      === await realpath(join(workspaceRoot, 'humanagent-structure-assessment.md')).catch(() => undefined);
+    const equivalentSpellings = [
+      './humanagent-structure-assessment.md',
+      'alias-assessment.md',
+      ...(caseInsensitiveVolume ? ['HUMANAGENT-STRUCTURE-ASSESSMENT.MD'] : []),
+    ];
+
     // A broken immutable read MUST surface [unreadable: ...] and NEVER fall back to mutable workspaceRoot,
-    // even across `./...`, case variants, or symlink aliases.
+    // even across `./...`, symlink aliases, or (on case-insensitive volumes) case variants.
     const mismatched = await readProducedArtifacts(
       workspaceRoot,
-      ['./humanagent-structure-assessment.md', 'HUMANAGENT-STRUCTURE-ASSESSMENT.MD', 'alias-assessment.md'],
+      equivalentSpellings,
       {
         toolOutputStore,
         presentedArtifacts: [{
@@ -12116,7 +12124,7 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
     // Omitting toolOutputStore also keeps presented paths covered across equivalent spellings and refuses workspace fallback.
     const unboundStore = await readProducedArtifacts(
       workspaceRoot,
-      ['./humanagent-structure-assessment.md', 'HUMANAGENT-STRUCTURE-ASSESSMENT.MD', 'alias-assessment.md'],
+      equivalentSpellings,
       {
         presentedArtifacts: [{
           path: 'humanagent-structure-assessment.md',
@@ -12131,9 +12139,14 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
 
     // Two distinct paths sharing one immutable (assetRef, digest) must still mark BOTH paths covered against disk fallback.
     await writeFile(join(workspaceRoot, 'second-report.md'), 'MUTABLE_SECOND_COPY', 'utf8');
+    await symlink(join(workspaceRoot, 'second-report.md'), join(workspaceRoot, 'alias-second-report.md'));
     const sharedDescriptor = await readProducedArtifacts(
       workspaceRoot,
-      ['./humanagent-structure-assessment.md', 'SECOND-REPORT.MD'],
+      [
+        './humanagent-structure-assessment.md',
+        'alias-second-report.md',
+        ...(caseInsensitiveVolume ? ['SECOND-REPORT.MD'] : []),
+      ],
       {
         toolOutputStore,
         presentedArtifacts: [
@@ -12285,6 +12298,37 @@ test('orchestrated standard-turn review with present tool receives presented fil
   assert.equal(twoBodies[0]!.includes('Updated presented snapshot.'), false);
   assert.match(twoBodies[1]!, /Updated presented snapshot\./);
   assert.equal(twoBodies[1]!.includes('Complete presented markdown body.'), false);
+
+  // Extractor preserves distinct paths sharing one reused immutable (assetRef, digest) into readProducedArtifacts.
+  const sharedReportJson = JSON.stringify({
+    turn: 1,
+    artifacts: [
+      { path: 'first-shared.md', ...presentedAsset },
+      { path: 'second-shared.md', ...presentedAsset },
+    ],
+  });
+  const sharedMeta = extractPresentedArtifactsFromMaterials([
+    makePresentMaterial(sharedReportJson, presentedAsset, 'call-present-shared'),
+  ]);
+  assert.equal(sharedMeta.artifacts.length, 2, 'extractor keeps both paths even when assetRef+digest match');
+  assert.deepEqual(sharedMeta.paths, ['first-shared.md', 'second-shared.md']);
+  const sharedWs = join(root, 'shared-ws');
+  await mkdir(sharedWs, { recursive: true });
+  await writeFile(join(sharedWs, 'second-shared.md'), 'MUTABLE_SHARED_DISK_COPY', 'utf8');
+  await symlink(join(sharedWs, 'second-shared.md'), join(sharedWs, 'second-shared-alias.md'));
+  const sharedCaseInsensitive = await realpath(join(sharedWs, 'SECOND-SHARED.MD')).catch(() => undefined)
+    === await realpath(join(sharedWs, 'second-shared.md')).catch(() => undefined);
+  const sharedExtractedRead = await readProducedArtifacts(
+    sharedWs,
+    [
+      './first-shared.md',
+      'second-shared-alias.md',
+      ...(sharedCaseInsensitive ? ['SECOND-SHARED.MD'] : []),
+    ],
+    { presentedArtifacts: sharedMeta.artifacts },
+  );
+  assert.equal(sharedExtractedRead.length, 1);
+  assert.equal(sharedExtractedRead.every((entry) => !entry.content.includes('MUTABLE_SHARED_DISK_COPY')), true);
 
   // Path-only `present` entries (without immutable assetRef+digest) extract nothing and never inject workspace reads.
   const pathOnlyMeta = extractPresentedArtifactsFromMaterials([
