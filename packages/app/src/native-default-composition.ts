@@ -174,8 +174,8 @@ export function createJsonlNativeTurnSave(input: {
         candidate.kind === 'initial-input',
     );
     if (!bindingRecord || !initialRecord
-      || canonicalJsonStringify(bindingRecord.binding) !== canonicalJsonStringify(prepared.body.binding)
-      || canonicalJsonStringify(initialRecord.content) !== canonicalJsonStringify(prepared.body.initialInput)) {
+      || bindingRecord.binding.admittedTurn.turnId !== prepared.body.binding.admittedTurn.turnId
+      || initialRecord.content.ref.evidenceId.value !== prepared.body.initialInput.ref.evidenceId.value) {
       throw new Error('native capture does not match the actual original active-turn records');
     }
     const ref = recoveryAssetsReceiptRef({

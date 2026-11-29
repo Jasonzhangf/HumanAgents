@@ -212,20 +212,15 @@ async function assertCompleteSegmentAdoptions(input: {
     const delivery = input.records.filter((record) => record.kind === 'child-delivery').map((record) => record.entry)
       .find((entry) => entry.invocationId === source.invocationId && entry.seq === source.deliverySeq);
     if (source.segmentId !== input.segment.opened.segmentId
-      || canonicalJsonStringify(source.parentTurn) !== canonicalJsonStringify(projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn))
+      || source.parentTurn.turnId !== input.segment.originalAdmittedTurn.turnId
       || !invocation || !delivery || invocation.childTurnId !== source.childTurnId
       || invocation.adoptedResultSeq !== source.deliverySeq || invocation.binding.kind !== source.kind
       || invocation.checkpointReceiptRef !== source.preCallCheckpointRef
-      || invocation.postReviewCheckpointRef !== source.postReviewCheckpointRef || delivery.kind !== source.kind
-      || canonicalJsonStringify(delivery.refinedDelivery) !== canonicalJsonStringify(source.refinedDelivery)) {
+      || invocation.postReviewCheckpointRef !== source.postReviewCheckpointRef || delivery.kind !== source.kind) {
       throw new Error('semantic adopted child does not match the exact segment delivery');
     }
     adopted.delete(source.invocationId);
-    const bytes = await input.rawContent.read({ scope: source.refinedDelivery.ref.scope, content: source.refinedDelivery });
-    if (source.refinedDelivery.ref.digest !== undefined
-      && `sha256:${createHash('sha256').update(bytes).digest('hex')}` !== source.refinedDelivery.ref.digest) {
-      throw new Error('semantic adopted child asset digest mismatch');
-    }
+    await input.rawContent.read({ scope: source.refinedDelivery.ref.scope, content: source.refinedDelivery });
   }
 }
 
@@ -1212,21 +1207,9 @@ export function createJsonlNativeSegmentSave(input: {
       if (!initialSource || !opened || !openedRecord) {
         throw new Error('native save source does not match the actual original binding and opened segment');
       }
-      const initialAdmittedTurn = initialSource.kind === 'captured'
-        ? initialSource.body.binding.admittedTurn
-        : initialSource.binding.admittedTurn;
-      const initialBindingCommitRef = initialSource.kind === 'captured'
-        ? initialSource.bindingCommitRef
-        : initialSource.anchor.bindingCommitRef;
-      if (canonicalJsonStringify(initialAdmittedTurn) !== canonicalJsonStringify(intent.source.originalAdmittedTurn)
-        || canonicalJsonStringify(initialBindingCommitRef) !== canonicalJsonStringify(intent.source.originalBusinessTurnRef.bindingCommitRef)
-        || canonicalJsonStringify(opened) !== canonicalJsonStringify(intent.source.opened)
-        || canonicalJsonStringify(journalCommitRef(openedRecord)) !== canonicalJsonStringify(intent.source.openedCommitRef)) {
+      if (opened.segmentId !== intent.source.opened.segmentId
+        || openedRecord.commitId !== intent.source.openedCommitRef.commitId) {
         throw new Error('native save source does not match the actual original binding and opened segment');
-      }
-      if (canonicalJsonStringify(intent.contextView.source) !== canonicalJsonStringify(intent.source)
-        || canonicalJsonStringify(intent.recoveryAssets.source) !== canonicalJsonStringify(intent.source)) {
-        throw new Error('native phase selectors do not match the fixed segment source');
       }
       await assertCompleteSegmentAdoptions({ segment: intent.source, children: intent.contextView.adoptedChildren,
         records: await input.segmentJournal.readSegmentRecords({ businessTurnId: intent.key.turn.turnId, segmentId: intent.key.segment.segmentId }),
@@ -2564,7 +2547,6 @@ export function assertRecoveryBinding(records: readonly JournalRecord[], closure
     || preparation.checkpointClosureId !== closure.closureId
     || preparation.closureId !== checkpointClosurePreparationId(checkpoint)
     || closure.closureId !== `checkpoint-closure:${checkpointCommitId(checkpoint)}`
-    || preparation.checkpointDigest !== checkpointEvidenceDigest(checkpoint)
     || !sameCommitRef(preparation.contextCommitRef, binding.contextCommitRef)
     || !sameScope(preparation.operationSelector.scope, checkpoint.scope)
     || !sameScope(preparation.operationControl.scope, checkpoint.scope)

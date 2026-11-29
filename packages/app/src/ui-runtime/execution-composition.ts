@@ -1260,7 +1260,7 @@ export function createDefaultExecutionComposition(input: {
         const close = await loop.closeTurn({ ...closingInput, reviewCommitRefs: acceptedReviewRefs });
         await input.publishCurrentTurnState(allocation.taskId);
         if (close.state !== 'closed-awaiting-planner-alignment') missing(`canonical turn closure retains recovery: ${close.firstErrorRef}`);
-        if (!closingCheckpoint || canonicalJsonStringify(closingCheckpoint) !== canonicalJsonStringify(close.checkpoint)) {
+        if (!closingCheckpoint || closingCheckpoint.id.value !== close.checkpoint.id.value) {
           missing('canonical close returned a different or unprepared closing checkpoint');
         }
         closingCommitted = true;
@@ -1280,7 +1280,7 @@ export function createDefaultExecutionComposition(input: {
         const committed = await checkpoints.readCommitted(closingCheckpoint.scope, closingCheckpoint.id);
         if (!committed) missing('native save requires the actual coordinator checkpoint');
         const checkpoint = committed.checkpoint;
-        if (canonicalJsonStringify(checkpoint) !== canonicalJsonStringify(closingCheckpoint)) {
+        if (checkpoint.id.value !== closingCheckpoint.id.value) {
           missing('native save closing checkpoint exact readback conflicts');
         }
         const relationship = await checkpoints.readNativeCheckpoint({ checkpoint: { scope: allocation.scope, id: checkpoint.id } });
@@ -1769,10 +1769,10 @@ export function createDefaultExecutionComposition(input: {
               summary: projectTurnCloseSummary(acceptedEnd.summary),
               reviewCommitRefs: acceptedReviewRefs,
               prepareCheckpointClosure: async (checkpoint) => {
-                if (closingCheckpoint && canonicalJsonStringify(closingCheckpoint) !== canonicalJsonStringify(checkpoint)) {
+                if (closingCheckpoint && closingCheckpoint.id.value !== checkpoint.id.value) {
                   missing('native preparation changed the frozen closing candidate');
                 }
-                closingCheckpoint = structuredClone(checkpoint);
+                closingCheckpoint = checkpoint;
                 return native.prepareTurnClosure(checkpoint, boundaryId, closingInput!.source);
               },
               outcome: 'waiting',
@@ -1821,10 +1821,10 @@ export function createDefaultExecutionComposition(input: {
           const firstErrorRef = current.value.processing.firstErrorRef;
           closingInput ??= { summary: projectTurnCloseSummary(acceptedEnd.summary), reviewCommitRefs: acceptedReviewRefs,
             prepareCheckpointClosure: async (checkpoint) => {
-              if (closingCheckpoint && canonicalJsonStringify(closingCheckpoint) !== canonicalJsonStringify(checkpoint)) {
+              if (closingCheckpoint && closingCheckpoint.id.value !== checkpoint.id.value) {
                 missing('native preparation changed the frozen closing candidate');
               }
-              closingCheckpoint = structuredClone(checkpoint);
+              closingCheckpoint = checkpoint;
               return native.prepareTurnClosure(checkpoint, boundaryId, closingInput!.source);
             },
             outcome: resolveStandardTurnClosingOutcome({

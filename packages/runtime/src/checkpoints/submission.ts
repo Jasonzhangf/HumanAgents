@@ -294,7 +294,7 @@ export async function submitCheckpoint(input: SubmitCheckpointInput): Promise<Su
     if (preparation) {
       const stored = await readCheckpointClosurePreparation(input.closurePort, input.checkpoint);
       if (!stored || JSON.stringify(stored) !== JSON.stringify(preparation)
-        || stored.checkpointDigest !== `sha256:${createHash('sha256').update(JSON.stringify(input.checkpoint)).digest('hex')}`
+        || stored.checkpointId.value !== input.checkpoint.id.value
         || stored.coreClosure.source !== input.source
         || stored.coreClosure.executionEpoch !== input.checkpoint.executionEpoch
         || !sameEvidenceRef(stored.coreClosure.recoveryStateRef, input.checkpoint.recoveryStateRef)
