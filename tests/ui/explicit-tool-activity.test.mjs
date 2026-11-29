@@ -549,5 +549,38 @@ test('progress drawer retains official request phases alongside merged execution
       true,
       'frozen blocked local-status fallback must also report finished tool activity',
     )
+
+    // Single cached final for old op vs durable start for current op at exact same timestamp keeps current op running
+    const singleCachedOldFinalSameMs = submissionView({
+      turns: [{
+        turnId: 'status:t-cur', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-cur' },
+        statusFacts: {
+          state: 'running',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-cur' }, operationId: 'current', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+          ],
+        },
+      }],
+      tasks: [{
+        taskId: { scope: 'task', value: 't-cur' },
+        operationId: { scope: 'operation', value: 'current' },
+        executionEpoch: 1,
+        state: 'running',
+      }],
+    }, {
+      key: 'k-cur-old', interactionId: 'i-cur-old', rawInput: '旧输入',
+      executionTaskId: 't-cur',
+      executionTerminal: { kind: 'execution.terminal', operationId: 'old', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(2) },
+    })
+    assert.equal(
+      singleCachedOldFinalSameMs.turns.find(t => t.turnId === 'status:t-cur')?.localStatus?.find(r => r.phase === 'execution')?.terminalPhase,
+      undefined,
+      'stale old final must not override nonterminal current task operation at exact same timestamp',
+    )
+    assert.equal(
+      isTurnToolActivityFinished(singleCachedOldFinalSameMs.turns.find(t => t.turnId === 'status:t-cur'), singleCachedOldFinalSameMs.tasks[0]),
+      false,
+      'current running task operation must stay unfinished when old final shares timestamp',
+    )
   } finally { globalThis.document = previousDocument }
 })

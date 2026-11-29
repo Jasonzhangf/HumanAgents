@@ -1033,22 +1033,24 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
             || isTerminalStaleForTarget(attempt.executionTerminal, attempt.executionStarted, durableEvents, taskRow))
           && startSupersedesDurableTerminal(attempt.executionStarted, durableEvents, taskRow),
         )
+        const switchingProvisionalTask = Boolean(
+          taskRow && taskRow.sourceInteractionId === id && attempt.parentTaskId && rowTaskId && attempt.parentTaskId !== rowTaskId,
+        )
+        if (switchingProvisionalTask) {
+          attempt.operationId = undefined
+          attempt.executionStarted = undefined
+          attempt.executionTerminal = undefined
+          attempt.toolEvents = []
+          attempt.outputEvents = []
+          attempt.parentTaskId = rowTaskId
+          attempt.executionTaskId = streamTaskId
+        }
         if (!attempt.pendingRecoveryAction && !staleRecoverySnapshot && !hasFreshResumedStart && taskRow && terminalStates.has(taskRow.state)) {
           attempt.executionStarted = undefined
           executionStepStops.get(id)?.()
           explicitStepStops.get(id)?.()
         } else if (taskRow && streamTaskId && !terminalStates.has(taskRow.state)
           && (!executionStepStops.has(id) || attempt.executionStreamTaskId !== streamTaskId)) {
-          const switchingProvisionalTask = Boolean(
-            taskRow.sourceInteractionId === id && attempt.parentTaskId && rowTaskId && attempt.parentTaskId !== rowTaskId,
-          )
-          if (switchingProvisionalTask) {
-            attempt.operationId = undefined
-            attempt.executionStarted = undefined
-            attempt.executionTerminal = undefined
-            attempt.toolEvents = []
-            attempt.outputEvents = []
-          }
           if (rowTaskId) attempt.parentTaskId = rowTaskId
           attempt.executionTaskId = streamTaskId
           observeAttemptExecution(attempt, { ...(attempt.landing ?? {}), taskId: streamTaskId }, { provisional: !attempt.landing })
@@ -1809,9 +1811,14 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
       )
       if (isExactReplay) return
       attempt.operationId = event.operationId ?? attempt.operationId
-      const coldResumeNewerSeq = sameRun && Number.isSafeInteger(event.seq) && Number.isSafeInteger(attempt.executionTerminal?.seq)
+      const sameTerminalRun = Boolean(
+        attempt.executionTerminal
+        && event.operationId && attempt.executionTerminal.operationId === event.operationId
+        && (attempt.executionTerminal.executionEpoch ?? null) === (event.executionEpoch ?? null),
+      )
+      const coldResumeNewerSeq = sameTerminalRun && Number.isSafeInteger(event.seq) && Number.isSafeInteger(attempt.executionTerminal?.seq)
         && event.seq > attempt.executionTerminal.seq
-      const coldResumeLaterMs = sameRun && Number.isFinite(Date.parse(event.occurredAt))
+      const coldResumeLaterMs = sameTerminalRun && Number.isFinite(Date.parse(event.occurredAt))
         && Number.isFinite(Date.parse(attempt.executionTerminal?.occurredAt))
         && Date.parse(event.occurredAt) > Date.parse(attempt.executionTerminal.occurredAt)
       if (attempt.executionTerminal && (!event.operationId

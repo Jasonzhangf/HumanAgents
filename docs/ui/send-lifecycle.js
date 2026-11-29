@@ -83,9 +83,13 @@ export function isTerminalStaleForTarget(terminal, started, durableEvents = [], 
   if (terminalOp && taskOp && taskOp !== terminalOp && !activeTerminalStates.has(targetTask?.state)) {
     const taskOpStart = durableEvents.findLast(e => e?.operationId === taskOp && e?.kind === 'execution.started')
     const taskOpStartMs = Date.parse(taskOpStart?.occurredAt)
+    const epochOlder = taskEpoch !== undefined && terminalEpoch !== undefined && taskEpoch < terminalEpoch
+    const msOlder = Number.isFinite(taskOpStartMs) && Number.isFinite(terminalMs) && taskOpStartMs < terminalMs
     const taskOpProvedNewer = (taskEpoch !== undefined && terminalEpoch !== undefined && taskEpoch > terminalEpoch)
-      || (!(taskEpoch !== undefined && terminalEpoch !== undefined && taskEpoch < terminalEpoch)
-        && Number.isFinite(taskOpStartMs) && Number.isFinite(terminalMs) && taskOpStartMs > terminalMs)
+      || (!epochOlder && !msOlder && (
+        (Number.isFinite(taskOpStartMs) && Number.isFinite(terminalMs) && taskOpStartMs >= terminalMs)
+        || taskOpStart !== undefined
+      ))
     if (taskOpProvedNewer) return true
   }
   if (!terminalOp || !durableEvents.length) return false
