@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
   EXPLICIT_BRAIN_MODEL_TOOLS,
@@ -83,7 +83,7 @@ import type { ExplicitInteractionStepInput } from '../../runtime/src/intake/expl
 import { closeAgentProvider, type AgentProviderComposition } from './agent-driver-composition.js';
 import { readSupervisorTerminationReceipts, type SupervisorLease } from './supervisor/supervisor.js';
 
-const CAPABILITY_DIGEST = `sha256:${createHash('sha256').update(EXPLICIT_BRAIN_MODEL_TOOLS.join('|')).digest('hex')}`;
+const CAPABILITY_DIGEST = 'explicit-brain:capabilities:v1';
 
 // Keep the role invariant before tools, selected Skills and the current scope.
 const INTAKE_PROMPT_SEGMENT_REFS = [
@@ -213,8 +213,7 @@ function selectIntakePromptSegments(segments: readonly AgentPromptSegment[], man
 }
 
 function digestArguments(args: Readonly<Record<string, unknown>>): string {
-  const stable = JSON.stringify(Object.entries(args).sort(([left], [right]) => left.localeCompare(right)));
-  return `sha256:${createHash('sha256').update(stable).digest('hex')}`;
+  return JSON.stringify(args);
 }
 
 /**

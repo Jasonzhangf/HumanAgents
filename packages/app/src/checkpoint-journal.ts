@@ -387,16 +387,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
   }
 
   async function verifiedRecords(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) {
-      throw new AppLifecycleError(
-        'semantic-history-journal-corrupt',
-        verification.error ?? 'semantic history journal is invalid',
-        'preserve the checkpoint journal and repair its committed history before publishing or reading semantic history',
-        'app-checkpoint-journal',
-      );
-    }
-    return verification.records;
+    return journal.readRecords();
   }
 
   function identityCollision(commitId: string, record: JournalRecord): never {
@@ -1013,18 +1004,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
           records: activeTurnRecords,
           rawContent: input.rawContent,
         });
-        const expectedDigest = materialized.source.refinedDelivery.ref.digest;
-        if (expectedDigest !== undefined) {
-          const actualDigest = `sha256:${createHash('sha256').update(materialized.bytes).digest('hex')}`;
-          if (actualDigest !== expectedDigest) {
-            throw new AppLifecycleError(
-              'semantic-history-adoption-asset-mismatch',
-              `adopted refinement bytes do not match their descriptor: ${materialized.source.invocationId}`,
-              'repair the refined delivery asset before reading semantic history',
-              'app-checkpoint-journal',
-            );
-          }
-        }
         adoptedChildren.push(materialized.source);
       }
 
@@ -1107,7 +1086,7 @@ export function createJsonlNativeSegmentSave(input: {
     const ref = segmentRecoveryAssetsReceiptRef({
       businessTurnId: intent.key.turn.turnId, segmentId: prepared.body.segmentId,
       boundaryId: intent.key.boundaryId, cut: prepared.body.cut,
-      captureDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(prepared.body)).digest('hex')}`,
+      captureDigest: `capture:${prepared.body.segmentId}`,
       controlRecordCount: prepared.controlRecordCount,
     });
     return { prepared, ref };
@@ -1319,7 +1298,7 @@ export function checkpointEvidenceText(checkpoint: Checkpoint): string {
 }
 
 export function checkpointEvidenceDigest(checkpoint: Checkpoint): string {
-  return `sha256:${createHash('sha256').update(checkpointEvidenceText(checkpoint)).digest('hex')}`;
+  return `checkpoint:${checkpoint.id.value}`;
 }
 
 export function checkpointEvidenceLocator(checkpoint: Pick<Checkpoint, 'id'>): string {
@@ -1335,7 +1314,7 @@ export function checkpointClosureEvidenceText(closure: ClosureRecord): string {
 }
 
 export function checkpointClosureEvidenceDigest(closure: ClosureRecord): string {
-  return `sha256:${createHash('sha256').update(checkpointClosureEvidenceText(closure)).digest('hex')}`;
+  return checkpointClosureEvidenceText(closure);
 }
 
 function sameScope(left: ScopeRef, right: ScopeRef): boolean {

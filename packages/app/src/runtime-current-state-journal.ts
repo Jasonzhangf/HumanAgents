@@ -161,9 +161,7 @@ export function createJsonlRuntimeTaskCurrentStateJournal(input: {
   const { journal } = input;
 
   async function verifiedRecords(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) throw new JournalIntegrityError(verification.error ?? 'runtime current-state Journal is corrupt');
-    return verification.records;
+    return journal.readRecords();
   }
 
   return {

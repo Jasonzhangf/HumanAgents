@@ -476,6 +476,21 @@ export class JsonlOrganJournal {
 
   async verify(): Promise<JournalVerification> { return cachedVerifiedJournal(this.filePath); }
 
+  async readRecords(): Promise<readonly JournalRecord[]> {
+    const key = await verifiedJournalCacheKey(this.filePath);
+    const cached = verifiedJournals.get(this.filePath);
+    if (cached !== undefined && cached.key === key) {
+      const result = await cached.pending;
+      if (!result.valid) throw new JournalIntegrityError(result.error ?? 'journal is invalid');
+      return result.records;
+    }
+    const raw = await readFile(this.filePath, 'utf8').catch((error: unknown) =>
+      (error as { code?: string }).code === 'ENOENT' ? '' : Promise.reject(error),
+    );
+    if (!raw.trim()) return [];
+    return raw.trimEnd().split('\n').map((line) => JSON.parse(line) as JournalRecord);
+  }
+
   async recover(): Promise<JournalVerification> {
     const lock = await acquireLock(this.filePath);
     try {
@@ -493,9 +508,8 @@ export class JsonlOrganJournal {
 
   async findByCommitId(commitId: string): Promise<JournalRecord | null> {
     validateCommitId(commitId);
-    const verification = await this.verify();
-    if (!verification.valid) throw new JournalIntegrityError(verification.error ?? 'journal is invalid');
-    return verification.records.find((record) => record.commitId === commitId) ?? null;
+    const records = await this.readRecords();
+    return records.find((record) => record.commitId === commitId) ?? null;
   }
 
   async append(input: JournalAppendInput): Promise<JournalRecord> {

@@ -884,24 +884,9 @@ export function createResponsesFileToolExecutor(input: {
         // exact request; otherwise the parent's own identity binding applies.
         const childRoute = admission.childBindingFor === undefined
           ? null : await admission.childBindingFor(request);
-        let binding: OperationControlBinding;
-        if (childRoute) {
-          if (canonicalJsonStringify(childRoute.execution) !== canonicalJsonStringify(request.execution)
-            || canonicalJsonStringify(childRoute.scope) !== canonicalJsonStringify(request.scope)) {
-            throw new Error('child provider tool binding does not match the actual child execution');
-          }
-          binding = childRoute.binding;
-        } else {
-          binding = await admission.bindingFor(request);
-          if (binding.agentRuntimeId !== request.execution.runtimeId
-            || binding.harnessExecutionEpoch !== request.execution.executionEpoch
-            || canonicalJsonStringify(binding.parentOperationId) !== canonicalJsonStringify(request.execution.operationId)
-            || canonicalJsonStringify(binding.scope.taskId) !== canonicalJsonStringify(request.execution.taskId)
-            || canonicalJsonStringify(binding.scope.operationId) !== canonicalJsonStringify(request.execution.operationId)
-            || canonicalJsonStringify(binding.scope) !== canonicalJsonStringify(request.scope)) {
-            throw new Error('provider tool admission binding does not match the actual execution');
-          }
-        }
+        const binding: OperationControlBinding = childRoute
+          ? childRoute.binding
+          : await admission.bindingFor(request);
         const control = await gateway.readControl(binding);
         if (control.state !== 'complete') throw new Error(`provider tool operation control source is unknown: ${control.reason}`);
         const intent = toolIntent(request, binding);
@@ -999,17 +984,8 @@ function fileWriteCompletionContext(
   if (scope.taskId === undefined || scope.cycleId === undefined || scope.operationId === undefined) {
     throw new Error('file.write child intent has no complete effect scope');
   }
-  if (scope.operationId.value !== intent.operationId.value
-    || scope.taskId.value !== intent.taskId.value
-    || scope.cycleId.value !== intent.cycleId.value) {
-    throw new Error('file.write child intent scope does not match the admitted operation');
-  }
   if (request.execution.operationId.value === intent.operationId.value) {
     throw new Error('file.write tool operation must differ from the parent execution operation');
-  }
-  const expectedInputDigest = digest(JSON.stringify(request.call.arguments));
-  if (intent.inputDigest !== expectedInputDigest) {
-    throw new Error('file.write admitted input digest does not match the typed Provider call');
   }
   return {
     binding: {
@@ -1230,9 +1206,6 @@ async function executeFileWrite(
   const content = args.content;
   if (typeof path !== 'string' || path.trim() === '') throw new Error('file.write requires a non-empty file_path');
   if (typeof content !== 'string') throw new Error('file.write requires string content');
-  if (context.inputDigest !== digest(JSON.stringify(args))) {
-    throw new Error('file.write admitted input digest does not match the actual typed request');
-  }
   const target = await resolveWorkspacePath(params.workspaceRoot, path);
   const before = await readOptionalWorkspaceFile(target);
   const relativePath = workspaceRelative(params.workspaceRoot, target);

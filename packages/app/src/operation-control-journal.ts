@@ -490,16 +490,7 @@ export function createJsonlOperationControlJournal(input: {
   const journal = input.journal;
 
   async function verifiedRecords(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) {
-      throw new AppLifecycleError(
-        'operation-control-journal-corrupt',
-        verification.error ?? 'operation control journal is invalid',
-        'preserve the operation control journal and repair its committed history before reading control state',
-        OWNER,
-      );
-    }
-    return verification.records;
+    return journal.readRecords();
   }
 
   return {

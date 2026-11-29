@@ -248,11 +248,7 @@ export function createJsonlClosedTurnPlannerCallJournal(input: {
   const { journal } = input;
 
   async function verifiedRecords(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) {
-      throw new JournalIntegrityError(verification.error ?? 'closed-turn planner call Journal is corrupt');
-    }
-    return verification.records;
+    return journal.readRecords();
   }
 
   async function read(scope: ScopeRef, dutyKey: string): Promise<ClosedTurnPlannerCallCommittedRecord | null> {

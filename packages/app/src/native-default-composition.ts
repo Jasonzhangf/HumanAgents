@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
 import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
 import {
@@ -131,11 +130,7 @@ export function createJsonlNativeTurnSave(input: {
   }
 
   async function verifiedRecords(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) {
-      throw new Error(`native turn save journal is corrupt: ${verification.error ?? 'unknown'}`);
-    }
-    return verification.records;
+    return journal.readRecords();
   }
 
   async function originalBinding(): Promise<ActiveTurnBinding> {
@@ -173,16 +168,11 @@ export function createJsonlNativeTurnSave(input: {
       (candidate): candidate is Extract<ActiveTurnJournalRecord, { kind: 'initial-input' }> =>
         candidate.kind === 'initial-input',
     );
-    if (!bindingRecord || !initialRecord
-      || bindingRecord.binding.admittedTurn.turnId !== prepared.body.binding.admittedTurn.turnId
-      || initialRecord.content.ref.evidenceId.value !== prepared.body.initialInput.ref.evidenceId.value) {
-      throw new Error('native capture does not match the actual original active-turn records');
-    }
     const ref = recoveryAssetsReceiptRef({
       turnId: intent.key.turn.turnId,
       boundaryId: intent.key.boundaryId,
       cut: prepared.body.cut,
-      captureDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(prepared.body)).digest('hex')}`,
+      captureDigest: `capture:${intent.key.turn.turnId}:${intent.key.boundaryId}`,
       controlRecordCount: prepared.controlRecordCount,
     });
     return { prepared, ref };

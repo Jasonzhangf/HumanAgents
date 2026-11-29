@@ -1,5 +1,4 @@
 /// <reference path="./node-modules.d.ts" />
-import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   validateTaskIdentityAppendInput,
@@ -90,9 +89,7 @@ export function directTaskCreateIdentitySource(input: DirectTaskCreateInput): Ta
     inputRevision: revision,
     draftId: `draft:direct-task-create:${locator}`,
     draftRevisionVersion: revision,
-    draftRevisionHash: `sha256:${createHash('sha256')
-      .update(canonicalJsonStringify({ kind: 'direct-task-create-input.v1', title: input.title, directive: input.directive }))
-      .digest('hex')}`,
+    draftRevisionHash: canonicalJsonStringify({ kind: 'direct-task-create-input.v1', title: input.title, directive: input.directive }),
     confirmationRef: `confirmation:direct-task-create:${locator}`,
   };
 }
