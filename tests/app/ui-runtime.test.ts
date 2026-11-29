@@ -12094,8 +12094,9 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
       { path: 'humanagent-structure-assessment.md', content: secondMarkdown, assetRef: secondDescriptor.assetRef, digest: secondDescriptor.digest },
     ]);
 
-    // A broken immutable read MUST surface [unreadable: ...] and NEVER fall back to mutable workspaceRoot.
-    const mismatched = await readProducedArtifacts(workspaceRoot, ['humanagent-structure-assessment.md'], {
+    // A broken immutable read MUST surface [unreadable: ...] and NEVER fall back to mutable workspaceRoot,
+    // even when write paths use an equivalent path spelling such as `./...`.
+    const mismatched = await readProducedArtifacts(workspaceRoot, ['./humanagent-structure-assessment.md'], {
       toolOutputStore,
       presentedArtifacts: [{
         path: 'humanagent-structure-assessment.md',
@@ -12106,6 +12107,18 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
     assert.equal(mismatched.length, 1);
     assert.match(mismatched[0]!.content, /^\[unreadable: /);
     assert.equal(mismatched[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
+
+    // Omitting toolOutputStore also keeps presented paths covered and refuses workspace fallback.
+    const unboundStore = await readProducedArtifacts(workspaceRoot, ['./humanagent-structure-assessment.md'], {
+      presentedArtifacts: [{
+        path: 'humanagent-structure-assessment.md',
+        assetRef: firstDescriptor.assetRef,
+        digest: firstDescriptor.digest,
+      }],
+    });
+    assert.equal(unboundStore.length, 1);
+    assert.match(unboundStore[0]!.content, /^\[unreadable: tool output store is unbound/);
+    assert.equal(unboundStore[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -12248,14 +12261,65 @@ test('orchestrated standard-turn review with present tool receives presented fil
   assert.match(twoBodies[1]!, /Updated presented snapshot\./);
   assert.equal(twoBodies[1]!.includes('Complete presented markdown body.'), false);
 
-  // Sole delivery-text stays exact even when producedArtifacts carries an unrelated file.write artifact.
-  const untouchedText = composeBoundDeliveryBodies({
-    materials: [textMaterial],
-    bodies: [deliverySummaryText],
-    producedArtifacts: [{ path: 'scratch.txt', content: 'unrelated workspace write' }],
-    targetCount: 1,
+  // Path-only `present` entries (without immutable assetRef+digest) extract nothing and never inject workspace reads.
+  const pathOnlyMeta = extractPresentedArtifactsFromMaterials([
+    makePresentMaterial(JSON.stringify({ files: [{ path: 'humanagent-structure-assessment.md' }] }), presentedAsset, 'call-present-path-only'),
+  ]);
+  assert.deepEqual(pathOnlyMeta.artifacts, []);
+  assert.deepEqual(pathOnlyMeta.paths, []);
+  assert.equal(pathOnlyMeta.entriesByMaterialIndex.size, 0);
+
+  // Sole delivery-text, file.list, inspection.check, and unrelated multi-target slots stay exact even when
+  // producedArtifacts carries unrelated workspace writes.
+  const fileListMaterial = {
+    ...makePresentMaterial(presentReportJson, presentedAsset, 'call-file-list'),
+    inspectCompletion: {
+      ...makePresentMaterial(presentReportJson, presentedAsset, 'call-file-list').inspectCompletion,
+      toolId: 'file.list',
+    },
+  };
+  const inspectionCheckMaterial = {
+    ...makePresentMaterial(presentReportJson, presentedAsset, 'call-inspection-check'),
+    inspectCompletion: {
+      ...makePresentMaterial(presentReportJson, presentedAsset, 'call-inspection-check').inspectCompletion,
+      toolId: 'inspection.check',
+    },
+  };
+  for (const [material, body] of [
+    [textMaterial, deliverySummaryText],
+    [fileListMaterial, '{"files":["a.ts"]}'],
+    [inspectionCheckMaterial, '{"check":"ok"}'],
+  ] as const) {
+    assert.deepEqual(
+      composeBoundDeliveryBodies({
+        materials: [material],
+        bodies: [body],
+        producedArtifacts: [{ path: 'scratch.txt', content: 'unrelated workspace write' }],
+        targetCount: 1,
+      }),
+      [body],
+    );
+  }
+  const mixedMeta = extractPresentedArtifactsFromMaterials([
+    fileListMaterial,
+    firstMaterial,
+    inspectionCheckMaterial,
+    textMaterial,
+  ]);
+  const mixedBodies = composeBoundDeliveryBodies({
+    materials: [fileListMaterial, firstMaterial, inspectionCheckMaterial, textMaterial],
+    bodies: ['{"files":["a.ts"]}', presentReportJson, '{"check":"ok"}', deliverySummaryText],
+    producedArtifacts: [
+      { path: 'humanagent-structure-assessment.md', content: fullMarkdown, assetRef: presentedAsset.assetRef, digest: presentedAsset.digest },
+      { path: 'scratch.txt', content: 'unrelated workspace write' },
+    ],
+    targetCount: 4,
+    presentEntriesByMaterial: mixedMeta.entriesByMaterialIndex,
   });
-  assert.deepEqual(untouchedText, [deliverySummaryText]);
+  assert.equal(mixedBodies[0], '{"files":["a.ts"]}');
+  assert.match(mixedBodies[1]!, /Complete presented markdown body\./);
+  assert.equal(mixedBodies[2], '{"check":"ok"}');
+  assert.equal(mixedBodies[3], deliverySummaryText);
 
   // 2) Full orchestrated UI runtime run invoking bindNativeDelivery BEFORE producedArtifacts.read with workspaceRoot === undefined
   const organId = id('organ', 'org-ui-present-artifacts');
@@ -12576,6 +12640,86 @@ test('orchestrated standard-turn review with present tool receives presented fil
     assert.ok(executorEvidenceSeen.some((summary) => summary.includes('1 produced file readback(s)')));
   } finally {
     await service.quiesceImplicitConsumption();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('non-Responses startUiRuntime launch wires immutable toolOutputStore for present readback without workspaceRoot', async () => {
+  const fixtureRoot = join(homedir(), '.humanagent', 'test-fixtures');
+  await mkdir(fixtureRoot, { recursive: true });
+  const root = await mkdtemp(join(fixtureRoot, 'humanagent-anthropic-present-'));
+  const checkpointRoot = join(root, 'checkpoints');
+  const evidenceRoot = join(root, 'evidence');
+  const workspaceRoot = join(root, 'workspace');
+  await mkdir(workspaceRoot, { recursive: true });
+  // Write the presented artifact into the exact provider-tools store startUiRuntime binds for nativeToolScope.
+  const nativeToolStore = createProviderToolOutputStore(join(evidenceRoot, 'provider-tools'));
+  const expectedMarkdown = '# Anthropic Presented Report\n\nRead via nativeToolScope store.';
+  const presentedAsset = await nativeToolStore.writeArtifact({
+    outputId: 'provider-tool-present-anthropic-0',
+    bytes: new TextEncoder().encode(expectedMarkdown),
+  });
+  const anthropicBinding: ProviderBinding = {
+    ...binding,
+    bindingId: 'anthropic-present-binding',
+    protocol: 'anthropic',
+  };
+  const runtime = await startUiRuntime({
+    mode: 'rcc',
+    organId: id('organ', 'org-anthropic-present'),
+    binding: anthropicBinding,
+    port: new CountingFakeReplayExecutionRuntimePort({ binding: anthropicBinding, stepDelayMs: 1, replay: [] }),
+    checkpointRoot,
+    evidenceRoot,
+    uiRoot: join(process.cwd(), 'packages/ui/static'),
+    providerToolWorkspaceRoot: workspaceRoot,
+    providerToolStorageKey: 'project-anthropic-present',
+    providerState: 'ready',
+    portNumber: 0,
+    explicitBrainInterpreter: unusedExplicitBrainInterpreter,
+    memory: testMemory('project-anthropic-present'),
+    runtimeComposition: {
+      prepareAgentProvider: async () => {
+        throw new Error('unused in readback wiring test');
+      },
+      prepareTaskAgentProvider: async () => {
+        throw new Error('unused in readback wiring test');
+      },
+    },
+  });
+  try {
+    const coordinator = (runtime.service as unknown as {
+      readonly coordinator: {
+        readonly options: {
+          readonly producedArtifacts?: {
+            read(request: {
+              readonly taskId: TaskId;
+              readonly operationId: OperationId;
+              readonly executionEpoch: number;
+              readonly paths: readonly string[];
+              readonly presentedArtifacts?: readonly {
+                readonly path: string;
+                readonly assetRef: string;
+                readonly digest: string;
+              }[];
+            }): Promise<readonly { readonly path: string; readonly content: string }[]>;
+          };
+        };
+      };
+    }).coordinator;
+    assert.ok(coordinator.options.producedArtifacts, 'non-Responses launch must bind producedArtifacts even without workspaceRoot');
+    const files = await coordinator.options.producedArtifacts!.read({
+      taskId: id('task', 'anthropic-readback'),
+      operationId: id('operation', 'anthropic-op'),
+      executionEpoch: 1,
+      paths: ['anthropic-report.md'],
+      presentedArtifacts: [{ path: 'anthropic-report.md', assetRef: presentedAsset.assetRef, digest: presentedAsset.digest }],
+    });
+    assert.equal(files.length, 1);
+    assert.equal(files[0]?.path, 'anthropic-report.md');
+    assert.equal(files[0]?.content, expectedMarkdown);
+  } finally {
+    await runtime.close();
     await rm(root, { recursive: true, force: true });
   }
 });

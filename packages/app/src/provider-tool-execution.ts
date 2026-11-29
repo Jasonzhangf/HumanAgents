@@ -3,7 +3,7 @@ import { canonicalJsonStringify } from '../../contracts/src/explicit-brain.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
-import { dirname, join, resolve, sep, relative } from 'node:path';
+import { dirname, join, normalize, resolve, sep, relative } from 'node:path';
 import {
   CODE_SEARCH_CONTRACT_VERSION,
   CODE_SEARCH_SERVICE_ID,
@@ -414,7 +414,14 @@ export async function readProducedArtifacts(
   },
 ): Promise<readonly ReadProducedArtifactFile[]> {
   const files: ReadProducedArtifactFile[] = [];
-  const coveredPaths = new Set<string>();
+  const coveredNormalizedPaths = new Set<string>();
+  const coveredResolvedPaths = new Set<string>();
+  const isCoveredPath = (candidate: string): boolean => coveredNormalizedPaths.has(normalize(candidate))
+    || (workspaceRoot !== undefined && coveredResolvedPaths.has(resolve(workspaceRoot, candidate)));
+  const markCoveredPath = (candidate: string): void => {
+    coveredNormalizedPaths.add(normalize(candidate));
+    if (workspaceRoot !== undefined) coveredResolvedPaths.add(resolve(workspaceRoot, candidate));
+  };
   let total = 0;
   if (options?.presentedArtifacts?.length) {
     const seenSnapshots = new Set<string>();
@@ -422,7 +429,7 @@ export async function readProducedArtifacts(
       const snapshotKey = `${item.assetRef}\0${item.digest}`;
       if (seenSnapshots.has(snapshotKey)) continue;
       seenSnapshots.add(snapshotKey);
-      coveredPaths.add(item.path);
+      markCoveredPath(item.path);
       if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
         files.push({
           path: item.path,
@@ -463,8 +470,8 @@ export async function readProducedArtifacts(
     }
   }
   for (const path of paths) {
-    if (coveredPaths.has(path)) continue;
-    coveredPaths.add(path);
+    if (isCoveredPath(path)) continue;
+    markCoveredPath(path);
     if (workspaceRoot === undefined) {
       files.push({ path, content: '[unreadable: workspace root is unbound]' });
       continue;

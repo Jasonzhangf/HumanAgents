@@ -2097,8 +2097,8 @@ export function producedArtifactBody(output: string, files: readonly ProducedArt
 
 export interface PresentedMaterialEntry {
   readonly path: string;
-  readonly assetRef?: string;
-  readonly digest?: string;
+  readonly assetRef: string;
+  readonly digest: string;
 }
 
 interface PresentedMaterialArtifacts {
@@ -2117,14 +2117,13 @@ export function extractPresentedArtifactsFromMaterials(
   const decoder = new TextDecoder('utf-8', { fatal: false });
   for (const [index, material] of materials.entries()) {
     if (material.kind !== 'inspect-tool-report' || material.inspectCompletion.toolId !== 'present') continue;
-    let parsed: { readonly files?: unknown; readonly artifacts?: unknown };
+    let parsed: { readonly artifacts?: unknown };
     try {
-      parsed = JSON.parse(decoder.decode(material.bytes)) as { readonly files?: unknown; readonly artifacts?: unknown };
+      parsed = JSON.parse(decoder.decode(material.bytes)) as { readonly artifacts?: unknown };
     } catch {
       continue;
     }
     const materialEntries: PresentedMaterialEntry[] = [];
-    const artifactPathsInMaterial = new Set<string>();
     if (Array.isArray(parsed.artifacts)) {
       for (const entry of parsed.artifacts) {
         if (!entry || typeof entry !== 'object') continue;
@@ -2137,21 +2136,10 @@ export function extractPresentedArtifactsFromMaterials(
             seenSnapshots.add(snapshotKey);
             artifacts.push({ path: record.path, assetRef: record.assetRef, digest: record.digest });
           }
-          artifactPathsInMaterial.add(record.path);
           if (!materialEntries.some((existing) => existing.assetRef === record.assetRef && existing.digest === record.digest)) {
             materialEntries.push({ path: record.path, assetRef: record.assetRef, digest: record.digest });
           }
           if (!paths.includes(record.path)) paths.push(record.path);
-        }
-      }
-    }
-    if (Array.isArray(parsed.files)) {
-      for (const entry of parsed.files) {
-        const candidate = entry && typeof entry === 'object' ? (entry as { readonly path?: unknown }).path : undefined;
-        if (typeof candidate !== 'string' || candidate.trim() === '') continue;
-        if (!paths.includes(candidate)) paths.push(candidate);
-        if (!artifactPathsInMaterial.has(candidate) && !materialEntries.some((existing) => existing.path === candidate)) {
-          materialEntries.push({ path: candidate });
         }
       }
     }
@@ -2166,10 +2154,7 @@ function matchProducedArtifactsForMaterial(
 ): readonly ProducedArtifactFile[] {
   const matched: ProducedArtifactFile[] = [];
   for (const entry of entries) {
-    const found = entry.assetRef !== undefined && entry.digest !== undefined
-      ? producedArtifacts.find((file) => file.assetRef === entry.assetRef && file.digest === entry.digest)
-      : producedArtifacts.find((file) => file.path === entry.path && file.assetRef === undefined)
-        ?? producedArtifacts.find((file) => file.path === entry.path);
+    const found = producedArtifacts.find((file) => file.assetRef === entry.assetRef && file.digest === entry.digest);
     if (found !== undefined) matched.push(found);
   }
   return matched;
@@ -5468,17 +5453,13 @@ export class RuntimeTaskCoordinator {
     const presentedMeta = deliveryBinding !== undefined
       ? extractPresentedArtifactsFromMaterials(deliveryBinding.readback.materials)
       : undefined;
-    const combinedProducedPaths = [...producedPaths];
-    for (const path of presentedMeta?.paths ?? []) {
-      if (!combinedProducedPaths.includes(path)) combinedProducedPaths.push(path);
-    }
     const producedArtifacts = this.options.producedArtifacts !== undefined
-      && (combinedProducedPaths.length > 0 || (presentedMeta?.artifacts.length ?? 0) > 0)
+      && (producedPaths.length > 0 || (presentedMeta?.artifacts.length ?? 0) > 0)
       ? await this.options.producedArtifacts.read({
           taskId: report.taskId,
           operationId: operation.operationId,
           executionEpoch: report.executionEpoch,
-          paths: combinedProducedPaths,
+          paths: [...producedPaths],
           ...(presentedMeta && presentedMeta.artifacts.length > 0
             ? { presentedArtifacts: presentedMeta.artifacts }
             : {}),
