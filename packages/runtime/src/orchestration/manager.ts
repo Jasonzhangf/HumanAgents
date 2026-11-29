@@ -247,6 +247,16 @@ function reviewWaitingForMerge(decision: ReviewDecision, assignment: WorkAssignm
     && decision.nextAction.ref === `merge:${assignment.assignmentId}`;
 }
 
+function reviewGateBlockedReason(decision: ReviewDecision, reviewResults: readonly ReviewResult[]): string {
+  const details = reviewResults
+    .filter((result) => result.status !== 'passed')
+    .flatMap((result) => result.findings.map((finding) => finding.problem.trim()).filter(Boolean));
+  if (details.length > 0) {
+    return `review gate ${decision.status}: ${details.join('; ')}`;
+  }
+  return `review gate is ${decision.status}`;
+}
+
 function reviewNextAction(
   decision: Pick<ReviewDecision, 'nextAction'>,
 ): NextAction {
@@ -1620,7 +1630,7 @@ export class OrchestrationManager {
     if (gate.status !== 'succeeded' && !reviewWaitingForMerge(gate, input.assignment)) {
       const blocked = this.graph.markBlocked(
         input.assignment,
-        `review gate is ${gate.status}`,
+        reviewGateBlockedReason(gate, reviewResults),
         reviewNextAction(gate),
         gate.evidenceRefs,
       );

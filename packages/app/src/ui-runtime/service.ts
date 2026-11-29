@@ -3966,9 +3966,16 @@ export class UiRuntimeService {
           ?? executionPorts?.orchestratorDecisionPort
           ?? this.createDefaultOrchestratorDecisionPort(),
       ),
-      ...(options.workspaceRoot === undefined ? {} : {
+      ...(options.workspaceRoot === undefined && options.toolOutputStore === undefined ? {} : {
         producedArtifacts: {
-          read: (request) => readProducedArtifacts(options.workspaceRoot!, request.paths),
+          read: (request) => readProducedArtifacts(
+            options.workspaceRoot,
+            request.paths,
+            {
+              ...(request.presentedArtifacts === undefined ? {} : { presentedArtifacts: request.presentedArtifacts }),
+              ...(options.toolOutputStore === undefined ? {} : { toolOutputStore: options.toolOutputStore }),
+            },
+          ),
         },
       }),
       ...(this.memory.checkpointBoundary === undefined ? {} : { checkpointBoundary: this.memory.checkpointBoundary }),

@@ -1045,6 +1045,12 @@ export interface ProducedArtifactReadRequest {
   readonly executionEpoch: number;
   /** Workspace-relative paths the execution wrote, in tool-call order. */
   readonly paths: readonly string[];
+  /** Immutable presented file artifacts recorded by the `present` tool. */
+  readonly presentedArtifacts?: readonly {
+    readonly path: string;
+    readonly assetRef: string;
+    readonly digest: string;
+  }[];
 }
 
 /**
@@ -2045,31 +2051,42 @@ function providerEventSummary(event: ProviderEvent): string {
   return event.kind;
 }
 
-/** Tools whose successful call writes a file into the bound workspace. */
-const FILE_PRODUCING_TOOL_IDS = new Set<string>(['file.write', 'file.edit']);
+/** Tools whose successful call produces or presents workspace deliverables. */
+const FILE_PRODUCING_TOOL_IDS = new Set<string>(['file.write', 'file.edit', 'present']);
 
 /**
- * The workspace-relative path a file-producing tool call targets, or undefined
- * for any other call.
+ * The workspace-relative path(s) a file-producing or `present` tool call
+ * targets, in argument order.
  */
-function producedFilePath(call: ProviderToolCall | undefined): string | undefined {
-  if (call === undefined || !FILE_PRODUCING_TOOL_IDS.has(call.toolId)) return undefined;
+function producedFilePaths(call: ProviderToolCall | undefined): readonly string[] {
+  if (call === undefined || !FILE_PRODUCING_TOOL_IDS.has(call.toolId)) return [];
+  if (call.toolId === 'present') {
+    const rawFiles = call.arguments.files;
+    if (!Array.isArray(rawFiles)) return [];
+    const paths: string[] = [];
+    for (const entry of rawFiles) {
+      const candidate = entry && typeof entry === 'object' ? (entry as { readonly path?: unknown }).path : undefined;
+      if (typeof candidate === 'string' && candidate.trim() !== '') paths.push(candidate);
+    }
+    return paths;
+  }
   const filePath = call.arguments.file_path;
-  return typeof filePath === 'string' && filePath.trim() !== '' ? filePath : undefined;
+  return typeof filePath === 'string' && filePath.trim() !== '' ? [filePath] : [];
 }
 
 /**
- * The workspace-relative paths an observed execution wrote, in call order and
- * without repeats. Only this narrow set counts as produced material: a read or
- * a search call must never be mistaken for the deliverable.
+ * The workspace-relative paths an observed execution wrote or presented, in
+ * call order and without repeats. Only this narrow set counts as produced
+ * material: a read or a search call must never be mistaken for the deliverable.
  */
 export function producedArtifactPaths(
   events: Iterable<{ readonly providerEvent?: ProviderEvent }>,
 ): readonly string[] {
   const paths: string[] = [];
   for (const event of events) {
-    const path = producedFilePath(event.providerEvent?.toolCall);
-    if (path !== undefined && !paths.includes(path)) paths.push(path);
+    for (const path of producedFilePaths(event.providerEvent?.toolCall)) {
+      if (!paths.includes(path)) paths.push(path);
+    }
   }
   return paths;
 }
@@ -2083,6 +2100,97 @@ export function producedArtifactBody(output: string, files: readonly ProducedArt
   if (files.length === 0) return output;
   const sections = files.map((file) => `--- file: ${file.path} ---\n${file.content}`);
   return `${output}\n\n--- produced files ---\n${sections.join('\n')}\n`;
+}
+
+interface PresentedMaterialArtifacts {
+  readonly paths: readonly string[];
+  readonly artifacts: readonly { readonly path: string; readonly assetRef: string; readonly digest: string }[];
+  readonly pathsByMaterialIndex: ReadonlyMap<number, readonly string[]>;
+}
+
+export function extractPresentedArtifactsFromMaterials(
+  materials: StandardTurnDeliveryBinding['readback']['materials'],
+): PresentedMaterialArtifacts {
+  const paths: string[] = [];
+  const artifacts: { readonly path: string; readonly assetRef: string; readonly digest: string }[] = [];
+  const pathsByMaterialIndex = new Map<number, readonly string[]>();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  for (const [index, material] of materials.entries()) {
+    if (material.kind !== 'inspect-tool-report' || material.inspectCompletion.toolId !== 'present') continue;
+    let parsed: { readonly files?: unknown; readonly artifacts?: unknown };
+    try {
+      parsed = JSON.parse(decoder.decode(material.bytes)) as { readonly files?: unknown; readonly artifacts?: unknown };
+    } catch {
+      continue;
+    }
+    const materialPaths: string[] = [];
+    if (Array.isArray(parsed.artifacts)) {
+      for (const entry of parsed.artifacts) {
+        if (!entry || typeof entry !== 'object') continue;
+        const record = entry as { readonly path?: unknown; readonly assetRef?: unknown; readonly digest?: unknown };
+        if (typeof record.path === 'string' && record.path.trim() !== '') {
+          if (!materialPaths.includes(record.path)) materialPaths.push(record.path);
+          if (!paths.includes(record.path)) paths.push(record.path);
+          if (typeof record.assetRef === 'string' && record.assetRef.trim() !== ''
+            && typeof record.digest === 'string' && record.digest.trim() !== ''
+            && !artifacts.some((existing) => existing.path === record.path)) {
+            artifacts.push({ path: record.path, assetRef: record.assetRef, digest: record.digest });
+          }
+        }
+      }
+    }
+    if (Array.isArray(parsed.files)) {
+      for (const entry of parsed.files) {
+        const candidate = entry && typeof entry === 'object' ? (entry as { readonly path?: unknown }).path : undefined;
+        if (typeof candidate === 'string' && candidate.trim() !== '') {
+          if (!materialPaths.includes(candidate)) materialPaths.push(candidate);
+          if (!paths.includes(candidate)) paths.push(candidate);
+        }
+      }
+    }
+    if (materialPaths.length > 0) pathsByMaterialIndex.set(index, materialPaths);
+  }
+  return { paths, artifacts, pathsByMaterialIndex };
+}
+
+export function composeBoundDeliveryBodies(input: {
+  readonly materials: StandardTurnDeliveryBinding['readback']['materials'];
+  readonly bodies: readonly string[];
+  readonly producedArtifacts: readonly ProducedArtifactFile[];
+  readonly targetCount: number;
+  readonly presentPathsByMaterial?: ReadonlyMap<number, readonly string[]>;
+}): readonly string[] {
+  const { materials, bodies, producedArtifacts, targetCount, presentPathsByMaterial } = input;
+  if (bodies.length === 0) return [];
+  const usedPaths = new Set<string>();
+  const enriched = bodies.map((body, index) => {
+    const presentedPaths = presentPathsByMaterial?.get(index);
+    if (!presentedPaths || presentedPaths.length === 0) return body;
+    const files = producedArtifacts.filter((file) => presentedPaths.includes(file.path));
+    for (const file of files) usedPaths.add(file.path);
+    return producedArtifactBody(body, files);
+  });
+  const remaining = producedArtifacts.filter((file) => !usedPaths.has(file.path));
+  if (remaining.length > 0 && enriched[0] !== undefined) {
+    enriched[0] = producedArtifactBody(enriched[0], remaining);
+  }
+  const hasPresentedOrFileContent = producedArtifacts.length > 0 || (presentPathsByMaterial?.size ?? 0) > 0;
+  if (targetCount === 1 && enriched.length > 1 && hasPresentedOrFileContent) {
+    const summaryFirst = [
+      ...materials
+        .map((material, index) => ({ kind: material.kind, body: enriched[index] ?? '' }))
+        .filter((entry) => entry.kind === 'delivery-text' && entry.body.trim() !== '')
+        .map((entry) => entry.body),
+      ...materials
+        .map((material, index) => ({ kind: material.kind, body: enriched[index] ?? '' }))
+        .filter((entry) => entry.kind !== 'delivery-text' && entry.body.trim() !== '')
+        .map((entry) => entry.body),
+    ];
+    if (summaryFirst.length > 0) {
+      enriched[0] = summaryFirst.join('\n\n');
+    }
+  }
+  return enriched;
 }
 function runtimeProviderEventKind(event: ProviderEvent): RuntimeTaskEventKind {
   if (event.kind === 'tool' && event.toolPhase === 'result') return 'provider.tool-result';
@@ -5276,8 +5384,9 @@ export class RuntimeTaskCoordinator {
           summary: providerEventSummary(event.providerEvent),
           evidenceRefs: [...event.providerEvent.evidenceRefs],
         });
-        const producedPath = producedFilePath(event.providerEvent.toolCall);
-        if (producedPath !== undefined && !producedPaths.includes(producedPath)) producedPaths.push(producedPath);
+        for (const producedPath of producedFilePaths(event.providerEvent.toolCall)) {
+          if (!producedPaths.includes(producedPath)) producedPaths.push(producedPath);
+        }
       }
       await coordinator.recordProviderEvent(record, operation, event.providerEvent);
       }
@@ -5334,12 +5443,27 @@ export class RuntimeTaskCoordinator {
     record.nextStep = '等待编排审查和 checkpoint';
     record.allowedActions = [];
     const closure = await composition.settle();
-    const producedArtifacts = this.options.producedArtifacts !== undefined && producedPaths.length > 0
+    const nativeDeliveryTurn = record.driver?.standardTurn;
+    const deliveryBinding = closure.state === 'succeeded' && nativeDeliveryTurn !== undefined
+      ? await this.bindNativeDelivery(input.assignment, nativeDeliveryTurn)
+      : undefined;
+    const presentedMeta = deliveryBinding !== undefined
+      ? extractPresentedArtifactsFromMaterials(deliveryBinding.readback.materials)
+      : undefined;
+    const combinedProducedPaths = [...producedPaths];
+    for (const path of presentedMeta?.paths ?? []) {
+      if (!combinedProducedPaths.includes(path)) combinedProducedPaths.push(path);
+    }
+    const producedArtifacts = this.options.producedArtifacts !== undefined
+      && (combinedProducedPaths.length > 0 || (presentedMeta?.artifacts.length ?? 0) > 0)
       ? await this.options.producedArtifacts.read({
           taskId: report.taskId,
           operationId: operation.operationId,
           executionEpoch: report.executionEpoch,
-          paths: [...producedPaths],
+          paths: combinedProducedPaths,
+          ...(presentedMeta && presentedMeta.artifacts.length > 0
+            ? { presentedArtifacts: presentedMeta.artifacts }
+            : {}),
         })
       : [];
     if (closure.state === 'succeeded') {
@@ -5365,10 +5489,6 @@ export class RuntimeTaskCoordinator {
         : closure.state === 'blocked' || closure.state === 'failed' || closure.state === 'unknown'
           ? 'attention'
           : 'settle';
-    const nativeDeliveryTurn = record.driver?.standardTurn;
-    const deliveryBinding = closure.state === 'succeeded' && nativeDeliveryTurn !== undefined
-      ? await this.bindNativeDelivery(input.assignment, nativeDeliveryTurn)
-      : undefined;
     const workResult: WorkResult & { readonly executorEvidence?: readonly ExecutorReviewEvidence[] } = {
       taskId: report.taskId,
       pipelineNodeId: report.pipelineNodeId,
@@ -5378,7 +5498,15 @@ export class RuntimeTaskCoordinator {
       executionEpoch: input.assignment.executionEpoch,
       inputRevision: report.inputRevision,
       producedArtifactRefs: deliveryBinding !== undefined ? [...deliveryBinding.producedArtifactRefs] : [outputRef],
-      producedArtifactBodies: deliveryBinding !== undefined ? [...deliveryBinding.producedArtifactBodies] : [artifactBody],
+      producedArtifactBodies: deliveryBinding !== undefined
+        ? composeBoundDeliveryBodies({
+            materials: deliveryBinding.readback.materials,
+            bodies: deliveryBinding.producedArtifactBodies,
+            producedArtifacts,
+            targetCount: input.assignment.targetRefs.length,
+            presentPathsByMaterial: presentedMeta?.pathsByMaterialIndex,
+          })
+        : [artifactBody],
       executorEvidence,
       status,
       summary: `provider execution ${closure.state}`,

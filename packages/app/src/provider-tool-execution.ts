@@ -373,19 +373,72 @@ const PRODUCED_ARTIFACT_MAX_FILE_BYTES = 262_144;
 /** Whole-artifact bound so one execution cannot consume the review prompt. */
 const PRODUCED_ARTIFACT_MAX_TOTAL_BYTES = 1_048_576;
 
+export interface PresentedArtifactRef {
+  readonly path: string;
+  readonly assetRef: string;
+  readonly digest: string;
+}
+
+function boundProducedArtifactContent(
+  content: string,
+  total: number,
+): { readonly content: string; readonly usedBytes: number } {
+  const limit = Math.min(PRODUCED_ARTIFACT_MAX_FILE_BYTES, PRODUCED_ARTIFACT_MAX_TOTAL_BYTES - total);
+  const byteLength = new TextEncoder().encode(content).length;
+  if (byteLength > limit) {
+    return { content: `${utf8Prefix(content, limit)}\n[truncated at ${limit} bytes]`, usedBytes: limit };
+  }
+  return { content, usedBytes: byteLength };
+}
+
 /**
- * Read back the files an execution wrote so the quality reviewer is handed the
- * artifact itself. Paths use the same workspace rule the file tools use, and a
- * path that cannot be read is reported in the body rather than dropped, so a
- * missing artifact is visible to the reviewer instead of silently absent.
+ * Read back the files an execution wrote or presented so the quality reviewer
+ * is handed the artifact itself. Immutable presented assets take priority over
+ * mutable workspace paths; an unreadable item is reported in the body rather
+ * than dropped, so a missing artifact is visible to the reviewer instead of
+ * silently absent.
  */
 export async function readProducedArtifacts(
-  workspaceRoot: string,
+  workspaceRoot: string | undefined,
   paths: readonly string[],
+  options?: {
+    readonly presentedArtifacts?: readonly PresentedArtifactRef[];
+    readonly toolOutputStore?: UiRuntimeToolOutputStore;
+  },
 ): Promise<readonly { readonly path: string; readonly content: string }[]> {
   const files: { path: string; content: string }[] = [];
+  const coveredPaths = new Set<string>();
   let total = 0;
+  if (options?.toolOutputStore && options.presentedArtifacts?.length) {
+    for (const item of options.presentedArtifacts) {
+      if (coveredPaths.has(item.path)) continue;
+      if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
+        coveredPaths.add(item.path);
+        files.push({ path: item.path, content: '[omitted: review material size bound reached]' });
+        continue;
+      }
+      try {
+        const bytes = await options.toolOutputStore.readArtifact({ assetRef: item.assetRef, digest: item.digest });
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        const bounded = boundProducedArtifactContent(raw, total);
+        total += bounded.usedBytes;
+        coveredPaths.add(item.path);
+        files.push({ path: item.path, content: bounded.content });
+      } catch (cause) {
+        if (workspaceRoot === undefined) {
+          coveredPaths.add(item.path);
+          files.push({ path: item.path, content: `[unreadable: ${cause instanceof Error ? cause.message : 'artifact read failed'}]` });
+        }
+      }
+    }
+  }
   for (const path of paths) {
+    if (coveredPaths.has(path)) continue;
+    coveredPaths.add(path);
+    if (workspaceRoot === undefined) {
+      files.push({ path, content: '[unreadable: workspace root is unbound]' });
+      continue;
+    }
     if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
       files.push({ path, content: '[omitted: review material size bound reached]' });
       continue;
@@ -397,18 +450,16 @@ export async function readProducedArtifacts(
       files.push({ path, content: `[unreadable: ${cause instanceof Error ? cause.message : 'path rejected'}]` });
       continue;
     }
-    let content: string;
+    let raw: string;
     try {
-      content = await readFile(target, 'utf8');
+      raw = await readFile(target, 'utf8');
     } catch (cause) {
       files.push({ path, content: `[unreadable: ${cause instanceof Error ? cause.message : 'read failed'}]` });
       continue;
     }
-    const limit = Math.min(PRODUCED_ARTIFACT_MAX_FILE_BYTES, PRODUCED_ARTIFACT_MAX_TOTAL_BYTES - total);
-    const byteLength = new TextEncoder().encode(content).length;
-    if (byteLength > limit) content = `${utf8Prefix(content, limit)}\n[truncated at ${limit} bytes]`;
-    total += Math.min(byteLength, limit);
-    files.push({ path, content });
+    const bounded = boundProducedArtifactContent(raw, total);
+    total += bounded.usedBytes;
+    files.push({ path, content: bounded.content });
   }
   return files;
 }

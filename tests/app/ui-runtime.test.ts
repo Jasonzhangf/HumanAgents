@@ -77,6 +77,8 @@ import { createHookRegistry, type AgentHookRegistry } from '../../packages/runti
 import {
   RuntimeTaskControlError,
   RuntimeTaskCoordinator,
+  composeBoundDeliveryBodies,
+  extractPresentedArtifactsFromMaterials,
   producedArtifactBody,
   producedArtifactPaths,
   type RuntimeCheckpointBoundary,
@@ -130,7 +132,13 @@ import { createJsonlRuntimeTaskCurrentStateJournal } from '../../packages/app/sr
 import { projectRuntimeTaskHistory } from '../../packages/app/src/ui-runtime/turn-history.js';
 import { validatePersistedToolExecutionFact } from '../../packages/app/src/ui-runtime/tool-fact-validation.js';
 import { AccessControlError, AccessControlService } from '../../packages/app/src/ui-runtime/access-control.js';
-import { readProducedArtifacts, RESPONSES_FILE_READ_TOOL, RESPONSES_FILE_SEARCH_TOOL, RESPONSES_FILE_WRITE_TOOL } from '../../packages/app/src/provider-tool-execution.js';
+import {
+  createProviderToolOutputStore,
+  readProducedArtifacts,
+  RESPONSES_FILE_READ_TOOL,
+  RESPONSES_FILE_SEARCH_TOOL,
+  RESPONSES_FILE_WRITE_TOOL,
+} from '../../packages/app/src/provider-tool-execution.js';
 import { DeterministicMemoryBackend } from '../../packages/adapters/memory/src/index.js';
 import { JsonlOrganJournal, JsonlTaskIdentityJournal } from '../../packages/adapters/jsonl/src/index.js';
 import type { JournalAppendInput, JournalRecord, JournalTransactionContext } from '../../packages/adapters/jsonl/src/index.js';
@@ -11825,8 +11833,25 @@ test('produced artifact paths count only file-producing calls, in order and with
       providerEvent('file.write', { file_path: 'result.html', content: '<html>again</html>' }),
       providerEvent('file.write', { file_path: '   ' }),
       providerEvent('bash', { command: 'touch x' }),
+      {
+        providerEvent: {
+          runtimeId: 'runtime-produced-artifact',
+          taskId: id('task', 'task-produced-artifact'),
+          operationId: id('operation', 'operation-produced-artifact'),
+          executionEpoch: 1,
+          eventId: 'event-present',
+          kind: 'tool' as const,
+          evidenceRefs: [],
+          toolCall: {
+            callId: 'call-present',
+            toolId: 'present',
+            arguments: { files: [{ path: 'reports/assessment.md' }, { path: 'artifact.svg' }] },
+            continuationRef: 'response-2',
+          },
+        },
+      },
     ]),
-    ['result.html', 'artifact.svg'],
+    ['result.html', 'artifact.svg', 'reports/assessment.md'],
   );
   assert.deepEqual(producedArtifactPaths([]), []);
 });
@@ -12033,6 +12058,318 @@ test('produced artifact reader returns written files and reports paths it cannot
     assert.match(String(files[1]?.content), /^\[unreadable: /);
     assert.match(String(files[2]?.content), /^\[unreadable: path escapes workspace/);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('readProducedArtifacts resolves immutable present artifacts even without a bound workspace root', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-presented-artifacts-'));
+  try {
+    const toolOutputStore = createProviderToolOutputStore(root);
+    const fullMarkdown = '# HumanAgent Structure Assessment\n\nFull detailed report content.\n';
+    const descriptor = await toolOutputStore.writeArtifact({
+      outputId: 'provider-tool-present-task-1-call-1-0',
+      bytes: new TextEncoder().encode(fullMarkdown),
+    });
+    const files = await readProducedArtifacts(undefined, ['humanagent-structure-assessment.md'], {
+      toolOutputStore,
+      presentedArtifacts: [{
+        path: 'humanagent-structure-assessment.md',
+        assetRef: descriptor.assetRef,
+        digest: descriptor.digest,
+      }],
+    });
+    assert.deepEqual(files, [{
+      path: 'humanagent-structure-assessment.md',
+      content: fullMarkdown,
+    }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('orchestrated standard-turn review with present tool receives presented file body and delivery text', async () => {
+  const fixtureRoot = join(homedir(), '.humanagent', 'test-fixtures');
+  await mkdir(fixtureRoot, { recursive: true });
+  const root = await mkdtemp(join(fixtureRoot, 'humanagent-ui-present-review-'));
+  const workspaceRoot = join(root, 'workspace');
+  await mkdir(workspaceRoot, { recursive: true });
+  const fullMarkdown = '# Structure Review Report\n\nComplete presented markdown body.';
+  await writeFile(join(workspaceRoot, 'humanagent-structure-assessment.md'), fullMarkdown, 'utf8');
+  const toolOutputStore = createProviderToolOutputStore(root);
+  const deliverySummaryText = 'Summary of structural review and recommendations.';
+  const presentedAsset = await toolOutputStore.writeArtifact({
+    outputId: 'provider-tool-present-task-1-call-present-0',
+    bytes: new TextEncoder().encode(fullMarkdown),
+  });
+  const presentReportJson = JSON.stringify({
+    turn: 1,
+    files: [{ path: 'humanagent-structure-assessment.md', description: 'Assessment report' }],
+    artifacts: [{ path: 'humanagent-structure-assessment.md', ...presentedAsset }],
+  });
+
+  // 1) Bound standard-turn present material + delivery-text resolves immutable artifact body without a bound workspace root
+  const refs = [evidence('present-driver', { organId: id('organ', 'org-present-review'), taskId: id('task', 't-present'), cycleId: id('cycle', 'c-present'), operationId: id('operation', 'op-present') })];
+  const scope = refs[0]!.scope;
+  const reportBytes = new TextEncoder().encode(presentReportJson);
+  const deliveryBytes = new TextEncoder().encode(deliverySummaryText);
+  const reportLocator = 'asset://provider-tool/output/present-report-1';
+  const reportDigest = `sha256:${createHash('sha256').update(reportBytes).digest('hex')}` as `sha256:${string}`;
+  const textDigest = `sha256:${createHash('sha256').update(deliveryBytes).digest('hex')}` as `sha256:${string}`;
+  const reportRawRef: EvidenceRef = { evidenceId: id('evidence', 'present-report-raw'), kind: 'tool', source: 'humanagent.test', locator: reportLocator, scope, digest: reportDigest };
+  const textBodyRef: EvidenceRef = { evidenceId: id('evidence', 'present-text-body'), kind: 'tool', source: 'humanagent.test', locator: 'standard-turn-delivery/text/call-end', scope, digest: textDigest };
+  const materials = [
+    {
+      kind: 'inspect-tool-report' as const,
+      deliveryEvidence: reportRawRef,
+      inspectCompletion: {
+        execution: { runtimeId: 'runtime-present', taskId: scope.taskId!, operationId: scope.operationId!, executionEpoch: 1 },
+        scope,
+        toolOperationId: scope.operationId!,
+        requestId: 'req-present',
+        callId: 'call-present',
+        toolId: 'present',
+        intentKind: 'inspect' as const,
+        status: 'succeeded' as const,
+        evidenceRefs: refs,
+      },
+      acceptedToolResult: {
+        seq: 1,
+        envelope: {
+          execution: { runtimeId: 'runtime-present', taskId: scope.taskId!, executionEpoch: 1 },
+          scope,
+          request: { turnId: 'turn-1', requestId: 'req-present' },
+          producerSeq: 1,
+          fact: {
+            kind: 'tool-result' as const,
+            contentUnitId: 'present-unit',
+            callId: 'call-present',
+            continuationRef: 'cont-present',
+            rawOutput: { ref: reportRawRef, view: { kind: 'utf8-text' as const } },
+            complete: true as const,
+            result: {
+              runtimeId: 'runtime-present',
+              taskId: scope.taskId!,
+              operationId: scope.operationId!,
+              executionEpoch: 1,
+              toolId: 'present',
+              callId: 'call-present',
+              status: 'succeeded' as const,
+              outputRef: reportLocator,
+              outputDigest: reportDigest,
+              outputRefs: [presentedAsset.assetRef],
+              evidenceRefs: refs,
+            },
+          },
+        },
+      },
+      rawOutput: { ref: reportRawRef, view: { kind: 'utf8-text' as const } },
+      bytes: reportBytes,
+      outputRef: reportLocator,
+      outputDigest: reportDigest,
+      sourceEvidence: refs,
+    },
+    {
+      kind: 'delivery-text' as const,
+      deliveryEvidence: textBodyRef,
+      rawArguments: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
+      bodyAsset: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
+      bytes: deliveryBytes,
+      digest: textDigest,
+      sourceEvidence: refs,
+      acceptedEndCall: {
+        seq: 2,
+        envelope: {
+          execution: { runtimeId: 'runtime-present', taskId: scope.taskId!, executionEpoch: 1 },
+          scope,
+          request: { turnId: 'turn-1', requestId: 'req-end' },
+          producerSeq: 2,
+          fact: {
+            kind: 'tool-call' as const,
+            contentUnitId: 'end',
+            call: { callId: 'call-end', toolId: 'humanagent.turn.end', continuationRef: 'end-cont', arguments: {} },
+            rawArguments: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
+            complete: true as const,
+          },
+        },
+      },
+    },
+  ];
+  const meta = extractPresentedArtifactsFromMaterials(materials);
+  assert.deepEqual(meta.paths, ['humanagent-structure-assessment.md']);
+  const immutableFiles = await readProducedArtifacts(undefined, meta.paths, {
+    toolOutputStore,
+    presentedArtifacts: meta.artifacts,
+  });
+  const boundBodies = composeBoundDeliveryBodies({
+    materials,
+    bodies: [presentReportJson, deliverySummaryText],
+    producedArtifacts: immutableFiles,
+    targetCount: 1,
+    presentPathsByMaterial: meta.pathsByMaterialIndex,
+  });
+  assert.match(boundBodies[0]!, /Summary of structural review and recommendations\./);
+  assert.match(boundBodies[0]!, /--- file: humanagent-structure-assessment\.md ---/);
+  assert.match(boundBodies[0]!, /Complete presented markdown body\./);
+
+  // 2) Full orchestrated UI runtime run invoking `present` delivers file body + summary text to Reviewer
+  const organId = id('organ', 'org-ui-present-artifacts');
+  const port = new CountingFakeReplayExecutionRuntimePort({
+    binding,
+    stepDelayMs: 1,
+    replay: [
+      { kind: 'model', state: 'model', summary: 'fake replay: model accepted the request' },
+      {
+        kind: 'tool',
+        state: 'tool',
+        summary: 'present',
+        toolCall: {
+          callId: 'call-present-artifact',
+          toolId: 'present',
+          arguments: { files: [{ path: 'humanagent-structure-assessment.md', description: 'Assessment report' }] },
+          continuationRef: 'response-1',
+        },
+      },
+      { kind: 'terminal', state: 'tool-waiting', summary: 'provider awaits the tool result', terminalState: 'waiting', nextAction: { kind: 'continue', ref: 'responses-tool-call' } },
+      { kind: 'output', state: 'output', summary: deliverySummaryText, outputRefs: ['fake://output/present'] },
+      { kind: 'terminal', state: 'succeeded', summary: 'fake replay: execution succeeded', terminalState: 'succeeded' },
+    ],
+  });
+  const reviewSubjectsSeen: string[] = [];
+  const executorEvidenceSeen: string[] = [];
+  const service = new UiRuntimeService({
+    mode: 'fake',
+    organId,
+    binding,
+    port,
+    workspaceRoot,
+    providerTools: [RESPONSES_FILE_WRITE_TOOL],
+    providerToolExecutor: {
+      async execute() {
+        return {
+          output: presentReportJson,
+          outputRefs: [presentedAsset.assetRef],
+          evidenceRefs: [],
+        };
+      },
+    },
+    checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+    attentionPort: attentionPort(),
+    providerState: 'ready',
+    explicitBrainInterpreter: unusedExplicitBrainInterpreter,
+    journal: new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl')),
+    closurePort: new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl')),
+    memory: testMemory('project-ui-present-artifacts'),
+    runtimeComposition: {
+      admitExecution: async () => {},
+      createTaskAssembly({ executionAgent, maxAttempts }) {
+        const runtimePool = new AgentRuntimePoolManager({
+          maxRuntimes: 4,
+          factory: {
+            async start(request) { return { runtimeId: request.runtimeId, generation: request.generation, capabilities: [...request.requiredCapabilities] }; },
+            async dispose() {},
+          },
+          ownerId: 'ui-runtime-test',
+          initialRuntimes: [{ runtimeId: 'ui-runtime-test-present-0', generation: 1, capabilities: ['code.search', 'file.checkpoint', 'provider.execution'] }],
+        });
+        const reviewOnce = async (input: Parameters<ReviewAgentPort['review']>[0]) => {
+          for (const subject of input.reviewMaterial?.subjects ?? []) reviewSubjectsSeen.push(subject.body);
+          for (const ev of input.reviewMaterial?.executorEvidence ?? []) executorEvidenceSeen.push(ev.summary);
+          return {
+            resultId: `review-${input.reviewAssignment.assignmentId}`,
+            assignmentId: input.reviewAssignment.assignmentId,
+            taskId: input.reviewAssignment.taskId,
+            workerAgentId: input.reviewAssignment.workerAgentId,
+            reviewKind: input.reviewAssignment.reviewKind,
+            attempt: input.reviewAssignment.attempt,
+            executionEpoch: input.reviewAssignment.executionEpoch,
+            inputRevision: input.reviewAssignment.inputRevision,
+            subjectRefs: [...input.reviewAssignment.subjectRefs],
+            status: 'passed' as const,
+            findings: [],
+            evidenceRefs: [evidence('present-artifacts-review', input.scope)],
+          };
+        };
+        const reviewAgent: ReviewAgentPort = {
+          roleId: 'ui-runtime-test-present-review',
+          createInstance(create) {
+            return {
+              incarnation: create.incarnation,
+              async review(input) {
+                const result = await reviewOnce(input);
+                return {
+                  result,
+                  output: { text: `ui review ${input.reviewAssignment.assignmentId}`, artifactRef: null, artifactDigest: null },
+                  completedAt: new Date().toISOString(),
+                };
+              },
+              async dispose() {},
+            };
+          },
+          async review(input) { return reviewOnce(input); },
+        };
+        const mergeCoordinator: MergeCoordinatorPort = {
+          async merge(request) {
+            return {
+              status: 'merged',
+              evidenceRefs: [
+                ...request.workerResult.evidenceRefs,
+                ...request.reviewResults.flatMap((review) => review.evidenceRefs),
+                evidence(`present-artifacts-merge-${request.workerAssignment.assignmentId}`, request.scope),
+              ],
+            };
+          },
+        };
+        const orchestration = new OrchestrationManager({
+          ownerId: 'ui-runtime-test',
+          runtimePool,
+          executionAgent,
+          reviewAgent,
+          mergeCoordinator,
+          maxAttempts: 1,
+        });
+        return { orchestration, runtimePool };
+      },
+    },
+  });
+  try {
+    service.startImplicitConsumer();
+    const interactionId = await service.receiveExplicitInput({
+      sourceRef: 'ui:present-artifacts',
+      rawInput: 'assess repo structure and present report',
+      channel: 'business',
+    });
+    await service.beginExplicitMatching(interactionId);
+    await service.recordExplicitMatch(interactionId, {
+      normalizedInput: 'assess repo structure and present report',
+      matchedTasks: [],
+      knownFacts: [],
+    });
+    await service.proposeExplicitRequirement(interactionId, {
+      proposedIntent: 'create',
+      proposal: 'assess repo structure and present report',
+    });
+    const proposed = await service.inspectExplicitInteraction(interactionId);
+    await service.confirmExplicitRequirement({
+      draftId: proposed.draft!.draftId,
+      inputRevision: 1,
+      confirmationRef: 'confirmation:present-artifacts',
+      confirmedBy: 'human:operator',
+      confirmedAt: '2026-10-02T00:00:00.000Z',
+      payloadRef: 'asset://requirements/present-artifacts',
+    });
+    await waitFor(() => assert.equal(
+      service.listTasks().completed[0]?.state,
+      'succeeded',
+      JSON.stringify(service.listTasks().counts),
+    ));
+    assert.ok(reviewSubjectsSeen.length > 0, 'review agent must be invoked');
+    assert.match(reviewSubjectsSeen[0]!, /--- file: humanagent-structure-assessment\.md ---/);
+    assert.match(reviewSubjectsSeen[0]!, /Complete presented markdown body\./);
+    assert.match(reviewSubjectsSeen[0]!, /Summary of structural review and recommendations\./);
+    assert.ok(executorEvidenceSeen.some((summary) => summary.includes('1 produced file readback(s)')));
+  } finally {
+    await service.quiesceImplicitConsumption();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -1250,6 +1250,57 @@ test('review result mismatch is rejected before graph state advances', async () 
   assert.equal(dispatched.assignment.reviewResults.length, 0);
 });
 
+test('inconclusive review surfaces concrete finding problem instead of bare review gate status', async () => {
+  const { pool } = factoryPool({
+    maxRuntimes: 1,
+    initialRuntimes: [{ runtimeId: 'runtime-a', capabilities: ['execute', 'quality.review'] }],
+  });
+  const findingProblem = 'Subject body provides metadata only without full report markdown content';
+  const inconclusiveReview = new PassingReviewAgent();
+  inconclusiveReview.review = async (input) => ({
+    resultId: `review-${input.reviewAssignment.assignmentId}`,
+    assignmentId: input.reviewAssignment.assignmentId,
+    taskId: input.reviewAssignment.taskId,
+    workerAgentId: input.reviewAssignment.workerAgentId,
+    reviewKind: input.reviewAssignment.reviewKind,
+    attempt: input.reviewAssignment.attempt,
+    executionEpoch: input.reviewAssignment.executionEpoch,
+    inputRevision: input.reviewAssignment.inputRevision,
+    subjectRefs: [...input.reviewAssignment.subjectRefs],
+    status: 'inconclusive',
+    findings: [{
+      findingId: 'finding-inconclusive',
+      severity: 'important',
+      locationRef: input.reviewAssignment.subjectRefs[0] ?? 'target-a',
+      problem: findingProblem,
+      expected: 'full report markdown content',
+      evidenceRefs: [evidence('review-inconclusive')],
+    }],
+    evidenceRefs: [evidence('review-inconclusive')],
+  });
+  const manager = new OrchestrationManager({
+    ownerId: 'orchestration-manager',
+    runtimePool: pool,
+    executionAgent: new StaticExecutionAgent([
+      { result: result({ producedArtifactBodies: [artifactBody] }), criteria: criteria() },
+    ]),
+    reviewAgent: inconclusiveReview,
+  });
+  manager.planStage({ nodeId: 'node-a', taskId: task });
+  const dispatched = await manager.dispatch({
+    stageNodeId: 'node-a',
+    assignment: assignment({ mergeGate: 'required' }),
+    agentId: 'agent-a',
+    scope,
+    reviewKinds: ['quality'],
+    reviewSubjects: [{ ref: 'target-a', body: artifactBody }],
+  });
+  assert.equal(dispatched.status, 'blocked');
+  assert.equal(dispatched.issue?.code, 'review-waiting');
+  assert.equal(dispatched.issue?.reason.includes(findingProblem), true);
+  assert.equal(dispatched.assignment.reason?.includes(findingProblem), true);
+});
+
 test('merge-required work passes review before merge and records merged status', async () => {
   const { pool } = factoryPool({
     maxRuntimes: 1,
