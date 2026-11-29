@@ -3,13 +3,19 @@ import {
   ConfigurationError,
   declareDefaultProduct,
   declareProjectWorkspace,
+  effectiveImplicitOrchestrationMaxRuntimes,
   ensureControlLayout,
   formatPairingCommand,
   listConfiguredProjects,
   loadConfiguration,
+  resolveConfiguredConversationScopes,
+  resolveConversationScope,
+  resolveOptionalAlexReadonlyInventoryRoot,
   resolveProductPaths,
   resolveRuntimePaths,
   resolveWebSearchBackendConfig,
+  runtimePathsForConversationProject,
+  type ConfiguredProjectReadSource,
   type LoadedConfiguration,
   type RuntimePaths,
 } from '../../config/src/index.js';
@@ -46,7 +52,14 @@ import {
   settleSessionOutcome,
 } from './index.js';
 import { SessionStore } from './session-store.js';
-import { startUiRuntime } from './ui-runtime/index.js';
+import {
+  ScopedConversationBackend,
+  scopedSessionFromUiRuntime,
+  startUiRuntime,
+} from './ui-runtime/index.js';
+import { createFileControlDomainRosterStore } from './ui-runtime/control-domain-roster-store.js';
+import { MemoryCoordinator } from '../../runtime/src/memory/index.js';
+import { DeterministicMemoryBackend } from '../../adapters/memory/src/index.js';
 import { assembleProviderExecutionPort } from './provider-assembly.js';
 import { closeAgentProvider, createAgentProviderPort, prepareAgentProvider, prepareExecutionAgentProvider,
   providerBindingFromConfig, type AgentProviderComposition } from './agent-driver-composition.js';
@@ -74,6 +87,7 @@ import {
   runSupervisorServeStartup,
   SERVE_OWNER,
   stopDaemonOwner,
+  SUPERVISOR_RECOVER_DISPOSED_LEASE_OPTION,
   SUPERVISOR_RESTART_REQUEST_OPTION,
   waitForDaemonLeaseHandoff,
   type SupervisorStartup,
@@ -86,8 +100,8 @@ import {
   type DaemonCodeHandoff,
   type SupervisorStartupDeclaration,
 } from './supervisor/restart-client.js';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { constants as fsConstants, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { copyFile, mkdir, open, readdir, readFile, rename } from 'node:fs/promises';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,6 +146,7 @@ import {
 // appearing in such a value position is payload (for example
 // `run --plan default --prompt -h`), not a help request.
 const VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  '--alex-inventory-root',
   '--binding',
   '--capability-digest',
   '--config-digest',
@@ -151,6 +166,7 @@ const VALUE_OPTIONS: ReadonlySet<string> = new Set([
   '--protocol',
   '--provider',
   '--rcc-base-url',
+  '--recover-disposed-lease',
   '--restart-request',
   '--route',
   '--session',
@@ -160,6 +176,7 @@ const VALUE_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const SERVE_STARTUP_OPTIONS: ReadonlySet<string> = new Set([
+  '--alex-inventory-root',
   '--binding',
   '--capability-digest',
   '--config-digest',
@@ -272,6 +289,7 @@ async function currentStartupDeclaration(
   resolvedPaths: {
     readonly controlRoot?: string;
     readonly workspace?: string;
+    readonly alexInventoryRoot?: string;
   } = {},
 ): Promise<SupervisorStartupDeclaration> {
   const entryPath = fileURLToPath(import.meta.url);
@@ -288,6 +306,7 @@ async function currentStartupDeclaration(
   // this invocation's cwd. Retain the resolved absolute values last so a later
   // restart from another cwd cannot reinterpret them.
   const resolvedPathArgs = [
+    ...(resolvedPaths.alexInventoryRoot === undefined ? [] : ['--alex-inventory-root', resolvedPaths.alexInventoryRoot]),
     ...(resolvedPaths.controlRoot === undefined ? [] : ['--control-root', resolvedPaths.controlRoot]),
     ...(resolvedPaths.workspace === undefined ? [] : ['--workspace', resolvedPaths.workspace]),
   ];
@@ -853,6 +872,8 @@ function helpText(): string {
     '  --control-root <path>    本次调用使用的产品 control root（默认采用已声明的默认产品）',
     '  --provider <name>        provider（默认读取 ~/.humanagent/config.toml）',
     '  --port <number>          WebUI 端口（默认 10086）',
+    '  --alex-inventory-root <absolute-dir>  显式授权本实例的 Alex 只读盘点目录（默认不启用）',
+    '  --recover-disposed-lease <lease-id>  一次性恢复当前 root 中已处置、清理失败且原 PID 已退出的 serve lease',
     '  --protocol <name>        responses、openai 或 anthropic',
     '  humanagent pair          使用当前产品的凭据直接签发一次性配对码',
     '  humanagent restart       使用原 serve owner 的启动声明完成一次代码交接',
@@ -1130,8 +1151,12 @@ async function runNativeTask(input: {
       review: servePromptSegments(configuration, 'review'),
     },
   });
+  const fallbackOrchestrationMaxRuntimes = effectiveImplicitOrchestrationMaxRuntimes(configuration.effective);
+  const initialOrchestrationMaxRuntimes = createFileControlDomainRosterStore(paths.controlRoot)
+    .readSnapshot()
+    .implicitOrchestrationMaxRuntimes ?? fallbackOrchestrationMaxRuntimes;
   const serveRuntime = createServeRuntimeComposition({
-    maxRuntimes: configuration.effective.execution?.maxConcurrentTasks,
+    maxRuntimes: initialOrchestrationMaxRuntimes,
     eventBusPorts: memoryRuntime.ports,
     feedbackPorts: {
       journal: memoryRuntime.ports.journal,
@@ -1676,17 +1701,38 @@ export async function main(args: readonly string[]): Promise<void> {
     return;
   }
   if (command === 'serve') {
+    const alexInventoryRootArg = option(args, '--alex-inventory-root');
+    if (args.includes('--alex-inventory-root') && (alexInventoryRootArg === undefined || alexInventoryRootArg.startsWith('--'))) {
+      throw new Error('missing --alex-inventory-root directory');
+    }
+    const alexReadonlyInventoryRoot = await resolveOptionalAlexReadonlyInventoryRoot(alexInventoryRootArg);
     const paths = await resolveRuntimePaths({ workspace, controlRoot });
     // A formal replacement carries a one-shot recorded request id. It is a
     // control argument for this child invocation only. It stays out of the
     // retained startup declaration and out of SERVE_STARTUP_OPTIONS.
     const restartRequest = option(args, SUPERVISOR_RESTART_REQUEST_OPTION);
+    const recoverDisposedLeaseId = option(args, SUPERVISOR_RECOVER_DISPOSED_LEASE_OPTION);
+    if (
+      args.includes(SUPERVISOR_RECOVER_DISPOSED_LEASE_OPTION)
+      && (recoverDisposedLeaseId === undefined || recoverDisposedLeaseId.startsWith('--'))
+    ) {
+      throw new Error('missing --recover-disposed-lease lease id');
+    }
+    if (recoverDisposedLeaseId !== undefined && restartRequest !== undefined) {
+      throw new AppLifecycleError(
+        'daemon-recovery.option-conflict',
+        'disposed lease recovery and formal restart cannot run in the same invocation',
+        'run the exact disposed lease recovery first, then use the normal restart path for later replacement',
+        'humanagent.app.cli',
+      );
+    }
     // Retain the already-resolved product and workspace as explicit startup
     // arguments so a later formal restart cannot reselect a product from cwd
     // or from a changed default-product declaration.
     const startup = await currentStartupDeclaration(args, [], {
       controlRoot: paths.controlRoot,
       workspace: paths.workspaceCwd,
+      ...(alexReadonlyInventoryRoot === undefined ? {} : { alexInventoryRoot: alexReadonlyInventoryRoot }),
     });
     let runtime: Awaited<ReturnType<typeof startUiRuntime>> | undefined;
     let serveRuntime: ServeRuntimeComposition | undefined;
@@ -1742,6 +1788,7 @@ export async function main(args: readonly string[]): Promise<void> {
       console.log(JSON.stringify({ event: 'restart.accepted', ...handoff.receipt }, null, 2));
       return handoff.receipt;
     };
+    const preLeaseLegacyOwner: string | null = (await resolveLegacyExplicitOwner(paths)) ?? null;
     const launch = await runSupervisorServeStartup(paths, async () => {
       // A continuation invocation never reaches this factory, so it opens no
       // credential, writes no product file, opens no listener and installs no
@@ -1774,14 +1821,17 @@ export async function main(args: readonly string[]): Promise<void> {
         baseUrl,
       };
       const effectiveAgentProviderBindings = resolveCliAgentProviderBindings(configuration, effectiveLegacyProvider);
-      const prepareSelectedAgentProvider = <
+      const selectedAgentProviderPreparerFor = (
+        agentEvidenceRoot: string,
+        agentProviderBindings = effectiveAgentProviderBindings,
+      ) => <
         TIdentity extends AnyProviderExecutionIdentityRef = ProviderExecutionIdentityRef,
       >(input: {
         readonly roleId: import('../../config/src/index.js').AgentRole;
         readonly configuredAgentId?: string;
       }) => prepareAgentProvider<TIdentity>({
         ...input,
-        agentProviderBindings: effectiveAgentProviderBindings,
+        agentProviderBindings,
         legacyProvider: effectiveLegacyProvider,
         legacyBindingOverrides: {
           endpointRef: binding.endpointRef,
@@ -1789,8 +1839,9 @@ export async function main(args: readonly string[]): Promise<void> {
           capabilityDigest: binding.capabilityDigest,
         },
         maxTokens: option(args, '--max-tokens') ? Number(option(args, '--max-tokens')) : undefined,
-        evidenceRoot,
+        evidenceRoot: agentEvidenceRoot,
       });
+      const prepareSelectedAgentProvider = selectedAgentProviderPreparerFor(evidenceRoot);
       const portNumber = option(args, '--port') ? Number(required(option(args, '--port'), '--port')) : 10086;
       const host = serveHost(option(args, '--host') ?? '127.0.0.1');
       const accessControl = await AccessControlService.open({
@@ -1810,6 +1861,362 @@ export async function main(args: readonly string[]): Promise<void> {
             option(args, '--fake-step-delay-ms') ? Number(option(args, '--fake-step-delay-ms')) : undefined,
             fakeScenario(args),
           );
+      const taskAgentProviderPreparerFor = (
+        agentEvidenceRoot: string,
+        agentProviderBindings = effectiveAgentProviderBindings,
+      ) => (
+        selection: { readonly roleId: import('../../config/src/index.js').AgentRole; readonly configuredAgentId?: string },
+        owner: import('./ui-runtime/prepared-execution-stop.js').PreparedExecutionStop,
+        lease: import('./ui-runtime/prepared-execution-stop.js').PreparedExecutionStopPreparationLease,
+      ) => prepareExecutionAgentProvider({
+        roleId: selection.roleId,
+        ...(selection.configuredAgentId === undefined ? {} : { agentId: selection.configuredAgentId }),
+        agentProviderBindings,
+        legacyProvider: effectiveLegacyProvider,
+        legacyBindingOverrides: {
+          endpointRef: binding.endpointRef,
+          configDigest: binding.configDigest,
+          capabilityDigest: binding.capabilityDigest,
+        },
+        createPort: (selected) => createAgentProviderPort(
+          selected,
+          agentEvidenceRoot,
+          option(args, '--max-tokens') ? Number(option(args, '--max-tokens')) : undefined,
+        ),
+      }, owner, lease);
+      const prepareTaskAgentProvider = taskAgentProviderPreparerFor(evidenceRoot);
+      const explicitBrainHelperProviderPreparerFor = (
+        agentEvidenceRoot: string,
+        agentProviderBindings = effectiveAgentProviderBindings,
+      ) => (selection: {
+        readonly roleId: import('../../config/src/index.js').AgentRole;
+        readonly configuredAgentId?: string;
+      }) => selectedAgentProviderPreparerFor(agentEvidenceRoot, agentProviderBindings)<TasklessProviderExecutionIdentityRef>(selection);
+      const prepareExplicitBrainHelper = explicitBrainHelperProviderPreparerFor(evidenceRoot);
+      const explicitBrainTemplateRoot = process.env.HUMANAGENT_TEMPLATE_ROOT;
+      const resolveProjectBundle = async (targetProject: ConfiguredProjectReadSource) => {
+        if (targetProject.projectKey === paths.projectKey) {
+          return {
+            project: targetProject,
+            paths,
+            configuration,
+            bindings: effectiveAgentProviderBindings,
+          };
+        }
+        const targetPaths = runtimePathsForConversationProject(paths, targetProject);
+        const targetConfiguration = await loadConfiguration(targetPaths);
+        const targetBindings = resolveCliAgentProviderBindings(targetConfiguration, effectiveLegacyProvider);
+        return {
+          project: targetProject,
+          paths: targetPaths,
+          configuration: targetConfiguration,
+          bindings: targetBindings,
+        };
+      };
+      const configuredProjectsCatalog = await listConfiguredProjects(paths);
+      const conversationDescriptors = [...resolveConfiguredConversationScopes({
+        config: { internal: configuration.internal, user: configuration.effective },
+        projects: [],
+      })];
+      if (!conversationDescriptors.some((descriptor) => descriptor.scope.kind === 'alex')) {
+        const machineName = process.env.HOSTNAME?.trim() || 'local';
+        conversationDescriptors.unshift({
+          scope: { kind: 'alex' },
+          scopeKey: 'alex',
+          canonicalAddress: `${machineName}.CEO`,
+          agentId: configuration.internal.ceoAgentId ?? 'Alex',
+          role: 'ceo',
+        });
+      }
+      for (const project of configuredProjectsCatalog.projects) {
+        try {
+          const bundle = await resolveProjectBundle(project);
+          const descriptor = resolveConversationScope(
+            { kind: 'project', projectKey: project.projectKey },
+            {
+              internal: bundle.configuration.internal,
+              user: { ...bundle.configuration.effective, project: { ...bundle.configuration.effective.project } },
+              projects: [project],
+            },
+          );
+          conversationDescriptors.push(descriptor);
+        } catch (error) {
+          if (error instanceof ConfigurationError) continue;
+          if (
+            error instanceof Error
+            && error.name === 'ConversationScopeResolutionError'
+            && ((error as { code?: string }).code === 'project-agent-missing' || project.projectKey !== paths.projectKey)
+          ) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      const alexConfiguredBinding = effectiveAgentProviderBindings.some(
+        (candidate) => candidate.agentId === (conversationDescriptors.find((d) => d.scope.kind === 'alex')?.agentId ?? 'Alex')
+          && candidate.roleId === 'interaction',
+      );
+      const boundProjectDescriptor = conversationDescriptors.find(
+        (descriptor) => descriptor.scope.kind === 'project' && descriptor.projectKey === paths.projectKey,
+      );
+      const projectInteractionAgentId = boundProjectDescriptor?.agentId
+        ?? configuration.effective.project?.defaultAgent;
+      const projectExplicitBrainHelperProviderPreparer = (selection: {
+        readonly roleId: import('../../config/src/index.js').AgentRole;
+        readonly configuredAgentId?: string;
+      }) => prepareExplicitBrainHelper({
+        ...selection,
+        ...(selection.configuredAgentId === undefined && selection.roleId === 'interaction' && projectInteractionAgentId !== undefined
+          ? { configuredAgentId: projectInteractionAgentId }
+          : {}),
+      });
+      const prepareProjectSelectedAgentProvider = <
+        TIdentity extends AnyProviderExecutionIdentityRef = ProviderExecutionIdentityRef,
+      >(selection: {
+        readonly roleId: import('../../config/src/index.js').AgentRole;
+        readonly configuredAgentId?: string;
+      }) => prepareSelectedAgentProvider<TIdentity>({
+        ...selection,
+        ...(selection.configuredAgentId === undefined && selection.roleId === 'interaction' && projectInteractionAgentId !== undefined
+          ? { configuredAgentId: projectInteractionAgentId }
+          : {}),
+      });
+      let projectRuntimeForConversation: Awaited<ReturnType<typeof startUiRuntime>> | undefined;
+      const resolveDynamicProjectDescriptor = async (projectKey: string) => {
+        const latestCatalog = await listConfiguredProjects(paths);
+        const targetProject = latestCatalog.projects.find((project) => project.projectKey === projectKey);
+        if (!targetProject) return undefined;
+        try {
+          const bundle = await resolveProjectBundle(targetProject);
+          return resolveConversationScope({ kind: 'project', projectKey }, {
+            internal: bundle.configuration.internal,
+            user: { ...bundle.configuration.effective, project: { ...bundle.configuration.effective.project } },
+            projects: [targetProject],
+          });
+        } catch (error) {
+          if (error instanceof ConfigurationError) return undefined;
+          if (error instanceof Error && error.name === 'ConversationScopeResolutionError') return undefined;
+          throw error;
+        }
+      };
+      const scopedConversationBackend = new ScopedConversationBackend({
+        descriptors: conversationDescriptors,
+        resolveProjectDescriptor: resolveDynamicProjectDescriptor,
+        defaultMode: mode,
+        stateRoot: join(paths.mainRoot, 'conversation-scopes'),
+        createSession: async (descriptor) => {
+          if (descriptor.scope.kind === 'project') {
+            if (descriptor.projectKey === paths.projectKey) {
+              if (projectRuntimeForConversation === undefined) {
+                throw new AppLifecycleError(
+                  'conversation.project-runtime-unavailable',
+                  `the project conversation runtime is not available for ${descriptor.projectKey}`,
+                  'retry after serve has started the configured project runtime',
+                  'humanagent.app.serve',
+                );
+              }
+              return scopedSessionFromUiRuntime(projectRuntimeForConversation.service);
+            }
+            const latestCatalog = await listConfiguredProjects(paths);
+            const targetProject = latestCatalog.projects.find((project) => project.projectKey === descriptor.projectKey);
+            if (!targetProject) {
+              throw new AppLifecycleError(
+                'conversation.project-runtime-unavailable',
+                `configured project is not available for ${descriptor.projectKey}`,
+                'declare the project workspace before opening its conversation',
+                'humanagent.app.serve',
+              );
+            }
+            const bundle = await resolveProjectBundle(targetProject);
+            const targetPaths = bundle.paths;
+            const targetCheckpointRoot = join(targetPaths.checkpointsRoot, 'ui-runtime');
+            const targetEvidenceRoot = join(targetPaths.artifactsRoot, 'ui-provider-evidence');
+            const targetInteractionRoot = await ensureCanonicalProjectInteractionRoot(targetPaths);
+            await mkdir(targetEvidenceRoot, { recursive: true });
+            const targetAgentId = descriptor.agentId;
+            const prepareTargetExplicitBrainHelper = (selection: {
+              readonly roleId: import('../../config/src/index.js').AgentRole;
+              readonly configuredAgentId?: string;
+            }) => explicitBrainHelperProviderPreparerFor(targetEvidenceRoot, bundle.bindings)({
+              ...selection,
+              ...(selection.configuredAgentId === undefined && selection.roleId === 'interaction'
+                ? { configuredAgentId: targetAgentId }
+                : {}),
+            });
+            const prepareTargetSelectedAgentProvider = <
+              TIdentity extends AnyProviderExecutionIdentityRef = ProviderExecutionIdentityRef,
+            >(selection: {
+              readonly roleId: import('../../config/src/index.js').AgentRole;
+              readonly configuredAgentId?: string;
+            }) => selectedAgentProviderPreparerFor(targetEvidenceRoot, bundle.bindings)<TIdentity>({
+              ...selection,
+              ...(selection.configuredAgentId === undefined && selection.roleId === 'interaction'
+                ? { configuredAgentId: targetAgentId }
+                : {}),
+            });
+            const targetRuntime = await startUiRuntime({
+              listen: false,
+              mode,
+              agentRoster: bundle.configuration.agentRoster,
+              implicitOrchestrationMaxRuntimes: effectiveImplicitOrchestrationMaxRuntimes(bundle.configuration.effective),
+              onImplicitOrchestrationLimitChange: (limit) => {
+                serveRuntime?.runtimePool.setMaxRuntimes(limit);
+              },
+              controlStateRoot: paths.controlRoot,
+              accessControl,
+              organId: id('organ', 'humanagent-ui'),
+              binding,
+              providerSource: resolvedSource,
+              port: cordisHost.getExecutionRuntimePort(),
+              checkpointRoot: targetCheckpointRoot,
+              interactionRoot: targetInteractionRoot,
+              evidenceRoot: targetEvidenceRoot,
+              uiRoot,
+              productRoot: paths.controlRoot,
+              projectKey: targetPaths.projectKey,
+              workspaceRoot: targetPaths.workspaceCwd,
+              runtimePaths: targetPaths,
+              projectCatalog: () => listConfiguredProjects(paths),
+              providerToolStorageKey: `project-${targetPaths.projectKey}`,
+              providerToolWorkspaceRoot: targetPaths.workspaceCwd,
+              webSearchProviderConfig: resolveWebSearchBackendConfig(),
+              ...(providerRetryConfigFromEffective(bundle.configuration) === undefined ? {} : {
+                providerRetryConfig: {
+                  config: providerRetryConfigFromEffective(bundle.configuration)!,
+                  journalRoot: join(targetPaths.journalRoot, 'ui-runtime'),
+                },
+              }),
+              ...(explicitBrainTemplateRoot === undefined ? {} : { explicitBrainTemplateRoot }),
+              ...(mode === 'fake' ? {} : {
+                explicitBrainHelperProviderPreparer: prepareTargetExplicitBrainHelper,
+              }),
+              memory: {
+                coordinator: new MemoryCoordinator(),
+                backend: new DeterministicMemoryBackend(),
+                projectKey: targetPaths.projectKey,
+                roleId: 'interaction',
+              },
+              runtimeComposition: {
+                ...(mode === 'fake' ? {} : {
+                  prepareAgentProvider: prepareTargetSelectedAgentProvider,
+                  prepareTaskAgentProvider: taskAgentProviderPreparerFor(targetEvidenceRoot, bundle.bindings),
+                }),
+                ...(orchestrationPorts === undefined ? {} : {
+                  createTaskAssembly: serveRuntime!.createTaskAssembly,
+                }),
+              },
+              lease: () => supervisor?.lease,
+            });
+            targetRuntime.service.bindReadResources({ runtimePaths: targetPaths, projectCatalog: () => listConfiguredProjects(paths) });
+            return {
+              ...scopedSessionFromUiRuntime(targetRuntime.service),
+              close: () => targetRuntime.close(),
+            };
+          }
+          const alexRoot = join(paths.mainRoot, 'alex');
+          const alexEvidenceRoot = join(alexRoot, 'evidence');
+          const alexTaskWorkspaceRoot = join(alexRoot, 'task-workspace');
+          await mkdir(alexTaskWorkspaceRoot, { recursive: true });
+          const alexAgentRoster = configuration.agentRoster.some((agent) => agent.agentId === descriptor.agentId)
+            ? configuration.agentRoster
+            : [
+                ...configuration.agentRoster,
+                {
+                  agentId: descriptor.agentId,
+                  roleId: 'interaction' as const,
+                  managementRole: 'ceo' as const,
+                  templateRef: 'builtin/interaction@1.0.0',
+                  driverRef: effectiveLegacyProvider.provider,
+                  skills: ['input-normalization', 'task-matching', 'confirmation'],
+                  tools: ['input.receive', 'task.query', 'proposal.render'],
+                  permissions: ['task.read', 'task.propose'],
+                  memoryScopes: ['task', 'organ', 'approved-global'],
+                  resourceClass: 'foreground' as const,
+                },
+              ];
+          const alexAgentProviderBindings = alexConfiguredBinding
+            ? effectiveAgentProviderBindings
+            : [
+                ...effectiveAgentProviderBindings,
+                {
+                  agentId: descriptor.agentId,
+                  roleId: 'interaction' as const,
+                  source: 'inherited' as const,
+                  provider: effectiveLegacyProvider,
+                },
+              ];
+          const alexRuntime = await startUiRuntime({
+            listen: false,
+            mode,
+            implicitOrchestrationMaxRuntimes: effectiveImplicitOrchestrationMaxRuntimes(configuration.effective),
+            onImplicitOrchestrationLimitChange: (limit) => {
+              serveRuntime?.runtimePool.setMaxRuntimes(limit);
+            },
+            controlStateRoot: paths.controlRoot,
+            accessControl,
+            organId: id('organ', 'humanagent-alex-conversation'),
+            binding,
+            providerSource: resolvedSource,
+            port: cordisHost.getExecutionRuntimePort(),
+            checkpointRoot: join(alexRoot, 'checkpoints'),
+            interactionRoot: alexRoot,
+            evidenceRoot: alexEvidenceRoot,
+            uiRoot,
+            productRoot: paths.controlRoot,
+            // Alex has no Runtime project identity. Its tool adapter receives a
+            // private storage key and fixed root, so neither enters the session,
+            // task intake or public scope projection as a project.
+            providerToolStorageKey: 'alex-native-tools',
+            providerToolWorkspaceRoot: alexTaskWorkspaceRoot,
+            ...(alexReadonlyInventoryRoot === undefined ? {} : {
+              providerToolReadonlyInventoryRoot: alexReadonlyInventoryRoot,
+            }),
+            agentRoster: alexAgentRoster,
+            // Cold recovery reads the retry-cycle owner even when this scoped
+            // Alex launch has no provider avoidance configured.
+            providerRetryJournalRoot: join(alexRoot, 'retry'),
+            ...(providerRetryConfigFromEffective(configuration) === undefined ? {} : {
+              providerRetryConfig: {
+                config: providerRetryConfigFromEffective(configuration)!,
+                journalRoot: join(alexRoot, 'retry'),
+              },
+            }),
+            ...(explicitBrainTemplateRoot === undefined ? {} : { explicitBrainTemplateRoot }),
+            explicitBrainHelperProviderPreparer: (selection) => explicitBrainHelperProviderPreparerFor(alexEvidenceRoot, alexAgentProviderBindings)({
+              ...selection,
+              configuredAgentId: selection.configuredAgentId
+                ?? (selection.roleId === 'interaction' ? descriptor.agentId : undefined),
+            }),
+            memory: {
+              coordinator: new MemoryCoordinator(),
+              backend: new DeterministicMemoryBackend(),
+              projectKey: 'alex-session',
+              roleId: 'interaction',
+            },
+            runtimeComposition: {
+              prepareAgentProvider: (selection) => selectedAgentProviderPreparerFor(alexEvidenceRoot, alexAgentProviderBindings)({
+                ...selection,
+                // Alex is the interaction entry identity. Other duties, such as
+                // the closed-turn Planner, must resolve from their configured role.
+                configuredAgentId: selection.configuredAgentId
+                  ?? (selection.roleId === 'interaction' ? descriptor.agentId : undefined),
+              }),
+              prepareTaskAgentProvider: taskAgentProviderPreparerFor(alexEvidenceRoot, alexAgentProviderBindings),
+              // Alex has its own headless UI-runtime and journals. The task
+              // assembly comes from the already-started serve composition so
+              // confirmation can enter the real orchestration path; the Alex
+              // runtime still supplies the task, checkpoint journal, executor,
+              // and tool authorization at the call boundary.
+              createTaskAssembly: serveRuntime!.createTaskAssembly,
+            },
+            lease: () => supervisor?.lease,
+          });
+          return {
+            ...scopedSessionFromUiRuntime(alexRuntime.service),
+            close: () => alexRuntime.close(),
+          };
+        },
+      });
       const memoryDriverFor = memoryDriverFactory({
         paths,
         configuration,
@@ -1904,8 +2311,11 @@ export async function main(args: readonly string[]): Promise<void> {
           ownerId: 'humanagent.app.serve-runtime',
           nextAction: 'repair the serve runtime composition before retrying',
           start: async () => {
+            const initialLimit = createFileControlDomainRosterStore(paths.controlRoot)
+              .readSnapshot()
+              .implicitOrchestrationMaxRuntimes ?? effectiveImplicitOrchestrationMaxRuntimes(configuration.effective);
             serveRuntime = createServeRuntimeComposition({
-              maxRuntimes: configuration.effective.execution?.maxConcurrentTasks,
+              maxRuntimes: initialLimit,
               eventBusPorts: memoryRuntime.ports,
               feedbackPorts: {
                 journal: memoryRuntime.ports.journal,
@@ -1924,9 +2334,14 @@ export async function main(args: readonly string[]): Promise<void> {
           ownerId: 'humanagent.runtime.ui',
           nextAction: 'repair UI runtime startup before retrying serve',
           start: async () => {
+            const boundInteractionRoot = await ensureCanonicalProjectInteractionRoot(paths, { resolvedLegacyOwner: preLeaseLegacyOwner });
             runtime = await startUiRuntime({
               agentRoster: configuration.agentRoster,
-              maxConcurrentTasks: configuration.effective.execution?.maxConcurrentTasks,
+              implicitOrchestrationMaxRuntimes: effectiveImplicitOrchestrationMaxRuntimes(configuration.effective),
+              onImplicitOrchestrationLimitChange: (limit) => {
+                serveRuntime?.runtimePool.setMaxRuntimes(limit);
+              },
+              controlStateRoot: paths.controlRoot,
               mode,
               accessControl,
               organId: id('organ', 'humanagent-ui'),
@@ -1934,7 +2349,7 @@ export async function main(args: readonly string[]): Promise<void> {
               providerSource: resolvedSource,
               port: cordisHost.getExecutionRuntimePort(),
               checkpointRoot,
-              interactionRoot: paths.mainRoot,
+              interactionRoot: boundInteractionRoot,
               evidenceRoot,
               ...(providerRetryConfigFromEffective(configuration) === undefined ? {} : {
                 providerRetryConfig: {
@@ -1966,43 +2381,15 @@ export async function main(args: readonly string[]): Promise<void> {
               },
               runtimeComposition: {
                 ...(mode === 'fake' ? {} : {
-                  prepareAgentProvider: prepareSelectedAgentProvider,
-                  // The Task-scoped preparer hands the selected execution
-                  // composition's custody to the prepared-stop owner before the
-                  // fallible acquisition append. It reuses the same compiled
-                  // bindings, effective legacy provider and port factory as the
-                  // neutral preparer; it never re-parses config or substitutes
-                  // the default Provider.
-                  prepareTaskAgentProvider: (
-                    selection: { readonly roleId: import('../../config/src/index.js').AgentRole; readonly configuredAgentId?: string },
-                    owner: import('./ui-runtime/prepared-execution-stop.js').PreparedExecutionStop,
-                    lease: import('./ui-runtime/prepared-execution-stop.js').PreparedExecutionStopPreparationLease,
-                  ) => prepareExecutionAgentProvider({
-                    roleId: selection.roleId,
-                    ...(selection.configuredAgentId === undefined ? {} : { agentId: selection.configuredAgentId }),
-                    agentProviderBindings: effectiveAgentProviderBindings,
-                    legacyProvider: effectiveLegacyProvider,
-                    legacyBindingOverrides: {
-                      endpointRef: binding.endpointRef,
-                      configDigest: binding.configDigest,
-                      capabilityDigest: binding.capabilityDigest,
-                    },
-                    createPort: (selected) => createAgentProviderPort(
-                      selected,
-                      evidenceRoot,
-                      option(args, '--max-tokens') ? Number(option(args, '--max-tokens')) : undefined,
-                    ),
-                  }, owner, lease),
+                  prepareAgentProvider: prepareProjectSelectedAgentProvider,
+                  prepareTaskAgentProvider,
                 }),
                 ...(orchestrationPorts === undefined ? {} : {
                   createTaskAssembly: serveRuntime!.createTaskAssembly,
                 }),
               },
               ...(mode === 'fake' ? {} : {
-                explicitBrainHelperProviderPreparer: (selection: {
-                  readonly roleId: import('../../config/src/index.js').AgentRole;
-                  readonly configuredAgentId?: string;
-                }) => prepareSelectedAgentProvider<TasklessProviderExecutionIdentityRef>(selection),
+                explicitBrainHelperProviderPreparer: projectExplicitBrainHelperProviderPreparer,
               }),
               host,
               portNumber,
@@ -2039,7 +2426,9 @@ export async function main(args: readonly string[]): Promise<void> {
                   processStartToken: activeLease.processStartToken,
                 };
               },
+              scopedConversationBackend,
             });
+            projectRuntimeForConversation = runtime;
             runtime.service.bindReadResources({ runtimePaths: paths, projectCatalog: () => listConfiguredProjects(paths) });
           },
           dispose: async () => {
@@ -2051,6 +2440,7 @@ export async function main(args: readonly string[]): Promise<void> {
     }, {
       startup,
       ...(restartRequest === undefined ? {} : { restartRequest }),
+      ...(recoverDisposedLeaseId === undefined ? {} : { recoverDisposedLeaseId }),
     });
     if (launch.status === 'already-running') {
       const endpoint = launch.lease.controlEndpoint;
@@ -2239,6 +2629,95 @@ export function formatCliError(error: unknown, args: readonly string[] = []): st
     '',
     `下一步：${payload.nextAction}`,
   ].join('\n');
+}
+
+export async function resolveLegacyExplicitOwner(
+  targetPaths: Pick<RuntimePaths, 'projectKey' | 'projectRoot' | 'mainRoot' | 'mainSessionsRoot'>,
+): Promise<string | undefined> {
+  const legacyMainJournal = join(targetPaths.mainSessionsRoot, 'explicit-brain.jsonl');
+  if (!existsSync(legacyMainJournal)) return undefined;
+  const legacyOwnerPath = join(targetPaths.mainRoot, 'legacy-explicit-owner.json');
+  if (existsSync(legacyOwnerPath)) {
+    try {
+      const parsedOwner = JSON.parse(await readFile(legacyOwnerPath, 'utf8')) as { projectKey?: unknown };
+      if (parsedOwner.projectKey === null) return undefined;
+      if (typeof parsedOwner.projectKey === 'string' && parsedOwner.projectKey.length > 0) {
+        return parsedOwner.projectKey;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const sessionsDir = dirname(targetPaths.projectRoot);
+  if (!existsSync(sessionsDir)) return undefined;
+  const entries = await readdir(sessionsDir, { withFileTypes: true });
+  const projectDirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  let latestTimestamp = -Infinity;
+  let latestProjectKey: string | undefined;
+  let tied = false;
+  let sawLease = false;
+  for (const dirName of projectDirs) {
+    const leasePath = join(sessionsDir, dirName, 'daemon', 'lease.json');
+    if (!existsSync(leasePath)) continue;
+    sawLease = true;
+    try {
+      const lease = JSON.parse(await readFile(leasePath, 'utf8')) as { readyAt?: unknown; acquiredAt?: unknown };
+      const rawTime = typeof lease.readyAt === 'string' ? lease.readyAt : typeof lease.acquiredAt === 'string' ? lease.acquiredAt : undefined;
+      const parsedTime = rawTime === undefined ? Number.NaN : Date.parse(rawTime);
+      if (!Number.isFinite(parsedTime)) continue;
+      if (parsedTime > latestTimestamp) {
+        latestTimestamp = parsedTime;
+        latestProjectKey = dirName;
+        tied = false;
+      } else if (parsedTime === latestTimestamp) {
+        tied = true;
+      }
+    } catch {
+      // Ignore malformed lease files when resolving legacy ownership.
+    }
+  }
+  if (sawLease) return tied ? undefined : latestProjectKey;
+  if (projectDirs.length === 1 && projectDirs[0] === targetPaths.projectKey) return targetPaths.projectKey;
+  return undefined;
+}
+
+export async function ensureCanonicalProjectInteractionRoot(
+  targetPaths: Pick<RuntimePaths, 'projectKey' | 'projectRoot' | 'mainRoot' | 'mainSessionsRoot'>,
+  options: { readonly resolvedLegacyOwner?: string | null } = {},
+): Promise<string> {
+  const interactionRoot = join(targetPaths.projectRoot, 'explicit-interaction');
+  const targetSessionsDir = join(interactionRoot, 'sessions');
+  const targetJournal = join(targetSessionsDir, 'explicit-brain.jsonl');
+  await mkdir(targetSessionsDir, { recursive: true });
+  const legacyMainJournal = join(targetPaths.mainSessionsRoot, 'explicit-brain.jsonl');
+  if (!existsSync(targetJournal) && existsSync(legacyMainJournal)) {
+    const legacyOwnerPath = join(targetPaths.mainRoot, 'legacy-explicit-owner.json');
+    const ownerProjectKey = 'resolvedLegacyOwner' in options
+      ? options.resolvedLegacyOwner
+      : await resolveLegacyExplicitOwner(targetPaths);
+    const resolvedOwner = typeof ownerProjectKey === 'string' && ownerProjectKey.length > 0 ? ownerProjectKey : null;
+    if (!existsSync(legacyOwnerPath)) {
+      await mkdir(dirname(legacyOwnerPath), { recursive: true });
+      try {
+        const handle = await open(legacyOwnerPath, 'wx');
+        try {
+          await handle.writeFile(`${JSON.stringify({ projectKey: resolvedOwner })}\n`, 'utf8');
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        // Owner file already created concurrently.
+      }
+    }
+    if (resolvedOwner === targetPaths.projectKey) {
+      const staged = `${targetJournal}.migrating-${process.pid}`;
+      const cloneFlag = (fsConstants as { readonly COPYFILE_FICLONE?: number }).COPYFILE_FICLONE ?? 0;
+      await copyFile(legacyMainJournal, staged, cloneFlag);
+      await rename(staged, targetJournal);
+    }
+  }
+  return interactionRoot;
 }
 
 if (import.meta.url === 'file://' + process.argv[1]) {

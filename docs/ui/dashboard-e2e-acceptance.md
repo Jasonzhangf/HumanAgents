@@ -11,6 +11,22 @@
 
 当前 UX 首个生产增量使用已接受计划中的真实 RCC 执行链和 Ego14 页面验收。业务样本只需证明本次输入、执行、语义投影和交付；不固定为某种外部工具任务。
 
+## 第一阶段复验清单
+
+从当前候选重跑。固定测试工作区只包含可重建样本，路径与项目名保持可识别。每次复验隔离运行状态和端口，测试项目与记录不会进入用户的工作区列表。用户实际发出的任务用于只读复核产品现状。测试员通过测试会话提交固定样本，由 HumanAgent 自己执行并回传。
+
+| 顺序 | 操作 | 通过条件 |
+| --- | --- | --- |
+| 白盒：请求、上下文、结束 | 检查模型实际请求体。覆盖首次、追问后、下一轮和更新 Skill 后的装配，以及结束工具的正常和错误格式。 | 系统、角色、工具清单与 schema、选中 Skill、checkpoint 和 live steps 各在约定位置。前一轮进入匹配的 checkpoint，当前轮只装配一次。有效结束结构形成回执，连续无效按合同返回 partial。Skill 装配不冒充业务工具。 |
+| 白盒：工具与重试 | 通过受控返回覆盖读、搜索、写/编辑、复合 shell、空输出、工具失败和同任务重试。 | 每条结果按 task、operation/epoch、request 和 call 配对。空输出明确为空，失败附原因并可以继续。复合 shell 正确识别目标与实际动作。可恢复错误的退避和重试仍绑定原任务，已生效操作不会重复执行。以确定的字段和关系断言行为，不判断模型措辞。 |
+| 真实 WebUI 与 RCC：会话和交办 | 从 Alex 主会话先提交简单问答，再提交工作区内的只读搜索和读取，并用持续工具（如带延迟的 shell）验证实时态。进入固定测试项目的 Jenny 主会话，再提交一个有可核验产物的任务。执行中再发送一条独立输入，并从任务栏展开同一任务。 | Alex 与 Jenny 的入口、身份和会话互相隔离。简单问答直接回复，无新任务。复杂请求由显式 Agent 整理并投递给编排 Agent，出现同一任务的跟踪项。输入框可继续使用，任务板可导航到执行会话和返回。 |
+| 真实 WebUI 与 RCC：提问和恢复 | 使用固定样本触发执行中的待答问题。用原问题的内联控件回答。另用受控暂态故障跑相同真实入口。 | 追问在发起任务的会话可见，回答引用原问题。原 Task 继续并交付。可恢复错误在界面可见并在原 Task 自动重试；已接受 `humanagent_turn_end` 后若余尾 drain 失败仍保留已受理结果或提问。故障注入回执明确标明注入边界，普通真实成功案例仍单独保留。 |
+| 真实 WebUI：过程和闭环 | 在执行中捕获持续工具的进行态和页面事件，待结束后从原会话打开结果，刷新或重启后再查。 | 模型等待独立显示，计时范围由本次事件确定；错误终态同步关闭发送中行。工具卡显示操作、目标与结果，持续工具可观察 `进行中 -> 已成功` 迁移，亚毫秒直读工具验证结果与冷读；原文按需展开。错误集中显示中文原因和可用动作，不泄露原始 JSON 或内部标识符。正式结果与发起输入、Task 和执行回执对应，正文可在原会话打开，刷新与重启后仍在。 |
+
+最小固定样本使用目录内的文本搜索与读取，以及写入并读回沙盒报告。若结果取决于用户选择，固定两个选项并核对实际选择影响后续输出。按指定文件和内容核对副作用。模型自由文本只核对交付物及可验证事实。
+
+每条记录分别写断言、第一次偏离和证据。任务栏出现、工具执行成功、进入收尾以及开发者另写报告均不足以通过结果回传检查。各项放行证据必须来自同一个候选。任何必需项失败或无证据时保留原失败，继续执行独立可测试场景，整体保持 INCOMPLETE。完成修复后重跑受影响的白盒和同入口测试。最后按本合同完成独立验收、适用 Review、集成与资源收口。
+
 ## 输入与任务分流
 
 **简单回答：**真实浏览器输入，经显式 Brain 整理与分流，直接形成并展示回答。它不创建 Draft、FIFO 任务、产品 Task 或任务 checkpoint。
@@ -45,7 +61,9 @@
 
 正式集成使用已提交候选。输入变化只使受影响证据失效，不因记录笔记、派单或汇报重跑未变用例。
 
-真实产品 receipt 和截图写入产品配置路径解析器从 `~/.humanagent` 派生的 `runNotesRoot/<attemptId>/`，截图位于 `shots/`。记录实际路径和 attempt 关联；候选 `dist/` 只作临时构建或浏览器产物，不能冒充持久 receipt root。受控代码复现保留在其独占 run 目录，并明确它不是产品 Task receipt。
+Candidate E2E 使用一个固定专用测试根 `<tmp>/humanagent-e2e`。场景布局版本、场景名、尝试 owner 和 attempt id 组成 `v1/<scenario>/<attemptOwner>/<attemptId>/` 子目录；workspace、control root、journal、checkpoint、index 和日志都位于该 attempt 子目录。产品配置解析器只能从该子目录派生路径，不得把临时项目登记到 `~/.humanagent` 的正式项目目录；常规命令或编程调用传入 attempt 外的 control root 时，在解析器和产品写入前直接拒绝。收口时删除整个 attempt 子目录，固定测试根本身保留供下一次同一入口复跑。receipt 和截图是唯一保留的小体积证据，写入显式 evidence root 的 `<attemptId>/`，截图位于 `shots/`；runner 默认使用 `<tmp>/humanagent-e2e-evidence`，验收命令用 `--evidence-root` 指向本次任务证据目录。记录实际路径、owner 和 attempt 关联；候选 `dist/` 只作临时构建或浏览器产物，不能冒充持久 receipt root。受控代码复现保留在其独占 run 目录，并明确它不是产品 Task receipt。
+
+真实产品 receipt 仍由产品的 `runNotesRoot` 记录，但只用于实际产品运行验收。installed-attach 只读观察既有 owner 和 Task，必须使用已存在的浏览器会话（`HUMANAGENT_ATTACH_SESSION`），不得签发 pairing challenge、创建本地 session 或改写正式 control root。
 
 复用当前项目中适用的 runner 或真实浏览器入口，不为记录证据新造一套执行框架。脚本存在、退出 0 或外部 checker 通过，都只证明其实际断言范围。观察或 checker 失败可将 attempt 记为 INCOMPLETE，不得据此改写已经提交的业务终态。
 
@@ -53,15 +71,15 @@
 
 ## 资源收口
 
-开始前登记本次新建或明确归本次所有的 Task、临时 workspace、专用 control root、服务 PID/端口、浏览器资源及日志位置。不得把真实项目 workspace、共享服务、用户浏览器或其他任务的资源列入删除范围。
+开始前登记本次新建或明确归本次所有的 Task、临时 workspace、专用 attempt control root、服务 PID/端口、浏览器资源、日志位置和保留证据目录。不得把真实项目 workspace、共享服务、用户浏览器或其他任务的资源列入删除范围。candidate 的 control root 必须位于本次 attempt 根内；显式注入的外部 control root 保持调用方所有权。
 
 无论成功、失败、超时或取消，都执行适用的收口：
 
 1. 对本轮创建且需要结束的测试 Task，沿正式 task-scoped stop 通道收拢。取消 Provider 请求不等于停止完成。用权威状态核对实际终态、checkpoint 和副作用责任；未 settled 时记录 INCOMPLETE，保留恢复必需资源与唯一 recovery owner。仅阅读既有 Task，不因验收结束而停止它。
 2. 保存必要 receipt 和截图。目标仍在执行时复用既有浏览器 TaskSpace/Page；只关闭本轮独占且不再需要的上下文，不为每次尝试重建浏览器，不关闭共享 daemon 或用户页面。整个目标结束时按浏览器资源 owner 收口。
 3. 任务 settled 且服务不再承担恢复责任后，只通过正式服务入口或本轮记录的精确 PID 停止本轮临时服务。不得批量杀进程、按端口扫描后终止或停止他人服务。
-4. 只删除本轮创建、证据已保存且不再需要的专属临时数据。未 settled 的 Task 保留恢复所需服务、路径和责任。产品 receipt 与必要截图保留为交付证据。代码 worktree 按项目 SESE 生命周期由其 owner 单独收口。
-5. 对已执行的收口核对实际结果：自有临时 PID 已退出、端口关闭、删除路径不存在。仍需保留的资源列出用途、owner 和关闭条件；失败记录原错和下一步，不能只写 cleanup: done。
+4. 只删除本轮创建、证据已保存且不再需要的专属临时数据。candidate settled 后一次删除整个 attempt 运行时根，包括 workspace、attempt control root、journal、checkpoint、index 和日志。未 settled 的 Task 保留恢复所需服务、路径和责任，记录唯一 recovery owner 与下一步。产品 receipt 与必要截图保留为交付证据。代码 worktree 按项目 SESE 生命周期由其 owner 单独收口。
+5. 对已执行的收口核对实际结果：自有临时 PID 已退出、端口关闭、attempt 运行时根、workspace 和 attempt control root 已不存在；保留的 receipt/screenshot 目录存在且仅为小体积证据。仍需保留的资源列出用途、owner 和关闭条件；失败记录原错和下一步，不能只写 cleanup: done。
 
 A0 没有产品 Task，不伪造 task stop 或 checkpoint settle；仍须核验本次 Provider 收拢与适用资源状态。未确认停止完成时不得删除恢复数据或宣称清理成功。
 

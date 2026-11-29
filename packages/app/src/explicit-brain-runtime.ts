@@ -4,6 +4,7 @@ import {
   EXPLICIT_BRAIN_MODEL_TOOLS,
   EXPLICIT_BRAIN_TEMPLATE_REF,
   id,
+  isRccAccountsExhaustedError,
   type ExecutionRuntimePort,
   type EvidenceRef,
   type InteractionParentProviderExecutionIdentityRef,
@@ -24,6 +25,7 @@ import {
   type ProviderToolDefinition,
   STANDARD_TURN_END_WIRE_TOOL_ID,
   type ExplicitTurnEndAcceptedResult,
+  type ExplicitTurnEndRequestRelation,
   type ExplicitTurnPartialResult,
 } from '../../contracts/src/index.js';
 import {
@@ -33,6 +35,8 @@ import {
 } from '../../adapters/provider/src/index.js';
 import { BudgetedProviderObservations, DEFAULT_UI_EXECUTION_EVENT_BUDGET } from '../../runtime/src/ui-runtime/execution-budget.js';
 import { RuntimeTaskControlError } from '../../runtime/src/ui-runtime/coordinator.js';
+import { AppLifecycleError } from './errors.js';
+import { UiRuntimeApiError } from './ui-runtime/errors.js';
 import type { AgentIoEventBudget } from '../../runtime/src/agent-io/types.js';
 import type { ProviderEvidenceSink } from '../../adapters/provider/src/evidence.js';
 import { prepareScopeSemanticHistory } from '../../runtime/src/context/interaction-semantic-context.js';
@@ -124,6 +128,29 @@ const SKILL_SELECTION_TOOL: ProviderToolDefinition = {
 };
 
 const NONEMPTY_STRING_SCHEMA = { type: 'string', minLength: 1 };
+const TASK_TITLE_MAX_CHARACTERS = 50;
+const TASK_TITLE_SCHEMA = {
+  type: 'string',
+  minLength: 1,
+  description: 'Short business title, at most 50 characters; the runtime truncates longer values. No paths, internal identifiers or the full request text.',
+};
+
+/**
+ * Normalize a model-authored task title at the explicit interpretation
+ * boundary. Collapse whitespace, then cap at 50 Unicode code points. The full
+ * request text stays in normalizedInput/objective and is never truncated.
+ */
+export function normalizeTaskTitle(value: string): string {
+  const collapsed = value.replace(/\s+/gu, ' ').trim();
+  if (!collapsed) {
+    throw new ExplicitBrainOperationalToolError(
+      'unsupported-tool',
+      'requirement proposal title must be a non-empty string',
+    );
+  }
+  return Array.from(collapsed).slice(0, TASK_TITLE_MAX_CHARACTERS).join('');
+}
+
 const TASK_RESULT_READ_TOOL: ProviderToolDefinition = {
   toolId: 'task.read_result',
   description: 'Read an existing task public result in the host-authorized project using only taskId. No filesystem access or new execution. Ambiguous execution requires clarification; unavailable or partial publication is not a completed result.',
@@ -131,6 +158,12 @@ const TASK_RESULT_READ_TOOL: ProviderToolDefinition = {
     properties: { taskId: NONEMPTY_STRING_SCHEMA } },
 };
 const STRING_LIST_SCHEMA = { type: 'array', items: NONEMPTY_STRING_SCHEMA, uniqueItems: true };
+const PROJECT_SNAPSHOT_TOOL: ProviderToolDefinition = {
+  toolId: 'project.snapshot',
+  description: 'Read the authorized project roster, member boards, runtime status and latest session activity. Omit members for the full roster, or pass exact member references. Missing observations do not establish availability.',
+  inputSchema: { type: 'object', additionalProperties: false,
+    properties: { members: { ...STRING_LIST_SCHEMA, minItems: 1 } } },
+};
 const EXPLICIT_END_TOOL: ProviderToolDefinition = {
   toolId: STANDARD_TURN_END_WIRE_TOOL_ID,
   description: 'Finish explicit intake with a validated simple decision or a complex requirement and semantic capsule. This does not execute a task.',
@@ -155,6 +188,15 @@ const EXPLICIT_END_TOOL: ProviderToolDefinition = {
           normalizedInput: NONEMPTY_STRING_SCHEMA, knownFacts: STRING_LIST_SCHEMA, decisionRefs: STRING_LIST_SCHEMA,
           answer: NONEMPTY_STRING_SCHEMA, question: NONEMPTY_STRING_SCHEMA, options: STRING_LIST_SCHEMA,
           matchedTaskId: NONEMPTY_STRING_SCHEMA,
+          requestRelation: {
+            oneOf: [
+              { type: 'object', additionalProperties: false, required: ['kind'],
+                properties: { kind: { type: 'string', const: 'new' } } },
+              { type: 'object', additionalProperties: false, required: ['kind', 'candidateId'],
+                properties: { kind: { type: 'string', const: 'continue' }, candidateId: NONEMPTY_STRING_SCHEMA,
+                  action: { type: 'string', const: 'resume-dispatch' } } },
+            ],
+          },
           taskFlow: {
             type: 'object', additionalProperties: false, required: ['kind', 'definitionVersion'],
             properties: { kind: { type: 'string', enum: [...TASK_FLOW_KINDS] }, definitionVersion: { type: 'integer', const: TASK_FLOW_DEFINITION_VERSION } },
@@ -164,7 +206,7 @@ const EXPLICIT_END_TOOL: ProviderToolDefinition = {
             required: ['revision', 'intent', 'title', 'objective', 'deliverable', 'deliveryConditions', 'evidenceRefs', 'blockingGaps'],
             properties: {
               revision: { type: 'integer', minimum: 0 }, intent: { type: 'string', enum: ['create', 'append', 'change'] },
-              title: NONEMPTY_STRING_SCHEMA, objective: NONEMPTY_STRING_SCHEMA, deliverable: NONEMPTY_STRING_SCHEMA,
+              title: TASK_TITLE_SCHEMA, objective: NONEMPTY_STRING_SCHEMA, deliverable: NONEMPTY_STRING_SCHEMA,
               deliveryConditions: STRING_LIST_SCHEMA, evidenceRefs: STRING_LIST_SCHEMA, blockingGaps: STRING_LIST_SCHEMA,
             },
           },
@@ -185,14 +227,32 @@ const REGISTERED_TOOL_SURFACE = [
   '# Registered tools',
   'Use the current advertised schemas. Select all applicable standard Skill IDs together with interaction.select_skills when guidance is needed. This only loads guidance.',
   'When present, task.read_result accepts only taskId. Use it to read the exact existing task, its published result and its recovery condition. A read does not grant continuation or write authority.',
+  'A project Manager may use the advertised project.snapshot to read current project facts under the project-management Skill. The confirmed task flow owns dispatch and business execution.',
 ].join('\n');
 
 const INTAKE_OUTPUT_PROTOCOL = [
   '# Explicit end-tool protocol',
-  'After the required actions, call humanagent_turn_end with one decision. Text alone does not end the turn. If validation fails, correct the paired error in this turn. Three invalid submissions return a recoverable partial.',
-  'Use kind=simple for answer, status-query or clarification. Use kind=complex for requirement and include capsule with summary, goal, process, findings and nextStep. Both forms require checkpointRecord.index with action and result.',
-  'Use normalizedInput, knownFacts and decisionRefs inside decision. Provide answer for answer and status-query or question and optional options for clarification. Use decision.proposal for a requirement and the current input revision, and match the exact task for append or change.',
-  `If supplied, decision.taskFlow.definitionVersion is the JSON integer ${TASK_FLOW_DEFINITION_VERSION}. The advertised schema governs the remaining fields.`,
+  'This is one intake decision, not one turn of task execution. Produce exactly one decision object for the current input and claim no task execution.',
+  'For a simple question you can answer from the supplied context, call humanagent_turn_end with kind=simple and your structured decision.',
+  'For a request that needs registered Skill guidance, call interaction.select_skills once with every relevant registered Skill ID. The tool only loads prompt guidance; it does not perform project, agent, or communication operations.',
+  'After any Skill result, call humanagent_turn_end with one decision. Do not dispatch helpers or execute business work. Text alone cannot finish this turn.',
+  'The end arguments contain kind=simple or complex, a decision object, and checkpointRecord.index with one-sentence action and result. decision.kind must be requirement, status-query, clarification, or answer. A requirement uses complex and must include capsule with summary, goal, process (string array), findings (string array), nextStep and optional detailRefs. All other decisions use simple with no capsule; the answer is its detail.',
+  'Inside decision, always include kind, normalizedInput, knownFacts (string array), and decisionRefs (string array). Add proposal, optional taskFlow and matchedTaskId for requirement; answer for status-query and answer; or question and optional options (string array) for clarification. Proposal fields belong only inside proposal.',
+  'For a requirement, proposal.title is a short business title of at most 50 characters. Do not include paths, internal identifiers, or the whole request text; the full request remains in normalizedInput and objective.',
+  'A new independent deliverable in the current project keeps the current main Topic and uses create. If the request needs another Topic or Project, or crosses the current project scope, ask for clarification, preserve the original interaction, task and Topic, and do not claim either new scope exists.',
+  'Put the complete decision under decision in the end tool arguments. Do not put control state, selected actions, tool intents or user-input flags in it.',
+  'Never echo the input envelope back as output fields: interactionId, inputRevision, sourceRef, rawInput, clarifications, taskCandidates, and requestCandidates are input only.',
+  'When requestCandidates is supplied, select decision.requestRelation: {"kind":"new"} for an independent request, or {"kind":"continue","candidateId":"exact supplied candidateId"} for a continuation. Add action="resume-dispatch" only when the user explicitly asks to submit the exact unchanged pending create draft of that candidate; do not use it for a historical mention, a changed scope/goal, or a mere status question. These are bounded same-scope host candidates; candidateKind=previous identifies the preceding request and candidateKind=historical identifies an older request. Select by the current user meaning and candidate state, summary and open questions. Do not infer a continuation from equal text or always select the preceding request. If the intended target is ambiguous, ask a clarification without selecting a continuation.',
+  'For an explicit request to submit an unchanged original pending draft, return decision.kind=answer with a neutral answer and requestRelation {"kind":"continue","candidateId":"exact supplied candidateId","action":"resume-dispatch"}. Do not include proposal, intent or matchedTaskId. The host submits the saved draft; never restate its content as a new proposal.',
+  'A repeated complete request after the old task has settled is a new execution when the user asks for the work again: choose requestRelation.kind=new and proposal.intent=create. An explicit request to continue delivery of the original open request must select that exact original candidate, even when it is historical and a newer request intervened. Request relation does not replace existing task matching: append/change still require matchedTaskId from taskCandidates.',
+  'Request relation selects only an opaque candidate reference. Never set actual target revision, scope, lease, epoch, grants or permissions. The host resolves the target and validates current authority. proposal.revision is only the supplied current inputRevision, never a target task revision.',
+  'The committed rawInput is the only request in this turn. Use relevant prior checkpoints to answer follow-up questions and carry forward confirmed facts, constraints, and corrections. Use taskCandidates to identify a status-query or an explicitly requested change. A historical task status alone does not authorize new work.',
+  'Submit one end decision. If its validation fails, repair the arguments in this same turn. The third valid attempt is accepted normally; three failed attempts produce a recoverable partial. Do not repeat business work.',
+  'Classify by the requested outcome, not by whether intake can execute a requested tool. A concrete request to perform work and deliver a result is a requirement; when it asks for new work, use proposal.intent=create even if taskCandidates is empty.',
+  'If rawInput is addressed to an execution runtime but still states a concrete deliverable, preserve that deliverable as a requirement. Do not ask the user to decide whether the interaction entry should execute the runtime mechanics; it does not.',
+  'Do not turn a request to perform read-only work into status-query because it names tools or because intake cannot call them. Preserve the requested work, deliverable, and constraints in normalizedInput and the requirement proposal; execution happens only in the confirmed task flow.',
+  'For requirement, proposal.intent must be create, append, or change. append/change require matchedTaskId from taskCandidates.',
+  `If supplied, decision.taskFlow.definitionVersion is the JSON integer ${TASK_FLOW_DEFINITION_VERSION} (never a quoted string). Choose taskFlow.kind from semantic task shape only: one-shot for one bounded deliverable; inspection for recurring check-and-report work; long-running for an open-ended goal. Omit taskFlow only when genuinely ambiguous, and clarify when that blocks a decision.`,
   'Simple end example: {"kind":"simple","decision":{"kind":"answer","normalizedInput":"hello","knownFacts":[],"decisionRefs":[],"answer":"Hello."},"checkpointRecord":{"index":{"action":"answered the question","result":"answered"}}}',
 ].join('\n\n');
 
@@ -272,6 +332,23 @@ export interface ExplicitBrainTaskCandidate {
   readonly currentInput: string;
 }
 
+export interface ExplicitBrainRequestCandidate {
+  readonly candidateId: string;
+  readonly candidateKind: 'previous' | 'historical';
+  readonly interactionId: string;
+  readonly requestNumber?: number;
+  readonly state: string;
+  readonly summary: string;
+  readonly taskId?: string;
+  readonly openClarification?: { readonly question: string; readonly options?: readonly string[] };
+  readonly openTaskInputRequest?: {
+    readonly requestId: string;
+    readonly expectedRevision: number;
+    readonly question: string;
+    readonly options?: readonly string[];
+  };
+}
+
 export interface ExplicitBrainInterpretationInput {
   readonly interactionId: string;
   readonly inputRevision: number;
@@ -283,8 +360,11 @@ export interface ExplicitBrainInterpretationInput {
     readonly answer?: string;
   }[];
   readonly taskCandidates: readonly ExplicitBrainTaskCandidate[];
+  /** Bounded same-scope candidates supplied by the service, frozen with this turn. */
+  readonly requestCandidates?: readonly ExplicitBrainRequestCandidate[];
   /** Host-bound service read authority. Never serialized into business input. */
   readonly readTaskResult?: (taskId: string) => Promise<unknown>;
+  readonly readProjectSnapshot?: (members?: readonly string[]) => Promise<unknown>;
   /**
    * Conversation project target carried by the input. When present the explicit
    * brain treats this absolute project directory as the project context of the
@@ -302,7 +382,7 @@ export interface ExplicitBrainInterpretationInput {
   readonly resumePartialRef?: string;
 }
 
-export type ExplicitBrainInterpretation =
+export type ExplicitBrainInterpretation = { readonly requestRelation?: ExplicitTurnEndRequestRelation } & (
   | {
       readonly kind: 'requirement';
       readonly normalizedInput: string;
@@ -336,7 +416,7 @@ export type ExplicitBrainInterpretation =
       readonly question: string;
       readonly options?: readonly string[];
       readonly decisionRefs: readonly string[];
-    };
+    });
 
 export interface ExplicitBrainInputInterpreter {
   interpret(input: ExplicitBrainInterpretationInput): Promise<ExplicitBrainInterpretation | ExplicitTurnPartialResult>;
@@ -368,7 +448,7 @@ function structuredProposalContract(inputRevision: number): string {
   return JSON.stringify({
     revision: inputRevision,
     intent: 'create | append | change',
-    title: 'non-empty string',
+    title: 'non-empty business string, at most 50 characters',
     objective: 'non-empty string',
     deliverable: 'non-empty string',
     deliveryConditions: ['non-empty string'],
@@ -446,7 +526,7 @@ function parseStructuredRequirementProposal(
   return {
     revision: inputRevision,
     intent: record.intent,
-    title: nonEmptyString(record, 'title'),
+    title: normalizeTaskTitle(nonEmptyString(record, 'title')),
     objective: nonEmptyString(record, 'objective'),
     deliverable: nonEmptyString(record, 'deliverable'),
     deliveryConditions: stringArray(record, 'deliveryConditions'),
@@ -637,6 +717,7 @@ function parseDecisionRecord(record: Record<string, unknown>, input: ExplicitBra
     normalizedInput,
     knownFacts: knownFacts as string[],
     decisionRefs: decisionRefs as string[],
+    ...parseRequestRelation(record.requestRelation),
   };
   if (kind === 'clarification') {
     if (typeof record.question !== 'string' || !record.question.trim()) {
@@ -698,6 +779,25 @@ function parseDecisionRecord(record: Record<string, unknown>, input: ExplicitBra
   };
 }
 
+function parseRequestRelation(value: unknown): { readonly requestRelation?: ExplicitTurnEndRequestRelation } {
+  if (value === undefined) return {};
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const relation = value as Record<string, unknown>;
+    if (relation.kind === 'new' && Object.keys(relation).length === 1) {
+      return { requestRelation: { kind: 'new' } };
+    }
+    const keys = Object.keys(relation);
+    if (relation.kind === 'continue'
+      && keys.every((key) => key === 'kind' || key === 'candidateId' || key === 'action')
+      && typeof relation.candidateId === 'string' && relation.candidateId.trim()
+      && (relation.action === undefined || relation.action === 'resume-dispatch')) {
+      return { requestRelation: { kind: 'continue', candidateId: relation.candidateId,
+        ...(relation.action === undefined ? {} : { action: 'resume-dispatch' as const }) } };
+    }
+  }
+  throw new ExplicitBrainOperationalToolError('unsupported-tool', 'request relation requires new or continue with only an exact candidateId');
+}
+
 /** New calls consume only the runtime's accepted structured decision. The
  * terminal text parser above remains exclusively for pre-protocol Journal reads.
  */
@@ -707,13 +807,14 @@ function interpretationFromAcceptedEnd(
 ): ExplicitBrainInterpretation {
   const decision = accepted.decision;
   if (decision.kind !== 'requirement') return decision;
-  const taskDocument = renderBusinessProposal(decision.proposal);
+  const proposal = { ...decision.proposal, title: normalizeTaskTitle(decision.proposal.title) };
+  const taskDocument = renderBusinessProposal(proposal);
   return {
     ...decision,
     normalizedInput: [taskDocument, '需求详情：', decision.normalizedInput].join('\n'),
-    intent: decision.proposal.intent,
+    intent: proposal.intent,
     proposal: taskDocument,
-    structuredProposal: decision.proposal,
+    structuredProposal: proposal,
   };
 }
 
@@ -777,6 +878,8 @@ async function holdsDispatchedHelper(
 
 export function createProviderExplicitBrainInterpreter(input: {
   readonly executionBudget?: Partial<AgentIoEventBudget>;
+  readonly maxTransientRetries?: number;
+  readonly transientRetryDelaysMs?: readonly number[];
   readonly lease?: SupervisorLease | (() => SupervisorLease | undefined);
   readonly port?: ExecutionRuntimePort<InteractionParentProviderExecutionIdentityRef>;
   readonly organId: OrganId;
@@ -855,7 +958,7 @@ export function createProviderExplicitBrainInterpreter(input: {
     throw parseError;
   };
   // Retain the actual live owners only. Scoped Journal reads select every retry.
-  let retained: {
+  type RetainedProviderTurn = {
     readonly owner: InteractionParentTurnRawOwner;
     readonly helpers: ExplicitTurnHelperSession;
     readonly reconciled: boolean;
@@ -873,8 +976,11 @@ export function createProviderExplicitBrainInterpreter(input: {
           readonly receipt: ProviderCloseResult;
         }
       | undefined;
-  } | undefined;
-  const finish = async (live: NonNullable<typeof retained>, request: ExplicitBrainInterpretationInput) => {
+  };
+  const retained = new Map<string, RetainedProviderTurn>();
+  const requestKey = (request: Pick<ExplicitBrainInterpretationInput, 'interactionId' | 'inputRevision'>) =>
+    `${request.interactionId}\u0000${request.inputRevision}`;
+  const finish = async (live: RetainedProviderTurn, request: ExplicitBrainInterpretationInput) => {
     if (live.owned !== undefined) {
       const receipt = await closeAgentProvider(live.owned, { returnReceipt: true });
       live.closed = { composition: live.owned, receipt };
@@ -891,7 +997,7 @@ export function createProviderExplicitBrainInterpreter(input: {
     }
     const endResult = await readExplicitEndOutcome({ journal: input.parentJournal, turn: live.owner.turn });
     if (endResult?.kind === 'partial') {
-      retained = undefined;
+      retained.delete(requestKey(request));
       return endResult;
     }
     const finalParentOutput = live.reconciled
@@ -946,7 +1052,7 @@ export function createProviderExplicitBrainInterpreter(input: {
       throw error;
     }
     request.onStep?.({ kind: 'turn.completed', summary: '显式整理回合已完成', turnId: live.owner.turn.turnId });
-    retained = undefined;
+    retained.delete(requestKey(request));
     return interpretation;
   };
   /**
@@ -1130,7 +1236,7 @@ export function createProviderExplicitBrainInterpreter(input: {
       };
       // The live task list is rebuilt from the current coordinator on every
       // retry, so it can drift from the snapshot committed with the submitted
-      // turn. Only that dynamic field may be restored from the committed input;
+      // turn. Only the candidate snapshots may be restored from the committed input;
       // every other read below must then use the recovered request.
       let effectiveRequest = request;
       let pending = await readPendingTurn();
@@ -1158,7 +1264,7 @@ export function createProviderExplicitBrainInterpreter(input: {
             `unclosed interaction parent turn ${pending.fact.turn.turnId} has an invalid committed input asset: root ${rootKind}`,
           );
         }
-        const committedRecord = committed as { readonly taskCandidates?: unknown };
+        const committedRecord = committed as { readonly taskCandidates?: unknown; readonly requestCandidates?: unknown };
         // An explicit non-array taskCandidates has the same meaning: the asset
         // cannot be restored and is not a different user input. A legacy object
         // without that field keeps the existing different-input boundary.
@@ -1170,13 +1276,17 @@ export function createProviderExplicitBrainInterpreter(input: {
             `unclosed interaction parent turn ${pending.fact.turn.turnId} has an invalid committed input asset: taskCandidates ${candidatesKind}`,
           );
         }
+        if (Object.hasOwn(committedRecord, 'requestCandidates') && !Array.isArray(committedRecord.requestCandidates)) {
+          throw new Error(`unclosed interaction parent turn ${pending.fact.turn.turnId} has an invalid committed input asset: requestCandidates must be an array`);
+        }
         // Substituting the committed candidates back into the retry must
         // reproduce the committed input byte for byte. That single strict
         // comparison keeps this path to the same interaction/revision with all
         // user business input unchanged; any other difference still reaches
         // the existing different-input boundary.
         const restored = Array.isArray(committedRecord.taskCandidates)
-          ? { ...effectiveRequest, taskCandidates: committedRecord.taskCandidates as readonly ExplicitBrainTaskCandidate[] }
+          ? { ...effectiveRequest, taskCandidates: committedRecord.taskCandidates as readonly ExplicitBrainTaskCandidate[],
+            requestCandidates: committedRecord.requestCandidates as readonly ExplicitBrainRequestCandidate[] | undefined }
           : undefined;
         if (restored !== undefined && JSON.stringify({ ...restored, resumePartialRef: undefined }) === committedText) {
           effectiveRequest = restored;
@@ -1186,7 +1296,8 @@ export function createProviderExplicitBrainInterpreter(input: {
         pending = await readPendingTurn();
       }
       if (pending !== undefined) {
-        if (retained === undefined || retained.owner.turn.turnId !== pending.fact.turn.turnId) {
+        const retainedTurn = retained.get(requestKey(effectiveRequest));
+        if (retainedTurn === undefined || !sameInteractionTurn(retainedTurn.owner.turn, pending.fact.turn)) {
           if (pending.fact.providerBinding === undefined) {
             throw new Error(`unclosed interaction parent turn ${pending.fact.turn.turnId} cannot recover without the original committed provider binding`);
           }
@@ -1305,8 +1416,7 @@ export function createProviderExplicitBrainInterpreter(input: {
               && entry.fact.settlement.state === 'succeeded') ? { partialDrain: durableEnd } : {}),
             ...(durableEnd?.kind === 'accepted' ? { acceptedEnd: durableEnd } : {}) };
         } else {
-          await prepareScopeSemanticHistory({ activeTurn: pending.fact.turn, parentJournal: input.parentJournal, checkpointJournal: input.checkpointJournal });
-          return finish(retained, effectiveRequest);
+          return finish(retainedTurn, effectiveRequest);
         }
       }
       if (input.lease !== undefined && activeLease === undefined) {
@@ -1320,8 +1430,12 @@ export function createProviderExplicitBrainInterpreter(input: {
         interactionId: effectiveRequest.interactionId, inputRevision: effectiveRequest.inputRevision, turnId: runtimeId,
       };
       const priorCheckpoints = continuation?.fact.priorCheckpoints
-        ?? await prepareScopeSemanticHistory({ activeTurn: turn, parentJournal: input.parentJournal, checkpointJournal: input.checkpointJournal });
+        ?? await prepareScopeSemanticHistory({ activeTurn: turn, parentJournal: input.parentJournal,
+          checkpointJournal: input.checkpointJournal, ignoreUnclosedTurns: true });
       const owned = await input.prepareAgentProvider?.({ roleId: 'interaction' });
+      const configuredAgent = input.agentRoster?.find(agent => agent.agentId === owned?.configuredAgentId);
+      const readProjectSnapshot = configuredAgent !== undefined && managementRoleForAgent(configuredAgent) === 'project-lead'
+        ? request.readProjectSnapshot : undefined;
       // One selected binding for the whole turn: the raw owner freezes it, and
       // the driver uses the same value. A borrowed provider keeps its existing
       // non-closing ownership; only the original owner records a close fact.
@@ -1356,7 +1470,7 @@ export function createProviderExplicitBrainInterpreter(input: {
       const hasEndConclusion = () => endResult?.kind === 'accepted' || endResult?.kind === 'partial';
       let selectedSkillIds: readonly IntakeSkillId[] = [];
       const toolDetails = new Map<string, NonNullable<import('../../contracts/src/index.js').ExplicitInteractionToolActivity['detail']>>();
-      let live: NonNullable<typeof retained>;
+      let live: RetainedProviderTurn;
       try {
         if (continuation !== undefined && (owned === undefined
           || (['bindingId', 'providerId', 'protocol', 'endpointRef', 'modelRef', 'configDigest', 'capabilityDigest'] as const)
@@ -1450,6 +1564,7 @@ export function createProviderExplicitBrainInterpreter(input: {
           scope,
           inputRefs: [`humanagent://interaction/${effectiveRequest.interactionId}/revision/${effectiveRequest.inputRevision}`],
           ownerId: 'humanagent.runtime.explicit-brain',
+          maxSubmitRetries: 0,
           rawEvidence: input.rawEvidence,
           registerRequest: (registration) => createdOwner.registerRequest(registration),
           acceptRawFact: (envelope) => createdOwner.acceptRawFact(envelope),
@@ -1484,7 +1599,8 @@ export function createProviderExplicitBrainInterpreter(input: {
             }
           },
           ...(continuation?.acceptedEnd !== undefined || continuation?.partialDrain !== undefined ? {} : { tools: [SKILL_SELECTION_TOOL, ...(useEndProtocol ? [EXPLICIT_END_TOOL] : []),
-            ...(request.readTaskResult === undefined ? [] : [TASK_RESULT_READ_TOOL])] }),
+            ...(request.readTaskResult === undefined ? [] : [TASK_RESULT_READ_TOOL]),
+            ...(readProjectSnapshot === undefined ? [] : [PROJECT_SNAPSHOT_TOOL])] }),
           ...(!useEndProtocol ? {} : {
             onMalformedToolCallResult: async ({ requestId, call }) => {
               if (endAttempt === undefined || call.toolId !== EXPLICIT_END_TOOL.toolId || hasEndConclusion()) return;
@@ -1510,6 +1626,35 @@ export function createProviderExplicitBrainInterpreter(input: {
                     nextAction: { kind: 'continue', ref: EXPLICIT_END_TOOL.toolId } } };
               }
               const key = JSON.stringify([requestId, call.callId]);
+              if (call.toolId === PROJECT_SNAPSHOT_TOOL.toolId && readProjectSnapshot !== undefined) {
+                const nextAction = { kind: 'continue', ref: PROJECT_SNAPSHOT_TOOL.toolId } as const;
+                const rejected = (code: string, message: string): ProviderToolExecutionResult => ({
+                  output: JSON.stringify({ status: 'failed', code, callId: call.callId, toolId: call.toolId,
+                    message, recoverable: true, nextAction }),
+                  outputRefs: [], evidenceRefs: [], status: 'failed',
+                  error: { errorId: `${code}:${call.callId}`, code, message, category: 'validation',
+                    phase: 'tool', ownerId: 'humanagent.app', retryable: 'retryable', attention: 'foreground',
+                    evidenceRefs: [], nextAction },
+                });
+                const args = call.arguments;
+                const invalid = () => rejected('project.snapshot.invalid-arguments',
+                  'Pass an empty object for all members or only a non-empty list of unique member references');
+                if (args === null || typeof args !== 'object' || Array.isArray(args)
+                  || Object.keys(args).some(key => key !== 'members')) return invalid();
+                const members = 'members' in args ? args.members : undefined;
+                if (members !== undefined && (!Array.isArray(members) || members.length === 0
+                  || !members.every((ref): ref is string => typeof ref === 'string' && ref.trim().length > 0)
+                  || new Set(members).size !== members.length)) return invalid();
+                try {
+                  return { output: JSON.stringify(await readProjectSnapshot(members)),
+                    outputRefs: [], evidenceRefs: [], status: 'succeeded' };
+                } catch (error) {
+                  if (error instanceof UiRuntimeApiError && error.code === 'project.snapshot.member-unavailable') {
+                    return rejected(error.code, error.message);
+                  }
+                  throw error;
+                }
+              }
               if (call.toolId === TASK_RESULT_READ_TOOL.toolId && request.readTaskResult !== undefined) {
                 const args = call.arguments;
                 const rejected = (code: string, message: string): ProviderToolExecutionResult => ({
@@ -1545,6 +1690,11 @@ export function createProviderExplicitBrainInterpreter(input: {
                 } catch (error) {
                   if (error instanceof RuntimeTaskControlError && error.code === 'task.not.found') {
                     return rejected(`${call.toolId}.task-not-found`, 'No such task in the current host scope; select an available taskId or ask for clarification');
+                  }
+                  if (error instanceof UiRuntimeApiError
+                    && error.code === 'explicit-brain.task-outside-serve-scope') {
+                    return rejected(error.code,
+                      'Task result is outside this conversation project; select a task in the current project or ask for clarification');
                   }
                   throw error;
                 }
@@ -1607,61 +1757,137 @@ export function createProviderExplicitBrainInterpreter(input: {
           assignmentId: `explicit-interpret-${identity}`,
           payload: {},
         });
-        while (true) {
-          const exhausted = observations.exhausted();
-          if (exhausted !== undefined) throw new Error(`interaction request budget exhausted: ${exhausted}`);
-          const step = await observations.next();
-          if (step.kind === 'deadline') continue;
-          if (step.step.done) { observationDrained = true; break; }
-          const providerEvent = step.step.value.providerEvent;
-          observations.note(providerEvent);
-          if (providerEvent.kind === 'tool') {
-            const result = providerEvent.toolResult;
-            const call = result ?? providerEvent.toolCall;
-            const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
-              : call?.toolId === TASK_RESULT_READ_TOOL.toolId ? 'read-task-result'
-              : call?.toolId === EXPLICIT_END_TOOL.toolId ? 'submit-turn' : undefined;
-            if (kind !== undefined && call !== undefined) {
-              const key = JSON.stringify([providerEvent.requestId, call.callId]);
-              const detail = result === undefined ? undefined : toolDetails.get(key);
-              if (detail !== undefined) toolDetails.delete(key);
+        let pendingOutputText = '';
+        let activeOutputMeta: { readonly turnId?: string; readonly requestId?: string } = {};
+        let flushedFirstOutputDelta = false;
+        const flushOutputText = (): void => {
+          if (pendingOutputText.length === 0) return;
+          request.onStep?.({
+            kind: 'response.streaming',
+            summary: pendingOutputText,
+            unprojected: false,
+            ...(activeOutputMeta.turnId === undefined ? {} : { turnId: activeOutputMeta.turnId }),
+            ...(activeOutputMeta.requestId === undefined ? {} : { requestId: activeOutputMeta.requestId }),
+          });
+          pendingOutputText = '';
+        };
+        try {
+          while (true) {
+            const exhausted = observations.exhausted();
+            if (exhausted !== undefined) throw new Error(`interaction request budget exhausted: ${exhausted}`);
+            const step = await observations.next();
+            if (step.kind === 'deadline') continue;
+            if (step.step.done) {
+              flushOutputText();
+              observationDrained = true;
+              break;
+            }
+            const providerEvent = step.step.value.providerEvent;
+            observations.note(providerEvent);
+            if (providerEvent.kind === 'tool') {
+              flushOutputText();
+              const result = providerEvent.toolResult;
+              const call = result ?? providerEvent.toolCall;
+              const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
+                : call?.toolId === TASK_RESULT_READ_TOOL.toolId ? 'read-task-result'
+                : call?.toolId === PROJECT_SNAPSHOT_TOOL.toolId ? 'project-snapshot'
+                : call?.toolId === EXPLICIT_END_TOOL.toolId ? 'submit-turn' : undefined;
+              if (kind !== undefined && call !== undefined) {
+                const key = JSON.stringify([providerEvent.requestId, call.callId]);
+                const detail = result === undefined ? undefined : toolDetails.get(key);
+                if (detail !== undefined) toolDetails.delete(key);
+                request.onStep?.({
+                  kind: result === undefined ? 'tool.started' : 'tool.finished',
+                  summary: result === undefined ? '内置工具已调用' : '内置工具已返回',
+                  ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                  ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                  tool: {
+                    kind,
+                    callId: call.callId,
+                    ...(result === undefined ? {} : { status: result.status }),
+                    ...(result?.error === undefined ? {} : { errorCode: result.error.code }),
+                    ...(detail === undefined ? {} : { detail }),
+                  },
+                });
+              }
+            }
+            if (!responseReasoningStepEmitted && providerEvent.kind === 'model') {
+              responseReasoningStepEmitted = true;
               request.onStep?.({
-                kind: result === undefined ? 'tool.started' : 'tool.finished',
-                summary: result === undefined ? '内置工具已调用' : '内置工具已返回',
+                kind: 'response.reasoning',
+                summary: '模型正在思考',
                 ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
                 ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-                tool: {
-                  kind,
-                  callId: call.callId,
-                  ...(result === undefined ? {} : { status: result.status }),
-                  ...(result?.error === undefined ? {} : { errorCode: result.error.code }),
-                  ...(detail === undefined ? {} : { detail }),
-                },
               });
             }
+            if (providerEvent.kind === 'output') {
+              const delta = typeof providerEvent.summary === 'string' ? providerEvent.summary : '';
+              if (!useEndProtocol) {
+                if (!responseStreamingStepEmitted) {
+                  responseStreamingStepEmitted = true;
+                  request.onStep?.({
+                    kind: 'response.streaming',
+                    summary: '模型正在输出',
+                    unprojected: true,
+                    ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                    ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                  });
+                }
+                continue;
+              }
+              if (!responseStreamingStepEmitted) {
+                responseStreamingStepEmitted = true;
+                if (delta === '') {
+                  request.onStep?.({
+                    kind: 'response.streaming',
+                    summary: '模型正在输出',
+                    unprojected: true,
+                    ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                    ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                  });
+                }
+              }
+              if (delta.length > 0) {
+                const metaChanged = (providerEvent.turnId !== undefined && providerEvent.turnId !== activeOutputMeta.turnId)
+                  || (providerEvent.requestId !== undefined && providerEvent.requestId !== activeOutputMeta.requestId);
+                if (metaChanged) {
+                  if (pendingOutputText.length > 0) flushOutputText();
+                  flushedFirstOutputDelta = false;
+                }
+                activeOutputMeta = {
+                  ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
+                  ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
+                };
+                pendingOutputText += delta;
+                if (!flushedFirstOutputDelta || pendingOutputText.includes('\n') || pendingOutputText.length >= 80) {
+                  flushOutputText();
+                  flushedFirstOutputDelta = true;
+                }
+              }
+            }
           }
-          if (!responseReasoningStepEmitted && providerEvent.kind === 'model') {
-            responseReasoningStepEmitted = true;
-            request.onStep?.({
-              kind: 'response.reasoning',
-              summary: '模型正在思考',
-              ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
-              ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-            });
-          }
-          if (!responseStreamingStepEmitted && providerEvent.kind === 'output') {
-            responseStreamingStepEmitted = true;
-            request.onStep?.({
-              kind: 'response.streaming',
-              summary: '模型正在输出',
-              ...(providerEvent.turnId === undefined ? {} : { turnId: providerEvent.turnId }),
-              ...(providerEvent.requestId === undefined ? {} : { requestId: providerEvent.requestId }),
-            });
-          }
+        } finally {
+          flushOutputText();
         }
         settleAttempted = true;
         const closure = await driver.settle({ runtimeId, executionEpoch });
         if (closure.state !== 'succeeded') {
+          const settlementErr = driver.settlement()?.error;
+          if (settlementErr !== undefined) {
+            const nextAction = typeof settlementErr.nextAction === 'string'
+              ? settlementErr.nextAction
+              : `${settlementErr.nextAction.kind}${settlementErr.nextAction.ref ? `:${settlementErr.nextAction.ref}` : ''}`;
+            const appError = new AppLifecycleError(
+              settlementErr.code,
+              settlementErr.message,
+              nextAction,
+              settlementErr.ownerId,
+            );
+            if ((settlementErr as unknown as Record<symbol, unknown>)[TRANSPORT_RETRIES_EXHAUSTED] === true) {
+              Object.defineProperty(appError, TRANSPORT_RETRIES_EXHAUSTED, { value: true, enumerable: false, configurable: true });
+            }
+            throw appError;
+          }
           throw new ExplicitBrainOperationalToolError('unsupported-tool', `interaction agent ended in ${closure.state}`);
         }
         const settledEnd = endResult as ExplicitEndSubmission | undefined;
@@ -1691,7 +1917,7 @@ export function createProviderExplicitBrainInterpreter(input: {
           settlement: driver.settlement(),
           publishOnRetry: false,
         };
-        retained = live;
+        retained.set(requestKey(effectiveRequest), live);
       } catch (error) {
         let failure: unknown = error;
         const cleanupFailures: unknown[] = [];
@@ -1863,24 +2089,111 @@ export function createProviderExplicitBrainInterpreter(input: {
       }
       return finish(live, effectiveRequest);
   };
+  // This interpreter is composed once for the interaction scope. Claim it
+  // before any asynchronous Journal reads so two fresh inputs cannot both
+  // see an empty scope and open concurrent parent turns.
+  let performingTurn = false;
+  const maxTransientRetries = Math.max(0, input.maxTransientRetries ?? DEFAULT_EXPLICIT_MAX_TRANSIENT_RETRIES);
+  const transientRetryDelaysMs = input.transientRetryDelaysMs ?? DEFAULT_EXPLICIT_RETRY_DELAYS_MS;
+  const runWithTransientRccRetry = async (
+    runRequest: ExplicitBrainInterpretationInput,
+    attemptCfg: InterpretAttempt,
+  ): Promise<ExplicitBrainInterpretation | ExplicitTurnPartialResult | ReanswerNeeded> => {
+    for (let retryAttempt = 0; ; retryAttempt += 1) {
+      try {
+        return await interpretOnce(runRequest, attemptCfg);
+      } catch (cause) {
+        if (input.binding.providerId !== 'rcc'
+          || retryAttempt >= maxTransientRetries
+          || !isRetryableExplicitRccFailure(cause)) {
+          throw cause;
+        }
+        const delayMs = transientRetryDelaysMs[Math.min(retryAttempt, transientRetryDelaysMs.length - 1)] ?? 0;
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  };
   return {
     async interpret(request) {
-      const first = await interpretOnce(request, { allowReanswer: true, repair: false });
-      if (first.kind !== 'reanswer-needed') return first;
-      // The rejected batch is already durably closed; give the same committed
-      // input exactly one replacement generation on a brand-new parent turn.
-      const replacement = await interpretOnce(first.request, { allowReanswer: false, repair: true });
-      if (replacement.kind === 'reanswer-needed') {
-        // A repair attempt carries no re-answer allowance, so another retry
-        // request is an internal contract violation, never a third generation.
-        throw new ExplicitBrainOperationalToolError(
-          'unsupported-tool',
-          'interaction replacement generation requested a second re-answer',
+      if (performingTurn) {
+        throw new AppLifecycleError(
+          'explicit-brain.interaction-scope-busy',
+          '此会话正在处理上一条消息。',
+          '上一轮处理结束后继续此消息。',
+          'humanagent.runtime.explicit-brain',
         );
       }
-      return replacement;
+      performingTurn = true;
+      try {
+        const first = await runWithTransientRccRetry(request, { allowReanswer: true, repair: false });
+        if (first.kind !== 'reanswer-needed') return first;
+        // Only the already-closed first batch may be replaced for this input.
+        const replacement = await runWithTransientRccRetry(first.request, { allowReanswer: false, repair: true });
+        if (replacement.kind === 'reanswer-needed') {
+          throw new ExplicitBrainOperationalToolError(
+            'unsupported-tool',
+            'interaction replacement generation requested a second re-answer',
+          );
+        }
+        return replacement;
+      } finally {
+        performingTurn = false;
+      }
     },
   };
+}
+
+const DEFAULT_EXPLICIT_MAX_TRANSIENT_RETRIES = 10;
+const DEFAULT_EXPLICIT_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
+const TRANSPORT_RETRIES_EXHAUSTED = Symbol.for('humanagent.transportRetriesExhausted');
+
+function extractExplicitFailure(cause: unknown): {
+  readonly code: string;
+  readonly message: string;
+  readonly category?: string;
+  readonly retryable?: string;
+  readonly transportRetriesExhausted?: boolean;
+} | undefined {
+  if (cause === null || typeof cause !== 'object') return undefined;
+  if (cause instanceof AggregateError && cause.errors.length > 0) {
+    return extractExplicitFailure(cause.errors[0]);
+  }
+  const transportRetriesExhausted = (cause as Record<symbol, unknown>)[TRANSPORT_RETRIES_EXHAUSTED] === true;
+  if ('providerError' in cause) {
+    const err = (cause as { readonly providerError?: { readonly code?: unknown; readonly message?: unknown; readonly category?: unknown; readonly retryable?: unknown } }).providerError;
+    if (err && typeof err.code === 'string' && typeof err.message === 'string') {
+      return {
+        code: err.code,
+        message: err.message,
+        ...(typeof err.category === 'string' ? { category: err.category } : {}),
+        ...(typeof err.retryable === 'string' ? { retryable: err.retryable } : {}),
+        ...(transportRetriesExhausted ? { transportRetriesExhausted: true } : {}),
+      };
+    }
+  }
+  if (cause instanceof AppLifecycleError) {
+    return { code: cause.code, message: cause.message, ...(transportRetriesExhausted ? { transportRetriesExhausted: true } : {}) };
+  }
+  return undefined;
+}
+
+function isRetryableExplicitRccFailure(cause: unknown): boolean {
+  const detail = extractExplicitFailure(cause);
+  if (!detail) return false;
+  if (detail.transportRetriesExhausted) return false;
+  if (isRccAccountsExhaustedError(detail.message)) return false;
+  if (/interaction request budget exhausted|explicit-brain\.|unsupported-tool|runtime\.|provider\.production\.closed/.test(`${detail.code} ${detail.message}`)) {
+    return false;
+  }
+  if (detail.category === 'timeout' || detail.code === 'transport.empty.body') return true;
+  if (detail.category === 'transport') return detail.retryable === 'retryable';
+  if (/^http\.5\d\d$/.test(detail.code) || detail.code === 'http.429') return true;
+  if (detail.code === 'unknown_parameter' || detail.code === 'server_error' || detail.code === 'rate_limit_exceeded'
+    || detail.code === 'upstream_error' || detail.code === 'provider.failed') {
+    return true;
+  }
+  return /rate_limit|server_error|upstream_error|overloaded|unavailable|暂时不可用|请稍后重试|too_many_requests|too many requests/i
+    .test(`${detail.code} ${detail.message}`);
 }
 
 function createWorkspacePort(options: ExplicitBrainRuntimeOptions): ExplicitBrainWorkspaceToolPort {

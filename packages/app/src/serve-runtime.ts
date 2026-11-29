@@ -1,4 +1,4 @@
-import { id, type Task } from '../../contracts/src/index.js';
+import { id, type ScopeRef, type Task } from '../../contracts/src/index.js';
 import type {
   AgentIoClock,
   AgentIoRequestControl,
@@ -137,12 +137,15 @@ function assertEventBusPorts(ports: EventBusPorts): void {
   }
 }
 
-function feedbackPublisher(input: ServeRuntimeCompositionInput): EventPublisherRegistryPort {
+function feedbackPublisher(
+  input: ServeRuntimeCompositionInput,
+  organId: ScopeRef['organId'] = id('organ', 'humanagent-ui'),
+): EventPublisherRegistryPort {
   const publisher: TrustedEventPublisher = {
     publisherId: input.feedbackPublisherId,
     kind: 'harness',
     ownerId: OWNER,
-    scope: { organId: id('organ', 'humanagent-ui') },
+    scope: { organId },
     allowedClasses: ['control', 'data', 'observation'],
     capabilities: ['orchestration.feedback', 'event.publish.control', 'event.publish.data'],
   };
@@ -208,7 +211,7 @@ export function createServeRuntimeComposition(
         mergeCoordinator: input.mergeCoordinator,
         feedbackPorts: {
           journal: input.feedbackPorts.journal,
-          publishers: feedbackPublisher(input),
+          publishers: feedbackPublisher(input, scope.organId),
         },
         feedbackPublisherId: input.feedbackPublisherId,
         checkpointJournal,

@@ -40,6 +40,8 @@ import {
   JsonlOrganJournal,
   type JournalRecord,
 } from '../../packages/adapters/jsonl/src/index.js';
+import { evaluateAndPersistTurnRecovery } from '../../packages/runtime/src/checkpoints/effect-ledger-recovery.js';
+import { createNativeProviderSettlementReader } from '../../packages/app/src/ui-runtime/native-provider-settlement.js';
 import { createJsonlEventJournal } from '../../packages/app/src/event-journal.js';
 import {
   createJsonlActiveTurnJournal,
@@ -188,6 +190,7 @@ interface ResumeAssembly {
 }
 
 interface ResumeRuntimeOptions {
+  readonly effectRecovery?: 'native' | 'legacy';
   readonly beforeProvider?: (roleId: string) => void;
   readonly onExecutionInstance?: () => void;
   readonly omitAssemblyFactory?: boolean;
@@ -653,7 +656,7 @@ async function upstream(
   deliveryText?: string,
   summaryText?: { readonly original: Readonly<Record<'goal' | 'actions' | 'result' | 'expectedNextStep', string>>;
     readonly next: Readonly<Record<'goal' | 'actions' | 'result' | 'expectedNextStep', string>> },
-  executionFrames?: (body: string) => readonly unknown[] | undefined,
+  executionFrames?: (body: string) => readonly unknown[] | undefined | Promise<readonly unknown[] | undefined>,
 ): Promise<Upstream> {
   const wires: { path: string; body: string }[] = [];
   const errors: Upstream['errors'] = [];
@@ -733,7 +736,8 @@ async function upstream(
         throw new Error('the controlled upstream could not identify a lawful cold-resume Responses stage');
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      response.end((executionFrames?.(body) ?? turnEndFrames()).map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      response.write(': stream-open\n\n');
+      response.end(((await executionFrames?.(body)) ?? turnEndFrames()).map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
     })().catch((error: unknown) => {
       const record = error as { cause?: unknown; errors?: unknown };
       const describe = (value: unknown): string => value instanceof Error
@@ -1800,6 +1804,12 @@ function buildResumeRuntime(fixture: ColdFixture, upstreamBaseUrl: string, model
     // The cold producer is the only new coordinator binding. The coordinator
     // owns the matching ColdExecutionLifecycleBinding internally.
     coldExecution: composition,
+    ...(options.effectRecovery ? {
+      effectLedgerFor: () => createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal }),
+    } : {}),
+    ...(options.effectRecovery === 'native' ? {
+      nativeProviderSettlement: createNativeProviderSettlementReader({ journal: fixture.journal, now }),
+    } : {}),
   });
   return { coordinator, composition, assemblies };
 }
@@ -3318,6 +3328,322 @@ async function runHttpResumeAssertions(
 }
 
 function registerPublicConsumers(): void {
+  // Observed epoch-1 auto-resume over an interrupted epoch-2 tail. Impact:
+  // replay or false settlement. Cost: one existing exact-source fixture.
+  test('current segment hydrate and recover retain epoch-2 unknown despite epoch-1 auto-resume', async () => {
+    const fixture = await buildInterruptedColdFixture('current-segment-hold');
+    const ledger = createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal });
+    const checkpointStore = new ServiceExecutionCheckpointStore(fixture.journalPath, fixture.journal, () => new Date(at));
+    const scope = fixture.allocation.scope;
+    await evaluateAndPersistTurnRecovery({ ledger, checkpointStore, scope, turnId: fixture.businessTurnId,
+      directiveRevision: 1, executionEpoch: 1, recoveryStateRef: evidence(scope, 'old-recovery'),
+      providerSettlements: [{ providerRequestId: 'old-completed-request', state: 'settled',
+        verifiedBy: 'response-stream-eof', verifiedAt: at }] });
+    await ledger.appendToolEffectLedgerEntry({ scope, turnId: fixture.businessTurnId,
+      toolCallId: 'unavailable-sibling', toolName: 'Bash', effectPolicy: 'mutating',
+      idempotencyKey: 'unavailable-sibling', argsDigest: 'unavailable', state: 'dispatched-effect-unknown' });
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture);
+    try {
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await coordinator.hydrate();
+      const hydrated = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(hydrated.executionEpoch, 2);
+      assert.equal(hydrated.state, 'blocked');
+      assert.equal((await checkpointStore.readLatest(scope))?.checkpoint.executionEpoch, 2);
+      assert.equal(hydrated.checkpoint?.recoveryOutcome, 'recovery-hold-effect-unknown');
+      assert.deepEqual(hydrated.allowedActions, ['recover', 'stop']);
+      const recovered = await coordinator.recoverTask(fixture.taskId);
+      assert.equal(recovered.state, 'blocked');
+      assert.equal((await checkpointStore.readLatest(scope))?.checkpoint.executionEpoch, 2);
+      const fact = await ledger.readLatestTurnSegmentRecoveryFact({ scope, turnId: fixture.businessTurnId });
+      assert.equal(fact?.executionEpoch, 2);
+      assert.equal(fact?.providerSettleReceipt.state, 'unknown');
+      assert.equal((await ledger.readToolEffectLedgerEntries({ scope }))[0]?.entry.state, 'dispatched-effect-unknown');
+      assert.equal((await fixture.segmentJournal.readSegments(fixture.businessTurnId)).length, 1);
+      assert.equal(http.wires.length, 0, 'hold must not dispatch a Provider or replay a tool');
+    } finally {
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  // Live 10088 recovery-hold-effect-unknown advertised stop alongside recover
+  // but stop rejected with 409 task.not.running because record.running is false.
+  test('recovery-hold-effect-unknown blocked task supports explicit stop and stays stopped after rehydrate', async () => {
+    const fixture = await buildInterruptedColdFixture('current-segment-hold-stop');
+    const ledger = createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal });
+    const checkpointStore = new ServiceExecutionCheckpointStore(fixture.journalPath, fixture.journal, () => new Date(at));
+    const scope = fixture.allocation.scope;
+    await ledger.appendToolEffectLedgerEntry({ scope, turnId: fixture.businessTurnId,
+      toolCallId: 'held-tool', toolName: 'Bash', effectPolicy: 'mutating',
+      idempotencyKey: 'held-tool', argsDigest: 'held-digest', state: 'dispatched-effect-unknown' });
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture);
+    try {
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await coordinator.hydrate();
+      const hydrated = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(hydrated.state, 'blocked');
+      assert.equal(hydrated.checkpoint?.recoveryOutcome, 'recovery-hold-effect-unknown');
+      assert.deepEqual(hydrated.allowedActions, ['recover', 'stop']);
+
+      const stopResult = await coordinator.stop(fixture.taskId);
+      assert.equal(stopResult.state, 'stopped');
+
+      const stopped = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(stopped.state, 'stopped');
+      assert.deepEqual(stopped.allowedActions, ['start']);
+      assert.equal(stopped.error, undefined);
+      assert.equal(stopped.checkpoint?.outcome, 'stopped');
+      assert.equal((await checkpointStore.readLatest(scope))?.checkpoint.outcome, 'stopped');
+      assert.equal(http.wires.length, 0, 'stopping a held blocked task must not dispatch Provider');
+
+      const { coordinator: coordinator2 } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await coordinator2.hydrate();
+      const rehydrated = coordinator2.taskSnapshot(fixture.taskId);
+      assert.equal(rehydrated.state, 'stopped');
+      assert.deepEqual(rehydrated.allowedActions, ['start']);
+      assert.equal(rehydrated.checkpoint?.outcome, 'stopped');
+
+      const freshAllocation = coordinator2.prepareExecution(fixture.taskId, {
+        prompt: 'fresh execution after stopped held turn',
+      });
+      assert.ok(freshAllocation.operationId.value !== fixture.allocation.operationId.value);
+      assert.ok(freshAllocation.scope.cycleId?.value !== fixture.allocation.scope.cycleId?.value);
+      assert.ok(freshAllocation.executionEpoch > (stopped.executionEpoch ?? 0));
+    } finally {
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  // Observed resumed dispatch errors left the public task running. Cost:
+  // one retained fixture and one local Provider failure response.
+  test('resumed provider failure clears running and retains recovery actions', async () => {
+    const fixture = await buildColdFixture('current-segment-failure');
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture, undefined, undefined,
+      () => [{ type: 'response.failed', response: { id: 'failed-resumed-request',
+        error: { code: 'invalid_request', message: 'resumed request rejected' } } }]);
+    try {
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model');
+      await assert.rejects(() => coordinator.resumeExecution(fixture.taskId, fixture.allocation.operationId, {
+        businessTurnId: fixture.businessTurnId, predecessor: fixture.predecessor,
+      }));
+      const failed = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(failed.state, 'blocked');
+      assert.equal(failed.executionEpoch, 2);
+      assert.deepEqual(failed.allowedActions, ['recover', 'stop']);
+      assert.ok(failed.error);
+      assert.ok(coordinator.eventsSince(fixture.allocation.operationId).some((event) =>
+        event.kind === 'execution.terminal' && event.state === 'blocked' && event.terminalPhase === 'final'));
+      assert.equal(await readFile(fixture.effectPath, 'utf8'), fixture.output);
+      await assert.rejects(() => coordinator.stop(fixture.taskId), /no running execution/);
+    } finally {
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  // Observed missing readiness resolver stranded stop after cold dispatch.
+  // Cost: one in-flight local request; assert stop returns through its owner.
+  test('resumed generation signals readiness to standard stop control', async () => {
+    const fixture = await buildColdFixture('current-segment-stop');
+    let arrived!: () => void;
+    let finish!: () => void;
+    const requestArrived = new Promise<void>((resolve) => { arrived = resolve; });
+    const requestGate = new Promise<void>((resolve) => { finish = resolve; });
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture, undefined, undefined,
+      async () => { arrived(); await requestGate; return []; });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model');
+      const resumed = coordinator.resumeExecution(fixture.taskId, fixture.allocation.operationId, {
+        businessTurnId: fixture.businessTurnId, predecessor: fixture.predecessor,
+      }).then(() => undefined, (error: unknown) => error);
+      await requestArrived;
+      const stopped = coordinator.stop(fixture.taskId).then((result) => ({ result }), (error: unknown) => ({ error }));
+      const outcome = await Promise.race([stopped, new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('resumed stop readiness never resolved')), 3000);
+      })]);
+      // This saved predecessor does not promise a stop checkpoint can close.
+      // A typed stop result or owned refusal both prove readiness was signalled.
+      if ('error' in outcome) assert.ok(outcome.error instanceof Error);
+      else assert.ok(['stopped', 'settling'].includes(outcome.result.state));
+      finish();
+      await resumed;
+      assert.equal(await readFile(fixture.effectPath, 'utf8'), fixture.output);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      finish();
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  // The public recover action must use the same cold generation as resume,
+  // preserving the accepted input and original business turn.
+  test('recover action enters the retained business turn through the cold owner', async () => {
+    const fixture = await buildColdFixture('current-segment-recover', undefined, undefined, true);
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture, undefined, undefined,
+      () => [{ type: 'response.failed', response: { id: 'failed-recovered-request',
+        error: { code: 'invalid_request', message: 'recovered request rejected' } } }]);
+    try {
+      const ledger = createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal });
+      await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+        toolCallId: 'committed-effect', toolName: 'file.write', effectPolicy: 'mutating',
+        idempotencyKey: 'committed-effect', argsDigest: 'confirmed', state: 'dispatched-effect-unknown' });
+      await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+        toolCallId: 'committed-effect', toolName: 'file.write', effectPolicy: 'mutating',
+        idempotencyKey: 'committed-effect', argsDigest: 'confirmed', state: 'effect-committed' });
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'legacy' });
+      await coordinator.hydrate();
+      // This consumer supplies the already verified settlement through the
+      // legacy explicit port; the native settlement reader has separate exact
+      // v1/v2 and stale-tail tests.
+      await assert.rejects(() => coordinator.recoverTask(fixture.taskId, { providerSettlements: [{
+        providerRequestId: 'confirmed-predecessor', state: 'settled', verifiedBy: 'response-stream-eof', verifiedAt: at,
+      }] }));
+      const recovered = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(recovered.taskId.value, fixture.taskId.value);
+      assert.equal(recovered.state, 'blocked');
+      assert.equal(recovered.executionEpoch, 2);
+      const segments = await fixture.segmentJournal.readSegments(fixture.businessTurnId);
+      assert.equal(segments.length, 1);
+      assert.equal(segments[0]?.binding.businessTurnRef.businessTurnId, fixture.businessTurnId);
+      assert.equal(await readFile(fixture.effectPath, 'utf8'), fixture.output);
+      assert.ok(http.wires.length > 0);
+    } finally {
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test('resumed generation clears stale error and recover action while running', async () => {
+    const fixture = await buildColdFixture('current-segment-running-clean', undefined, undefined, true);
+    let arrived!: () => void;
+    let finish!: () => void;
+    const requestArrived = new Promise<void>((resolve) => { arrived = resolve; });
+    const requestGate = new Promise<void>((resolve) => { finish = resolve; });
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture, undefined, undefined,
+      async () => {
+        arrived();
+        await requestGate;
+        return [{ type: 'response.failed', response: { id: 'failed-after-check',
+          error: { code: 'invalid_request', message: 'check complete' } } }];
+      });
+    try {
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model');
+      const blockedRun = coordinator.resumeExecution(fixture.taskId, fixture.allocation.operationId, {
+        businessTurnId: fixture.businessTurnId, predecessor: fixture.predecessor,
+      }).catch(() => undefined);
+      await requestArrived;
+      const runningSnap = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(runningSnap.state, 'running');
+      assert.equal(runningSnap.error, undefined);
+      assert.deepEqual(runningSnap.allowedActions, ['stop']);
+      assert.equal(runningSnap.nextStep, '等待模型响应');
+      // Another concurrent active execution must not suppress prepared.driver.close() on failure.
+      (coordinator as unknown as { activeExecutions: Set<string> }).activeExecutions.add('unrelated-concurrent-operation');
+      finish();
+      await blockedRun;
+      const records = (await fixture.journal.verify()).records;
+      assert.ok(records.some((record) => record.payload?.['type'] === 'recovery-assets.phase'
+        && record.payload?.['version'] === 2
+        && (record.payload?.['receipt'] as Record<string, unknown> | undefined)?.['businessTurnId'] === fixture.businessTurnId));
+      assert.ok(records.some((record) => record.payload?.['type'] === 'active-turn.segment-record'
+        && (record.payload?.['record'] as Record<string, unknown> | undefined)?.['kind'] === 'request'));
+    } finally {
+      finish();
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test('operator recover resumes interrupted native cold segment when all mutating effects are committed', async () => {
+    const fixture = await buildInterruptedColdFixture('current-segment-operator-recover');
+    const ledger = createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal });
+    await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+      toolCallId: 'committed-tool-1', toolName: 'file.write', effectPolicy: 'mutating',
+      idempotencyKey: 'committed-tool-1', argsDigest: 'committed', state: 'dispatched-effect-unknown' });
+    await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+      toolCallId: 'committed-tool-1', toolName: 'file.write', effectPolicy: 'mutating',
+      idempotencyKey: 'committed-tool-1', argsDigest: 'committed', state: 'effect-committed' });
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture,
+      undefined, undefined, () => [{ type: 'response.failed', response: { id: 'resumed-after-operator-recover',
+        error: { code: 'invalid_request', message: 'resumed upstream invoked' } } }]);
+    try {
+      const { coordinator } = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await coordinator.hydrate();
+      const hydrated = coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(hydrated.state, 'blocked');
+      assert.equal(hydrated.checkpoint?.recoveryOutcome, 'recovery-hold-effect-unknown');
+      await assert.rejects(() => coordinator.resumeExecution(fixture.taskId, fixture.allocation.operationId, {
+        businessTurnId: fixture.businessTurnId, predecessor: fixture.predecessor,
+      }));
+      assert.equal(http.wires.length, 0, 'direct resume must remain held without operator recover');
+      await assert.rejects(() => coordinator.recoverTask(fixture.taskId), /agent settle failed|resumed upstream invoked/);
+      assert.ok(http.wires.length > 0, 'explicit operator recover must resume interrupted native segment');
+    } finally {
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test('operator recover completes a pending cold boundary without turn-absent rejection', async () => {
+    const fixture = await buildColdFixture('boundary-operator-recover', ['original-output'],
+      ['original-target', 'original-delivery-text-target'], true);
+    const deliveryText = '已恢复原任务。\n最终业务结果：边界恢复交付完成。';
+    const http = await upstream('cold-resume.model', fixture.acceptedEvidenceLocator, fixture, deliveryText);
+    const owned: ResumeAssembly[] = [];
+    try {
+      const stopBeforePlanner = new Error('boundary recover fixture: pause before Planner');
+      const prep = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', {
+        beforeProvider(roleId) { if (roleId === 'orchestration') throw stopBeforePlanner; },
+      });
+      const req = await prep.composition.resolveColdExecutionResumeRequest({ taskId: fixture.taskId,
+        operationId: fixture.allocation.operationId });
+      await assert.rejects(() => prep.coordinator.resumeExecution(fixture.taskId, fixture.allocation.operationId, req),
+        (err: unknown) => err === stopBeforePlanner);
+      owned.push(...prep.assemblies);
+
+      const ledger = createJsonlToolEffectLedgerJournal({ filePath: fixture.journalPath, journal: fixture.journal });
+      await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+        toolCallId: 'boundary-committed-tool', toolName: 'file.write', effectPolicy: 'mutating',
+        idempotencyKey: 'boundary-committed-tool', argsDigest: 'committed', state: 'dispatched-effect-unknown' });
+      await ledger.appendToolEffectLedgerEntry({ scope: fixture.allocation.scope, turnId: fixture.businessTurnId,
+        toolCallId: 'boundary-committed-tool', toolName: 'file.write', effectPolicy: 'mutating',
+        idempotencyKey: 'boundary-committed-tool', argsDigest: 'committed', state: 'effect-committed' });
+      const failingBoundary = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', {
+        effectRecovery: 'native',
+        beforeProvider(roleId) { if (roleId === 'orchestration') throw stopBeforePlanner; },
+      });
+      await failingBoundary.coordinator.hydrate();
+      await assert.rejects(() => failingBoundary.coordinator.recoverTask(fixture.taskId),
+        (err: unknown) => err === stopBeforePlanner);
+      owned.push(...failingBoundary.assemblies);
+      const afterBoundaryFail = failingBoundary.coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(afterBoundaryFail.state, 'blocked');
+      assert.deepEqual(afterBoundaryFail.allowedActions, ['recover', 'stop']);
+
+      const resumed = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await resumed.coordinator.hydrate();
+      const settled = await resumed.coordinator.recoverTask(fixture.taskId);
+      owned.push(...resumed.assemblies);
+      assert.equal(settled.state, 'succeeded');
+
+      // Re-hydrating after planner-alignment completed a previously blocked/saved turn
+      // must keep the terminal succeeded state rather than re-entering recovery hold.
+      const restarted = buildResumeRuntime(fixture, http.baseUrl, 'cold-resume.model', { effectRecovery: 'native' });
+      await restarted.coordinator.hydrate();
+      const hydratedTerminal = restarted.coordinator.taskSnapshot(fixture.taskId);
+      assert.equal(hydratedTerminal.state, 'succeeded');
+      assert.equal(hydratedTerminal.error, undefined);
+    } finally {
+      for (const assembly of owned) await assembly.runtimePool.dispose();
+      await http.close();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   // Observed live 409 task.assembly.missing strands an already saved turn.
   // Cost: one existing fixture, one preparation run and one boundary resume.
   // Observed source-conflict: allocation epoch 1 differs from closing epoch 2.

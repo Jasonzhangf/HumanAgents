@@ -10,7 +10,11 @@ import {
   computeToolIdempotencyKey,
   deriveToolEffectPolicy,
 } from '../../../runtime/src/checkpoints/effect-ledger-recovery.js';
-import type { RuntimeExecutionAllocation, RuntimeTaskJournalPort } from '../../../runtime/src/ui-runtime/coordinator.js';
+import {
+  RuntimeTaskControlError,
+  type RuntimeExecutionAllocation,
+  type RuntimeTaskJournalPort,
+} from '../../../runtime/src/ui-runtime/coordinator.js';
 import { taskStepPublisherForPool } from '../../../runtime/src/ui-runtime/coordinator.js';
 import type { OperationStopSettlementPort, OperationTaskBoundaryPort } from '../../../runtime/src/gateway/ports.js';
 import { createToolExecutionGateway } from '../tool-execution-gateway.js';
@@ -351,6 +355,7 @@ export function createDefaultExecutionComposition(input: {
     readonly projectKey: string;
     readonly artifactRoot: string;
     readonly tools: readonly ProviderToolDefinition[];
+    readonly readonlyInventoryRoot?: string;
     readonly webSearchProviderConfig?: WebSearchBackendConfig;
   };
   readonly agentRoster?: readonly {
@@ -360,6 +365,10 @@ export function createDefaultExecutionComposition(input: {
   readonly now: () => Date;
   readonly currentState: RuntimeTaskCurrentStatePort;
   readonly publishCurrentTurnState: (taskId: RuntimeExecutionAllocation['taskId']) => Promise<unknown>;
+  readonly onTaskTitle?: (input: {
+    readonly taskId: RuntimeExecutionAllocation['taskId'];
+    readonly title: string;
+  }) => void;
   /**
    * Opens the one execution-time input request from the accepted standard-turn
    * end. The composition owns the model fact; the injected callback owns the
@@ -712,6 +721,7 @@ export function createDefaultExecutionComposition(input: {
       const toolScope = input.providerToolScope;
       const providerToolExecutor = toolScope === undefined ? undefined : createResponsesFileToolExecutor({
         workspaceRoot: toolScope.workspaceRoot, projectKey: toolScope.projectKey, artifactRoot: toolScope.artifactRoot,
+        ...(toolScope.readonlyInventoryRoot === undefined ? {} : { readonlyInventoryRoot: toolScope.readonlyInventoryRoot }),
         ...(toolScope.webSearchProviderConfig === undefined ? {} : { webSearchProviderConfig: toolScope.webSearchProviderConfig }),
         admission: {
           organJournal: input.journal,
@@ -928,6 +938,8 @@ export function createDefaultExecutionComposition(input: {
       // self-drains. The caller acts on the accepted command only after the
       // real request drain.
       let acceptedEnd: StandardTurnEndCommand | undefined;
+      let acceptedEndDrainError: unknown;
+      let stopRequested = false;
       const endOwner: StandardTurnEndOwnerPort = {
         async resolveBoundTurn({ execution }) {
           if (execution.runtimeId !== physical.runtimeId
@@ -1010,7 +1022,12 @@ export function createDefaultExecutionComposition(input: {
       };
       const endExecutor = createStandardTurnEndWireExecutor(endOwner, createStandardTurnEndExecutor({
         owner: endOwner,
-        route: (command) => { acceptedEnd = command; },
+        route: (command) => {
+          acceptedEnd = command;
+          if (typeof command.taskTitle === 'string' && command.taskTitle.trim().length > 0) {
+            input.onTaskTitle?.({ taskId: allocation.taskId, title: command.taskTitle });
+          }
+        },
       }));
       if (retainedIntent) {
         // Re-resolve the actual successful end call from immutable accepted
@@ -1351,19 +1368,28 @@ export function createDefaultExecutionComposition(input: {
           'recover the same boundary through its recorded owner stage', allocation.ownerId);
       }
       let closed: Promise<import('../../../contracts/src/index.js').ProviderCloseResult> | undefined;
-      let providerClosed: Promise<import('../../../contracts/src/index.js').ProviderCloseResult> | undefined;
+      let providerReleased: import('../../../contracts/src/index.js').ProviderCloseResult | undefined;
+      let providerCloseInFlight: Promise<import('../../../contracts/src/index.js').ProviderCloseResult> | undefined;
       let capturedStop = false;
-      function closeOwnedProvider() {
+      function closeOwnedProvider(): Promise<import('../../../contracts/src/index.js').ProviderCloseResult> {
+        if (providerReleased !== undefined) return Promise.resolve(providerReleased);
+        if (providerCloseInFlight !== undefined) return providerCloseInFlight;
         if (!('driver' in native)) missing('historical boundary has no owned live Provider');
         // A fresh Task Provider is owned by the prepared-stop producer, so its
         // close reads the durable closure through the same lease instead of
         // running a second physical transport close. Cold and boundary paths
         // keep the driver-owned close.
-        if (taskPreparation !== undefined && composition !== undefined) {
-          const owned = composition;
-          return providerClosed ??= preparedExecutionStop.closePreparationProvider(taskPreparation.lease, owned);
-        }
-        return providerClosed ??= native.driver.close();
+        const owned = taskPreparation !== undefined && composition !== undefined
+          ? preparedExecutionStop.closePreparationProvider(taskPreparation.lease, composition)
+          : native.driver.close();
+        const attempt = owned.then((result) => {
+          if (result.state === 'closed') providerReleased = result;
+          return result;
+        }).finally(() => {
+          if (providerCloseInFlight === attempt) providerCloseInFlight = undefined;
+        });
+        providerCloseInFlight = attempt;
+        return attempt;
       }
       let plannerInput: ClosedTurnPlannerCallInput | undefined;
       let revisionCall: Awaited<ReturnType<typeof configuredPlannerCall>> | undefined;
@@ -1679,6 +1705,7 @@ export function createDefaultExecutionComposition(input: {
           const childRun = createChildRunComposition({ admission: admitted,
             journal: input.journal, filePath: input.filePath, artifactsRoot: input.artifactsRoot,
             workspaceRoot: toolScope.workspaceRoot, projectKey: toolScope.projectKey, tools: toolScope.tools,
+            ...(toolScope.readonlyInventoryRoot === undefined ? {} : { readonlyInventoryRoot: toolScope.readonlyInventoryRoot }),
             ...(toolScope.webSearchProviderConfig === undefined ? {} : { webSearchProviderConfig: toolScope.webSearchProviderConfig }),
             principalOwner: input.principalOwner, now: input.now });
           childProducer = createAppChildProducer({ manager, parent: active, parentAssignment: assignment,
@@ -1708,18 +1735,32 @@ export function createDefaultExecutionComposition(input: {
           // re-orients the model through request-scoped instructions only.
           while (true) {
             let completed = false;
-            for await (const event of liveNative.driver.observe(value)) {
-              if (event.terminalState !== undefined) completed = event.terminalState === 'succeeded';
-              // Provider completion is transport truth. Standard-end and
-              // alignment are still owed, so it is never read as terminal.
-              yield event.terminalState === 'succeeded' ? { ...event, terminalState: 'waiting' as const } : event;
+            try {
+              for await (const event of liveNative.driver.observe(value)) {
+                if (event.terminalState !== undefined) completed = event.terminalState === 'succeeded';
+                // Provider completion is transport truth. Standard-end and
+                // alignment are still owed, so it is never read as terminal.
+                yield event.terminalState === 'succeeded' ? { ...event, terminalState: 'waiting' as const } : event;
+              }
+            } catch (error) {
+              if (acceptedEnd !== undefined && !stopRequested) {
+                // Once `humanagent_turn_end` is durably accepted, a post-end
+                // transport drain failure must not discard the accepted result
+                // or `input-required` turn transition.
+                acceptedEndDrainError = error;
+                return;
+              }
+              throw error;
             }
             if (!completed) return;
             if (acceptedEnd !== undefined) return;
             await liveNative.continueCurrentTurn({ instructions: renderTaskReorientation(assignment) });
           }
         },
-        requestStop: (value) => liveNative.driver.requestStop(value),
+        requestStop: (value) => {
+          stopRequested = true;
+          return liveNative.driver.requestStop(value);
+        },
         async settle(value) {
           await liveNative.drainCurrentTurn(boundaryId);
           const settled = liveNative.driver.settlement();
@@ -1775,7 +1816,11 @@ export function createDefaultExecutionComposition(input: {
                 closingCheckpoint = checkpoint;
                 return native.prepareTurnClosure(checkpoint, boundaryId, closingInput!.source);
               },
-              outcome: 'waiting',
+              outcome: facts.unresolvedOperationRefs.length > 0
+                ? 'unknown'
+                : facts.permission.revoked || facts.hardBlockers.length > 0
+                  ? 'blocked'
+                  : 'waiting',
               source: 'agent-tool',
               permissionRevoked: facts.permission.revoked,
               hardBlockers: facts.hardBlockers,
@@ -1788,7 +1833,9 @@ export function createDefaultExecutionComposition(input: {
             };
             return { state: 'waiting' as const, evidenceRefs: settled.evidenceRefs };
           }
-          const status = settled.state === 'succeeded' && acceptedEnd ? 'succeeded'
+          const drainSatisfied = settled.state === 'succeeded'
+            || (acceptedEndDrainError !== undefined && settled.state !== 'stopped' && settled.state !== 'cancelled');
+          const status = drainSatisfied && acceptedEnd ? 'succeeded'
             : settled.state === 'stopped' || settled.state === 'cancelled' ? 'cancelled'
             : settled.state === 'failed' ? 'failed' : 'blocked';
           // This parent is the pure Provider controller, not an IO effect.
@@ -1880,7 +1927,9 @@ export function createDefaultExecutionComposition(input: {
           // A save persistence failure can resume its missing phases with the
           // retained intent. The actual Provider close remains a separate,
           // once-owned receipt and is never repeated by that retry.
-          void attempt.then(() => {}, () => { if (closed === attempt) closed = undefined; });
+          void attempt.then((result) => {
+            if (result.state !== 'closed' && closed === attempt) closed = undefined;
+          }, () => { if (closed === attempt) closed = undefined; });
           return attempt;
         },
       };
@@ -1902,7 +1951,16 @@ export function createDefaultExecutionComposition(input: {
   // keeps the App composition from drifting from `RuntimeColdExecutionProducer`.
   const coldProducer: RuntimeColdExecutionProducer = { readColdExecutionSource, admitSegment,
     readIncarnationBinding, recoverOriginalTurn, createResumedExecutionDriver };
-  return { currentStateFacts, admitExecution, createExecutionDriver, preparedExecutionStop, ...coldProducer, resolveColdExecutionResumeRequest, grants, context, checkpoints,
+  return { currentStateFacts, admitExecution, createExecutionDriver, preparedExecutionStop,
+    closeRetainedTransientRetryProvider: async (allocation: RuntimeExecutionAllocation) => {
+      try {
+        return await preparedExecutionStop.closeRetainedTransientRetryProvider(allocation);
+      } catch (error) {
+        if (!(error instanceof AppLifecycleError)) throw error;
+        throw new RuntimeTaskControlError(error.code, error.ownerId, error.message, error.nextAction);
+      }
+    },
+    ...coldProducer, resolveColdExecutionResumeRequest, grants, context, checkpoints,
     inspectionStop: createProductionInspectionStopPort({
       journal: input.journal,
       journalPath: input.filePath,

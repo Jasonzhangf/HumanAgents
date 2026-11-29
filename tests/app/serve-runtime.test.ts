@@ -775,11 +775,17 @@ test('confirmed requirement preserves non-success provider closures through orch
       });
 
       const taskId = await waitForRuntimeTask(runtime);
-      await waitForTaskState(() => runtime.service.taskDashboard(taskId).checkpoint?.outcome ?? '', terminalState);
-      await waitForTaskState(() => runtime.service.taskDashboard(taskId).state, terminalState);
+      const expectedClosureState = terminalState === 'waiting' ? 'waiting' : 'blocked';
+      const expectedAssignmentStatus = terminalState === 'waiting'
+        ? 'retryable'
+        : terminalState === 'blocked'
+          ? 'blocked'
+          : 'escalated';
+      await waitForTaskState(() => runtime.service.taskDashboard(taskId).checkpoint?.outcome ?? '', expectedClosureState);
+      await waitForTaskState(() => runtime.service.taskDashboard(taskId).state, expectedClosureState);
       const dashboard = runtime.service.taskDashboard(taskId);
-      assert.equal(dashboard.checkpoint?.outcome, terminalState);
-      assert.equal(runtime.service.taskAssembly(taskId).orchestration.graph.snapshot().assignments[0]?.status, terminalState === 'blocked' ? 'blocked' : 'escalated');
+      assert.equal(dashboard.checkpoint?.outcome, expectedClosureState);
+      assert.equal(runtime.service.taskAssembly(taskId).orchestration.graph.snapshot().assignments.at(-1)?.status, expectedAssignmentStatus);
     } finally {
       await runtime.server.close();
       await runtimeComposition.dispose();
@@ -1461,6 +1467,59 @@ test('RCC ports reach the runtime review and Harness merge gates with provider a
     assert.equal(dispatched.status, 'merged', JSON.stringify(dispatched));
     assert.equal(dispatched.assignment.status, 'merged');
     assert.equal(dispatched.reviewResults[0]?.status, 'passed');
+    assert.equal(dispatched.mergeOutcome?.status, 'merged');
+  } finally {
+    await runtimeComposition.dispose();
+    await eventBus.close();
+  }
+});
+
+test('serve runtime task assembly scopes feedback publisher to task organId for Alex conversation orchestration', async () => {
+  const eventBus = await eventBusPorts();
+  const task: Task = {
+    id: id('task', 'serve-alex-feedback-task'),
+    organId: id('organ', 'humanagent-alex-conversation'),
+    title: 'Alex organ feedback integration',
+    directive: 'verify orchestration feedback publisher allows task organ scope',
+    directiveRevision: 1,
+    state: 'created',
+    memoryScope: 'task',
+  };
+  const scope: ScopeRef = { organId: task.organId, taskId: task.id, cycleId: id('cycle', 'serve-alex-feedback-cycle') };
+  const runtimeComposition = createServeRuntimeComposition({
+    eventBusPorts: eventBus.ports,
+    feedbackPorts: { journal: eventBus.ports.journal, publishers: eventBus.ports.publishers },
+    feedbackPublisherId: 'serve-test',
+    ...withProducedArtifactBodies(createDeterministicServeOrchestrationPorts()),
+    ...createRccServeOrchestrationPorts({
+      port: providerPort({ state: 'succeeded', reviewMarker: 'HUMANAGENT_REVIEW: passed', outputRef: 'serve-alex-feedback-output' }),
+      binding: providerBinding(),
+      promptSegments: { review: ['review system prompt'] },
+    }),
+  });
+  const assembly = runtimeComposition.createTaskAssembly({
+    task,
+    scope,
+    checkpointJournal: {} as CheckpointJournalPort,
+  });
+  const workAssignment: WorkAssignment = {
+    ...assignment(task),
+    assignmentId: 'serve-alex-feedback-assignment',
+    pipelineNodeId: 'serve-alex-feedback-stage',
+    targetRefs: ['serve-alex-feedback-output'],
+    expectedOutputRefs: ['serve-alex-feedback-output'],
+  };
+  try {
+    assembly.orchestration.planStage({ nodeId: workAssignment.pipelineNodeId, taskId: task.id });
+    const dispatched = await assembly.orchestration.dispatch({
+      stageNodeId: workAssignment.pipelineNodeId,
+      assignment: workAssignment,
+      agentId: 'serve-rcc-execution-agent',
+      scope,
+      reviewKinds: ['quality'],
+      reviewSubjects: [{ ref: 'serve-alex-feedback-output', body: serveArtifactBody }],
+    });
+    assert.equal(dispatched.status, 'merged', JSON.stringify(dispatched));
     assert.equal(dispatched.mergeOutcome?.status, 'merged');
   } finally {
     await runtimeComposition.dispose();

@@ -79,11 +79,16 @@ export const INSPECTION_OUTCOME_SCHEMA: BusinessPayload = {
  */
 export const STANDARD_TURN_END_TOOL: ProviderToolDefinition = {
   toolId: STANDARD_TURN_END_TOOL_ID,
-  description: 'humanagent.turn.end: End the current task turn when this phase has sufficient results and evidence. Provide outcome; use input-required only when execution cannot continue without an exact user fact, and then provide inputRequest question/schemaRef/reason/impact. When the missing fact has a small enumerable set, also provide inputRequest.options with 2 to 4 concrete answers in the user\'s language; always leave room for a custom answer. Provide the four-part summary goal/actions/result/nextStep; result.text is the user-facing answer. deliveryRefs only cite committed file writes or inspection results. The independent Planner decides continue, complete, or failed after ordinary closure.',
+  description: 'humanagent.turn.end: End the current task turn when this phase has sufficient results and evidence. Provide outcome; use input-required only when execution cannot continue without an exact user fact, and then provide inputRequest question/schemaRef/reason/impact. When the missing fact has a small enumerable set, also provide inputRequest.options with 2 to 4 concrete answers in the user\'s language; always leave room for a custom answer. Provide the four-part summary goal/actions/result/nextStep; result.text is the user-facing answer. Optionally provide taskTitle (at most 50 characters) summarizing the user request; if returned, the task title is automatically updated. deliveryRefs only cite committed file writes or inspection results. The independent Planner decides continue, complete, or failed after ordinary closure.',
   inputSchema: {
     type: 'object',
     properties: {
       outcome: { type: 'string', enum: ['completed', 'continue', 'blocked', 'input-required'] },
+      taskTitle: {
+        type: 'string',
+        minLength: 1,
+        description: 'Optional concise task title (at most 50 characters) summarizing the user request; if returned, the task title is automatically updated.',
+      },
       summary: {
         ...STANDARD_TURN_END_SUMMARY_SCHEMA,
         properties: {

@@ -1,13 +1,7 @@
 import { element } from './runtime-api.js'
-import { elapsedSeconds } from './conversation-status.js'
+import { elapsedSeconds, explicitToolLabel } from './conversation-status.js'
 import { taskBlocker } from './task-blocker.js'
 
-const tools = {
-  'select-skills': '加载本轮技能',
-  'read-task-result': '读取任务结果',
-  'resume-task': '继续原任务',
-  'submit-turn': '提交本轮结果',
-}
 const statuses = {
   succeeded: '已完成', failed: '失败', blocked: '受阻',
   cancelled: '已取消', unknown: '状态未知',
@@ -21,7 +15,7 @@ const decisions = { answer: '直接答复', 'status-query': '汇报任务状态'
 const label = (values, key) => Object.hasOwn(values, key) ? values[key] : undefined
 
 function detailText(detail) {
-  if (detail?.kind === 'skills') return detail.skills.map(skill => label(skills, skill)).filter(Boolean).join('、') || '已选择本轮技能'
+  if (detail?.kind === 'skills') return detail.skills.map(skill => label(skills, skill)).filter(Boolean).join('、')
   if (detail?.kind === 'task-result') {
     const publication = detail.publicationState === 'committed'
       ? detail.resultAvailable === true ? '已取得已发布结果' : '暂无可显示的已发布结果'
@@ -31,13 +25,66 @@ function detailText(detail) {
   if (detail?.kind === 'decision') return [label(decisions, detail.decision), detail.title].filter(Boolean).join(' · ')
 }
 
+export function explicitRequestMetadata(steps = []) {
+  const selections = steps.filter(step => step.tool?.kind === 'select-skills'
+    && step.turnId && step.requestId && step.tool.callId)
+  const started = selections.findLast(step => step.kind === 'tool.started')
+  if (!started) return undefined
+  const finished = selections.findLast(step => step.kind === 'tool.finished'
+    && step.turnId === started.turnId && step.requestId === started.requestId
+    && step.tool.callId === started.tool.callId)
+  const skillsText = finished ? detailText(finished.tool.detail) : undefined
+  if (finished && !skillsText) return undefined
+  return {
+    key: JSON.stringify([started.turnId, started.requestId, started.tool.callId]),
+    label: finished ? `本轮技能：${skillsText}` : '正在加载本轮技能',
+    running: !finished,
+    startedAt: started.occurredAt,
+    ...(finished ? { endedAt: finished.occurredAt } : {}),
+  }
+}
+
+export function explicitStepsWithToolEvents(steps = [], interactionId) {
+  const internalToolIds = {
+    'read-task-result': 'humanagent.internal.read-task-result',
+    'project-snapshot': 'humanagent.internal.project-snapshot',
+    'resume-task': 'humanagent.internal.resume-task',
+    'submit-turn': 'humanagent.internal.submit-turn',
+  }
+  return steps.flatMap(step => {
+    if (step.kind !== 'tool.started' && step.kind !== 'tool.finished') return []
+    const tool = step.tool
+    const toolId = internalToolIds[tool?.kind]
+    if (!toolId || !tool.callId || !step.turnId || !step.requestId) return []
+    return [{
+      eventId: `explicit-step-${step.seq}`,
+      kind: step.kind === 'tool.started' ? 'provider.tool' : 'provider.tool-result',
+      seq: step.seq,
+      occurredAt: step.occurredAt,
+      callId: tool.callId,
+      turnId: step.turnId,
+      requestId: step.requestId,
+      taskId: { scope: 'interaction', value: interactionId },
+      operationId: step.operationId ?? step.requestId ?? 'explicit-intake',
+      executionEpoch: 1,
+      toolId,
+      toolClass: 'internal-helper',
+      arguments: tool.detail,
+      ...(step.kind === 'tool.finished' ? { status: tool.status,
+        ...(tool.errorCode ? { error: { code: tool.errorCode, message: tool.errorCode } } : {}) } : {}),
+    }]
+  })
+}
+
 export function explicitToolRows(steps = [], finished = false) {
   const rows = new Map()
   for (const step of steps) {
     const tool = step.tool
-    if (!step.turnId || !step.requestId || !tool?.callId || !Object.hasOwn(tools, tool.kind)) continue
+    if (tool?.kind === 'select-skills' || tool?.kind === 'submit-turn') continue
+    const action = explicitToolLabel(tool?.kind)
+    if (!step.turnId || !step.requestId || !tool?.callId || !action) continue
     const key = JSON.stringify([step.turnId, step.requestId, tool.callId])
-    const row = rows.get(key) || { label: tools[tool.kind], result: 'pending' }
+    const row = rows.get(key) || { label: action, result: 'pending' }
     if (step.kind === 'tool.started' && row.startedAt === undefined) row.startedAt = step.occurredAt
     if (step.kind === 'tool.finished') {
       row.endedAt = step.occurredAt
@@ -66,10 +113,34 @@ export function explicitToolRows(steps = [], finished = false) {
 // The message card and this detail are two views of the same turn. A call is
 // still live only while its own request is received or matching; once the turn
 // has advanced, a recorded call without a result is missing evidence.
+const EXECUTION_TERMINAL_STATES = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+
 export function explicitToolActivityFinished(turn = {}) {
   const state = turn.statusFacts?.state
-  return Boolean(turn.statusFacts?.steps && !['received', 'matching'].includes(state))
+  return turn.kind === 'error' || turn.kind === 'result'
+    || EXECUTION_TERMINAL_STATES.has(state)
+    || Boolean(turn.statusFacts?.steps && !['received', 'matching'].includes(state))
     || Boolean(turn.localStatus?.some(row => row.error))
+}
+
+export function isTurnToolActivityFinished(turn = {}, task) {
+  const authoritativeState = task?.state ?? turn.statusFacts?.state
+  const executionRows = (turn.localStatus ?? []).filter((row) => row.phase === 'execution')
+  const finalExecutionTerminal = executionRows.some((row) => row.terminalPhase === 'final' && !row.running)
+  const executionActive = executionRows.some((row) => row.running || (row.terminalPhase && row.terminalPhase !== 'final'))
+  if (executionRows.some((row) => row.resumedAfterTerminal === true
+    && (row.running || (row.terminalPhase && row.terminalPhase !== 'final')))) return false
+  if (EXECUTION_TERMINAL_STATES.has(authoritativeState)) return true
+  const hasExecutionTools = Boolean(task)
+    || executionRows.length > 0
+    || (turn.toolEvents ?? []).some((event) => event?.toolClass !== 'internal-helper' && event?.taskId?.scope !== 'interaction')
+  if (!hasExecutionTools) return explicitToolActivityFinished(turn)
+  const taskFinished = task
+    ? (EXECUTION_TERMINAL_STATES.has(task.state) || finalExecutionTerminal)
+    : (executionRows.length > 0
+      ? finalExecutionTerminal
+      : (turn.kind === 'error' || turn.kind === 'result' || EXECUTION_TERMINAL_STATES.has(turn.statusFacts?.state)))
+  return !executionActive && taskFinished
 }
 
 const snapshots = new WeakMap()
@@ -93,8 +164,9 @@ export function renderExplicitToolActivity(host, steps, finished, bindings = [])
   activity.replaceChildren(...rows.map(row => {
     const card = element('section', undefined, 'tool-card mt-explicit-tool')
     card.dataset.status = row.result
+    card.dataset.toolClass = 'internal-helper'
     card.setAttribute('aria-label', `${row.label}，${row.status}`)
-    card.append(element('strong', row.label))
+    card.append(element('span', '内部步骤', 'mt-explicit-kind'), element('strong', row.label))
     if (row.explanation) card.append(element('span', row.explanation, 'mt-explicit-explanation'))
     card.append(element('span', row.status, 'muted'))
     if (row.errorCode) card.append(element('span', row.errorCode, 'conversation-status-error'))

@@ -1,6 +1,7 @@
 import {
   canonicalJsonStringify,
   id,
+  isRccAccountsExhaustedError,
   type AnyProviderExecutionIdentityRef,
   type EvidenceRef,
   type InteractionParentProviderExecutionIdentityRef,
@@ -142,6 +143,8 @@ export interface RccV3ProviderTransportOptions<
    */
   readonly deltaRunawayCap?: number;
   readonly postMessageCompletionGraceMs?: number;
+  readonly transientStreamRetries?: number;
+  readonly transientStreamRetryDelaysMs?: readonly number[];
 }
 
 interface ActiveExecution {
@@ -152,6 +155,11 @@ interface ActiveExecution {
   readonly route: string;
   readonly model: string;
   readonly evidenceScope: ScopeRef;
+  lastRequest?: {
+    readonly executionInput: AnyProviderExecutionIdentityRef;
+    readonly request: ProviderWireRequest;
+    readonly phase: 'start' | 'submit';
+  };
   stopRequested: boolean;
   stopCause?: unknown;
   observed: boolean;
@@ -660,7 +668,17 @@ async function* parseSse(
   onSilence?: () => void,
 ): AsyncIterable<SseFrame> {
   const decoder = new TextDecoder();
-  const iterator = withSilenceWatchdog(body, silenceBudgetMs, onSilence)[Symbol.asyncIterator]();
+  let lastProgressAt = performance.now();
+  let currentBudgetMs = typeof silenceBudgetMs === 'function' ? silenceBudgetMs() : silenceBudgetMs;
+  const effectiveBudgetMs = (): number => {
+    const target = typeof silenceBudgetMs === 'function' ? silenceBudgetMs() : silenceBudgetMs;
+    if (target !== currentBudgetMs) {
+      currentBudgetMs = target;
+      lastProgressAt = performance.now();
+    }
+    return Math.max(0, currentBudgetMs - (performance.now() - lastProgressAt));
+  };
+  const iterator = withSilenceWatchdog(body, effectiveBudgetMs, onSilence)[Symbol.asyncIterator]();
   let buffer = '';
   let event: string | undefined;
   let data: string[] = [];
@@ -686,8 +704,14 @@ async function* parseSse(
         if (line.endsWith('\r')) line = line.slice(0, -1);
         if (line === '') {
           const frame = emit();
-          if (frame) yield frame;
+          if (frame) {
+            lastProgressAt = performance.now();
+            yield frame;
+          }
         } else if (!line.startsWith(':')) {
+          // Only real SSE fields count as stream progress; `: keepalive` comments
+          // must not reset the no-progress deadline infinitely on a dead upstream.
+          lastProgressAt = performance.now();
           const separator = line.indexOf(':');
           const field = separator < 0 ? line : line.slice(0, separator);
           let value = separator < 0 ? '' : line.slice(separator + 1);
@@ -699,6 +723,11 @@ async function* parseSse(
           }
         }
         boundary = buffer.indexOf('\n');
+      }
+      const targetBudget = typeof silenceBudgetMs === 'function' ? silenceBudgetMs() : silenceBudgetMs;
+      if (targetBudget === currentBudgetMs && performance.now() - lastProgressAt >= currentBudgetMs) {
+        onSilence?.();
+        throw new StreamSilenceError(currentBudgetMs);
       }
     }
     buffer += decoder.decode();
@@ -720,7 +749,7 @@ async function* parseSse(
  * override. The `http` source (direct OpenAI-style endpoint) keeps the original
  * top-level `instructions` because that transport does not re-classify it.
  */
-type ResponsesWireMessageOut = { type: 'message'; role: 'user' | 'assistant' | 'system'; content: Array<{ type: 'input_text'; text: string }> };
+type ResponsesWireMessageOut = { type: 'message'; role: 'user' | 'assistant' | 'system'; content: Array<{ type: 'input_text' | 'output_text'; text: string }> };
 type ResponsesWireItemOut =
   | ResponsesWireMessageOut
   | { type: 'function_call'; call_id: string; name: string; arguments: string }
@@ -728,7 +757,11 @@ type ResponsesWireItemOut =
 
 function responsesPayload(request: ResponsesWireRequest, source: ProviderTransportSource = 'rcc'): Record<string, unknown> {
   const wireInput: ResponsesWireItemOut[] = request.input.map((item) => item.type === 'message'
-    ? { type: 'message' as const, role: item.role, content: [{ type: 'input_text' as const, text: item.content }] }
+    ? {
+        type: 'message' as const,
+        role: item.role,
+        content: [{ type: item.role === 'assistant' ? 'output_text' as const : 'input_text' as const, text: item.content }],
+      }
     : item.type === 'function_call'
       ? { type: 'function_call' as const, call_id: item.call_id, name: item.name, arguments: item.arguments }
       : { type: 'function_call_output' as const, call_id: item.call_id, output: item.output });
@@ -828,6 +861,8 @@ export class RccV3ProviderTransport<
   private readonly noProgressBudgetMs: number;
   private readonly postMessageCompletionGraceMs: number;
   private readonly deltaRunawayCap: number;
+  private readonly transientStreamRetries: number;
+  private readonly transientStreamRetryDelaysMs: readonly number[];
   private credential: string | undefined;
 
   constructor({ credential, ...options }: RccV3ProviderTransportOptions<TIdentity>) {
@@ -867,6 +902,8 @@ export class RccV3ProviderTransport<
     this.noProgressBudgetMs = options.noProgressBudgetMs ?? DEFAULT_NO_PROGRESS_BUDGET_MS;
     this.postMessageCompletionGraceMs = options.postMessageCompletionGraceMs ?? DEFAULT_POST_MESSAGE_COMPLETION_GRACE_MS;
     this.deltaRunawayCap = options.deltaRunawayCap ?? DEFAULT_DELTA_RUNAWAY_CAP;
+    this.transientStreamRetries = Math.max(0, options.transientStreamRetries ?? 0);
+    this.transientStreamRetryDelaysMs = options.transientStreamRetryDelaysMs ?? DEFAULT_TRANSIENT_STREAM_RETRY_DELAYS_MS;
     this.maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
     this.probeTtlMs = options.probeTtlMs ?? DEFAULT_PROBE_TTL_MS;
     this.now = options.now ?? (() => new Date());
@@ -933,7 +970,7 @@ export class RccV3ProviderTransport<
     const body = response.body;
     if (!body) {
       controller.abort('RCC v3 start returned no streaming body');
-      throw new ProviderAdapterError({ code: 'transport.empty.body', category: 'transport', phase: 'start', message: 'RCC v3 returned no streaming body', scope: input });
+      throw new ProviderAdapterError({ code: 'transport.empty.body', category: 'transport', phase: 'start', message: 'RCC v3 returned no streaming body', scope: input, retryable: 'retryable' });
     }
     const evidenceScope = scopeFor(input, input.evidenceRefs[0]?.scope);
     const execution: ActiveExecution = {
@@ -944,6 +981,7 @@ export class RccV3ProviderTransport<
       route,
       model: request.model,
       evidenceScope,
+      lastRequest: { executionInput: input, request, phase: 'start' },
       stopRequested: false,
       observed: false,
       streamDone: false,
@@ -1039,9 +1077,10 @@ export class RccV3ProviderTransport<
       active.streamDone = true;
       active.resourceReleased = true;
       active.terminalState = 'failed';
-      throw new ProviderAdapterError({ code: 'transport.empty.body', category: 'transport', phase: 'submit', message: 'RCC v3 continuation returned no streaming body', scope: input });
+      throw new ProviderAdapterError({ code: 'transport.empty.body', category: 'transport', phase: 'submit', message: 'RCC v3 continuation returned no streaming body', scope: input, retryable: 'retryable' });
     }
     active.body = response.body;
+    active.lastRequest = { executionInput: input, request, phase: 'submit' };
     const continuationReceipt = input.toolContinuations === undefined || input.toolContinuations.length === 0
       ? undefined
       : {
@@ -1102,25 +1141,32 @@ export class RccV3ProviderTransport<
     // here, never from the stream start, so a slow but advancing stream never
     // trips the no-progress budget.
     let lastProgressAtMs = this.now().getTime();
+    let yieldedWireEvent = false;
+    let bufferedHandshakeEvents: ProviderWireEvent[] = [];
+    let streamAttempt = 0;
     try {
-      for await (const frame of parseSse(
-        active.body,
-        this.maxEventBytes,
-        this.maxBufferBytes,
-        () => {
-          if (!awaitingPostMessageCompletion()) return this.noProgressBudgetMs;
-          return bufferedMessageDrainDeadline === undefined
-            ? this.postMessageCompletionGraceMs
-            : Math.max(0, bufferedMessageDrainDeadline - performance.now());
-        },
-        () => {
-          if (awaitingPostMessageCompletion() && !active.controller.signal.aborted) {
-            active.controller.abort(
-              new DOMException('RCC v3 single-round message completed after post-message grace', 'AbortError'),
-            );
-          }
-        },
-      )) {
+      while (true) {
+        let retryStream = false;
+        bufferedHandshakeEvents = [];
+        try {
+          for await (const frame of parseSse(
+            active.body,
+            this.maxEventBytes,
+            this.maxBufferBytes,
+            () => {
+              if (!awaitingPostMessageCompletion()) return this.noProgressBudgetMs;
+              return bufferedMessageDrainDeadline === undefined
+                ? this.postMessageCompletionGraceMs
+                : Math.max(0, bufferedMessageDrainDeadline - performance.now());
+            },
+            () => {
+              if (awaitingPostMessageCompletion() && !active.controller.signal.aborted) {
+                active.controller.abort(
+                  new DOMException('RCC v3 single-round message completed after post-message grace', 'AbortError'),
+                );
+              }
+            },
+          )) {
         if (active.stopRequested) throw active.stopCause;
         if (!frame.data) continue;
         if (frame.data === '[DONE]') {
@@ -1336,21 +1382,27 @@ export class RccV3ProviderTransport<
           openUnits.delete(`content:block:${index}`);
         }
         if (isTerminalEvent(active.protocol, type)) {
+          if ((type === 'error' || type.endsWith('.failed'))
+            && this.source === 'rcc'
+            && !yieldedWireEvent
+            && !active.stopRequested
+            && active.lastRequest !== undefined
+            && streamAttempt < this.transientStreamRetries) {
+            const { code: providerCode, message: providerMessage } = extractStreamErrorFields(record, type);
+            if (isTransientRccStreamError(providerCode, providerMessage)) {
+              retryStream = true;
+              break;
+            }
+          }
           observedTerminal = true;
           openUnits.clear();
           if (type === 'error' || type.endsWith('.failed')) {
-            const errorRecord = type.endsWith('.failed')
-              ? (readRecord(record.response).error ?? {})
-              : (record.error ?? {});
-            const providerCode = typeof errorRecord === 'object' && errorRecord && typeof (errorRecord as Record<string, unknown>).code === 'string'
-              ? (errorRecord as Record<string, unknown>).code as string
-              : typeof errorRecord === 'object' && errorRecord && typeof (errorRecord as Record<string, unknown>).type === 'string'
-                ? (errorRecord as Record<string, unknown>).type as string
-                : 'provider.failed';
-            const providerMessage = typeof errorRecord === 'object' && errorRecord && typeof (errorRecord as Record<string, unknown>).message === 'string'
-              ? (errorRecord as Record<string, unknown>).message as string
-              : 'RCC v3 provider reported a failure';
-            active.terminalError = this.providerError(active.evidenceScope, 'observe', providerCode, providerMessage, 'provider');
+            const { code: providerCode, message: providerMessage } = extractStreamErrorFields(record, type);
+            const termErr = this.providerError(active.evidenceScope, 'observe', providerCode, providerMessage, 'provider');
+            if (streamAttempt > 0 && streamAttempt >= this.transientStreamRetries) {
+              markTransportRetriesExhausted(termErr);
+            }
+            active.terminalError = termErr;
             active.terminalState = 'failed';
           } else if (active.protocol === 'responses' && type === 'response.completed' && active.responsesToolCallsPending) {
             active.terminalState = 'waiting';
@@ -1387,9 +1439,102 @@ export class RccV3ProviderTransport<
           const delta = readRecord(record.delta);
           if (typeof delta.stop_reason === 'string') this.stopReasons.set(active.identity, delta.stop_reason);
         }
+        if (this.source === 'rcc'
+          && !yieldedWireEvent
+          && !active.stopRequested
+          && streamAttempt < this.transientStreamRetries
+          && isPreOutputHandshakeEvent(active.protocol, type)) {
+          bufferedHandshakeEvents.push(raw);
+          continue;
+        }
+        for (const buffered of bufferedHandshakeEvents) {
+          yieldedWireEvent = true;
+          yield buffered;
+        }
+        bufferedHandshakeEvents = [];
+        yieldedWireEvent = true;
         yield raw;
         if (active.stopRequested) throw active.stopCause;
         if (bufferedMessageDrainDeadline !== undefined && observedTerminal) break;
+          }
+        } catch (streamError) {
+          if (!active.stopRequested
+            && !isExpectedStopAbort(streamError, active)
+            && !(streamError instanceof StreamSilenceError)
+            && !(streamError instanceof ProviderAdapterError)
+            && !yieldedWireEvent
+            && this.source === 'rcc'
+            && active.lastRequest !== undefined
+            && streamAttempt < this.transientStreamRetries) {
+            retryStream = true;
+          } else {
+            throw streamError;
+          }
+        }
+      if (!retryStream
+        && !active.terminalState
+        && !yieldedWireEvent
+        && this.source === 'rcc'
+        && !active.stopRequested
+        && active.lastRequest !== undefined
+        && streamAttempt < this.transientStreamRetries) {
+        retryStream = true;
+      }
+      if (retryStream) {
+        const delayMs = this.transientStreamRetryDelaysMs[
+          Math.min(streamAttempt, this.transientStreamRetryDelaysMs.length - 1)
+        ] ?? 0;
+        await sleepStreamRetry(delayMs, active.controller.signal);
+        if (active.stopRequested) throw active.stopCause;
+        streamAttempt += 1;
+        let resent: RccV3SendResult;
+        while (true) {
+          try {
+            resent = await this.send(
+              active.lastRequest!.request.protocol,
+              active.lastRequest!.request,
+              active.controller,
+              active.lastRequest!.executionInput,
+              active.lastRequest!.phase,
+              active.evidenceScope,
+            );
+            break;
+          } catch (sendError) {
+            if (!active.stopRequested
+              && streamAttempt < this.transientStreamRetries
+              && isTransientRccSendError(sendError)) {
+              const retryDelayMs = this.transientStreamRetryDelaysMs[
+                Math.min(streamAttempt, this.transientStreamRetryDelaysMs.length - 1)
+              ] ?? 0;
+              await sleepStreamRetry(retryDelayMs, active.controller.signal);
+              if (active.stopRequested) throw active.stopCause;
+              streamAttempt += 1;
+              continue;
+            }
+            throw sendError;
+          }
+        }
+        if (!resent.response.body) {
+          throw new ProviderAdapterError({
+            code: 'transport.empty.body',
+            category: 'transport',
+            phase: active.lastRequest!.phase,
+            message: 'RCC v3 returned no streaming body',
+            scope: active.lastRequest!.executionInput,
+            retryable: 'retryable',
+          });
+        }
+        active.body = resent.response.body;
+        observedTerminal = false;
+        activeReasoningItemId = undefined;
+        reasoningSummaryStarted = false;
+        roundOneMessageCompleted = false;
+        bufferedMessageDrainDeadline = undefined;
+        openUnits.clear();
+        lastProgressAtMs = this.now().getTime();
+        continue;
+      }
+      break;
       }
       if (!active.terminalState && awaitingPostMessageCompletion()) {
         observedTerminal = true;
@@ -1510,6 +1655,10 @@ export class RccV3ProviderTransport<
         active.terminalState = 'failed';
       }
       failed = true;
+      if (streamAttempt > 0 && streamAttempt >= this.transientStreamRetries) {
+        if (thrown !== null && typeof thrown === 'object') markTransportRetriesExhausted(thrown);
+        if (active.terminalError) markTransportRetriesExhausted(active.terminalError);
+      }
       throw thrown;
     } finally {
       resolveStreamCompletion();
@@ -1738,10 +1887,11 @@ export class RccV3ProviderTransport<
           phase,
           message: `${message}; RCC v3 request-failure evidence write failed: ${writeError instanceof Error ? writeError.message : 'unknown error'}`,
           scope: input,
+          retryable: 'retryable',
           cause: new AggregateError([cause, writeError], 'RCC v3 request and request-failure evidence both failed'),
         });
       }
-      throw new ProviderAdapterError({ code: 'transport.failure', category: 'transport', phase, message, scope: input, cause, evidenceRefs: [evidenceRef] });
+      throw new ProviderAdapterError({ code: 'transport.failure', category: 'transport', phase, message, scope: input, retryable: 'retryable', cause, evidenceRefs: [evidenceRef] });
     }
     if (response.status < 200 || response.status >= 300) {
       const errorBody = (await response.text()).slice(0, this.maxEventBytes);
@@ -1818,7 +1968,8 @@ export class RccV3ProviderTransport<
 
   private async persistError(scope: ScopeRef, error: ProviderError): Promise<ProviderError> {
     const ref = await this.writeEvidence(scope, 'settle-error', { ...error, evidenceRefs: error.evidenceRefs });
-    return { ...error, evidenceRefs: [...error.evidenceRefs, ref] };
+    const persisted = { ...error, evidenceRefs: [...error.evidenceRefs, ref] };
+    return hasTransportRetriesExhausted(error) ? markTransportRetriesExhausted(persisted) : persisted;
   }
 
   private assertBinding(binding: ProviderBinding): void {
@@ -1961,4 +2112,80 @@ export function createRccV3ProviderTransport<
   options: RccV3ProviderTransportOptions<TIdentity>,
 ): RccV3ProviderTransport<TIdentity> {
   return new RccV3ProviderTransport(options);
+}
+
+const DEFAULT_TRANSIENT_STREAM_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
+const TRANSIENT_WIRE_ERROR_TYPES = new Set(['server_error', 'rate_limit_exceeded', 'upstream_error']);
+const TRANSPORT_RETRIES_EXHAUSTED = Symbol.for('humanagent.transportRetriesExhausted');
+
+function markTransportRetriesExhausted<T extends object>(target: T): T {
+  Object.defineProperty(target, TRANSPORT_RETRIES_EXHAUSTED, { value: true, enumerable: false, configurable: true });
+  return target;
+}
+
+function hasTransportRetriesExhausted(target: object): boolean {
+  return (target as Record<symbol, unknown>)[TRANSPORT_RETRIES_EXHAUSTED] === true;
+}
+
+function extractStreamErrorFields(
+  record: Record<string, unknown>,
+  type: string,
+): { readonly code: string; readonly message: string } {
+  const rawError = type.endsWith('.failed') ? (readRecord(record.response).error ?? {}) : (record.error ?? {});
+  const errObj = typeof rawError === 'object' && rawError !== null ? (rawError as Record<string, unknown>) : undefined;
+  const rawCode = errObj && typeof errObj.code === 'string' && errObj.code.trim().length > 0
+    ? errObj.code.trim()
+    : errObj && typeof errObj.code === 'number' && Number.isFinite(errObj.code)
+      ? String(errObj.code)
+      : undefined;
+  const rawType = errObj && typeof errObj.type === 'string' && errObj.type.trim().length > 0 ? errObj.type.trim() : undefined;
+  const code = rawCode !== undefined && /^\d+$/.test(rawCode) && rawType !== undefined && TRANSIENT_WIRE_ERROR_TYPES.has(rawType)
+    ? rawType
+    : rawCode ?? rawType ?? 'provider.failed';
+  const message = errObj && typeof errObj.message === 'string'
+    ? errObj.message
+    : 'RCC v3 provider reported a failure';
+  return { code, message };
+}
+
+function isPreOutputHandshakeEvent(protocol: 'responses' | 'anthropic' | 'openai', type: string): boolean {
+  if (protocol === 'responses') return type === 'response.created' || type === 'response.in_progress';
+  if (protocol === 'anthropic') return type === 'message_start';
+  return false;
+}
+
+function isTransientRccStreamError(code: string, message: string): boolean {
+  if (isRccAccountsExhaustedError(message)) return false;
+  if (/^http\.5\d\d$/.test(code) || code === 'http.429') return true;
+  if (code === 'unknown_parameter' || code === 'server_error' || code === 'rate_limit_exceeded'
+    || code === 'upstream_error' || code === 'provider.failed') {
+    return true;
+  }
+  return /rate_limit|server_error|upstream_error|overloaded|unavailable|暂时不可用|请稍后重试|too_many_requests|too many requests/i
+    .test(`${code} ${message}`);
+}
+
+function isTransientRccSendError(cause: unknown): boolean {
+  if (cause === null || typeof cause !== 'object' || !('providerError' in cause)) return false;
+  const err = (cause as { readonly providerError?: ProviderError }).providerError;
+  if (!err || isRccAccountsExhaustedError(err.message)) return false;
+  if (err.category === 'timeout' || err.code === 'transport.empty.body') return true;
+  if (err.category === 'transport') return err.retryable === 'retryable';
+  return /^http\.5\d\d$/.test(err.code) || err.code === 'http.429';
+}
+
+async function sleepStreamRetry(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }

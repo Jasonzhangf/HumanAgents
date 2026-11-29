@@ -7,9 +7,20 @@ import {
   MemberRosterError,
   RESERVED_MANAGER_NAME,
   createMemberFromTemplate,
+  defaultRoleTemplate,
+  isAllowedWorkerRole,
+  removeMemberRecord,
+  updateMemberRecord,
   type MemberRoleTemplate,
   type ProjectMemberRecord,
+  type ProjectMemberRole,
 } from '../../../config/src/index.js';
+import {
+  createFileControlDomainRosterStore,
+  createJournalSharedControlDomainRosterStore,
+  type ControlDomainRosterSnapshot,
+  type ControlDomainRosterStore,
+} from './control-domain-roster-store.js';
 import {
   AddressingError,
   dispatchByRole,
@@ -26,6 +37,7 @@ import {
   id,
   type Attention,
   type ExplicitTurnPartialResult,
+  type ExplicitTurnEndRequestRelation,
   type AgentMemoryContext,
   type AgentMemoryContextInjectionPort,
   type AgentMemoryContextRequest,
@@ -100,7 +112,7 @@ import { JsonlInteractionParentTurnJournal } from '../../../adapters/jsonl/src/i
 import { DraftRevisionError } from '../../../core/src/draft-revision.js';
 import { directTaskCreateIdentitySource } from '../../../core/src/task-identity.js';
 import type { AttentionPort } from '../../../runtime/src/control/attention.js';
-import { loadBuiltinAgentTemplate, type MemoryContextPolicy } from '../../../agent-templates/src/index.js';
+import { loadBuiltinAgentTemplate, managementRoleForAgent, type MemoryContextPolicy } from '../../../agent-templates/src/index.js';
 import type { CheckpointJournalPort } from '../../../runtime/src/checkpoints/ports.js';
 import type { CheckpointCommitPort } from '../../../runtime/src/control/steering.js';
 import { submitInteractionClosure, type SubmittedInteractionClosure } from '../../../runtime/src/checkpoints/submission.js';
@@ -181,6 +193,7 @@ import {
   type RuntimeChildLifecycleObserver,
   type RuntimeTaskBoard,
   type RuntimeTaskBoardOwner,
+  type RuntimeTaskProviderSettlementReadPort,
 } from '../../../runtime/src/ui-runtime/coordinator.js';
 import type { RuntimeColdExecutionResumeRequest } from '../../../runtime/src/ui-runtime/cold-execution-resume.js';
 import type { RuntimeInspectionStopCompletionReadPort } from '../../../runtime/src/ui-runtime/coordinator.js';
@@ -242,6 +255,7 @@ import type {
   ExplicitBrainAgentTarget,
   ExplicitBrainInputInterpreter,
   ExplicitBrainInterpretation,
+  ExplicitBrainRequestCandidate,
 } from '../explicit-brain-runtime.js';
 import type { MemoryReviewState } from '../memory-runtime.js';
 import { DeterministicMemoryBackend } from '../../../adapters/memory/src/index.js';
@@ -301,7 +315,12 @@ import {
   projectRuntimeTaskList,
   runtimeTaskStateLabel,
 } from '../../../ui/projection/runtime.js';
-import { projectMainTopic, type MainTopicProjection } from '../../../ui/projection/main-topic.js';
+import {
+  projectMainTopic,
+  REMOVABLE_INTERACTION_STATES,
+  REMOVABLE_TASK_STATES,
+  type MainTopicProjection,
+} from '../../../ui/projection/main-topic.js';
 import {
   projectMemoryInteraction,
   projectPipelineObservation,
@@ -376,6 +395,7 @@ import {
 import {
   ConfigurationError,
   resolveProjectInput,
+  resolveProjectSourceManifest,
   type ConfiguredProjectCatalog,
   type ConfiguredProjectReadSource,
   type RuntimePaths,
@@ -384,6 +404,8 @@ import { type ExecutionAgentPort, type RetryCycleConfigSet } from '../../../runt
 import { createJsonlRetryCycleJournalPort, retryCycleJournalFilePath } from '../retry-cycle-journal.js';
 import { createJsonlCheckpointJournal, createJsonlContextHistoryPort, createJsonlSemanticHistoryReader } from '../checkpoint-journal.js';
 import { AppLifecycleError } from '../errors.js';
+import { readRunManifest } from '../run-manifest.js';
+import { SessionStore } from '../session-store.js';
 import {
   createExplicitBrainRuntime,
   type ExplicitBrainRuntime,
@@ -510,6 +532,7 @@ type ServiceExecutionPorts = Pick<
   RuntimeTaskCoordinatorOptions,
   'admitExecution' | 'createDriver' | 'coldExecution' | 'currentStatePort' | 'currentStateFacts' | 'preparedExecutionStop'
   | 'inspectionStop' | 'executionPlanRevisionPort' | 'roleModelBindings' | 'orchestratorDecisionPort'
+  | 'closeRetainedTransientRetryProvider'
 > & {
   /**
    * The one canonical cold-resume selector. The launch execution composition
@@ -543,7 +566,7 @@ type ServiceExecutionPorts = Pick<
 type ServiceCoordinatorCallbacks = Pick<
   RuntimeTaskCoordinator,
   'publishCurrentTurnState' | 'closedTurnPlannerPool' | 'recordProviderRequestIdentity'
-  | 'openTaskInputRequest'
+  | 'openTaskInputRequest' | 'updateTaskTitle'
 >;
 
 /**
@@ -619,8 +642,11 @@ export interface UiRuntimeTaskControlTarget {
 
 export interface UiRuntimeServiceOptions {
   readonly mode: 'fake' | 'rcc';
+  readonly agentRoster?: readonly Pick<import('../../../config/src/index.js').AgentConfig, 'agentId' | 'roleId' | 'managementRole'>[];
   readonly maxConcurrentTasks?: number;
   readonly implicitOrchestrationMaxRuntimes?: number;
+  readonly onImplicitOrchestrationLimitChange?: (limit: number) => void;
+  readonly controlStateRoot?: string;
   readonly machineName?: string;
   readonly organId: OrganId;
   readonly principalOwner?: string;
@@ -675,6 +701,8 @@ export interface UiRuntimeServiceOptions {
   readonly explicitBrainInterpreter: ExplicitBrainServiceInterpreter;
   /** Read-only exact Provider settlement receipt over the composition-bound parent Journal. */
   readonly explicitProviderSettlementRead?: ExplicitProviderSettlementReadPort;
+  /** Exact committed settlement proof for the same native recovery journal. */
+  readonly nativeProviderSettlement?: RuntimeTaskProviderSettlementReadPort;
   /** The composition-bound parent Journal; bound reads reuse this instance instead of opening a second authority. */
   readonly interactionParentJournal?: InteractionParentTurnRawJournalPort & InteractionParentOpenedTurnScopeReadPort;
   /** Collector-owned committed per-call usage facts for the existing authorized product session read. */
@@ -734,6 +762,8 @@ export interface UiRuntimeServiceOptions {
     readonly executionPlanRevisionPort?: RuntimeTaskCoordinatorOptions['executionPlanRevisionPort'];
     readonly roleModelBindings?: RuntimeTaskCoordinatorOptions['roleModelBindings'];
     readonly orchestratorDecisionPort?: RuntimeTaskCoordinatorOptions['orchestratorDecisionPort'];
+    /** Same cancellable transient-retry wait contract used by the coordinator. */
+    readonly transientRetryWaiter?: RuntimeTaskCoordinatorOptions['transientRetryWaiter'];
     /**
      * Launch assembly of the full native execution ports. It is called exactly
      * once, before the coordinator is constructed; the supplied callbacks only
@@ -770,9 +800,26 @@ export interface UiRuntimeServiceOptions {
   readonly refinedDeliveryStore?: import('../../../runtime/src/ui-runtime/coordinator.js').RefinedDeliveryStore;
 }
 
-type ExplicitBrainServiceInterpretation = ExplicitBrainInterpretation | ExplicitTurnPartialResult;
+interface ExplicitBrainRequestCandidateContext {
+  readonly candidates: readonly ExplicitBrainRequestCandidate[];
+  readonly targets: ReadonlyMap<string, {
+    readonly candidate: ExplicitBrainRequestCandidate;
+    readonly snapshot: ExplicitInteractionSnapshot;
+    readonly task: RuntimeTaskSnapshot | undefined;
+  }>;
+}
+
+const EXPLICIT_REQUEST_CANDIDATE_LIMIT = 32;
+const EXPLICIT_REQUEST_SUMMARY_LIMIT = 1000;
+
+type ExplicitBrainServiceInterpretation =
+  | (ExplicitBrainInterpretation & {
+      readonly requestRelation?: ExplicitTurnEndRequestRelation;
+    })
+  | ExplicitTurnPartialResult;
 type ExplicitBrainServiceInterpreter = {
   interpret(input: Parameters<ExplicitBrainInputInterpreter['interpret']>[0] & {
+    readonly requestCandidates?: readonly ExplicitBrainRequestCandidate[];
     readonly resumePartialRef?: string;
   }): Promise<ExplicitBrainServiceInterpretation>;
 };
@@ -2128,7 +2175,27 @@ function toPublicOutputProjection(
  * between them so no raw runtime type leaks into the projection.
  */
 function toRuntimeTaskSnapshotInput(task: RuntimeTaskSnapshot): RuntimeTaskSnapshotInput {
-  return { ...task, publicOutput: toPublicOutputProjection(task.publicOutput) };
+  const projected = { ...task, publicOutput: toPublicOutputProjection(task.publicOutput) };
+  const recovery = task.checkpoint?.recoveryFact;
+  const waitingForProvider = task.state === 'blocked'
+    && recovery?.recoveryOutcome === 'recovery-hold-effect-unknown'
+    && recovery.providerSettleReceipt.state === 'unknown'
+    && !recovery.toolEffects.some((effect) =>
+      effect.effectPolicy === 'mutating' && effect.state === 'dispatched-effect-unknown');
+  if (!waitingForProvider) return projected;
+  const nextStep = '点击“恢复继续”接续上次进度；如仍无法继续，请先点“停止任务”。';
+  return {
+    ...projected,
+    currentState: '上次回复被中断，等待继续',
+    nextStep,
+    error: {
+      code: 'cold-execution.provider-settlement-unverified',
+      ownerId: 'humanagent.runtime.cold-execution',
+      message: '上一轮等待模型回复时被中断（已完成的操作均已保留）。点击“恢复继续”可尝试从断点接续；若无法恢复，可先点“停止任务”。',
+      retryable: false,
+      nextAction: nextStep,
+    },
+  };
 }
 
 type ParentExecutionFact = Pick<RuntimeTaskSnapshotInput,
@@ -3199,13 +3266,105 @@ function checkpointAssetForSelector(
   return { ok: true, value: matches[0]!.refinedDelivery };
 }
 
+function addressingRoleForConfiguredAgent(roleId: string): CanonicalAddressEntry['role'] {
+  switch (roleId) {
+    case 'review': return 'reviewer';
+    case 'execution': return 'executor';
+    case 'architect':
+    case 'reviewer':
+    case 'tester':
+    case 'specialist':
+    case 'executor':
+      return roleId;
+    default:
+      return 'specialist';
+  }
+}
+
 export class UiRuntimeService {
   private readResources?: { readonly runtimePaths: RuntimePaths; readonly projectCatalog: () => Promise<ConfiguredProjectCatalog> };
   private implicitOrchestrationLimit: number;
+  private implicitConcurrencyCustomized = false;
   private readonly machineName: string;
-  private readonly projectMembers: ProjectMemberRecord[];
+  private readonly controlRosterStore: ControlDomainRosterStore;
+  private readonly hasFileControlRosterStore: boolean;
+
+  private defaultManagerMember(projectKey: string): ProjectMemberRecord {
+    return {
+      memberId: `manager-${this.machineName}-${projectKey}`,
+      name: RESERVED_MANAGER_NAME,
+      role: 'manager',
+      systemPrompt: 'HumanAgent project manager system boundary',
+      rolePrompt: 'Jenny project manager',
+    };
+  }
+
+  private ensureMembersList(
+    projects: Record<string, ProjectMemberRecord[]>,
+    projectKey: string,
+  ): ProjectMemberRecord[] {
+    const key = projectKey.trim() || (this.options.projectKey ?? 'default');
+    let members = projects[key];
+    if (!members) {
+      members = [this.defaultManagerMember(key)];
+      projects[key] = members;
+    } else if (!members.some((member) => member.role === 'manager' || member.name === RESERVED_MANAGER_NAME)) {
+      members.unshift(this.defaultManagerMember(key));
+    }
+    return members;
+  }
+
+  private allReservedWorkerNames(projects: Record<string, readonly ProjectMemberRecord[]>): Set<string> {
+    const names = new Set<string>();
+    for (const members of Object.values(projects)) {
+      for (const member of members) {
+        if (member.role === 'manager' || member.name === RESERVED_MANAGER_NAME) continue;
+        names.add(member.name);
+      }
+    }
+    for (const agent of this.options.agentRoster ?? []) {
+      const mgmt = managementRoleForAgent(agent);
+      if (mgmt === 'ceo' || mgmt === 'project-lead') continue;
+      names.add(agent.agentId);
+    }
+    return names;
+  }
+
+  private allMemberIds(projects: Record<string, readonly ProjectMemberRecord[]>): Set<string> {
+    const ids = new Set<string>();
+    for (const members of Object.values(projects)) {
+      for (const member of members) {
+        ids.add(member.memberId);
+      }
+    }
+    return ids;
+  }
+
+  private syncPersistedConcurrencyLimit(): number | undefined {
+    const persisted = this.controlRosterStore.readSnapshot().implicitOrchestrationMaxRuntimes;
+    if (persisted === undefined) return undefined;
+    const changed = persisted !== this.implicitOrchestrationLimit || !this.implicitConcurrencyCustomized;
+    this.implicitOrchestrationLimit = persisted;
+    this.implicitConcurrencyCustomized = true;
+    if (changed) {
+      this.options.onImplicitOrchestrationLimitChange?.(persisted);
+    }
+    return persisted;
+  }
+
+  private effectiveExecutionConcurrencyLimit(): number | undefined {
+    const persisted = this.syncPersistedConcurrencyLimit();
+    if (persisted !== undefined) {
+      return persisted;
+    }
+    if (this.implicitConcurrencyCustomized || this.options.implicitOrchestrationMaxRuntimes !== undefined) {
+      return this.implicitOrchestrationLimit;
+    }
+    return this.options.maxConcurrentTasks ?? this.implicitOrchestrationLimit;
+  }
 
   getImplicitOrchestrationLimit(): number {
+    this.syncPersistedConcurrencyLimit();
     return this.implicitOrchestrationLimit;
   }
 
@@ -3219,82 +3378,271 @@ export class UiRuntimeService {
         400,
       );
     }
+    const previousLimit = this.implicitOrchestrationLimit;
+    const previousCustomized = this.implicitConcurrencyCustomized;
     this.implicitOrchestrationLimit = limit;
+    this.implicitConcurrencyCustomized = true;
+    try {
+      this.controlRosterStore.update((draft) => {
+        (draft as { implicitOrchestrationMaxRuntimes?: number }).implicitOrchestrationMaxRuntimes = limit;
+      });
+    } catch (error) {
+      this.implicitOrchestrationLimit = previousLimit;
+      this.implicitConcurrencyCustomized = previousCustomized;
+      throw error;
+    }
+    this.options.onImplicitOrchestrationLimitChange?.(this.implicitOrchestrationLimit);
     return this.implicitOrchestrationLimit;
   }
 
-  private canonicalAddressEntries(): readonly CanonicalAddressEntry[] {
-    const project = this.options.projectKey ?? 'default';
-    return [
+  private mergedRosterMembers(
+    project: string,
+    storedMembers: readonly ProjectMemberRecord[],
+  ): readonly {
+    readonly memberId?: string;
+    readonly memberName: string;
+    readonly agentId: string;
+    readonly role: CanonicalAddressEntry['role'];
+    readonly roleId: string;
+    readonly systemPrompt?: string;
+    readonly rolePrompt?: string;
+    readonly provider?: string;
+    readonly model?: string;
+  }[] {
+    const boundProject = this.options.projectKey ?? 'default';
+    const configured = project === boundProject ? (this.options.agentRoster ?? []) : [];
+    const configuredManager = configured.find((agent) => managementRoleForAgent(agent) === 'project-lead');
+    const dynamicManager = storedMembers.find((member) => member.role === 'manager' || member.name === RESERVED_MANAGER_NAME);
+    const dynamicWorkers = storedMembers.filter((member) => member.role !== 'manager' && member.name !== RESERVED_MANAGER_NAME);
+    const result: {
+      readonly memberId?: string;
+      readonly memberName: string;
+      readonly agentId: string;
+      readonly role: CanonicalAddressEntry['role'];
+      readonly roleId: string;
+      readonly systemPrompt?: string;
+      readonly rolePrompt?: string;
+      readonly provider?: string;
+      readonly model?: string;
+    }[] = [];
+    const seenNames = new Set<string>();
+    if (dynamicManager) {
+      seenNames.add(dynamicManager.name);
+      result.push({
+        memberId: dynamicManager.memberId,
+        memberName: dynamicManager.name,
+        agentId: configuredManager?.agentId ?? dynamicManager.memberId,
+        role: 'manager',
+        roleId: 'manager',
+        systemPrompt: dynamicManager.systemPrompt,
+        rolePrompt: dynamicManager.rolePrompt,
+      });
+    } else if (configuredManager) {
+      seenNames.add(RESERVED_MANAGER_NAME);
+      result.push({
+        memberName: RESERVED_MANAGER_NAME,
+        agentId: configuredManager.agentId,
+        role: 'manager',
+        roleId: 'manager',
+      });
+    }
+    for (const worker of dynamicWorkers) {
+      if (seenNames.has(worker.name)) continue;
+      seenNames.add(worker.name);
+      result.push({
+        memberId: worker.memberId,
+        memberName: worker.name,
+        agentId: worker.memberId,
+        role: worker.role,
+        roleId: worker.role,
+        systemPrompt: worker.systemPrompt,
+        rolePrompt: worker.rolePrompt,
+        ...(worker.provider ? { provider: worker.provider } : {}),
+        ...(worker.model ? { model: worker.model } : {}),
+      });
+    }
+    for (const agent of configured) {
+      const mgmt = managementRoleForAgent(agent);
+      if (mgmt === 'ceo' || mgmt === 'project-lead') continue;
+      if (seenNames.has(agent.agentId)) continue;
+      seenNames.add(agent.agentId);
+      result.push({
+        memberName: agent.agentId,
+        agentId: agent.agentId,
+        role: addressingRoleForConfiguredAgent(agent.roleId),
+        roleId: agent.roleId,
+      });
+    }
+    return result;
+  }
+
+  private canonicalAddressEntries(defaultProject = this.options.projectKey ?? 'default'): readonly CanonicalAddressEntry[] {
+    const snapshot = this.controlRosterStore.readSnapshot();
+    const projectSet = { ...snapshot.projects };
+    this.ensureMembersList(projectSet, defaultProject);
+    const entries: CanonicalAddressEntry[] = [
       {
         canonicalAddress: formatCanonicalAgentAddress({ machine: this.machineName, name: 'CEO' }),
         machine: this.machineName,
         name: 'CEO',
         role: 'ceo',
       },
-      ...this.projectMembers.map((member) => ({
-        canonicalAddress: formatCanonicalAgentAddress({
+    ];
+    for (const [project, members] of Object.entries(projectSet)) {
+      for (const member of this.mergedRosterMembers(project, members)) {
+        entries.push({
+          canonicalAddress: formatCanonicalAgentAddress({
+            machine: this.machineName,
+            project,
+            name: member.memberName,
+          }),
           machine: this.machineName,
           project,
-          name: member.name,
-        }),
-        machine: this.machineName,
-        project,
-        name: member.name,
-        role: member.role,
-      })),
-    ];
+          name: member.memberName,
+          role: member.role,
+        });
+      }
+    }
+    return entries;
   }
 
-  listProjectMembers(): {
+  listProjectMembers(projectKey?: string): {
     readonly machine: string;
     readonly project: string;
     readonly members: readonly ProjectMemberRecord[];
   } {
+    const project = projectKey?.trim() || (this.options.projectKey ?? 'default');
+    const snapshot = this.controlRosterStore.readSnapshot();
+    const members = this.ensureMembersList(snapshot.projects, project);
     return {
       machine: this.machineName,
-      project: this.options.projectKey ?? 'default',
-      members: this.projectMembers.map((member) => ({ ...member })),
+      project,
+      members: members.map((member) => ({ ...member })),
     };
   }
 
   addProjectMember(input: {
-    readonly template: MemberRoleTemplate;
+    readonly projectKey?: string;
+    readonly role?: Exclude<ProjectMemberRole, 'manager'>;
+    readonly template?: MemberRoleTemplate;
     readonly name?: string;
     readonly memberId?: string;
     readonly provider?: string;
     readonly model?: string;
   }): ProjectMemberRecord {
+    const project = input.projectKey?.trim() || (this.options.projectKey ?? 'default');
     try {
-      const created = createMemberFromTemplate({
-        existingMembers: this.projectMembers,
-        template: input.template,
-        ...(input.name === undefined ? {} : { name: input.name }),
-        memberId: input.memberId?.trim() || `member-${randomUUID()}`,
-        ...(input.provider === undefined ? {} : { provider: input.provider }),
-        ...(input.model === undefined ? {} : { model: input.model }),
+      return this.controlRosterStore.update((draft) => {
+        const members = this.ensureMembersList(draft.projects, project);
+        const reservedNames = this.allReservedWorkerNames(draft.projects);
+        const existingMemberIds = this.allMemberIds(draft.projects);
+        const rawTemplateRole = (input.template as { readonly role?: unknown } | undefined)?.role ?? input.role ?? 'executor';
+        if (!isAllowedWorkerRole(rawTemplateRole)) {
+          if (rawTemplateRole === 'manager') {
+            throw new MemberRosterError('member.manager-immutable', 'only Jenny may hold the manager role');
+          }
+          throw new MemberRosterError('member.invalid-role', `unsupported worker role: ${String(rawTemplateRole)}`);
+        }
+        const template = input.template ?? defaultRoleTemplate(rawTemplateRole);
+        const created = createMemberFromTemplate({
+          existingMembers: members,
+          reservedNames,
+          existingMemberIds,
+          template,
+          ...(input.name === undefined ? {} : { name: input.name }),
+          memberId: input.memberId?.trim() || `member-${randomUUID()}`,
+          ...(input.provider === undefined ? {} : { provider: input.provider }),
+          ...(input.model === undefined ? {} : { model: input.model }),
+        });
+        members.push(created);
+        return { ...created };
       });
-      this.projectMembers.push(created);
-      return { ...created };
     } catch (error) {
       if (error instanceof MemberRosterError) {
-        const status = error.code === 'member.duplicate-name' ? 409 : 400;
+        const status = error.code === 'member.duplicate-name'
+          || error.code === 'member.duplicate-id'
+          || error.code === 'member.name-pool-exhausted'
+          || error.code === 'member.manager-immutable'
+          ? 409
+          : 400;
         throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'choose an available member name and valid template', status);
       }
       throw error;
     }
   }
 
+  updateProjectMember(input: {
+    readonly projectKey?: string;
+    readonly memberId: string;
+    readonly role?: ProjectMemberRole;
+    readonly systemPrompt?: string;
+    readonly rolePrompt?: string;
+    readonly provider?: string;
+    readonly model?: string;
+  }): ProjectMemberRecord {
+    const project = input.projectKey?.trim() || (this.options.projectKey ?? 'default');
+    try {
+      return this.controlRosterStore.update((draft) => {
+        const current = this.ensureMembersList(draft.projects, project);
+        const result = updateMemberRecord({
+          existingMembers: current,
+          memberId: input.memberId,
+          patch: {
+            ...(input.role === undefined ? {} : { role: input.role }),
+            ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt }),
+            ...(input.rolePrompt === undefined ? {} : { rolePrompt: input.rolePrompt }),
+            ...(input.provider === undefined ? {} : { provider: input.provider }),
+            ...(input.model === undefined ? {} : { model: input.model }),
+          },
+        });
+        draft.projects[project] = result.members;
+        return { ...result.updated };
+      });
+    } catch (error) {
+      if (error instanceof MemberRosterError) {
+        const status = error.code === 'member.not-found' ? 404 : error.code === 'member.manager-immutable' ? 409 : 400;
+        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'provide valid editable member fields', status);
+      }
+      throw error;
+    }
+  }
+
+  removeProjectMember(input: {
+    readonly projectKey?: string;
+    readonly memberId: string;
+  }): ProjectMemberRecord {
+    const project = input.projectKey?.trim() || (this.options.projectKey ?? 'default');
+    try {
+      return this.controlRosterStore.update((draft) => {
+        const current = this.ensureMembersList(draft.projects, project);
+        const result = removeMemberRecord({
+          existingMembers: current,
+          memberId: input.memberId,
+        });
+        draft.projects[project] = result.members;
+        return { ...result.removed };
+      });
+    } catch (error) {
+      if (error instanceof MemberRosterError) {
+        const status = error.code === 'member.not-found' ? 404 : error.code === 'member.manager-immutable' ? 409 : 400;
+        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'only non-manager workers may be removed', status);
+      }
+      throw error;
+    }
+  }
+
   resolveCanonicalAddress(input: {
+    readonly projectKey?: string;
     readonly token: string;
     readonly connectedMachines?: readonly string[];
   }): CanonicalAddressEntry {
+    const project = input.projectKey?.trim() || (this.options.projectKey ?? 'default');
     try {
       return resolveAgentAddress({
         token: input.token,
         currentMachine: this.machineName,
-        currentProject: this.options.projectKey ?? 'default',
-        entries: this.canonicalAddressEntries(),
+        currentProject: project,
+        entries: this.canonicalAddressEntries(project),
         connectedMachines: new Set([this.machineName, ...(input.connectedMachines ?? [])]),
       });
     } catch (error) {
@@ -3313,15 +3661,17 @@ export class UiRuntimeService {
   }
 
   dispatchMemberByRole(input: {
+    readonly projectKey?: string;
     readonly role?: CanonicalAddressEntry['role'];
     readonly explicitTarget?: string;
     readonly connectedMachines?: readonly string[];
   }): { readonly target: CanonicalAddressEntry; readonly reason: 'explicit' | 'role-match' | 'jenny-fallback' } {
+    const project = input.projectKey?.trim() || (this.options.projectKey ?? 'default');
     try {
       return dispatchByRole({
         currentMachine: this.machineName,
-        currentProject: this.options.projectKey ?? 'default',
-        entries: this.canonicalAddressEntries(),
+        currentProject: project,
+        entries: this.canonicalAddressEntries(project),
         ...(input.role === undefined ? {} : { role: input.role }),
         ...(input.explicitTarget === undefined ? {} : { explicitTarget: input.explicitTarget }),
         connectedMachines: new Set([this.machineName, ...(input.connectedMachines ?? [])]),
@@ -3447,6 +3797,7 @@ export class UiRuntimeService {
   private readonly explicitBrainRuntime?: ExplicitBrainRuntime;
   private readonly explicitBrainInterpreter: ExplicitBrainServiceInterpreter;
   private readonly explicitBrainTraceRecords: import('../../../contracts/src/index.js').DecisionTraceRecord[] = [];
+  private readonly hiddenMainTopicRoundKeys = new Set<string>();
   private readonly explicitBrainTraceJournal: DecisionTraceJournal;
   private dispatchTail: Promise<void> = Promise.resolve();
   private implicitConsumerEnabled = false;
@@ -3468,17 +3819,22 @@ export class UiRuntimeService {
 
   constructor(private readonly options: UiRuntimeServiceOptions) {
     this.memory = options.memory;
-    this.implicitOrchestrationLimit = options.implicitOrchestrationMaxRuntimes ?? DEFAULT_IMPLICIT_ORCHESTRATION_MAX_RUNTIMES;
     this.machineName = options.machineName?.trim() || 'local';
-    this.projectMembers = [
-      {
-        memberId: `manager-${this.machineName}-${options.projectKey ?? 'default'}`,
-        name: RESERVED_MANAGER_NAME,
-        role: 'manager',
-        systemPrompt: 'HumanAgent project manager system boundary',
-        rolePrompt: 'Jenny project manager',
-      },
-    ];
+    const fileControlRoot = options.controlStateRoot?.trim() || options.runtimePaths?.controlRoot;
+    this.hasFileControlRosterStore = Boolean(fileControlRoot);
+    this.controlRosterStore = fileControlRoot
+      ? createFileControlDomainRosterStore(fileControlRoot)
+      : createJournalSharedControlDomainRosterStore(
+        options.interactionJournal ?? options.journal,
+        () => this.persistExplicitBrainState(),
+      );
+    const snapshot = this.controlRosterStore.readSnapshot();
+    if (snapshot.implicitOrchestrationMaxRuntimes !== undefined) {
+      this.implicitOrchestrationLimit = snapshot.implicitOrchestrationMaxRuntimes;
+      this.implicitConcurrencyCustomized = true;
+    } else {
+      this.implicitOrchestrationLimit = options.implicitOrchestrationMaxRuntimes ?? DEFAULT_IMPLICIT_ORCHESTRATION_MAX_RUNTIMES;
+    }
     this.subscriptionControl = options.subscriptionControl;
     this.explicitBrainInterpreter = options.explicitBrainInterpreter;
     this.explicitBrainTraceJournal = new DecisionTraceJournal({
@@ -3539,6 +3895,7 @@ export class UiRuntimeService {
       closedTurnPlannerPool: (taskId) => this.coordinator.closedTurnPlannerPool(taskId),
       recordProviderRequestIdentity: (event) => this.coordinator.recordProviderRequestIdentity(event),
       openTaskInputRequest: (input) => this.coordinator.openTaskInputRequest(input),
+      updateTaskTitle: (taskId, title) => this.coordinator.updateTaskTitle(taskId, title),
     });
     this.resolveColdExecutionResumeRequest = executionPorts?.resolveColdExecutionResumeRequest;
     this.contextCorrectionPort = executionPorts?.executeConfirmedTaskContextCorrection;
@@ -3552,6 +3909,9 @@ export class UiRuntimeService {
       checkpointStoreFor: options.checkpointStoreFor,
       publicOutputStoreFor: options.checkpointStoreFor,
       ...(options.effectLedgerFor === undefined ? {} : { effectLedgerFor: options.effectLedgerFor }),
+      ...(options.nativeProviderSettlement === undefined ? {} : {
+        nativeProviderSettlement: options.nativeProviderSettlement,
+      }),
       ...(options.autoResumeOnHydrate === undefined ? {} : { autoResumeOnHydrate: options.autoResumeOnHydrate }),
       attentionPort: options.attentionPort,
       journal: options.journal,
@@ -3598,14 +3958,24 @@ export class UiRuntimeService {
       ...(options.runtimeComposition?.roleModelBindings === undefined ? {} : {
         roleModelBindings: options.runtimeComposition.roleModelBindings,
       }),
+      ...(options.runtimeComposition?.transientRetryWaiter === undefined ? {} : {
+        transientRetryWaiter: options.runtimeComposition.transientRetryWaiter,
+      }),
       orchestratorDecisionPort: this.wrapOrchestratorDecisionPort(
         options.runtimeComposition?.orchestratorDecisionPort
           ?? executionPorts?.orchestratorDecisionPort
           ?? this.createDefaultOrchestratorDecisionPort(),
       ),
-      ...(options.workspaceRoot === undefined ? {} : {
+      ...(options.workspaceRoot === undefined && options.toolOutputStore === undefined ? {} : {
         producedArtifacts: {
-          read: (request) => readProducedArtifacts(options.workspaceRoot!, request.paths),
+          read: (request) => readProducedArtifacts(
+            options.workspaceRoot,
+            request.paths,
+            {
+              ...(request.presentedArtifacts === undefined ? {} : { presentedArtifacts: request.presentedArtifacts }),
+              ...(options.toolOutputStore === undefined ? {} : { toolOutputStore: options.toolOutputStore }),
+            },
+          ),
         },
       }),
       ...(this.memory.checkpointBoundary === undefined ? {} : { checkpointBoundary: this.memory.checkpointBoundary }),
@@ -5162,7 +5532,7 @@ export class UiRuntimeService {
       const envelope = this.requirementInbox.find(candidate.draftId);
       return [{
         taskId,
-        title: candidate.normalizedInput,
+        title: envelope?.title ?? candidate.normalizedInput,
         state: 'created' as const,
         requirementQueue: candidate.queue,
         requirementAdmission: 'queued' as const,
@@ -5338,6 +5708,115 @@ export class UiRuntimeService {
     return taskRefs;
   }
 
+  private isInteractionHiddenInFlow(
+    interaction: ExplicitIntakeState['interactions'][number],
+    taskId: TaskId | undefined,
+    snapshots: readonly RuntimeTaskSnapshotInput[],
+  ): boolean {
+    const linkedTask = taskId === undefined
+      ? undefined
+      : snapshots.find((snapshot) => snapshot.taskId.value === taskId.value);
+    const removable = linkedTask !== undefined
+      ? REMOVABLE_TASK_STATES.has(linkedTask.state)
+      : REMOVABLE_INTERACTION_STATES.has(interaction.state);
+    if (!removable) return false;
+    return this.hiddenMainTopicRoundKeys.has(`interaction:${interaction.interactionId}`);
+  }
+
+  private isTaskHiddenInFlow(
+    taskValueId: string,
+    interactions: readonly ExplicitIntakeState['interactions'][number][],
+    snapshots: readonly RuntimeTaskSnapshotInput[],
+  ): boolean {
+    const task = snapshots.find((snapshot) => snapshot.taskId.value === taskValueId);
+    if (task !== undefined && !REMOVABLE_TASK_STATES.has(task.state)) return false;
+    const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
+    const linked = interactions.filter((interaction) => taskRefs.get(interaction.interactionId)?.value === taskValueId);
+    if (linked.length === 0) return this.hiddenMainTopicRoundKeys.has(`task:${taskValueId}`);
+    return linked.every((interaction) => this.isInteractionHiddenInFlow(interaction, taskRefs.get(interaction.interactionId), snapshots));
+  }
+
+  private projectExplicitStepsForMainTopic(
+    steps: readonly ExplicitInteractionStep[],
+  ): NonNullable<Parameters<typeof projectMainTopic>[0]['interactions'][number]['steps']> {
+    const mechanical = new Set(['内置工具已调用', '内置工具已返回', '模型正在思考', '模型正在输出']);
+    const firstReasoning = new Set<string>();
+    const projected: Array<NonNullable<Parameters<typeof projectMainTopic>[0]['interactions'][number]['steps']>[number]> = [];
+    for (const step of steps) {
+      if (step.kind === 'response.reasoning') {
+        const key = JSON.stringify([step.requestId, step.turnId]);
+        if (firstReasoning.has(key)) continue;
+        firstReasoning.add(key);
+      }
+      const rawSummary = typeof step.summary === 'string'
+        && (step.unprojected === false || (step.unprojected !== true && (step.kind !== 'response.streaming' && mechanical.has(step.summary) ? false : !mechanical.has(step.summary))))
+        ? step.summary
+        : '';
+      projected.push({
+        seq: step.seq,
+        kind: step.kind,
+        occurredAt: step.occurredAt,
+        ...(step.unprojected === undefined ? {} : { unprojected: step.unprojected }),
+        ...(step.requestId === undefined ? {} : { requestId: step.requestId }),
+        ...(step.turnId === undefined ? {} : { turnId: step.turnId }),
+        summary: step.unprojected === true ? '' : rawSummary,
+        ...(step.tool === undefined ? {} : { tool: step.tool }),
+      });
+    }
+    return projected;
+  }
+
+  private projectTaskEventsForMainTopic(
+    rawEvents: readonly RuntimeTaskEvent[],
+  ): NonNullable<Parameters<typeof projectMainTopic>[0]['tasks'][number]['events']> {
+    const projected: Array<NonNullable<Parameters<typeof projectMainTopic>[0]['tasks'][number]['events']>[number]> = [];
+    for (const event of rawEvents) {
+      if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
+        'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) continue;
+      if (event.kind === 'provider.output') {
+        const unprojected = event.unprojected === true
+          || (event.unprojected === undefined
+            && event.summary === '未投影'
+            && Array.isArray(event.outputRefs) && event.outputRefs.length > 0);
+        const rawText = typeof event.rawText === 'string' && event.rawText.length > 0
+          ? event.rawText
+          : (typeof event.summary === 'string' ? event.summary : '');
+        const text = !unprojected ? rawText : '';
+        projected.push({
+          eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
+          taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
+          kind: event.kind, state: event.state, summary: text,
+          ...(unprojected ? { unprojected: true } : {}),
+          evidenceRefs: event.evidenceRefs,
+          ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+          ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+        });
+        continue;
+      }
+      projected.push({
+        eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
+        taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
+        kind: event.kind, state: event.state,
+        summary: event.kind === 'execution.retry' ? event.summary : '', evidenceRefs: event.evidenceRefs,
+        ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+        ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+        ...(event.callId === undefined ? {} : { callId: event.callId }),
+        ...(event.toolId === undefined ? {} : { toolId: event.toolId }),
+        ...(event.arguments === undefined ? {} : { arguments: event.arguments }),
+        ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
+        ...(event.outputDigest === undefined ? {} : { outputDigest: event.outputDigest }),
+        ...(event.status === undefined ? {} : { status: event.status }),
+        ...(event.error === undefined ? {} : { error: event.error }),
+        ...(event.attemptNumber === undefined ? {} : { attemptNumber: event.attemptNumber }),
+        ...(event.maxAttempts === undefined ? {} : { maxAttempts: event.maxAttempts }),
+        ...(event.retryDeadlineAt === undefined ? {} : { retryDeadlineAt: event.retryDeadlineAt }),
+        ...(event.retryDelayMs === undefined ? {} : { retryDelayMs: event.retryDelayMs }),
+        ...(event.terminalPhase === undefined ? {} : { terminalPhase: event.terminalPhase }),
+      });
+    }
+    return projected;
+  }
+
   /** Rebuild the Jenny conversation from persisted interactions and task facts. */
   async readMainTopic(): Promise<MainTopicProjection> {
     const snapshots = await this.snapshotsWithIdentitySource();
@@ -5346,24 +5825,13 @@ export class UiRuntimeService {
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     const interactionFacts = interactions.map((interaction) => {
       const taskId = taskRefs.get(interaction.interactionId);
-      const firstResponses = new Set<string>();
       const draft = interaction.draft;
       const changeTarget = draft?.matchedTasks.find((match) => match.relation === 'current')?.taskId.value;
       return {
         interactionId: interaction.interactionId,
         rawInput: interaction.rawInput,
         state: interaction.state,
-        steps: interaction.steps.filter((step) => {
-          if (!['response.reasoning', 'response.streaming'].includes(step.kind)) return true;
-          const key = JSON.stringify([step.kind, step.requestId, step.turnId]);
-          if (firstResponses.has(key)) return false;
-          firstResponses.add(key);
-          return true;
-        })
-          .map(({ seq, kind, occurredAt, requestId, turnId, tool }) => ({
-            seq, kind, occurredAt, requestId, turnId, summary: '',
-            ...(tool === undefined ? {} : { tool }),
-          })),
+        steps: this.projectExplicitStepsForMainTopic(interaction.steps),
         ...(interaction.occurredAt === undefined ? {} : { occurredAt: interaction.occurredAt }),
         ...(interaction.reply === undefined ? {} : { reply: interaction.reply }),
         ...(interaction.partial === undefined ? {} : { partial: interaction.partial }),
@@ -5378,10 +5846,13 @@ export class UiRuntimeService {
     });
     const taskFacts = await Promise.all(snapshots.map(async (snapshot) => {
       let execution: RuntimeTaskSnapshot | undefined;
+      let controlTaskId: TaskId | undefined;
       let dashboard: ReturnType<typeof projectRuntimeTaskDashboard>;
       let detailReadError: { message: string } | undefined;
       try {
-        execution = await this.taskSnapshotWithParentExecution(snapshot.taskId);
+        const resolved = await this.taskSnapshotWithParentExecutionTarget(snapshot.taskId);
+        execution = resolved.task;
+        controlTaskId = resolved.executionTaskId;
         dashboard = await this.taskDashboardWithPublication(snapshot.taskId, execution);
       } catch (error) {
         dashboard = projectRuntimeTaskDashboard(snapshot, this.mode);
@@ -5390,32 +5861,16 @@ export class UiRuntimeService {
       const durable = coordinatorSnapshots.get(snapshot.taskId.value);
       const sources = interactions.filter((interaction) => taskRefs.get(interaction.interactionId)?.value === snapshot.taskId.value);
       const sourceInteraction = sources.length === 1 ? sources[0] : undefined;
-      const firstOutputs = new Set<string>();
-      const events = (detailReadError === undefined ? execution?.events ?? [] : []).filter((event) => {
-        if (!['execution.started', 'execution.terminal', 'execution.retry', 'provider.model',
-          'provider.output', 'provider.tool', 'provider.tool-result', 'provider.error'].includes(event.kind)) return false;
-        if (event.kind !== 'provider.output') return true;
-        const key = JSON.stringify([event.taskId, event.operationId, event.executionEpoch, event.requestId, event.turnId]);
-        if (firstOutputs.has(key)) return false;
-        firstOutputs.add(key);
-        return true;
-      }).map((event) => ({
-        eventId: event.eventId, seq: event.seq, occurredAt: event.occurredAt,
-        taskId: event.taskId, operationId: event.operationId, executionEpoch: event.executionEpoch,
-        kind: event.kind, state: event.state, summary: '', evidenceRefs: event.evidenceRefs,
-        ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
-        ...(event.turnId === undefined ? {} : { turnId: event.turnId }),
-        ...(event.callId === undefined ? {} : { callId: event.callId }),
-        ...(event.toolId === undefined ? {} : { toolId: event.toolId }),
-        ...(event.arguments === undefined ? {} : { arguments: event.arguments }),
-        ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
-        ...(event.outputDigest === undefined ? {} : { outputDigest: event.outputDigest }),
-        ...(event.status === undefined ? {} : { status: event.status }),
-        ...(event.error === undefined ? {} : { error: event.error }),
-        ...(event.terminalPhase === undefined ? {} : { terminalPhase: event.terminalPhase }),
-      }));
+      const events = this.projectTaskEventsForMainTopic(detailReadError === undefined ? execution?.events ?? [] : []);
+      const rawOperationId = execution?.operationId ?? snapshot.operationId;
+      const operationId = controlTaskId !== undefined && typeof rawOperationId === 'string' && rawOperationId.length > 0
+        ? id('operation', rawOperationId)
+        : undefined;
       return {
         taskId: snapshot.taskId,
+        ...(controlTaskId === undefined ? {} : { controlTaskId }),
+        ...(operationId === undefined ? {} : { operationId }),
+        allowedActions: controlTaskId === undefined ? [] : dashboard.allowedActions,
         ...(snapshot.executionLineage === undefined ? {} : { parentTaskId: snapshot.executionLineage.parentTaskId }),
         title: dashboard.taskTitle,
         state: dashboard.state,
@@ -5440,30 +5895,83 @@ export class UiRuntimeService {
       mode: this.mode,
       interactions: interactionFacts,
       tasks: taskFacts,
+      hiddenRoundKeys: [...this.hiddenMainTopicRoundKeys],
     });
+  }
+
+  /**
+   * Hide finished conversation rounds from `/api/main-topic` without mutating
+   * Organ Journal, checkpoints, or underlying runtime tasks. Active or blocked
+   * rounds must be stopped or completed first.
+   */
+  async removeMainTopicHistory(
+    input: { readonly roundKey: string } | { readonly action: 'clear-history' },
+  ): Promise<{ readonly removedRoundKeys: readonly string[]; readonly projection: MainTopicProjection }> {
+    const current = await this.readMainTopic();
+    const removedRoundKeys: string[] = [];
+    const persistWithRollback = (keys: readonly string[]): void => {
+      const previous = new Set(this.hiddenMainTopicRoundKeys);
+      for (const key of keys) this.hiddenMainTopicRoundKeys.add(key);
+      try {
+        this.persistExplicitBrainState();
+      } catch (error) {
+        this.hiddenMainTopicRoundKeys.clear();
+        for (const key of previous) this.hiddenMainTopicRoundKeys.add(key);
+        throw error;
+      }
+    };
+    if ('action' in input && input.action === 'clear-history') {
+      for (const round of current.rounds) {
+        if (round.removable !== true) continue;
+        removedRoundKeys.push(round.roundKey);
+      }
+      if (removedRoundKeys.length > 0) persistWithRollback(removedRoundKeys);
+      return { removedRoundKeys, projection: await this.readMainTopic() };
+    }
+    const roundKey = 'roundKey' in input ? input.roundKey : '';
+    const round = current.rounds.find((candidate) => candidate.roundKey === roundKey);
+    if (round === undefined) {
+      throw new UiRuntimeApiError(
+        'main-topic.round-not-found',
+        APP_OWNER,
+        `conversation round not found: ${roundKey}`,
+        'refresh the conversation and select an existing round',
+        404,
+      );
+    }
+    if (round.removable !== true) {
+      throw new UiRuntimeApiError(
+        'main-topic.round-active',
+        APP_OWNER,
+        `conversation round ${roundKey} is still active or awaiting resolution`,
+        'stop or complete the active task before removing it from conversation history',
+        409,
+      );
+    }
+    persistWithRollback([round.roundKey]);
+    return { removedRoundKeys: [round.roundKey], projection: await this.readMainTopic() };
   }
 
   private async snapshotsWithIdentitySource(): Promise<readonly RuntimeTaskSnapshotInput[]> {
     const snapshots = this.taskListSnapshots();
     const taskIdentity = this.options.taskIdentity;
-    if (taskIdentity === undefined || snapshots.length === 0) {
-      return snapshots;
-    }
     const identities = new Map<string, TaskIdentityRecord>();
-    const enriched = await Promise.all(snapshots.map(async (snapshot): Promise<RuntimeTaskSnapshotInput> => {
-      const identity = await taskIdentity.read({ organId: this.options.organId, taskId: snapshot.taskId });
-      if (identity !== undefined) identities.set(snapshot.taskId.value, identity);
-      return identity === undefined
-        ? snapshot
-        : {
-          ...snapshot,
-          identitySource: identity.source,
-          ...(identity.title === undefined ? {} : { semanticTitle: identity.title }),
-          ...(identity.taskFlow === undefined ? {} : { taskFlow: identity.taskFlow }),
-        };
-    }));
+    const enriched = taskIdentity === undefined
+      ? snapshots
+      : await Promise.all(snapshots.map(async (snapshot): Promise<RuntimeTaskSnapshotInput> => {
+        const identity = await taskIdentity.read({ organId: this.options.organId, taskId: snapshot.taskId });
+        if (identity !== undefined) identities.set(snapshot.taskId.value, identity);
+        return identity === undefined
+          ? snapshot
+          : {
+            ...snapshot,
+            identitySource: identity.source,
+            ...(identity.title === undefined ? {} : { semanticTitle: identity.title }),
+            ...(identity.taskFlow === undefined ? {} : { taskFlow: identity.taskFlow }),
+          };
+      }));
     const withExecutionFacts = await this.withExecutionReadFacts(enriched, identities,
-      await this.subscriptionControl?.list() ?? [], this.boundProjectSource());
+      await this.subscriptionControl?.list() ?? [], this.boundProjectSource(), this.options.checkpointStoreFor);
     return projectParentExecutions(withExecutionFacts);
   }
 
@@ -5483,12 +5991,14 @@ export class UiRuntimeService {
     // actor when the real HTTP entry decoded them. Absence stays absent: an
     // interaction with no event time is not shown with a fake task time, and an
     // interaction with no human actor is never relabeled human.
+    const taskRefs = this.explicitInteractionTaskRefs(interactions, tasks);
     const recentInputs = interactions
-      .filter((interaction) => interaction.occurredAt !== undefined)
+      .filter((interaction) => interaction.occurredAt !== undefined
+        && !this.isInteractionHiddenInFlow(interaction, taskRefs.get(interaction.interactionId), tasks))
       .sort((left, right) => (right.occurredAt ?? '').localeCompare(left.occurredAt ?? ''))
       .slice(0, 5)
       .map((interaction) => {
-        const taskRef = this.explicitInteractionTaskRef(interaction);
+        const taskRef = taskRefs.get(interaction.interactionId);
         return {
           text: interaction.rawInput,
           receivedAt: interaction.occurredAt!,
@@ -5514,9 +6024,12 @@ export class UiRuntimeService {
 
   private explicitInteractionFacts(
     selection: ProductReadSelection,
+    snapshots: readonly RuntimeTaskSnapshotInput[],
   ): readonly ProductInteractionFact[] {
-    return this.explicitIntake.exportState().interactions.map((interaction) => {
-      const taskRef = this.explicitInteractionTaskRef(interaction);
+    const interactions = this.explicitIntake.exportState().interactions;
+    const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
+    return interactions.map((interaction) => {
+      const taskRef = taskRefs.get(interaction.interactionId);
       return {
         interactionId: interaction.interactionId,
         state: interaction.state,
@@ -5538,6 +6051,9 @@ export class UiRuntimeService {
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     return interactions.flatMap((interaction) => {
       const recordedTaskRef = taskRefs.get(interaction.interactionId);
+      if (this.isInteractionHiddenInFlow(interaction, recordedTaskRef, snapshots)) {
+        return [];
+      }
       // A task session only carries interactions the owner actually bound to
       // that task. An unbound draft, clarification or status query stays in the
       // project overview; the selected task id is never a fallback owner.
@@ -5793,7 +6309,7 @@ export class UiRuntimeService {
         observedAt,
         taskList,
         agentActivity,
-        interactions: { ok: true, value: this.explicitInteractionFacts(selection) },
+        interactions: { ok: true, value: this.explicitInteractionFacts(selection, snapshots) },
         inspections: await this.productInspectionFacts(selected),
         memory: await this.productMemoryRead(),
       },
@@ -5878,7 +6394,11 @@ export class UiRuntimeService {
     const facts = await this.productBoardReadFacts(selection);
     const boardIndex = composeProductBoardIndex(facts.input);
     const selectedTaskId = selection.taskId;
-    const taskEvents: readonly ProductTaskEventFact[] = selectedTaskId === undefined
+    const allInteractions = this.explicitIntake.exportState().interactions;
+    const hiddenSelectedTask = selectedTaskId !== undefined
+      && this.isTaskHiddenInFlow(selectedTaskId.value, allInteractions, facts.snapshots);
+    const visibleToolEvents = hiddenSelectedTask ? [] : toolEvents;
+    const taskEvents: readonly ProductTaskEventFact[] = selectedTaskId === undefined || hiddenSelectedTask
       ? []
       : facts.snapshots
           .filter((snapshot) => snapshot.taskId.value === selectedTaskId.value)
@@ -5889,7 +6409,7 @@ export class UiRuntimeService {
       organId: this.options.organId,
       messages: this.explicitInteractionMessages(selection, this.options.organId, facts.snapshots),
       taskEvents,
-    }), ...toolEvents.map(toolEvent => ({
+    }), ...visibleToolEvents.map(toolEvent => ({
       ref: { eventId: toolEvent.eventId, sourceId: 'runtime-task-event', scope: { organId: this.options.organId, taskId: toolEvent.scope.taskId } },
       targetRef: { kind: 'interaction' as const, taskRef: toolEvent.scope.taskId, scope: toolEvent.scope },
       actor: { kind: 'unknown' as const, sourceKind: 'runtime-task-event', sourceRef: toolEvent.kind },
@@ -5909,7 +6429,7 @@ export class UiRuntimeService {
     });
     const result: ProductSessionReadWithDebug = {
       boardIndex,
-      ...(selectedTaskId === undefined ? {} : { toolEvents }),
+      ...(selectedTaskId === undefined ? {} : { toolEvents: visibleToolEvents }),
       ...(usage.ok ? { usage: usage.value } : { usage: null, usageFailure: usage.failure }),
       messages: sessionId === undefined
         ? messages
@@ -5919,9 +6439,12 @@ export class UiRuntimeService {
           || (message.ref.sourceId === 'explicit-intake' && message.ref.eventId === sessionId)),
     };
     if (!options.debugRequest || selectedTaskId !== undefined) return result;
+    const debugTaskRefs = this.explicitInteractionTaskRefs(allInteractions, facts.snapshots);
+    const visibleInteractions = allInteractions.filter((interaction) =>
+      !this.isInteractionHiddenInFlow(interaction, debugTaskRefs.get(interaction.interactionId), facts.snapshots));
     const currentInteraction = sessionId === undefined
-      ? this.explicitIntake.exportState().interactions.at(-1)
-      : this.explicitIntake.exportState().interactions.find((interaction) => interaction.interactionId === sessionId);
+      ? visibleInteractions.at(-1)
+      : visibleInteractions.find((interaction) => interaction.interactionId === sessionId);
     if (currentInteraction === undefined) {
       return { ...result, debug: {
         request: { ok: false, failure: {
@@ -5982,7 +6505,7 @@ export class UiRuntimeService {
     for (const task of runtimeTasks) {
       if (selection.taskId !== undefined && task.taskId.value !== selection.taskId.value) continue;
       const request = task.inputRequest;
-      if (request === undefined) continue;
+      if (task.state !== 'waiting' || request === undefined) continue;
       return this.taskInputRequestDecision(task.taskId, task.title, request, selection);
     }
     // The new-task flow surfaces a user-facing parent Task and executes a child
@@ -5996,7 +6519,7 @@ export class UiRuntimeService {
         if (snapshot.executionLineage?.parentTaskId.value === selection.taskId.value) childIds.add(snapshot.taskId.value);
       }
       const child = runtimeTasks.find((task) =>
-        childIds.has(task.taskId.value) && task.inputRequest !== undefined);
+        childIds.has(task.taskId.value) && task.state === 'waiting' && task.inputRequest !== undefined);
       if (child?.inputRequest !== undefined) {
         const title = runtimeTasks.find(task => task.taskId.value === selection.taskId?.value)?.title ?? child.title;
         return this.taskInputRequestDecision(selection.taskId, title, child.inputRequest, selection);
@@ -6186,6 +6709,24 @@ export class UiRuntimeService {
     }
     const taskId = id('task', rawTaskId);
     const task = this.coordinatorOrQueuedTaskSnapshot(taskId);
+    const boundProjectKey = this.options.projectKey;
+    const taskBelongsToBoundProject = (candidate: RuntimeTaskSnapshot): boolean => {
+      // Unassigned tasks retain their existing visibility rule. A bound project
+      // only excludes tasks with an explicit Board in another project.
+      if (boundProjectKey === undefined || candidate.boardOwner === undefined) return true;
+      return candidate.boardOwner.scope === 'project'
+        && candidate.boardOwner.projectId === boundProjectKey;
+    };
+    const rejectOutOfScopeTask = (): never => {
+      throw new UiRuntimeApiError(
+        'explicit-brain.task-outside-serve-scope',
+        APP_OWNER,
+        'task is outside the serve-bound project Board',
+        'use a task from the serve-bound project',
+        403,
+      );
+    };
+    if (!taskBelongsToBoundProject(task)) rejectOutOfScopeTask();
     let execution = task;
     if (!hasOwnExecutionOrFailure(task) && this.options.taskIdentity !== undefined && this.subscriptionControl !== undefined) {
       const snapshots = this.coordinator.taskSnapshots();
@@ -6197,9 +6738,11 @@ export class UiRuntimeService {
       const lineage = executionLineageByChildId(snapshots.map(toRuntimeTaskSnapshotInput), identities,
         await this.subscriptionControl.list());
       const children = snapshots.filter(snapshot => lineage.get(snapshot.taskId.value)?.parentTaskId.value === taskId.value);
+      if (children.some(child => !taskBelongsToBoundProject(child))) rejectOutOfScopeTask();
       if (children.length > 1) return { task, ambiguous: children.map(child => child.taskId.value) };
       if (children[0] !== undefined) execution = children[0];
     }
+    if (!taskBelongsToBoundProject(execution)) rejectOutOfScopeTask();
     return { task, execution };
   }
 
@@ -6224,6 +6767,134 @@ export class UiRuntimeService {
       const result = selectProductOutput(await this.authoritativePublicOutputForTask(execution.taskId), binding);
       return { taskId: rawTaskId, title: task.title, executionTaskId: execution.taskId.value, status: execution.state,
         publicationState: result.publication?.state ?? 'unavailable', ...result, blocker: this.explicitTaskBlocker(execution) };
+    };
+  }
+
+  private explicitProjectSnapshotReader(interaction: ExplicitInteractionSnapshot):
+    ((members?: readonly string[]) => Promise<unknown>) | undefined {
+    const projectKey = this.options.projectKey;
+    const roster = this.options.agentRoster;
+    if (projectKey === undefined || roster === undefined
+      || roster.filter(agent => managementRoleForAgent(agent) === 'project-lead').length !== 1
+      || (interaction.workspace !== undefined && interaction.workspace.projectKey !== projectKey)) return undefined;
+
+    const declared = roster.filter(agent => managementRoleForAgent(agent) !== 'ceo').map(agent => ({
+      agent,
+      memberRef: managementRoleForAgent(agent) === 'project-lead' ? this.defaultBoardOwner().actorId : agent.agentId,
+    }));
+    if (new Set(declared.map(member => member.memberRef)).size !== declared.length) return undefined;
+    return async (requested) => {
+      const selected = requested === undefined ? declared : requested.map(ref => {
+        const matches = declared.filter(member => member.memberRef === ref);
+        if (matches.length !== 1) {
+          throw new UiRuntimeApiError('project.snapshot.member-unavailable', APP_OWNER,
+            'member is absent or ambiguous in the authorized project roster', 'select an exact member from the project snapshot', 404);
+        }
+        return matches[0]!;
+      });
+      const observedAt = this.now().toISOString();
+      const tasks = this.coordinator.taskSnapshots();
+      const allocations = (this.options.journal?.replay() ?? []).flatMap(record =>
+        record.kind === 'operation.prepared' ? [record.allocation] : []);
+      const active = allocations.flatMap(allocation => {
+        const task = tasks.find(task => task.taskId.value === allocation.taskId.value
+          && task.operationId === allocation.operationId.value && task.executionEpoch === allocation.executionEpoch
+          && (task.boardOwner === undefined || (task.boardOwner.scope === 'project' && task.boardOwner.projectId === projectKey))
+          && (task.state === 'running' || task.state === 'settling'));
+        return task === undefined ? [] : [{ allocation, task }];
+      });
+      const paths = this.readResources?.runtimePaths ?? this.options.runtimePaths;
+      const sessionFacts = paths?.projectKey === projectKey && active.length > 0 ? await (async () => {
+        try {
+          const sessions = await new SessionStore(paths).list();
+          return { sessions: await Promise.allSettled(sessions.map(async session => ({
+            session, run: await readRunManifest(paths, session.sessionId),
+          }))) };
+        } catch {
+          return { failure: 'session-store-unavailable' };
+        }
+      })() : { failure: 'session-source-unavailable' };
+      const actor = interaction.actor;
+      const requesterTasks = new Set<string>();
+      let requesterSource: 'available' | 'identity-unavailable' | 'task-source-unavailable' =
+        'identity-unavailable';
+      if (actor?.kind === 'human' && actor.sourceKind === 'product-principal'
+        && actor.sourceRef === this.options.principalOwner) {
+        try {
+          requesterSource = 'task-source-unavailable';
+          const snapshots = await this.snapshotsWithIdentitySource();
+          const identities = new Map(snapshots.map(task => [task.taskId.value, task.identitySource]));
+          const interactions = this.explicitIntake.exportState().interactions.filter(candidate =>
+            candidate.actor?.kind === 'human' && candidate.actor.sourceKind === 'product-principal'
+            && candidate.actor.sourceRef === actor.sourceRef
+            && candidate.confirmation?.intent === 'create'
+            && (candidate.workspace === undefined || candidate.workspace.projectKey === projectKey));
+          const refs = this.explicitInteractionTaskRefs(interactions, snapshots);
+          for (const candidate of interactions) {
+            const taskId = refs.get(candidate.interactionId)?.value;
+            const source = taskId === undefined ? undefined : identities.get(taskId);
+            const confirmation = candidate.confirmation;
+            if (taskId !== undefined && source !== undefined && confirmation !== undefined
+              && source.draftId === confirmation.draftId && source.inputRevision === confirmation.inputRevision
+              && source.confirmationRef === confirmation.confirmationRef) requesterTasks.add(taskId);
+          }
+          for (const snapshot of snapshots) {
+            const parentId = snapshot.executionLineage?.parentTaskId.value;
+            if (parentId !== undefined && requesterTasks.has(parentId)) requesterTasks.add(snapshot.taskId.value);
+          }
+          if (this.options.taskIdentity !== undefined) requesterSource = 'available';
+        } catch {
+          requesterSource = 'task-source-unavailable';
+        }
+      }
+      const currentTasks = new Map(this.coordinator.taskSnapshots().map(task => [task.taskId.value, task]));
+      const sessionReadFailed = sessionFacts.sessions?.some(result => result.status === 'rejected'
+        && (!(result.reason instanceof AppLifecycleError) || result.reason.code !== 'run-manifest-missing'));
+      const summarize = (task: RuntimeTaskSnapshot) => ({
+        taskId: task.taskId.value, title: task.title, state: task.state, updatedAt: task.updatedAt,
+        requesterRelation: requesterTasks.has(task.taskId.value) ? 'same-requester' : 'unverified',
+      });
+      const members = selected.map(({ agent, memberRef }) => {
+        const board = this.taskBoard({ scope: 'project', projectId: projectKey, actorId: memberRef });
+        const executions = active.filter(({ allocation }) => allocation.configuredAgentId === agent.agentId).map(({ allocation, task }) => {
+          const stillCurrent = currentTasks.get(task.taskId.value);
+          if (stillCurrent === undefined || stillCurrent.operationId !== task.operationId || stillCurrent.executionEpoch !== task.executionEpoch
+            || (stillCurrent.boardOwner !== undefined && (stillCurrent.boardOwner.scope !== 'project' || stillCurrent.boardOwner.projectId !== projectKey))
+            || (stillCurrent.state !== 'running' && stillCurrent.state !== 'settling')) return undefined;
+          const events = stillCurrent.recentEvents.filter(event => event.operationId === allocation.operationId.value
+            && event.executionEpoch === allocation.executionEpoch);
+          const activity = events.at(-1);
+          const turns = new Set(events.flatMap(event => event.turnId === undefined ? [] : [event.turnId]));
+          const matchingSessions = sessionFacts.sessions?.flatMap(result => result.status === 'fulfilled'
+            && result.value.run.agentId === agent.agentId
+            && result.value.run.scope.organId.value === this.options.organId.value
+            && result.value.run.runtimeId === allocation.runtimeId
+            && result.value.run.operationId.value === allocation.operationId.value
+            && result.value.run.executionEpoch === allocation.executionEpoch
+            && result.value.run.taskId.value === task.taskId.value ? [result.value.session] : []);
+          const session = matchingSessions?.length === 1 ? matchingSessions[0] : undefined;
+          return {
+            ...summarize(stillCurrent), runtimeId: allocation.runtimeId, executionEpoch: allocation.executionEpoch,
+            operationId: allocation.operationId.value, assignmentId: allocation.assignmentId,
+            ...(turns.size === 1 ? { turnId: [...turns][0] } : {}),
+            activity: activity === undefined ? null : { kind: activity.kind, state: activity.state, occurredAt: activity.occurredAt },
+            session: session === undefined ? { state: 'unknown', reason: sessionFacts.failure
+              ?? (matchingSessions?.length ? 'multiple-session-bindings'
+                : sessionReadFailed ? 'session-binding-read-failed' : 'no-current-session-binding') } : {
+              sessionId: session.sessionId, state: session.state, observedAt: session.records.at(-1)?.occurredAt,
+            },
+          };
+        }).filter(entry => entry !== undefined);
+        return {
+          memberRef, configuredAgentId: agent.agentId, role: agent.roleId,
+          status: executions.length > 0 ? 'busy' : 'unknown',
+          ...(executions.length > 0 ? {} : { statusReason: 'member-runtime-presence-unbound' }),
+          board: { current: board.current.map(entry => summarize(entry.task)), history: board.history.map(entry => summarize(entry.task)) },
+          executions,
+        };
+      });
+      return { projectKey, observedAt, members, requesterSource, coverage: 'configured-roster-and-bound-task-executions',
+        unassigned: tasks.filter(task => task.boardOwner === undefined).map(summarize) };
     };
   }
 
@@ -6272,26 +6943,32 @@ export class UiRuntimeService {
    * callers that only need task state.
    */
   async taskDashboardWithPlan(taskId: TaskId, agentSelection?: DecodedTaskAgentActivitySelectionQuery): Promise<RuntimeTaskDashboardView> {
-    const { task, executionTaskId } = await this.taskSnapshotWithParentExecutionTarget(taskId);
-    const withPublication = await this.taskDashboardWithPublication(taskId, task);
-    const plan = await this.executionPlanForTask(taskId);
-    const identity = await this.options.taskIdentity?.read({ organId: this.options.organId, taskId });
-    const resumeAction = await this.taskDashboardResumeAction(task, executionTaskId);
-    return {
-      ...withPublication,
-      ...(identity?.title === undefined ? {} : { semanticTitle: identity.title }),
-      ...(plan === undefined ? {} : { plan }),
-      ...resumeAction,
-      taskPlanHistory: await this.boundTaskPlanHistory(taskId),
-      agentActivity: await this.taskAgentActivityFor(this.boundProjectSource(), this.mode, taskId, agentSelection),
-    };
+    try {
+      const { task, executionTaskId } = await this.taskSnapshotWithParentExecutionTarget(taskId);
+      const withPublication = await this.taskDashboardWithPublication(taskId, task);
+      const plan = await this.executionPlanForTask(taskId);
+      const identity = await this.options.taskIdentity?.read({ organId: this.options.organId, taskId });
+      const resumeAction = await this.taskDashboardResumeAction(task, executionTaskId);
+      return {
+        ...withPublication,
+        ...(identity?.title === undefined ? {} : { semanticTitle: identity.title }),
+        ...(plan === undefined ? {} : { plan }),
+        ...resumeAction,
+        taskPlanHistory: await this.boundTaskPlanHistory(taskId),
+        agentActivity: await this.taskAgentActivityFor(this.boundProjectSource(), this.mode, taskId, agentSelection),
+      };
+    } catch (error) {
+      throw apiError(error);
+    }
   }
 
   // Main Topic needs published output and state, not plan/activity reads. Both
   // consumers project the same scoped execution snapshot with public output.
   private async taskDashboardWithPublication(taskId: TaskId, task: RuntimeTaskSnapshot): Promise<RuntimeTaskDashboardView> {
+    const withCheckpoint = await this.withExactTaskCycleCheckpointRead(task);
     const publicOutput = await this.authoritativePublicOutputForTask(taskId);
-    return runtimeTaskDashboard(task, this.mode, runtimeLivenessInput(task, this.now().toISOString()), publicOutput);
+    return runtimeTaskDashboard(withCheckpoint, this.mode,
+      runtimeLivenessInput(withCheckpoint, this.now().toISOString()), publicOutput);
   }
 
   private async taskAgentActivityFor(
@@ -6719,7 +7396,15 @@ export class UiRuntimeService {
     const declared = catalog.projects.find((project) => project.projectKey === projectKey);
     if (declared !== undefined) return declared;
     const bound = this.boundProjectSource();
-    return bound?.projectKey === projectKey ? bound : undefined;
+    if (bound?.projectKey !== projectKey) return undefined;
+    const paths = this.readResources?.runtimePaths ?? this.options.runtimePaths;
+    if (paths === undefined) return bound;
+    try {
+      const manifest = await resolveProjectSourceManifest(paths);
+      return manifest.displayName === undefined ? bound : { ...bound, displayName: manifest.displayName };
+    } catch {
+      return bound;
+    }
   }
 
   /**
@@ -6797,7 +7482,8 @@ export class UiRuntimeService {
     const { byTaskId, failure: identityFailure } = await this.scopeCommittedIdentities(source, mode);
     const subscriptions = await this.scopeSubscriptions(source, mode, byTaskId);
     const snapshots = await this.withExecutionReadFacts(this.coordinator.taskSnapshots().map((snapshot) =>
-      this.snapshotWithScopeIdentity(snapshot, byTaskId.get(snapshot.taskId.value))), byTaskId, subscriptions.snapshots, source);
+      this.snapshotWithScopeIdentity(snapshot, byTaskId.get(snapshot.taskId.value))), byTaskId, subscriptions.snapshots,
+      source, this.options.checkpointStoreFor);
     const rows = taskRowsOf(snapshots, mode).map((task) => ({
       scope: { kind: 'task' as const, projectKey: source.projectKey, mode, taskId: task.taskId },
       task,
@@ -6832,6 +7518,7 @@ export class UiRuntimeService {
     identities: ReadonlyMap<string, TaskIdentityRecord>,
     subscriptions: readonly SubscriptionSnapshot[],
     liveSource?: ConfiguredProjectReadSource,
+    checkpointStoreFor: (taskId: TaskId, cycleId: CycleId) => PublicOutputCheckpointStore = this.options.checkpointStoreFor,
   ): Promise<readonly RuntimeTaskSnapshotInput[]> {
     const lineage = executionLineageByChildId(snapshots, identities, subscriptions);
     return await Promise.all(snapshots.map(async (snapshot) => {
@@ -6839,12 +7526,69 @@ export class UiRuntimeService {
       const target = liveSource === undefined ? undefined
         : await this.verifyControllableTaskTarget(snapshot.taskId, liveSource.projectKey, this.mode);
       const controlTarget = target === undefined ? undefined : { projectKey: target.projectKey, mode: this.options.mode };
+      const withCheckpoint = await this.withExactTaskCycleCheckpointRead(snapshot, checkpointStoreFor);
       return {
-        ...snapshot,
+        ...withCheckpoint,
         ...(relation === undefined ? {} : { executionLineage: relation }),
         ...(controlTarget === undefined ? {} : { controlTarget }),
       };
     }));
+  }
+
+  /**
+   * A cold hydration reads the canonical control journal. Historical execution
+   * checkpoints may instead be in the task's exact per-cycle journal. Read that
+   * same task/cycle and operation epoch back without treating occurrence success
+   * as public publication or crossing into another execution identity.
+   */
+  private async withExactTaskCycleCheckpointRead<
+    T extends Pick<RuntimeTaskSnapshotInput, 'taskId' | 'state' | 'currentState' | 'nextStep' | 'operationId' | 'executionEpoch' | 'checkpoint' | 'error' | 'allowedActions'>,
+  >(
+    task: T,
+    checkpointStoreFor: (taskId: TaskId, cycleId: CycleId) => PublicOutputCheckpointStore = this.options.checkpointStoreFor,
+  ): Promise<T> {
+    if (task.checkpoint !== undefined) return task;
+    const cycleIdValue = (task as T & RuntimeTaskSnapshotWithCycle).cycleId;
+    if (cycleIdValue === undefined || task.operationId === undefined || task.executionEpoch === undefined) return task;
+    const cycleId = id('cycle', cycleIdValue);
+    const taskScope: ScopeRef = { organId: this.options.organId, taskId: task.taskId, cycleId };
+    const operationScope: ScopeRef = { ...taskScope, operationId: id('operation', task.operationId) };
+    const store = checkpointStoreFor(task.taskId, cycleId);
+    const latest = await store.readLatest(operationScope) ?? await store.readLatest(taskScope);
+    if (latest === null) return task;
+    const scope = latest.checkpoint.scope;
+    const sameTaskCycle = scope.organId.value === taskScope.organId.value
+      && scope.taskId?.value === task.taskId.value
+      && scope.cycleId?.value === cycleId.value;
+    const sameOperation = scope.operationId === undefined || scope.operationId.value === task.operationId;
+    if (!sameTaskCycle || !sameOperation || latest.checkpoint.executionEpoch !== task.executionEpoch) return task;
+
+    const checkpoint: NonNullable<RuntimeTaskSnapshotInput['checkpoint']> = {
+      checkpointId: latest.checkpoint.id.value,
+      seq: latest.checkpoint.seq,
+      outcome: latest.checkpoint.outcome,
+      summary: latest.checkpoint.summary,
+    };
+    const coldRecoveryClaim = task.state === 'blocked'
+      && task.currentState === '进程已重启或缺少终态 checkpoint';
+    if (!coldRecoveryClaim) return { ...task, checkpoint } as T;
+    if (latest.checkpoint.outcome !== 'succeeded') {
+      return {
+        ...task,
+        currentState: runtimeTaskStateLabel(latest.checkpoint.outcome as LifecycleState),
+        nextStep: task.error?.nextAction ?? task.nextStep,
+        checkpoint,
+      } as T;
+    }
+    return {
+      ...task,
+      state: 'succeeded',
+      currentState: runtimeTaskStateLabel('succeeded'),
+      nextStep: '查看任务详情',
+      allowedActions: ['start'],
+      checkpoint,
+      error: undefined,
+    } as T;
   }
 
   private async readDurableInventory(
@@ -6918,7 +7662,10 @@ export class UiRuntimeService {
       const subscriptions = await this.scopeSubscriptions(source, mode, byTaskId);
       if (subscriptions.failure !== undefined) failures.push(subscriptions.failure);
       const snapshots = await this.withExecutionReadFacts(inventory.entries.map((entry) =>
-        this.snapshotWithScopeIdentity(entry.snapshot, byTaskId.get(entry.snapshot.taskId.value))), byTaskId, subscriptions.snapshots);
+        this.snapshotWithScopeIdentity(entry.snapshot, byTaskId.get(entry.snapshot.taskId.value))), byTaskId, subscriptions.snapshots,
+        undefined, (taskId, cycleId) => new FileCheckpointStore(
+          uiRuntimeTaskCheckpointPath(source.checkpointsRoot, mode, taskId, cycleId),
+        ));
       for (const task of taskRowsOf(snapshots, mode)) {
         rows.push({
           scope: { kind: 'task', projectKey: source.projectKey, mode, taskId: task.taskId },
@@ -6938,7 +7685,7 @@ export class UiRuntimeService {
     return {
       surface: 'runtime-project',
       scope: { kind: 'project', projectKey: source.projectKey },
-      label: basename(source.workspaceCwd),
+      label: source.displayName ?? basename(source.workspaceCwd),
       workspaceCwd: source.workspaceCwd,
       observedAt: this.now().toISOString(),
       tasks: rows,
@@ -6956,11 +7703,61 @@ export class UiRuntimeService {
     return { ok: true, value: this.projectProjection(source, rows, failures) };
   }
 
+  async projectRoster(projectKey: string): Promise<RuntimeReadResult<{
+    readonly machine: string;
+    readonly projectKey: string;
+    readonly rosterState: 'configured' | 'not-initialized';
+    readonly members: readonly {
+      readonly memberId?: string;
+      readonly memberName: string;
+      readonly agentId: string;
+      readonly roleId: string;
+      readonly canonicalAddress: string;
+      readonly systemPrompt?: string;
+      readonly rolePrompt?: string;
+      readonly provider?: string;
+      readonly model?: string;
+      readonly sessions: readonly { readonly sessionId: string; readonly state: string }[];
+    }[];
+  }>> {
+    const source = await this.findProjectSource(projectKey);
+    if (source === undefined) return { ok: false, failure: unknownProjectFailure(projectKey) };
+    const boundProject = this.options.projectKey ?? 'default';
+    const roster = source.projectKey === boundProject ? this.options.agentRoster : undefined;
+    const storeSnapshot = this.controlRosterStore.readSnapshot();
+    const storedMembers = storeSnapshot.projects[source.projectKey] ?? [];
+    if ((!roster || roster.length === 0) && storedMembers.length === 0) {
+      return { ok: true, value: { machine: this.machineName, projectKey: source.projectKey, rosterState: 'not-initialized', members: [] } };
+    }
+    const baseMembers = this.mergedRosterMembers(source.projectKey, storedMembers).map((member) => ({
+      ...(member.memberId ? { memberId: member.memberId } : {}),
+      memberName: member.memberName,
+      agentId: member.agentId,
+      roleId: member.roleId,
+      canonicalAddress: formatCanonicalAgentAddress({ machine: this.machineName, project: source.projectKey, name: member.memberName }),
+      ...(member.systemPrompt ? { systemPrompt: member.systemPrompt } : {}),
+      ...(member.rolePrompt ? { rolePrompt: member.rolePrompt } : {}),
+      ...(member.provider ? { provider: member.provider } : {}),
+      ...(member.model ? { model: member.model } : {}),
+      sessions: [],
+    }));
+    return {
+      ok: true,
+      value: {
+        machine: this.machineName,
+        projectKey: source.projectKey,
+        rosterState: 'configured',
+        members: baseMembers,
+      },
+    };
+  }
+
   /**
-   * Public system read: every configured project in the current control root.
-   * `taskCount` is the sum of the returned project rows, never the current
-   * instance `listTasks()` total, so a bound project cannot masquerade as the
-   * whole installation.
+   * Public system read: every visible configured project in the current control
+   * root. `taskCount` is the sum of the returned project rows, never the current
+   * instance `listTasks()` total. An explicitly requested bound project remains
+   * available through projectRead, but system inventory does not add it back
+   * after the catalog has excluded it.
    */
   async systemRead(): Promise<RuntimeSystemReadProjection> {
     const catalog = await this.resolveProjectCatalog();
@@ -6972,9 +7769,10 @@ export class UiRuntimeService {
     }));
     const projects: RuntimeProjectReadProjection[] = [];
     const sources = [...catalog.projects];
-    const bound = this.boundProjectSource();
-    if (bound !== undefined && !sources.some((source) => source.projectKey === bound.projectKey)) sources.push(bound);
+    const seenProjectKeys = new Set<string>();
     for (const source of sources) {
+      if (seenProjectKeys.has(source.projectKey)) continue;
+      seenProjectKeys.add(source.projectKey);
       const { rows, failures: projectFailures } = await this.projectReadRows(source);
       projects.push(this.projectProjection(source, rows, projectFailures));
       failures.push(...projectFailures);
@@ -8335,6 +9133,50 @@ export class UiRuntimeService {
         readonly finalSubmissions?: readonly PersistedFinalSubmitReceipt[];
       }).finalSubmissions ?? [],
     );
+    this.hiddenMainTopicRoundKeys.clear();
+    const extraState = restored as RuntimeExplicitBrainJournalState & {
+      readonly hiddenRoundKeys?: readonly string[];
+      readonly implicitOrchestrationLimit?: number;
+      readonly projectMembersByProject?: Record<string, readonly ProjectMemberRecord[]>;
+    };
+    for (const roundKey of extraState.hiddenRoundKeys ?? []) {
+      if (typeof roundKey === 'string' && roundKey.length > 0) this.hiddenMainTopicRoundKeys.add(roundKey);
+    }
+    if (!this.hasFileControlRosterStore) {
+      const currentSnapshot = this.controlRosterStore.readSnapshot();
+      const restoredProjects = extraState.projectMembersByProject;
+      const restoredLimit = extraState.implicitOrchestrationLimit;
+      if (
+        (restoredProjects && typeof restoredProjects === 'object' && Object.keys(currentSnapshot.projects).length === 0)
+        || (typeof restoredLimit === 'number' && Number.isSafeInteger(restoredLimit) && restoredLimit >= 1 && currentSnapshot.implicitOrchestrationMaxRuntimes === undefined)
+      ) {
+        const journalKey = this.options.interactionJournal ?? this.options.journal;
+        const syncOnly = createJournalSharedControlDomainRosterStore(journalKey);
+        syncOnly.update((draft) => {
+          if (draft.implicitOrchestrationMaxRuntimes === undefined && typeof restoredLimit === 'number' && Number.isSafeInteger(restoredLimit) && restoredLimit >= 1) {
+            (draft as { implicitOrchestrationMaxRuntimes?: number }).implicitOrchestrationMaxRuntimes = restoredLimit;
+          }
+          if (restoredProjects && typeof restoredProjects === 'object') {
+            for (const [projectKey, members] of Object.entries(restoredProjects)) {
+              if (!draft.projects[projectKey] && Array.isArray(members)) {
+                draft.projects[projectKey] = members.map((member) => ({ ...member }));
+              }
+            }
+          }
+        });
+      }
+      const synced = this.controlRosterStore.readSnapshot();
+      if (synced.implicitOrchestrationMaxRuntimes !== undefined) {
+        this.implicitOrchestrationLimit = synced.implicitOrchestrationMaxRuntimes;
+        this.implicitConcurrencyCustomized = true;
+      }
+    } else {
+      const fileSnapshot = this.controlRosterStore.readSnapshot();
+      if (fileSnapshot.implicitOrchestrationMaxRuntimes !== undefined) {
+        this.implicitOrchestrationLimit = fileSnapshot.implicitOrchestrationMaxRuntimes;
+        this.implicitConcurrencyCustomized = true;
+      }
+    }
     this.explicitBrainTraceRecords.length = 0;
     this.explicitBrainTraceRecords.push(...(restored.decisionTraces ?? []).map((record) => structuredClone(record)));
     this.dispatchLedger.clear();
@@ -8400,6 +9242,16 @@ export class UiRuntimeService {
       this.persistExplicitBrainState();
       return interactionId;
     } catch (error) {
+      if (error instanceof ExplicitIntakeError
+        && (error.code === 'idempotency-conflict' || error.code === 'idempotency-scope-incomplete')) {
+        throw new UiRuntimeApiError(
+          `explicit-brain.${error.code}`,
+          error.owner,
+          error.message,
+          error.nextAction,
+          409,
+        );
+      }
       throw apiError(error);
     }
   }
@@ -8415,7 +9267,21 @@ export class UiRuntimeService {
   private async resolveExplicitInputWorkspace(input: ExplicitInputSubmission): Promise<ExplicitInput> {
     const requested = input.workspaceRequest === undefined ? input.workspace : input.workspaceRequest;
     const { workspace: _workspace, workspaceRequest: _workspaceRequest, ...plain } = input;
-    if (requested === undefined) return plain;
+    if (requested === undefined) {
+      if (input.idempotencyKey === undefined) return plain;
+      const workspaceCwd = this.options.workspaceRoot ?? this.options.runtimePaths?.workspaceCwd;
+      const projectKey = this.options.projectKey ?? this.options.runtimePaths?.projectKey;
+      if (workspaceCwd === undefined || projectKey === undefined) {
+        throw new UiRuntimeApiError(
+          'explicit-brain.idempotency-scope-unavailable',
+          APP_OWNER,
+          'the stable receive key cannot be bound without the serve-bound workspace',
+          'start the runtime with its project workspace before accepting stable submissions',
+          503,
+        );
+      }
+      return { ...plain, workspace: { workspaceCwd, projectKey } };
+    }
     const target = typeof requested === 'string'
       ? await this.resolveRequestedWorkspace(requested)
       : requested;
@@ -8567,12 +9433,14 @@ export class UiRuntimeService {
   }
 
   private async settleExplicitInterpretation(snapshot: ExplicitInteractionSnapshot): Promise<ExplicitInteractionSnapshot> {
-    const taskCandidates = this.coordinator.taskSnapshots().map((task) => ({
+    const taskSnapshots = this.coordinator.taskSnapshots();
+    const taskCandidates = taskSnapshots.map((task) => ({
       taskId: task.taskId.value,
       title: task.title,
       status: task.state,
       currentInput: task.input || task.directive,
     }));
+    const requestCandidateContext = await this.explicitRequestCandidateContext(snapshot, taskSnapshots);
     const interpreterInput = {
       interactionId: snapshot.interactionId,
       inputRevision: this.explicitIntake.inputRevision(snapshot.interactionId),
@@ -8580,7 +9448,9 @@ export class UiRuntimeService {
       rawInput: snapshot.rawInput,
       clarifications: snapshot.clarifications ?? [],
       taskCandidates,
+      requestCandidates: requestCandidateContext.candidates,
       readTaskResult: this.explicitTaskResultReader(snapshot),
+      readProjectSnapshot: this.explicitProjectSnapshotReader(snapshot),
       onStep: (step: ExplicitInteractionStepInput) => this.recordExplicitStep(snapshot.interactionId, step),
       ...(snapshot.workspace === undefined ? {} : {
         workspaceCwd: snapshot.workspace.workspaceCwd,
@@ -8594,7 +9464,13 @@ export class UiRuntimeService {
       this.persistExplicitBrainState();
       return await this.explicitIntake.inspect(snapshot.interactionId);
     }
+    if (interpreted.requestRelation?.kind === 'continue' && interpreted.requestRelation.action === 'resume-dispatch') {
+      const target = await this.validateExplicitRequestRelation(snapshot, interpreted.requestRelation, requestCandidateContext);
+      return await this.resumeRelatedExplicitDraft(snapshot, interpreted, target);
+    }
     if (interpreted.kind === 'clarification') {
+      const target = await this.validateExplicitRequestRelation(snapshot, interpreted.requestRelation, requestCandidateContext);
+      this.recordExplicitRequestRelation(snapshot.interactionId, interpreted.requestRelation, target);
       await this.explicitIntake.requestClarification(
         snapshot.interactionId,
         interpreted.question,
@@ -8603,8 +9479,10 @@ export class UiRuntimeService {
       this.persistExplicitBrainState();
       return await this.explicitIntake.inspect(snapshot.interactionId);
     }
+    const relationTarget = await this.validateExplicitRequestRelation(snapshot, interpreted.requestRelation, requestCandidateContext);
     // A general answer ends before task matching or requirement recording.
     if (interpreted.kind === 'answer') {
+      this.recordExplicitRequestRelation(snapshot.interactionId, interpreted.requestRelation, relationTarget);
       this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(snapshot.interactionId, interpreted.answer));
       return await this.explicitIntake.inspect(snapshot.interactionId);
     }
@@ -8617,6 +9495,15 @@ export class UiRuntimeService {
         'humanagent.runtime.explicit-brain',
         `interaction agent selected an unknown task: ${interpreted.matchedTaskId}`,
         'retry interpretation using one of the current task candidates',
+        409,
+      );
+    }
+    if (relationTarget !== undefined && relationTarget.snapshot.state === 'partial') {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-action-required',
+        'humanagent.runtime.explicit-brain',
+        'a partial request can only continue through its exact partial reference',
+        'continue the selected interaction with its current partialRef',
         409,
       );
     }
@@ -8640,11 +9527,24 @@ export class UiRuntimeService {
         409,
       );
     }
+    if (interpreted.kind === 'requirement' && relationTarget !== undefined
+      && ((interpreted.intent === 'create' && relationTarget.candidate.taskId !== undefined)
+        || ((interpreted.intent === 'append' || interpreted.intent === 'change')
+          && relationTarget.candidate.taskId !== matched?.taskId.value))) {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-action-conflict',
+        'humanagent.runtime.explicit-brain',
+        'request relation target does not match the selected requirement action',
+        'select the exact continuation target and its existing Task, or create an independent request',
+        409,
+      );
+    }
     const matchResult = {
       normalizedInput: interpreted.normalizedInput,
       matchedTasks: matched === undefined ? [] : [{ taskId: matched.taskId, relation: 'current' as const, status: matched.state }],
       knownFacts: interpreted.knownFacts,
     };
+    this.recordExplicitRequestRelation(snapshot.interactionId, interpreted.requestRelation, relationTarget);
     if (interpreted.kind === 'status-query') {
       // The status-only success fact, its request number and the counter
       // advance belong to the same explicit-brain.state save. A status query
@@ -8671,6 +9571,238 @@ export class UiRuntimeService {
       this.persistExplicitBrainState();
     }
     return await this.explicitIntake.inspect(snapshot.interactionId);
+  }
+
+  private async explicitRequestCandidateContext(
+    current: ExplicitInteractionSnapshot,
+    taskSnapshots = this.coordinator.taskSnapshots(),
+  ): Promise<ExplicitBrainRequestCandidateContext> {
+    const acceptedInteractions = this.explicitIntake.exportState().interactions
+      .filter((entry) => entry.workspace?.projectKey === current.workspace?.projectKey
+        || (entry.workspace === undefined && current.workspace === undefined));
+    const currentIndex = acceptedInteractions.findIndex((entry) => entry.interactionId === current.interactionId);
+    if (currentIndex < 0) return { candidates: [], targets: new Map() };
+    const acceptedBeforeCurrent = acceptedInteractions.slice(0, currentIndex);
+    const relationTaskIds = new Map<string, string>();
+    for (const entry of acceptedBeforeCurrent) {
+      const relation = entry.requestRelation;
+      if (relation?.kind === 'continue' && relation.taskId !== undefined) {
+        relationTaskIds.set(relation.targetInteractionId, relation.taskId);
+      }
+    }
+    const taskRefs = this.explicitInteractionTaskRefs(acceptedBeforeCurrent, await this.snapshotsWithIdentitySource());
+    const interactions = acceptedBeforeCurrent
+      .slice(-EXPLICIT_REQUEST_CANDIDATE_LIMIT);
+    const previousId = interactions.at(-1)?.interactionId;
+    const candidates: ExplicitBrainRequestCandidate[] = [];
+    const targets = new Map<string, { candidate: ExplicitBrainRequestCandidate; snapshot: ExplicitInteractionSnapshot; task: RuntimeTaskSnapshot | undefined }>();
+    for (const entry of interactions) {
+      const snapshot: ExplicitInteractionSnapshot = {
+        ...entry,
+        steps: entry.steps ?? [],
+        history: entry.history ?? [],
+      };
+      const taskId = taskRefs.get(entry.interactionId)?.value
+        ?? entry.draft?.matchedTasks.find((task) => task.relation === 'current')?.taskId.value
+        ?? (entry.draft === undefined ? undefined : this.dispatchLedger.get(entry.draft.draftId)?.taskId.value)
+        ?? (entry.revision === undefined ? undefined : this.dispatchLedger.get(entry.revision.draftId)?.taskId.value)
+        ?? relationTaskIds.get(entry.interactionId);
+      const task = taskId === undefined ? undefined : taskSnapshots.find((candidate) => candidate.taskId.value === taskId);
+      const requestId = task?.inputRequest?.requestId;
+      const candidate: ExplicitBrainRequestCandidate = {
+        candidateId: `request-${createHash('sha256').update(entry.interactionId).digest('hex').slice(0, 20)}`,
+        candidateKind: entry.interactionId === previousId ? 'previous' : 'historical',
+        interactionId: entry.interactionId,
+        ...(entry.requestNumber === undefined ? {} : { requestNumber: entry.requestNumber }),
+        state: entry.state,
+        summary: (entry.draft?.normalizedInput ?? entry.rawInput).slice(0, EXPLICIT_REQUEST_SUMMARY_LIMIT),
+        ...(taskId === undefined ? {} : { taskId }),
+        ...(entry.state === 'awaiting-clarification' && entry.clarifications?.at(-1)?.answer === undefined
+          ? { openClarification: {
+              question: entry.clarifications?.at(-1)?.question ?? entry.reply ?? '',
+              ...(entry.clarifications?.at(-1)?.options === undefined ? {} : { options: entry.clarifications!.at(-1)!.options }),
+            } }
+          : {}),
+        ...(task?.inputRequest === undefined || requestId === undefined ? {} : { openTaskInputRequest: {
+            requestId,
+            expectedRevision: task.inputRequest.expectedRevision,
+            question: task.inputRequest.question,
+            ...(task.inputRequest.options === undefined ? {} : { options: task.inputRequest.options }),
+          } }),
+      };
+      candidates.push(candidate);
+      targets.set(candidate.candidateId, { candidate, snapshot, task });
+    }
+    return { candidates, targets };
+  }
+
+  private async validateExplicitRequestRelation(
+    current: ExplicitInteractionSnapshot,
+    relation: ExplicitTurnEndRequestRelation | undefined,
+    candidateContext: ExplicitBrainRequestCandidateContext,
+  ): Promise<{ readonly candidate: ExplicitBrainRequestCandidate; readonly snapshot: ExplicitInteractionSnapshot; readonly task: RuntimeTaskSnapshot | undefined } | undefined> {
+    if (relation === undefined || relation.kind === 'new') return undefined;
+    const target = candidateContext.targets.get(relation.candidateId);
+    if (target === undefined || target.candidate.interactionId === current.interactionId) {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-invalid',
+        'humanagent.runtime.explicit-brain',
+        'request relation does not identify a current same-scope interaction candidate',
+        'retry interpretation using a candidate from the current request context',
+        409,
+      );
+    }
+    const fresh = (await this.explicitRequestCandidateContext(current)).targets.get(relation.candidateId);
+    const binding = (entry: typeof target): string => canonicalJsonStringify({
+      interactionId: entry.snapshot.interactionId,
+      inputRevision: entry.snapshot.inputRevision,
+      state: entry.snapshot.state,
+      draftId: entry.snapshot.draft?.draftId,
+      draftInputRevision: entry.snapshot.draft?.inputRevision,
+      revisionVersion: entry.snapshot.revision?.revisionVersion,
+      revisionHash: entry.snapshot.revision?.revisionHash,
+      confirmationRef: entry.snapshot.confirmation?.confirmationRef,
+      taskId: entry.candidate.taskId,
+      requestId: entry.candidate.openTaskInputRequest?.requestId,
+      expectedRevision: entry.candidate.openTaskInputRequest?.expectedRevision,
+    });
+    if (fresh === undefined || binding(fresh) !== binding(target)) {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-stale',
+        'humanagent.runtime.explicit-brain',
+        'request relation target changed after candidate construction',
+        'reload the current interaction and retry against its current state',
+        409,
+      );
+    }
+    return fresh;
+  }
+
+  private async resumeRelatedExplicitDraft(
+    current: ExplicitInteractionSnapshot,
+    interpreted: ExplicitBrainInterpretation,
+    target: { readonly candidate: ExplicitBrainRequestCandidate; readonly snapshot: ExplicitInteractionSnapshot; readonly task: RuntimeTaskSnapshot | undefined } | undefined,
+  ): Promise<ExplicitInteractionSnapshot> {
+    const original = target?.snapshot;
+    const revision = original === undefined ? undefined : this.explicitIntake.currentDraftRevision(original.interactionId);
+    const savedCreateDraft = original !== undefined
+      && (original.requestKind === 'new-task-create' || original.requestKind === 'new-task-preview')
+      && original.draft !== undefined
+      && revision !== undefined
+      && revision.draftId === original.draft.draftId
+      && revision.inputRevision === original.draft.inputRevision
+      && revision.inputRevision === original.inputRevision
+      && revision.proposedIntent === 'create'
+      && revision.title !== undefined;
+    if (interpreted.kind !== 'answer' || !savedCreateDraft) {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-resume-invalid',
+        'humanagent.runtime.explicit-brain',
+        'resume-dispatch requires an action-only answer without a requirement proposal',
+        'submit changed requirements through the normal confirmation path',
+        409,
+      );
+    }
+    const submitted = revision === undefined ? undefined : this.requirementSubmissions.finalReceipts().find(({ requestIdentity, requirement }) =>
+      requestIdentity === 'new-task-create'
+      && requirement.draftId === revision.draftId
+      && requirement.inputRevision === revision.inputRevision
+      && requirement.draftRevisionVersion === revision.revisionVersion
+      && requirement.draftRevisionHash === revision.revisionHash
+      && original?.confirmations?.some(confirmation => confirmation.confirmationRef === requirement.confirmationRef
+        && confirmation.draftId === revision.draftId
+        && confirmation.draftRevisionVersion === revision.revisionVersion
+        && confirmation.draftRevisionHash === revision.revisionHash));
+    if (target !== undefined && original !== undefined
+      && (original.state === 'confirmed' || original.state === 'dispatched')
+      && submitted !== undefined) {
+      const status = target.task === undefined ? '已提交'
+        : target.task.state === 'succeeded' ? '已完成'
+        : target.task.state === 'running' || target.task.state === 'settling' ? '正在执行'
+        : runtimeTaskStateLabel(target.task.state);
+      this.recordExplicitRequestRelation(current.interactionId, interpreted.requestRelation, target);
+      this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(current.interactionId,
+        `“${target.task?.title ?? revision?.title ?? '原任务'}”${status}。`));
+      return await this.explicitIntake.inspect(current.interactionId);
+    }
+    const exactUnchangedDraft = original !== undefined
+      && (original.requestKind === 'new-task-create' || original.requestKind === 'new-task-preview')
+      && (original.state === 'awaiting-confirmation' || original.state === 'awaiting-intent')
+      && original.confirmation === undefined
+      && original.draft !== undefined
+      && revision !== undefined
+      && revision.state === 'draft'
+      && revision.proposedIntent === 'create'
+      && revision.inputRevision === original.inputRevision
+      && revision.title !== undefined
+      && revision.proposal === original.draft.proposal
+      && revision.normalizedInput === original.draft.normalizedInput;
+    if (target === undefined || !exactUnchangedDraft) {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-resume-invalid',
+        'humanagent.runtime.explicit-brain',
+        'resume-dispatch requires the exact unchanged, unsubmitted create draft and cannot carry new scope or goal content',
+        'select a normal continuation action for changed requirements or submit the original draft explicitly',
+        409,
+      );
+    }
+    const actor = original.actor;
+    const confirmedBy = actor?.kind === 'human'
+      && actor.sourceKind === 'product-principal'
+      && actor.sourceRef.length > 0
+      && (this.options.principalOwner === undefined || actor.sourceRef === this.options.principalOwner)
+      ? actor.sourceRef
+      : undefined;
+    if (confirmedBy === undefined) {
+      throw new UiRuntimeApiError(
+        'explicit-brain.request-relation-resume-actor-invalid',
+        'humanagent.runtime.explicit-brain',
+        'resume-dispatch requires the original interaction’s verified product-principal actor',
+        'confirm the original draft through an interaction received from the configured product principal',
+        403,
+      );
+    }
+    this.recordExplicitRequestRelation(current.interactionId, interpreted.requestRelation, target);
+    const receipt = await this.confirmExplicitRequirement({
+      interactionId: original!.interactionId,
+      draftId: original!.draft!.draftId,
+      inputRevision: original!.draft!.inputRevision,
+      confirmationRef: `resume-dispatch:${current.interactionId}:${original!.interactionId}:${revision!.revisionVersion}`,
+      confirmedBy,
+      confirmedAt: current.occurredAt ?? new Date().toISOString(),
+      payloadRef: `interaction://${original!.interactionId}/draft/${revision!.draftId}/revision/${revision!.revisionVersion}`,
+      draftRevisionVersion: revision!.revisionVersion,
+      draftRevisionHash: revision!.revisionHash,
+      idempotencyKey: `resume-dispatch:${original!.interactionId}:${revision!.revisionVersion}:${revision!.revisionHash}`,
+    });
+    const status = target.task?.state === 'succeeded' ? '已完成'
+      : target.task?.state === 'failed' ? '执行失败'
+      : target.task?.state === 'running' || target.task?.state === 'settling' ? '正在执行'
+      : receipt.status === 'duplicate' ? '已提交' : '已续接提交';
+    this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(current.interactionId,
+      `“${target.task?.title ?? revision!.title}”${status}。`));
+    this.persistExplicitBrainState();
+    return await this.explicitIntake.inspect(current.interactionId);
+  }
+
+  private recordExplicitRequestRelation(
+    currentInteractionId: string,
+    relation: ExplicitTurnEndRequestRelation | undefined,
+    target: { readonly candidate: ExplicitBrainRequestCandidate; readonly snapshot: ExplicitInteractionSnapshot } | undefined,
+  ): void {
+    if (relation?.kind === 'new') {
+      this.explicitIntake.recordNewRequestRelation(currentInteractionId);
+      return;
+    }
+    if (relation?.kind !== 'continue' || target === undefined) return;
+    this.explicitIntake.recordRequestRelation(currentInteractionId, relation, {
+      candidateKind: target.candidate.candidateKind,
+      targetInteractionId: target.snapshot.interactionId,
+      ...(target.candidate.taskId === undefined ? {} : { taskId: target.candidate.taskId }),
+      ...(target.candidate.openTaskInputRequest === undefined
+        ? {}
+        : { requestId: target.candidate.openTaskInputRequest.requestId }),
+    });
   }
 
   async answerExplicitClarification(input: {
@@ -8821,6 +9953,7 @@ export class UiRuntimeService {
         clarifications: snapshot.clarifications ?? [],
         taskCandidates,
         readTaskResult: this.explicitTaskResultReader(snapshot),
+        readProjectSnapshot: this.explicitProjectSnapshotReader(snapshot),
         onStep: (step) => this.recordExplicitStep(snapshot.interactionId, step),
         ...(snapshot.workspace === undefined ? {} : {
           workspaceCwd: snapshot.workspace.workspaceCwd,
@@ -9440,8 +10573,12 @@ export class UiRuntimeService {
         }));
     const isTaskInputUpdate = consumed.taskRef !== undefined
       && (consumed.intent === 'append' || consumed.intent === 'change');
-    if (isTaskInputUpdate) this.coordinator.appendTaskInput(task.taskId, consumed);
-    else if (consumed.intent === 'create') await this.establishNewTaskIdentity(consumed, task.taskId);
+    if (isTaskInputUpdate) {
+      this.coordinator.appendTaskInput(task.taskId, consumed);
+      if (consumed.title !== undefined && consumed.title.trim().length > 0) {
+        this.coordinator.updateTaskTitle(task.taskId, consumed.title);
+      }
+    } else if (consumed.intent === 'create') await this.establishNewTaskIdentity(consumed, task.taskId);
     await this.explicitIntake.markDraftDispatched(consumed.draftId);
     this.persistExplicitBrainState();
     const requirement: InboxReceipt = {
@@ -9709,6 +10846,8 @@ export class UiRuntimeService {
     // typed final receipt and receive no fabricated identity.
     if (!isTaskInputUpdate && consumed.intent === 'create') {
       await this.establishNewTaskIdentity(consumed, task.taskId);
+    } else if (isTaskInputUpdate && consumed.title !== undefined && consumed.title.trim().length > 0) {
+      this.coordinator.updateTaskTitle(task.taskId, consumed.title);
     }
     // A genuine new-task create is the user's single explicit confirmation.
     // When the real task-scoped grant authority is bound and this task has no
@@ -9939,7 +11078,7 @@ export class UiRuntimeService {
       envelope,
       queue: defaultAdmissionQueueConfig(
         queue,
-        this.options.maxConcurrentTasks ?? (queue === 'execution' ? this.implicitOrchestrationLimit : undefined),
+        queue === 'execution' ? this.effectiveExecutionConcurrencyLimit() : this.options.maxConcurrentTasks,
       ),
       registeredQueues: ADMISSION_QUEUE_KINDS,
       queueLoad: {
@@ -10206,8 +11345,14 @@ export class UiRuntimeService {
   }
 
   private persistExplicitBrainState(): void {
+    const controlSnapshot = !this.hasFileControlRosterStore
+      ? this.controlRosterStore.readSnapshot()
+      : undefined;
     const state: RuntimeExplicitBrainJournalState & {
       readonly finalSubmissions?: readonly PersistedFinalSubmitReceipt[];
+      readonly hiddenRoundKeys?: readonly string[];
+      readonly implicitOrchestrationLimit?: number;
+      readonly projectMembersByProject?: Record<string, readonly ProjectMemberRecord[]>;
     } = {
       intake: this.explicitIntake.exportState(),
       inbox: this.requirementInbox.exportState(),
@@ -10216,6 +11361,13 @@ export class UiRuntimeService {
       requirementAdmissions: [...this.requirementAdmissions.values()].map((admission) => structuredClone(admission)),
       submittedSubmissions: this.requirementSubmissions.submittedReceipts() as readonly PersistedSubmittedReceipt[],
       finalSubmissions: this.requirementSubmissions.finalReceipts(),
+      hiddenRoundKeys: [...this.hiddenMainTopicRoundKeys],
+      ...(controlSnapshot?.implicitOrchestrationMaxRuntimes === undefined
+        ? {}
+        : { implicitOrchestrationLimit: controlSnapshot.implicitOrchestrationMaxRuntimes }),
+      ...(controlSnapshot && Object.keys(controlSnapshot.projects).length > 0
+        ? { projectMembersByProject: controlSnapshot.projects }
+        : {}),
       decisionTraces: this.explicitBrainTraceRecords.map((record) => structuredClone(record)),
       taskInputRevisions: this.coordinator.exportTaskInputRevisions().map((entry) => structuredClone(entry)),
     };

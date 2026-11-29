@@ -282,11 +282,32 @@ export function createSessionUsageReader({ api, onChange }) {
   return { refresh, clear }
 }
 
+export function conversationScopeQuery(scope) {
+  if (scope === undefined) return ''
+  if (scope?.kind === 'alex' && scope.projectKey === undefined) return '?scope=system'
+  if (scope?.kind === 'project' && typeof scope.projectKey === 'string' && scope.projectKey.trim()) {
+    return `?${new URLSearchParams({ scope: 'project', projectKey: scope.projectKey })}`
+  }
+  throw new TypeError('conversation scope requires Alex or a selected projectKey')
+}
+
 export function createRuntimeApi(options = {}) {
   const baseUrl = (options.baseUrl || '').replace(/\/$/, '')
   const fetchImpl = options.fetchImpl || globalThis.fetch.bind(globalThis)
+  function conversationPath(path) {
+    const query = conversationScopeQuery(options.conversationScope)
+    return query ? `${path}${path.includes('?') ? '&' : '?'}${query.slice(1)}` : path
+  }
 
   async function request(path, init = {}) {
+    const pathname = path.split('?')[0]
+    if (pathname === '/api/main-topic'
+      || pathname === '/api/main-topic/history/remove'
+      || pathname === '/api/tasks'
+      || pathname.startsWith('/api/explicit/')
+      || /^\/api\/tasks\/[^/]+\/operations\/[^/]+\/executions\/\d+\/events\/\d+\/tool-output$/.test(pathname)) {
+      path = conversationPath(path)
+    }
     const headers = new Headers(init.headers || {})
     if (init.body !== undefined) headers.set('content-type', 'application/json')
     const response = await fetchImpl(`${baseUrl}${path}`, { ...init, headers })
@@ -313,6 +334,11 @@ export function createRuntimeApi(options = {}) {
       body: JSON.stringify(update),
     }),
     resetDisplayPreference: () => request('/api/ui/display-preference', { method: 'DELETE' }),
+    readWorkspaceManagement: () => request('/api/workspaces/management', { method: 'GET' }),
+    updateWorkspaceAliases: (updates) => request('/api/workspaces/management', {
+      method: 'PUT',
+      body: JSON.stringify({ updates }),
+    }),
     dashboard: () => request('/api/dashboard'),
     readProductBoard: (scope) => request(`/api/product/board${productReadScopeQuery(scope)}`),
     readProductSession: (scope, { signal } = {}) => request(`/api/product/session${productReadScopeQuery(scope, { includeSession: true })}`, { signal }),
@@ -362,6 +388,23 @@ export function createRuntimeApi(options = {}) {
       },
     ),
     readMainTopic: () => request('/api/main-topic'),
+    removeMainTopicHistory: (payload) => request('/api/main-topic/history/remove', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+    recoverConversationTask: (taskId, body = {}) => request(
+      conversationPath(`/api/tasks/${encodeURIComponent(taskId)}/recover`),
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+    resumeConversationTask: (taskId, operationId) => request(
+      conversationPath(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+      { method: 'POST', body: JSON.stringify({ operationId }) },
+    ),
+    stopConversationTask: (taskId) => request(
+      conversationPath(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+    explicitEventsUrl: (interactionId) => `${baseUrl}${conversationPath(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/events`)}`,
     // Formal intervention surface. The UI labels these actions 批准/拒绝, but
     // only the existing grant/revoke/stop routes exist; no approve/reject
     // server action is invented. The exact scope is mandatory.
@@ -418,6 +461,10 @@ export function createRuntimeApi(options = {}) {
     }),
     inspectExplicitInteraction: (interactionId) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}`),
     interpretExplicitInput: (interactionId) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/interpret`, { method: 'POST' }),
+    continueExplicitPartial: (interactionId, partialRef) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/continue`, {
+      method: 'POST',
+      body: JSON.stringify({ partialRef }),
+    }),
     answerExplicitClarification: (interactionId, answer) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/clarification`, {
       method: 'POST',
       body: JSON.stringify({ answer }),
@@ -479,6 +526,38 @@ export function createRuntimeApi(options = {}) {
     // dashboard, never an invented project/task identity.
     systemDashboard: () => request('/api/dashboard?scope=system', { method: 'GET' }),
     projectRoster: (projectKey) => request(`/api/projects/roster?${new URLSearchParams({ projectKey })}`, { method: 'GET' }),
+    getConcurrencySettings: () => request('/api/settings/concurrency', { method: 'GET' }),
+    setConcurrencySettings: (implicitOrchestrationMaxRuntimes) => request('/api/settings/concurrency', {
+      method: 'POST',
+      body: JSON.stringify({ implicitOrchestrationMaxRuntimes }),
+    }),
+    listProductMembers: (projectKey) => request(
+      projectKey ? `/api/product/members?${new URLSearchParams({ projectKey })}` : '/api/product/members',
+      { method: 'GET' },
+    ),
+    addProductMember: (payload) => request('/api/product/members', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+    updateProductMember: (memberId, payload, projectKey) => request(
+      `/api/product/members/${encodeURIComponent(memberId)}${projectKey ? `?${new URLSearchParams({ projectKey })}` : ''}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+    removeProductMember: (memberId, projectKey) => request(
+      `/api/product/members/${encodeURIComponent(memberId)}${projectKey ? `?${new URLSearchParams({ projectKey })}` : ''}`,
+      { method: 'DELETE' },
+    ),
+    resolveCanonicalAddress: (payload) => request('/api/product/address/resolve', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+    dispatchMemberByRole: (payload) => request('/api/product/dispatch/resolve', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
     projectDashboard: ({ projectKey }) => {
       const query = new URLSearchParams({ scope: 'project', projectKey })
       return request(`/api/dashboard?${query}`, { method: 'GET' })
@@ -607,7 +686,11 @@ export function createRuntimeApi(options = {}) {
     }),
     stop: (taskId) => request(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
     retryStop: (taskId) => request(`/api/tasks/${encodeURIComponent(taskId)}/stop/retry`, { method: 'POST' }),
-    eventsUrl: (operationId) => `${baseUrl}/api/executions/${encodeURIComponent(operationId)}/events`,
+    eventsUrl: (operationId) => `${baseUrl}${conversationPath(`/api/executions/${encodeURIComponent(operationId)}/events`)}`,
+    // Task events can be subscribed before the task has an operation. This is
+    // the only execution edge that works for Alex, whose conversation has no
+    // project scope from which to read a task dashboard.
+    taskEventsUrl: (taskId) => `${baseUrl}${conversationPath(`/api/tasks/${encodeURIComponent(typeof taskId === 'object' ? taskId?.value : taskId)}/events`)}`,
   }
 }
 

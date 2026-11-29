@@ -354,6 +354,12 @@ export interface RuntimeTaskEventProjection {
   readonly arguments?: unknown;
   readonly status?: 'succeeded' | 'failed' | 'blocked' | 'cancelled' | 'unknown';
   readonly error?: RuntimeTaskErrorProjection;
+  /** The provider attempt that follows the declared transient-error backoff. */
+  readonly attemptNumber?: number;
+  readonly maxAttempts?: number;
+  /** Typed ISO deadline and elapsed basis for the visible retry wait. */
+  readonly retryDeadlineAt?: string;
+  readonly retryDelayMs?: number;
   readonly outputRef?: string;
   readonly outputDigest?: string;
   readonly ownerId?: string;
@@ -435,6 +441,11 @@ export interface RuntimeProjectReadProjection {
   readonly taskCount: number;
   readonly complete: boolean;
   readonly failures: readonly RuntimeReadFailure[];
+  readonly conversationSession?: {
+    readonly connected: boolean;
+    readonly agentName: string;
+    readonly agentId: string;
+  };
 }
 
 export interface RuntimeSystemReadProjection {
@@ -999,12 +1010,18 @@ export interface RuntimeSseEvent {
   readonly kind: RuntimeSseEventKind;
   readonly state: string;
   readonly summary: string;
+  readonly rawText?: string;
+  readonly unprojected?: boolean;
   readonly evidenceRefs: readonly EvidenceRef[];
   readonly callId?: string;
   readonly toolId?: string;
   readonly arguments?: unknown;
   readonly status?: 'succeeded' | 'failed' | 'blocked' | 'cancelled' | 'unknown';
   readonly error?: RuntimeTaskErrorProjection;
+  readonly attemptNumber?: number;
+  readonly maxAttempts?: number;
+  readonly retryDeadlineAt?: string;
+  readonly retryDelayMs?: number;
   readonly outputRef?: string;
   readonly outputDigest?: string;
   readonly ownerId?: string;
@@ -1036,6 +1053,8 @@ export interface ExplicitInteractionStepProjection {
   readonly seq: number;
   readonly kind: ExplicitInteractionStepKind;
   readonly summary: string;
+  readonly rawText?: string;
+  readonly unprojected?: boolean;
   readonly occurredAt: string;
   readonly requestId?: string;
   readonly turnId?: string;

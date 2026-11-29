@@ -1,10 +1,11 @@
 import { api, appendPairingEntry, clearNode, element, formatTime, taskControlHref } from './runtime-shell.js'
 import { conversationStatus, createConversationStatusClock } from './conversation-status.js'
 import * as callUsageFooter from './call-usage-footer.js'
-import { renderToolBody, disposeToolBody } from './tool-presentation.js'
+import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
 import { taskForTurn, taskValue, renderDispatchCard } from './dispatch-tracking.js'
-import { explicitToolActivityFinished, renderExplicitToolActivity } from './explicit-tool-activity.js'
-import { taskBlocker } from './task-blocker.js'
+import { explicitRequestMetadata, explicitStepsWithToolEvents, isTurnToolActivityFinished } from './explicit-tool-activity.js'
+import { taskBlocker, userFacingErrorReason } from './task-blocker.js'
+import { disposeMainTopicTaskBar, renderMainTopicTaskBar } from './main-topic-task-bar.js'
 
 export function ownedMainTopicTurns(projection) {
   const turns = projection.turns || []
@@ -13,17 +14,20 @@ export function ownedMainTopicTurns(projection) {
     return task?.sourceInteractionId && turn.interactionId === task.sourceInteractionId ? task : undefined
   }
   const cardTasks = new Set(turns.map(dispatchTask).filter(Boolean).map(task => taskValue(task.taskId)))
-  return turns.filter(turn => turn.detailReadError || !(['status', 'error'].includes(turn.kind) && cardTasks.has(taskValue(turn.taskId)))).map(turn => {
+  const trackedExecution = turn => ['status', 'error'].includes(turn.kind) && cardTasks.has(taskValue(turn.taskId))
+  const executionFacts = turn => (turn.statusFacts?.events?.length ?? 0) > 0 || (turn.toolEvents?.length ?? 0) > 0
+  return turns.filter(turn => turn.detailReadError || !trackedExecution(turn) || executionFacts(turn)).map(turn => {
     const task = taskForTurn(turn, projection.tasks)
     if (!task || turn.role === 'user' || !['draft', 'status', 'error', 'result'].includes(turn.kind)) return turn
     if (turn.kind === 'draft' && !dispatchTask(turn)) return turn
     if (turn.kind === 'draft') return { ...turn, kind: 'dispatch', quote: undefined,
       dispatchTask: taskValue(projection.openInputRequest?.taskId) === taskValue(task.taskId) ? { ...task, inputRequest: projection.openInputRequest } : task,
       documentText: turn.text, text: '任务已交办' }
+    if (trackedExecution(turn) && !turn.detailReadError) return { ...turn, role: 'task', quote: undefined, text: '' }
     if (turn.kind === 'error') {
       const blocker = taskBlocker(task) || taskBlocker({ ...task, state: 'blocked' })
       return { ...turn, role: 'task', quote: undefined,
-        text: [task.title, blocker.reason, blocker.code, blocker.next].filter(Boolean).join(' · ') }
+        text: [task.title, blocker.reason, blocker.next].filter(Boolean).join(' · ') }
     }
     return { ...turn, role: 'task', quote: undefined,
       text: turn.text }
@@ -42,6 +46,7 @@ const KIND_LABELS = Object.freeze({
 
 const topicStates = new WeakMap()
 const answerControls = new WeakMap()
+const clarificationControls = new WeakMap()
 
 function requestKey(turn) {
   return JSON.stringify([turn.taskId?.scope, turn.taskId?.value, turn.requestId, turn.expectedRevision])
@@ -62,12 +67,12 @@ function quoteBlock(text) {
   return quote
 }
 
-export function mainTopicActorLabel(role, agentName = 'Jenny') {
+export function mainTopicActorLabel(role, agentName = '助手') {
   if (role === 'jenny') return agentName
   return ({ user: '你', task: '任务执行链', orchestration: '编排 Agent' })[role] || 'Agent'
 }
 
-function turnHeader(turn, label, answered) {
+function turnHeader(turn, label, answered, removableRound, onRemoveHistory) {
   const header = element('header', undefined, 'mt-turn-head')
   const kindLabel = turn.kind === 'input-request'
     ? (answered ? '已回答' : '等待你的回答')
@@ -79,7 +84,106 @@ function turnHeader(turn, label, answered) {
   if (typeof turn.occurredAt === 'string' && turn.occurredAt.trim() !== '') {
     header.append(element('time', formatTime(turn.occurredAt), 'mt-turn-time'))
   }
+  if (removableRound && typeof onRemoveHistory === 'function') {
+    const removeButton = element('button', '移除记录', 'mt-history-remove')
+    removeButton.type = 'button'
+    removeButton.dataset.removeRoundKey = removableRound.roundKey
+    removeButton.setAttribute('aria-label', '从当前会话移除此轮记录')
+    removeButton.onclick = async () => {
+      removeButton.disabled = true
+      try {
+        await onRemoveHistory({ roundKey: removableRound.roundKey })
+      } finally {
+        if (removeButton.isConnected) removeButton.disabled = false
+      }
+    }
+    header.append(removeButton)
+  }
   return header
+}
+
+function invalidateTaskActionFeedback(feedbackState, id) {
+  if (!id || !feedbackState) return
+  const entry = feedbackState.get(id)
+  if (!entry || (!entry.message && !entry.tone)) return
+  feedbackState.set(id, { generation: entry.generation + 1 })
+}
+
+function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
+  const id = taskValue(task?.taskId)
+  if (!task || !taskValue(task.controlTaskId) || typeof onTaskAction !== 'function') {
+    invalidateTaskActionFeedback(feedbackState, id)
+    return undefined
+  }
+  if (['succeeded', 'completed'].includes(task.state)) {
+    invalidateTaskActionFeedback(feedbackState, id)
+    return undefined
+  }
+  const allowed = Array.isArray(task.allowedActions) ? task.allowedActions : []
+  const actions = []
+  if (allowed.includes('recover')) actions.push({ action: 'recover', label: '恢复继续', primary: true })
+  else if (allowed.includes('resume') && task.operationId?.value) actions.push({ action: 'resume', label: '继续执行', primary: true })
+  if (allowed.includes('stop') && ['running', 'waiting', 'settling', 'blocked', 'failed', 'admitted', 'created'].includes(task.state)) {
+    actions.push({ action: 'stop', label: '停止任务', primary: false })
+  }
+  if (actions.length === 0) {
+    invalidateTaskActionFeedback(feedbackState, id)
+    return undefined
+  }
+  const bar = element('div', undefined, 'mt-task-actions')
+  bar.dataset.taskId = id || ''
+  const feedback = element('span', '', 'mt-task-action-status muted')
+  const applyFeedback = (target, state) => {
+    if (!target) return
+    if (state?.message) {
+      target.hidden = false
+      target.dataset.tone = state.tone || 'warning'
+      target.textContent = state.message
+    } else {
+      target.hidden = true
+      delete target.dataset.tone
+      target.textContent = ''
+    }
+  }
+  const activeFeedback = () => (feedback.isConnected ? feedback : null)
+    || [...(host?.querySelectorAll('.mt-task-actions') || [])]
+      .find((node) => node.dataset.taskId === (id || ''))
+      ?.querySelector('.mt-task-action-status')
+    || feedback
+  applyFeedback(feedback, id ? feedbackState?.get(id) : undefined)
+  const buttons = []
+  for (const item of actions) {
+    const button = element('button', item.label, item.primary ? 'button button--primary mt-task-action' : 'button mt-task-action')
+    button.type = 'button'
+    button.dataset.taskAction = item.action
+    button.onclick = async () => {
+      for (const candidate of buttons) candidate.disabled = true
+      const generation = (feedbackState?.get(id)?.generation ?? 0) + 1
+      const pendingState = { generation, tone: 'warning', message: item.action === 'stop' ? '正在停止任务…' : '正在恢复执行…' }
+      if (id) feedbackState?.set(id, pendingState)
+      applyFeedback(activeFeedback(), pendingState)
+      try {
+        const outcome = await onTaskAction(item.action, task)
+        if (id && feedbackState && feedbackState.get(id)?.generation !== generation) return
+        const nextState = outcome?.message
+          ? { generation, tone: outcome.tone || 'warning', message: outcome.message }
+          : { generation }
+        if (id) feedbackState?.set(id, nextState)
+        applyFeedback(activeFeedback(), nextState)
+      } catch (error) {
+        if (id && feedbackState && feedbackState.get(id)?.generation !== generation) return
+        const errorState = { generation, tone: 'danger', message: error?.message || String(error) }
+        if (id) feedbackState?.set(id, errorState)
+        applyFeedback(activeFeedback(), errorState)
+      } finally {
+        for (const candidate of buttons) if (candidate.isConnected) candidate.disabled = false
+      }
+    }
+    buttons.push(button)
+    bar.append(button)
+  }
+  bar.append(feedback)
+  return bar
 }
 
 function renderAnswerControls(request, onAnswer, host, topicState) {
@@ -176,20 +280,106 @@ function renderAnswerControls(request, onAnswer, host, topicState) {
   return { form, update }
 }
 
-function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, topicState, bindings) {
+function renderClarification(article, bubble, clarification) {
+  const previous = clarificationControls.get(article)
+  const signature = JSON.stringify([clarification?.question, clarification?.options])
+  if (!clarification) {
+    previous?.form.remove()
+    clarificationControls.delete(article)
+    return
+  }
+  if (previous?.signature === signature) return
+  previous?.form.remove()
+  const form = element('form', undefined, 'mt-clarification')
+  form.setAttribute('aria-label', '补充本次输入')
+  form.append(element('p', clarification.question || '请补充信息'))
+  const input = element('input')
+  input.name = 'clarification-answer'
+  input.required = true
+  input.placeholder = '填写后继续本次输入'
+  const submit = element('button', '继续本次输入', 'button button--sm')
+  submit.type = 'submit'
+  const status = element('p', '', 'muted')
+  status.setAttribute('role', 'status')
+  const answer = async value => {
+    const text = String(value ?? '').trim()
+    if (!text) {
+      status.textContent = '请先填写补充信息。'
+      input.focus()
+      return
+    }
+    submit.disabled = true
+    status.textContent = '正在继续本次输入…'
+    try {
+      await clarification.submit?.(text)
+      status.textContent = '已提交补充信息。'
+    } catch (error) {
+      submit.disabled = false
+      status.textContent = error?.message || '补充信息未提交，请重试。'
+    }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    void answer(input.value)
+  })
+  form.append(input, submit, status)
+  if (clarification.options?.length) {
+    const options = element('div', undefined, 'mt-options')
+    for (const option of clarification.options) {
+      const button = element('button', option, 'mt-option')
+      button.type = 'button'
+      button.addEventListener('click', () => void answer(option))
+      options.append(button)
+    }
+    form.append(options)
+  }
+  bubble.append(form)
+  clarificationControls.set(article, { signature, form })
+}
+
+export { isTurnToolActivityFinished }
+
+const EXECUTION_EVENT_KINDS = new Set([
+  'execution.started', 'provider.model', 'provider.output',
+  'provider.tool', 'provider.tool-result', 'execution.retry', 'execution.terminal',
+])
+
+export function hasObservedTurnExecution(turns = [], taskId) {
+  const dispatchTaskId = taskValue(taskId)
+  if (!dispatchTaskId) return false
+  return turns.some((candidate) => {
+    if (taskValue(candidate.taskId) !== dispatchTaskId) return false
+    if ((candidate.toolEvents || []).some((event) =>
+      event?.toolClass !== 'internal-helper' && event?.taskId?.scope !== 'interaction')) return true
+    if ((candidate.statusFacts?.events || []).some((event) => EXECUTION_EVENT_KINDS.has(event?.kind))) return true
+    if ((candidate.localStatus || []).some((row) => row.phase === 'execution')) return true
+    return candidate.kind === 'result'
+  })
+}
+
+function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, topicState, bindings, readToolOutput, actionTask, removableRound) {
   article.className = turnClass(turn)
   article.dataset.turnId = turn.turnId
   const answered = answeredRequestIds.has(requestKey(turn))
-  const header = turnHeader(turn, project.agentName, answered)
+  const header = turnHeader(turn, project.agentName, answered, removableRound, topicState.onRemoveHistory)
   const previousHeader = article.querySelector('.mt-turn-head')
   if (previousHeader) previousHeader.replaceWith(header)
   else article.append(header)
+  const explicitSteps = turn.explicitSteps ?? turn.statusFacts?.steps
+  const metadata = explicitRequestMetadata(explicitSteps)
+  let requestMetadata = article.querySelector('.mt-request-metadata')
+  if (metadata) {
+    if (!requestMetadata) requestMetadata = element('p', '', 'mt-request-metadata')
+    requestMetadata.dataset.running = String(metadata.running)
+    requestMetadata.textContent = metadata.label
+    header.after(requestMetadata)
+  } else requestMetadata?.remove()
   const previousStatus = article.querySelector('.conversation-status')
   if (turn.statusFacts || turn.localStatus) {
     // Provider tool facts have a dedicated semantic card below. Keeping their
     // generic phase row here duplicates the action and hides its result details.
     const rows = (turn.localStatus || conversationStatus(turn.statusFacts)).filter((row) => row.phase !== 'tool')
-    const signature = JSON.stringify(rows)
+    const signature = JSON.stringify([rows, Boolean(turn.onRecover), Boolean(turn.onContinue)])
     if (previousStatus?.dataset.signature === signature) {
       const lines = [...previousStatus.querySelectorAll('.conversation-status-row')]
       for (const [index, row] of rows.entries()) {
@@ -215,7 +405,8 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
         line.append(time)
         bindings.push({ row, node: time })
         if (row.error) {
-          line.append(element('span', `${row.error.code || ''} ${row.error.message || ''}`.trim(), 'conversation-status-error'))
+          const errorText = userFacingErrorReason(row.error) || '请求执行出现异常'
+          line.append(element('span', errorText, 'conversation-status-error'))
           appendPairingEntry(line, row.error)
         }
         status.append(line)
@@ -278,16 +469,20 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     } else {
       next.append(element('p', draft?.intent === 'create'
         ? '已整理 · 等待投递给编排 Agent'
+      : turn.dispatchError ? `未能投递 · ${turn.dispatchError.message || '请重试'}${turn.dispatchError.nextAction ? ` 下一步：${turn.dispatchError.nextAction}` : ''}`
         : '已整理 · 暂未取得任务投递回执'))
     }
     bubble.append(next)
   }
   bubble.querySelector('.dispatch-card')?.remove()
-  if (turn.dispatchTask) bubble.append(renderDispatchCard(turn, turn.dispatchTask, {
-    onOpen: (trigger, task) => topicState.onOpenDispatch?.(trigger, task, { ...turn, text: turn.documentText }),
-    observation: topicState.dispatchObservation?.(turn.dispatchTask),
-    executionObserved: topicState.dispatchExecutionObserved?.(turn.dispatchTask),
-  }))
+  if (turn.dispatchTask) {
+    const turnExecutionObserved = hasObservedTurnExecution(project.turns || [], turn.dispatchTask.taskId)
+    bubble.append(renderDispatchCard(turn, turn.dispatchTask, {
+      onOpen: (trigger, task) => topicState.onOpenDispatch?.(trigger, task, { ...turn, text: turn.documentText }),
+      observation: topicState.dispatchObservation?.(turn.dispatchTask),
+      executionObserved: Boolean(topicState.dispatchExecutionObserved?.(turn.dispatchTask)) || turnExecutionObserved,
+    }))
+  }
   let detailReadError = bubble.querySelector('.mt-detail-read-error')
   if (turn.detailReadError) {
     if (!detailReadError) {
@@ -296,20 +491,69 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     }
     detailReadError.textContent = turn.detailReadError.message
   } else detailReadError?.remove()
-  const events = turn.toolEvents
+  // Persistent history and settled/blocked turns render zero tool cards on the
+  // main conversation surface (full evidence remains in the detail drawer).
+  // Only active live turns (!finished) render prose and tool cards inline; a
+  // blocked turn renders at most a plain-text failure note in its disclosure.
+  const allEvents = turn.kind === 'input-request' ? undefined : [
+    ...(turn.toolEvents ?? []), ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId),
+  ]
+  const textEvents = turn.kind === 'input-request' ? [] : turnTextEvents(turn)
   let tools = bubble.querySelector('.tool-body')
-  if (events?.length) {
+  let toolDetails = bubble.querySelector('.mt-tool-details')
+  const toolTask = turn.dispatchTask ?? (turn.taskId ? project.tasks?.find(task => taskValue(task.taskId) === taskValue(turn.taskId)) : undefined)
+  const currentTaskState = toolTask?.state ?? turn.statusFacts?.state
+  const finished = isTurnToolActivityFinished(turn, toolTask)
+  const showBlockedFailureOnly = finished && currentTaskState === 'blocked'
+  const failedResults = showBlockedFailureOnly
+    ? (allEvents ?? []).filter(event => event?.kind === 'provider.tool-result'
+      && (event.status === 'failed' || event.status === 'blocked' || event.error !== undefined))
+    : []
+  const showLiveTimeline = !finished && ((allEvents?.length ?? 0) > 0 || textEvents.length > 0)
+  if (showLiveTimeline) {
+    toolDetails?.remove()
     if (!tools) {
       tools = element('div', undefined, 'tool-body')
+    }
+    renderToolBody(tools, allEvents ?? [], readToolOutput, {
+      finished: false,
+      hideTransientErrors: true,
+      taskState: currentTaskState,
+      statusEvents: turn.statusFacts?.events,
+      textEvents,
+    })
+    if (tools.hidden || tools.children.length === 0) {
+      disposeToolBody(tools)
+      tools.remove()
+    } else if (tools.parentElement !== bubble) {
       bubble.append(tools)
     }
-    renderToolBody(tools, events, api.readToolOutput)
-  } else if (tools) {
-    disposeToolBody(tools)
-    tools.remove()
+  } else {
+    if (tools) {
+      disposeToolBody(tools)
+      tools.remove()
+    }
+    if (failedResults.length > 0) {
+      const latestFailed = failedResults.at(-1)
+      const errorText = [latestFailed?.error?.code, latestFailed?.error?.message || latestFailed?.summary]
+        .filter(Boolean).join(' · ') || '工具执行未完成'
+      if (!toolDetails) {
+        toolDetails = element('details', undefined, 'mt-tool-details')
+        toolDetails.append(element('summary', '查看执行步骤'))
+        bubble.append(toolDetails)
+      }
+      const existingError = toolDetails.querySelector('.tool-error')
+      if (existingError) existingError.textContent = errorText
+      else toolDetails.append(element('p', errorText, 'tool-error'))
+    } else {
+      toolDetails?.remove()
+    }
   }
-  renderExplicitToolActivity(bubble, turn.explicitSteps ?? turn.statusFacts?.steps,
-    explicitToolActivityFinished(turn), bindings)
+  bubble.querySelector('.mt-task-actions')?.remove()
+  topicState.taskActionFeedback ??= new Map()
+  const actionControls = renderTaskActionControls(actionTask, topicState.onTaskAction, topicState.taskActionFeedback, host)
+  if (actionControls) bubble.append(actionControls)
+  renderClarification(article, bubble, turn.clarification)
   let control = answerControls.get(article)
   const key = requestKey(turn)
   if (turn.kind === 'input-request' && turn.requestId && turn.taskId
@@ -339,6 +583,8 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     control.form.remove()
     answerControls.delete(article)
   }
+  text.hidden = text.textContent === ''
+  bubble.hidden = text.hidden && bubble.childElementCount === 1
   return article
 }
 
@@ -395,18 +641,45 @@ function renderHistoryRound(round, turns, topicState, scope, previous) {
     topicState.detail = { scope, roundKey: round.roundKey, trigger: button }
     topicState.onOpenHistoryDetail?.(button, round, turns)
   }
+  const previousActions = row.querySelector('.mt-history-round-actions')
+  if (round.removable && typeof topicState.onRemoveHistory === 'function') {
+    const actions = previousActions || element('div', undefined, 'mt-history-round-actions')
+    let removeButton = actions.querySelector('.mt-history-remove')
+    if (!removeButton) {
+      removeButton = element('button', '移除', 'mt-history-remove')
+      removeButton.type = 'button'
+      actions.append(removeButton)
+    }
+    removeButton.dataset.removeRoundKey = round.roundKey
+    removeButton.setAttribute('aria-label', '从当前会话移除此轮历史')
+    removeButton.onclick = async () => {
+      removeButton.disabled = true
+      try {
+        await topicState.onRemoveHistory?.({ roundKey: round.roundKey })
+      } finally {
+        if (removeButton.isConnected) removeButton.disabled = false
+      }
+    }
+    if (!previousActions) row.append(actions)
+  } else {
+    previousActions?.remove()
+  }
   return row
 }
 
-function renderActiveTurns(stream, turns, projection, onAnswer, host, answeredRequestIds, topicState, bindings, previousTurns) {
-  for (const turn of turns) {
-    const current = updateTurn(previousTurns.get(turn.turnId) || element('article'),
-      turn, projection, onAnswer, host, answeredRequestIds, topicState, bindings)
-    stream.append(current)
+function syncStreamChildren(stream, next) {
+  if (typeof stream.insertBefore !== 'function') {
+    stream.replaceChildren(...next)
+    return
   }
+  for (const [index, node] of next.entries()) {
+    if (stream.children[index] !== node) stream.insertBefore(node, stream.children[index] ?? null)
+  }
+  while (stream.children.length > next.length) stream.lastElementChild.remove()
 }
 
 export function disposeMainTopic(host) {
+  disposeMainTopicTaskBar(host)
   for (const tools of host.querySelectorAll('.tool-body')) disposeToolBody(tools)
   topicStates.get(host)?.clock.dispose()
   topicStates.delete(host)
@@ -432,7 +705,7 @@ export function mainTopicTurnGroups(projection) {
   }
 }
 
-export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, onOpenDetail, onOpenHistoryDetail, onOpenDispatch, dispatchObservation, dispatchExecutionObserved } = {}) {
+export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, onOpenDetail, onOpenHistoryDetail, onOpenDispatch, onRemoveHistory, onTaskAction, dispatchObservation, dispatchExecutionObserved, readToolOutput: readToolOutputOption } = {}) {
   projection = { ...projection, turns: ownedMainTopicTurns(projection) }
   if (!(host instanceof HTMLElement)) throw new Error('main topic requires a host element')
   const activeControl = host.contains(document.activeElement) ? document.activeElement : undefined
@@ -442,6 +715,7 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
   const scope = JSON.stringify([projection.projectKey, projection.mode, projection.workspaceCwd])
   let topicState = topicStates.get(host)
   if (topicState?.scope !== scope) {
+    disposeMainTopicTaskBar(host)
     for (const tools of host.querySelectorAll('.tool-body')) disposeToolBody(tools)
     topicState?.clock.dispose()
     clearNode(host)
@@ -452,8 +726,11 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
   if (onOpenDecision !== undefined) topicState.onOpenDecision = onOpenDecision
   if (onOpenHistoryDetail !== undefined) topicState.onOpenHistoryDetail = onOpenHistoryDetail
   if (onOpenDispatch !== undefined) topicState.onOpenDispatch = onOpenDispatch
+  if (onRemoveHistory !== undefined) topicState.onRemoveHistory = onRemoveHistory
+  if (onTaskAction !== undefined) topicState.onTaskAction = onTaskAction
   if (dispatchObservation !== undefined) topicState.dispatchObservation = dispatchObservation
   if (dispatchExecutionObserved !== undefined) topicState.dispatchExecutionObserved = dispatchExecutionObserved
+  if (readToolOutputOption !== undefined) topicState.readToolOutput = readToolOutputOption
   if (topicState.detail && topicState.detail.scope !== scope) topicState.detail = undefined
   const bindings = []
   const previousTurns = new Map(
@@ -468,11 +745,33 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
     section = element('section', undefined, 'section mt-shell')
     host.append(section)
   }
+  renderMainTopicTaskBar(host, projection, {
+    onOpenDispatch: topicState.onOpenDispatch,
+    readToolOutput: api.readToolOutput,
+    bindings,
+  })
   section.id = 'main-topic'
   const head = element('header', undefined, 'mt-head')
   const identity = element('div', undefined, 'mt-identity')
   identity.append(element('h2', '主会话', 'mt-agent'))
   head.append(identity)
+  const hasRemovableHistory = (projection.rounds || []).some((round) => round.removable === true)
+  if (hasRemovableHistory && typeof topicState.onRemoveHistory === 'function') {
+    const headActions = element('div', undefined, 'mt-head-actions')
+    const clearButton = element('button', '清空历史', 'button mt-history-clear')
+    clearButton.type = 'button'
+    clearButton.dataset.clearMainTopicHistory = 'true'
+    clearButton.onclick = async () => {
+      clearButton.disabled = true
+      try {
+        await topicState.onRemoveHistory?.({ action: 'clear-history' })
+      } finally {
+        if (clearButton.isConnected) clearButton.disabled = false
+      }
+    }
+    headActions.append(clearButton)
+    head.append(headActions)
+  }
   const previousHead = section.querySelector('.mt-head')
   if (previousHead) previousHead.replaceWith(head)
   else section.prepend(head)
@@ -499,6 +798,9 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
       : []
   ))
   if (turns.length === 0) {
+    if (topicState.taskActionFeedback) {
+      for (const id of topicState.taskActionFeedback.keys()) invalidateTaskActionFeedback(topicState.taskActionFeedback, id)
+    }
     if (!stream.querySelector('.mt-empty')) {
       clearNode(stream)
       stream.append(element('p', '还没有对话。直接提问，或交办一个需要读取项目材料的任务。', 'mt-empty'))
@@ -506,16 +808,39 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
   } else {
     const previousHistory = new Map([...stream.querySelectorAll('.mt-history-round')]
       .map(row => [row.dataset.historyRoundKey, row]))
-    clearNode(stream)
-    for (const { round, turns: roundTurns } of history) {
-      stream.append(renderHistoryRound(round, roundTurns, topicState, scope, previousHistory.get(round.roundKey)))
-    }
+    const next = history.map(({ round, turns: roundTurns }) =>
+      renderHistoryRound(round, roundTurns, topicState, scope, previousHistory.get(round.roundKey)))
     if (history.length && activeTurns.length) {
-      const divider = element('hr', undefined, 'mt-conversation-divider')
+      const divider = stream.querySelector('.mt-conversation-divider') ?? element('hr', undefined, 'mt-conversation-divider')
       divider.setAttribute('aria-hidden', 'true')
-      stream.append(divider)
+      next.push(divider)
     }
-    renderActiveTurns(stream, activeTurns, projection, onAnswer, host, answeredRequestIds, topicState, bindings, previousTurns)
+    const tasksById = new Map((projection.tasks || []).map((task) => [taskValue(task.taskId), task]))
+    const lastActionTurnIdByTask = new Map()
+    for (const turn of activeTurns) {
+      const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
+      if (id && tasksById.has(id)) lastActionTurnIdByTask.set(id, turn.turnId)
+    }
+    if (topicState.taskActionFeedback) {
+      for (const id of topicState.taskActionFeedback.keys()) {
+        if (!lastActionTurnIdByTask.has(id)) invalidateTaskActionFeedback(topicState.taskActionFeedback, id)
+      }
+    }
+    const removableRoundByLastTurnId = new Map()
+    for (const round of projection.rounds || []) {
+      if (round.lane === 'history' || round.removable !== true) continue
+      const visibleRefs = (round.messageRefs || []).filter((ref) => activeTurns.some((turn) => turn.turnId === ref))
+      const lastRef = visibleRefs.at(-1)
+      if (lastRef) removableRoundByLastTurnId.set(lastRef, round)
+    }
+    for (const turn of activeTurns) {
+      const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
+      const actionTask = id && lastActionTurnIdByTask.get(id) === turn.turnId ? tasksById.get(id) : undefined
+      const removableRound = removableRoundByLastTurnId.get(turn.turnId)
+      next.push(updateTurn(previousTurns.get(turn.turnId) || element('article'),
+        turn, projection, onAnswer, host, answeredRequestIds, topicState, bindings, topicState.readToolOutput ?? api.readToolOutput, actionTask, removableRound))
+    }
+    syncStreamChildren(stream, next)
   }
   for (const article of previousTurns.values()) {
     if (!article.isConnected) for (const tools of article.querySelectorAll('.tool-body')) disposeToolBody(tools)

@@ -120,6 +120,7 @@ declare module 'node:fs/promises' {
     isFile(): boolean;
   }
   export function appendFile(path: string, data: string, encoding?: string): Promise<void>;
+  export function copyFile(src: string, dest: string, mode?: number): Promise<void>;
   export function mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<string | undefined>;
   export function link(oldPath: string, newPath: string): Promise<void>;
   export function open(path: string | URL, flags: string | number, mode?: number): Promise<FileHandle>;
@@ -132,16 +133,24 @@ declare module 'node:fs/promises' {
   export function rename(oldPath: string, newPath: string): Promise<void>;
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
   export function truncate(path: string, length: number): Promise<void>;
+  export function utimes(path: string, atime: Date | number, mtime: Date | number): Promise<void>;
   export function writeFile(path: string, data: string, encoding?: string): Promise<void>;
   export function realpath(path: string): Promise<string>;
 }
 declare module 'node:fs' {
   export function appendFileSync(path: string, data: string, encoding?: string): void;
+  export function closeSync(fd: number): void;
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
+  export function openSync(path: string, flags: string | number, mode?: number): number;
   export function readFileSync(path: string): string;
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function realpathSync(path: string): string;
+  export function renameSync(oldPath: string, newPath: string): void;
+  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
+  export function statSync(path: string): { readonly mtimeMs: number };
+  export function writeFileSync(path: string, data: string, encoding?: string): void;
+  export function writeSync(fd: number, data: string): number;
 }
 
 declare module 'node:zlib' {

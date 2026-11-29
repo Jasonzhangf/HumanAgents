@@ -1,7 +1,7 @@
 import { api, element } from './runtime-shell.js'
-import { renderToolBody, disposeToolBody } from './tool-presentation.js'
+import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
 import { mainTopicActorLabel } from './main-topic.js'
-import { renderExplicitToolActivity } from './explicit-tool-activity.js'
+import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished } from './explicit-tool-activity.js'
 import { conversationStatus, elapsedSeconds } from './conversation-status.js'
 
 // Membership and ordering come only from the owner's round references.
@@ -25,11 +25,23 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
     article.append(element('strong', mainTopicActorLabel(turn.role), 'mt-turn-head'))
     const bubble = element('div', undefined, 'mt-bubble')
     if (turn.quote) bubble.append(element('blockquote', turn.quote, 'mt-quote'))
-    bubble.append(element('p', turn.text, 'mt-text'))
+    const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : turn.statusFacts?.steps
+    const metadata = explicitRequestMetadata(explicitSteps)
+    const endTools = new Set(['humanagent.turn.end', 'humanagent_turn_end', 'humanagent.internal.submit-turn'])
+    const allTools = [
+      ...(turn.toolEvents ?? []),
+      ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
+    ].filter(event => !endTools.has(event?.toolId))
+    const textEvents = turnTextEvents(turn)
+    const joinedTimeline = textEvents.map(item => item.text).join('').trim()
+    const timelineOwnsText = (allTools.length > 0 || textEvents.length > 1)
+      && typeof turn.text === 'string' && turn.text.trim() !== ''
+      && (joinedTimeline === turn.text.trim() || textEvents.some(item => item.text.trim() === turn.text.trim()))
+    if (!timelineOwnsText) bubble.append(element('p', turn.text, 'mt-text'))
     if (turn.detailReadError) bubble.append(element('p', turn.detailReadError.message, 'conversation-status-error'))
     const statusRows = turn.statusFacts === undefined
       ? []
-      : conversationStatus(turn.statusFacts).filter((row) => row.phase !== 'tool')
+      : conversationStatus(turn.statusFacts, { allRequests: true }).filter((row) => row.phase !== 'tool')
     if (statusRows.length) {
       const status = element('div', undefined, 'conversation-status')
       status.setAttribute('aria-label', '模型响应阶段与计时')
@@ -46,11 +58,15 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
       }
       bubble.append(status)
     }
-    renderExplicitToolActivity(bubble, turn.statusFacts?.steps, true)
-    if (turn.toolEvents?.length) {
+    if (metadata) bubble.append(element('p', metadata.label, 'mt-request-metadata'))
+    if (allTools.length || textEvents.length) {
       const tools = element('div', undefined, 'tool-body')
       bubble.append(tools)
-      renderToolBody(tools, turn.toolEvents, readOutput)
+      renderToolBody(tools, allTools, readOutput, {
+        finished: round.lane === 'history' || explicitToolActivityFinished(turn),
+        statusEvents: turn.statusFacts?.events,
+        textEvents,
+      })
     }
     article.append(bubble)
     content.append(article)

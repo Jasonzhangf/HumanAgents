@@ -11,7 +11,9 @@ import {
   createProviderExplicitBrainInterpreter,
   parseInterpreterOutput,
   type ExplicitBrainInputInterpreter,
+  type ExplicitBrainRequestCandidate,
 } from '../../packages/app/src/explicit-brain-runtime.js';
+import { AppLifecycleError } from '../../packages/app/src/errors.js';
 import {
   publishInteractionProviderSettlement,
   readInteractionProviderSettlement,
@@ -51,8 +53,96 @@ import { ensureControlLayout, resolveRuntimePaths } from '../../packages/config/
 import { MemoryCoordinator } from '../../packages/runtime/src/memory/index.js';
 import { DeterministicMemoryBackend } from '../../packages/adapters/memory/src/index.js';
 
-const parentFixtureRoot = join(process.env.HUMANAGENT_TEST_ROOT ?? '/Users/fanzhang/.humanagent/test-fixtures/provider-parent-close-fact-20261016', `app-${randomUUID()}`);
+const parentFixtureRoot = join(process.env.HUMANAGENT_TEST_ROOT ?? '/Volumes/extension/playground/humanagent/alex-conversation-scope-20261123/.tmp-test-fixtures', `app-${randomUUID()}`);
 const parentEvidence = filesystemProviderEvidenceSink(new ImmutableAssetStore(join(parentFixtureRoot, 'assets')));
+
+// Failure basis: service candidates were absent from the model contract and a
+// retry restored only taskCandidates. Impact: lost or changed continuation
+// targets after checkpoint interruption. Cost: one recorded turn per relation,
+// no business operations, plus one cold Journal read with drifted live history.
+for (const relation of [{ kind: 'new' }, { kind: 'continue', candidateId: 'original-open' }] as const) {
+  test(`model request relation wiring preserves ${relation.kind} through C07 and cold replay`, async () => {
+    const deps = parentDependencies();
+    const leaseRoot = join(parentFixtureRoot, `relation-control-${randomUUID()}`);
+    const paths = await resolveRuntimePaths({ controlRoot: leaseRoot, workspace: process.cwd() });
+    await ensureControlLayout(paths);
+    const lease = await acquireDaemonLease(paths);
+    try {
+    const binding: ProviderBinding = {
+      bindingId: 'relation-wire', providerId: 'recorded', protocol: 'responses',
+      endpointRef: 'http://recorded.test', modelRef: 'relation-wire',
+      configDigest: 'test:relation', capabilityDigest: 'test:relation',
+    };
+    const requestCandidates: readonly ExplicitBrainRequestCandidate[] = [
+      { candidateId: 'preceding-settled', candidateKind: 'previous', interactionId: 'previous',
+        state: 'settled', summary: '同一个完整审计请求已完成', taskId: 'settled-task' },
+      { candidateId: 'original-open', candidateKind: 'historical', interactionId: 'original',
+        state: 'awaiting-clarification', summary: '原始只读审计尚未交付',
+        openClarification: { question: '继续原始交付吗？', options: ['继续', '取消'] } },
+    ];
+    const request = {
+      interactionId: `relation-${relation.kind}`, inputRevision: 1, sourceRef: 'test:relation',
+      rawInput: relation.kind === 'new' ? '请再次完整执行审计' : '继续最初那个还没有交付的审计',
+      clarifications: [], taskCandidates: [], requestCandidates,
+    };
+    const legacyDecision = { kind: 'answer', normalizedInput: request.rawInput, knownFacts: [],
+      decisionRefs: [], answer: '历史回答', requestRelation: relation };
+    assert.deepEqual(parseInterpreterOutput(JSON.stringify(legacyDecision), request).requestRelation, relation);
+    assert.throws(() => parseInterpreterOutput(JSON.stringify({ ...legacyDecision,
+      requestRelation: { ...relation, scope: 'model-selected-scope' } }), request), /request relation/);
+    let generations = 0;
+    const port = new RecordedParentPort({ binding, stepDelayMs: 0, replay: [], respond: async (wire) => {
+      generations++;
+      const serialized = JSON.stringify(wire.input);
+      assert.ok(serialized.includes(JSON.stringify(requestCandidates).replaceAll('"', '\\"')),
+        'the model receives the exact bounded previous/historical candidate snapshot');
+      assert.match(wire.instructions, /repeated complete request after the old task has settled is a new execution/);
+      assert.match(wire.instructions, /continue delivery of the original open request/);
+      const endTool = wire.tools.find((tool: any) => tool.name === 'humanagent_turn_end');
+      assert.deepEqual(endTool.parameters.properties.decision.properties.requestRelation.oneOf.map((entry: any) => entry.required),
+        [['kind'], ['kind', 'candidateId']]);
+      assert.ok(endTool.parameters.properties.decision.properties.requestRelation.oneOf.every((entry: any) => entry.additionalProperties === false));
+      return [{ type: 'response.output_text.done', item_id: 'relation-decision', text: JSON.stringify({
+        kind: 'requirement', normalizedInput: request.rawInput, knownFacts: [], decisionRefs: [],
+        requestRelation: relation,
+        proposal: { revision: 1, intent: 'create', title: '审计', objective: request.rawInput,
+          deliverable: '审计结果', deliveryConditions: ['结果可读'], evidenceRefs: [], blockingGaps: [] },
+      }) }];
+    } });
+    const options = { ...deps, binding, port, lease, templateRoot: join(process.cwd(), 'packages/agent-templates/templates'),
+      prepareAgentProvider: async () => ({ roleId: 'interaction' as const, source: 'http' as const, binding, port,
+        provider: { source: 'http' as const, provider: 'http' as const, binding: binding.bindingId, protocol: 'responses' as const,
+          model: binding.modelRef, route: 'recorded', baseUrl: binding.endpointRef } }),
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('no business work'); }, turnHelperJournal: deps.helperJournal };
+    const interrupted = createProviderExplicitBrainInterpreter({ ...options,
+      checkpointJournal: { ...deps.checkpointJournal,
+        readSemanticCheckpointExact: deps.helperJournal.readSemanticCheckpointExact.bind(deps.helperJournal),
+        readScopeSemanticCheckpoints: deps.helperJournal.readScopeSemanticCheckpoints.bind(deps.helperJournal),
+        appendSemanticCheckpoint: async () => { throw new Error('relation checkpoint interrupted'); } } });
+    await assert.rejects(() => interrupted.interpret(request), /relation checkpoint interrupted/);
+    const opened = await deps.parentJournal.readScopeOpenedTurns(deps);
+    const before = await deps.parentJournal.readTurnSnapshot(opened[0]!.fact.turn);
+    const accepted = before.endControls?.map(entry => entry.fact).find(fact =>
+      fact.kind === 'submission' && fact.result.kind === 'accepted');
+    assert.ok(accepted && accepted.kind === 'submission' && accepted.result.kind === 'accepted');
+    if (accepted?.kind === 'submission' && accepted.result.kind === 'accepted') {
+      assert.deepEqual(accepted.result.decision.requestRelation, relation);
+    }
+    const recovered = await createProviderExplicitBrainInterpreter({ ...options, lease: undefined }).interpret({ ...request,
+      requestCandidates: [{ ...requestCandidates[0]!, state: 'changed-after-start' }] });
+    assert.equal(recovered.kind, 'requirement');
+    if (recovered.kind !== 'partial') assert.deepEqual(recovered.requestRelation, relation);
+    assert.equal(generations, 1, 'cold replay uses the accepted relation without another model generation');
+    assert.ok(await deps.helperJournal.readSemanticCheckpointExact(opened[0]!.fact.turn));
+    assert.deepEqual(await deps.parentJournal.readScopeAbandonedTurns(deps), []);
+    } finally {
+      await lease.release();
+      await rm(leaseRoot, { recursive: true, force: true });
+    }
+  });
+}
+
 function parentDependencies() {
   const journal = new JsonlOrganJournal(join(parentFixtureRoot, `${randomUUID()}.jsonl`));
   const helperJournal = new JsonlInteractionHelperJournal(journal);
@@ -2787,7 +2877,7 @@ test('provider explicit brain interpreter holds an interrupted turn with no auth
     templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'), port,
   });
   const nextRequest = {
-    interactionId: 'interaction-next-task', inputRevision: 1, sourceRef: 'ui:new-task',
+    interactionId: 'interaction-crashed', inputRevision: 1, sourceRef: 'ui:new-task',
     rawInput: '整理新的启动步骤', clarifications: [], taskCandidates: [],
   };
   await assert.rejects(
@@ -2864,7 +2954,7 @@ test('provider explicit brain interpreter refuses to discharge a turn owned by t
     });
     await assert.rejects(
       () => interpreter.interpret({
-        interactionId: 'interaction-live-next', inputRevision: 1, sourceRef: 'ui:live-next',
+        interactionId: 'interaction-live-stream', inputRevision: 1, sourceRef: 'ui:live-next',
         rawInput: '同时到来的新输入', clarifications: [], taskCandidates: [],
       }),
       (error: unknown) => error instanceof Error
@@ -2936,7 +3026,7 @@ test('provider explicit brain interpreter refuses to discharge a turn owned by t
         binding, templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'),
         lease, port: new RecordedParentPort({ binding, evidence, stepDelayMs: 0, replay: [] }),
       }).interpret({
-        interactionId: 'interaction-live-unknown-next', inputRevision: 1, sourceRef: 'ui:live-unknown-next',
+        interactionId: 'interaction-live-unknown', inputRevision: 1, sourceRef: 'ui:live-unknown-next',
         rawInput: '未知旧 owner 的新输入', clarifications: [], taskCandidates: [],
       }),
       (error: unknown) => error instanceof Error
@@ -3292,7 +3382,7 @@ test('provider explicit brain recovers a drifted original input on the public HT
 // freeze a genuinely streaming answer. Cost: one real daemon lease, one
 // controlled Provider stream held open, and two public interpret calls.
 // Probability: any scope whose user types again while the first answer streams.
-test('provider explicit brain interpreter keeps a streaming turn when a second input overlaps it', async () => {
+test('provider explicit brain interpreter admits one synchronous turn per interaction scope', async () => {
   const root = join(parentFixtureRoot, `live-overlap-${randomUUID()}`);
   await mkdir(root, { recursive: true });
   const binding: ProviderBinding = {
@@ -3325,22 +3415,28 @@ test('provider explicit brain interpreter keeps a streaming turn when a second i
       decisionRefs: [],
     });
     const firstAnswer = decision('正在输出的第一个请求', '第一个请求');
+    const thirdAnswer = decision('首个回合结束后的续办请求', '续办请求');
     const port = new RecordedParentPort({ binding, evidence, stepDelayMs: 0, replay: [],
       stream: async function* () {
         providerRequests += 1;
-        if (providerRequests === 2) {
+        const response = Math.floor((providerRequests - 1) / 2);
+        const currentAnswer = [firstAnswer, thirdAnswer][response];
+        if (providerRequests === 2 || providerRequests === 4) {
+          if (currentAnswer === undefined) throw new Error('unexpected Provider continuation request');
           yield* explicitDecisionEndFrames([
-            { type: 'response.output_text.done', item_id: 'text-live', text: firstAnswer },
-          ], { action: '整理第一个请求', result: '第一个请求已整理' });
+            { type: 'response.output_text.done', item_id: 'text-' + response, text: currentAnswer },
+          ], { action: '整理第' + (response + 1) + '个请求', result: '第' + (response + 1) + '个请求已整理' });
           return;
         }
-        assert.equal(providerRequests, 1, 'only Skill selection and end submission may dispatch');
-        yield { type: 'response.output_text.delta', item_id: 'text-live', delta: '{"kind":"requirement",' };
-        firstDeltaFlushed();
-        await firstMayFinish;
-        yield { type: 'response.output_text.done', item_id: 'text-live', text: firstAnswer };
+        if (currentAnswer === undefined) throw new Error('unexpected Provider request');
+        if (providerRequests === 1) {
+          yield { type: 'response.output_text.delta', item_id: 'text-live', delta: '{"kind":"requirement",' };
+          firstDeltaFlushed();
+          await firstMayFinish;
+        }
+        yield { type: 'response.output_text.done', item_id: 'text-' + response, text: currentAnswer };
         yield { type: 'response.output_item.done', output_index: 1, item: {
-          type: 'function_call', call_id: 'overlap-select-skills', name: 'interaction_select_skills',
+          type: 'function_call', call_id: 'overlap-select-skills-' + response, name: 'interaction_select_skills',
           arguments: JSON.stringify({ skillIds: ['task-intake'] }),
         } };
       } });
@@ -3360,11 +3456,21 @@ test('provider explicit brain interpreter keeps a streaming turn when a second i
       }),
     });
 
-    // The first interpret is a real call that stays open mid-answer.
-    const live = interpreter.interpret({
+    // Start both calls at the first await boundary. The synchronous scope
+    // admission must be claimed before either durable opened-turn read resumes.
+    const firstRequest = {
       interactionId: 'interaction-overlap-first', inputRevision: 1, sourceRef: 'ui:overlap-first',
       rawInput: '正在输出的第一个请求', clarifications: [], taskCandidates: [],
+    } as const;
+    const live = interpreter.interpret(firstRequest);
+    const duplicate = interpreter.interpret({ ...firstRequest, sourceRef: 'ui:overlap-duplicate' });
+    const different = interpreter.interpret({
+      interactionId: 'interaction-overlap-second', inputRevision: 1, sourceRef: 'ui:overlap-second',
+      rawInput: '同时到达的第二个输入', clarifications: [], taskCandidates: [],
     });
+    const conflict = (error: unknown) => error instanceof AppLifecycleError
+      && error.code === 'explicit-brain.interaction-scope-busy';
+    await Promise.all([assert.rejects(() => duplicate, conflict), assert.rejects(() => different, conflict)]);
     await firstDelta;
     const openedWhileLive = await parentJournal.readScopeOpenedTurns(scope);
     assert.equal(openedWhileLive.length, 1, 'the streaming call owns one opened turn');
@@ -3377,23 +3483,14 @@ test('provider explicit brain interpreter keeps a streaming turn when a second i
     assert.equal(liveSnapshot.acceptedFacts.some(({ fact }) =>
       fact.envelope.fact.kind === 'request-complete'), false, 'the live request has no terminal fact yet');
 
-    // A second, different input arrives while the first is still streaming. It
-    // must be refused without abandoning the live turn.
-    await assert.rejects(
-      () => interpreter.interpret({
-        interactionId: 'interaction-overlap-second', inputRevision: 1, sourceRef: 'ui:overlap-second',
-        rawInput: '同时到达的第二个输入', clarifications: [], taskCandidates: [],
-      }),
-      (error: unknown) => error instanceof Error
-        && error.message.includes('exact prior input')
-        && /still the current active lease owner/.test(error.message),
-    );
+    // Same and different inputs arriving together share one typed refusal and
+    // never inspect or replace the live turn.
     assert.deepEqual(await parentJournal.readScopeAbandonedTurns(scope), [],
       'an overlapping input never freezes the streaming turn');
-    assert.equal(providerRequests, 1, 'the refused input never dispatches a Provider request');
-    assert.equal(stops, 0, 'rejecting the second input must not stop the first');
+    assert.equal(providerRequests, 1, 'both refused inputs never dispatch a Provider request');
+    assert.equal(stops, 0, 'rejecting overlapping inputs must not stop the first');
     assert.equal((await parentJournal.readScopeOpenedTurns(scope)).length, 1,
-      'the refused input never opens a second turn');
+      'the refused inputs never open a second turn');
 
     // Release the first request: it must finish normally with its own durable end.
     releaseFirst();
@@ -3409,6 +3506,16 @@ test('provider explicit brain interpreter keeps a streaming turn when a second i
       'the released request commits its own semantic checkpoint');
     assert.deepEqual(await parentJournal.readScopeAbandonedTurns(scope), [],
       'a normally finished turn is never abandoned');
+
+    // Once the first turn settles and releases its admission, the same scope
+    // accepts the next input normally.
+    const servedNext = await interpreter.interpret({
+      interactionId: 'interaction-overlap-third', inputRevision: 1, sourceRef: 'ui:overlap-third',
+      rawInput: '首个回合结束后的续办请求', clarifications: [], taskCandidates: [],
+    });
+    assert.equal(servedNext.kind, 'requirement');
+    assert.equal(providerRequests, 4, 'the next input uses its own initial and end requests');
+    assert.equal((await helperJournal.readScopeSemanticCheckpoints(scope)).length, 2);
   } finally {
     await lease?.release();
     await rm(root, { recursive: true, force: true });
@@ -3487,7 +3594,7 @@ test('provider explicit brain interpreter retains recovery after an interpret fa
       'failed drain and resource close cannot discharge recovery responsibility');
     // A later input must not replace the live owner's unresolved execution.
     const nextRequest = {
-      interactionId: 'interaction-after-intake-failure', inputRevision: 1, sourceRef: 'ui:after-intake-failure',
+      interactionId: 'interaction-intake-failure', inputRevision: 1, sourceRef: 'ui:after-intake-failure',
       rawInput: '4 加 4 等于几？', clarifications: [], taskCandidates: [],
     };
     await assert.rejects(() => interpreter.interpret(nextRequest), /current active lease owner/);
@@ -3558,7 +3665,7 @@ test('provider explicit brain interpreter holds an interrupted turn that dispatc
     await assert.rejects(
       () => createProviderExplicitBrainInterpreter({ ...interpreterOptions,
         organId: toolScope.organId, interactionScopeId: toolScope.interactionScopeId })
-        .interpret({ interactionId: 'interaction-side-effect-next', inputRevision: 1, sourceRef: 'ui:side-effect-next',
+        .interpret({ interactionId: 'interaction-side-effect-tool', inputRevision: 1, sourceRef: 'ui:side-effect-next',
           rawInput: '写文件后的新输入', clarifications: [], taskCandidates: [] }),
       (error: unknown) => error instanceof Error
         && error.message.includes('exact prior input')
@@ -3603,7 +3710,7 @@ test('provider explicit brain interpreter holds an interrupted turn that dispatc
     await assert.rejects(
       () => createProviderExplicitBrainInterpreter({ ...interpreterOptions,
         organId: helperScope.organId, interactionScopeId: helperScope.interactionScopeId })
-        .interpret({ interactionId: 'interaction-side-effect-helper-next', inputRevision: 1, sourceRef: 'ui:side-effect-helper-next',
+        .interpret({ interactionId: 'interaction-side-effect-helper', inputRevision: 1, sourceRef: 'ui:side-effect-helper-next',
           rawInput: 'helper 后的新输入', clarifications: [], taskCandidates: [] }),
       (error: unknown) => error instanceof Error
         && error.message.includes('exact prior input')
@@ -3639,7 +3746,7 @@ test('provider explicit brain interpreter holds an interrupted turn that dispatc
         { kind: 'terminal', state: 'succeeded', summary: 'done', terminalState: 'succeeded' },
       ] })) });
     const served = await reasoningInterpreter.interpret({
-      interactionId: 'interaction-side-effect-reasoning-next', inputRevision: 1,
+      interactionId: 'interaction-side-effect-reasoning', inputRevision: 1,
       sourceRef: 'ui:side-effect-reasoning-next', rawInput: '崩溃后仍可服务',
       clarifications: [], taskCandidates: [],
     });
@@ -3793,7 +3900,7 @@ test('provider explicit brain interpreter closes the dead continued epoch of a r
         }) },
         { kind: 'terminal', state: 'succeeded', summary: 'done', terminalState: 'succeeded' },
       ] })) }).interpret({
-        interactionId: 'interaction-reconciled-dead-epoch-next', inputRevision: 1,
+        interactionId: 'interaction-reconciled-dead-epoch', inputRevision: 1,
         sourceRef: 'ui:reconciled-dead-epoch-next', rawInput: 'reconcile 之后的新输入',
         clarifications: [], taskCandidates: [],
       });
@@ -3962,7 +4069,7 @@ test('provider explicit brain interpreter never closes the epoch a concurrent re
       ] }),
     });
     const dischargeOutcome = dischargeInterpreter.interpret({
-      ...originalRequest, interactionId: 'interaction-guard-epoch-race-next',
+      ...originalRequest,
       sourceRef: 'ui:guard-epoch-race-next', rawInput: '竞态期间到达的新输入',
     }).then(
       (value) => ({ ok: true as const, value }),
@@ -4125,7 +4232,7 @@ test('provider explicit brain interpreter discharges a turn whose committed owne
         }) },
         { kind: 'terminal', state: 'succeeded', summary: 'done', terminalState: 'succeeded' },
       ] })) }).interpret({
-        interactionId: 'interaction-stranded-generation-next', inputRevision: 1,
+        interactionId: 'interaction-stranded-generation', inputRevision: 1,
         sourceRef: 'ui:stranded-generation-next', rawInput: '两代之后的新输入',
         clarifications: [], taskCandidates: [],
       });
@@ -4162,7 +4269,7 @@ test('provider explicit brain interpreter discharges a turn whose committed owne
       () => createProviderExplicitBrainInterpreter({ ...interpreterOptions,
         organId: evictedScope.organId, interactionScopeId: evictedScope.interactionScopeId, lease,
         port: new RecordedParentPort({ binding, evidence, stepDelayMs: 0, replay: [] }) }).interpret({
-          interactionId: 'interaction-stranded-evicted-next', inputRevision: 1,
+          interactionId: 'interaction-stranded-evicted', inputRevision: 1,
           sourceRef: 'ui:stranded-evicted-next', rawInput: '窗口之外的新输入',
           clarifications: [], taskCandidates: [],
         }),
@@ -8268,6 +8375,418 @@ test('provider explicit brain interpreter preserves clarification options when p
     assert.equal(await helperJournal.readSemanticCheckpointExact(failedTurn), null,
       'malformed options must not commit a semantic checkpoint');
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('provider explicit brain preserves settlement error details instead of masking with unsupported-tool', async () => {
+  const root = join(parentFixtureRoot, `settlement-error-${randomUUID()}`);
+  await mkdir(root, { recursive: true });
+  const binding: ProviderBinding = {
+    bindingId: 'binding-settlement-error', providerId: 'provider-settlement-error', protocol: 'responses',
+    endpointRef: 'recorded://settlement-error', modelRef: 'model-settlement-error',
+    configDigest: 'sha256:settlement-error-config', capabilityDigest: 'sha256:settlement-error-capability',
+  };
+  const journal = new JsonlOrganJournal(join(root, 'parent.jsonl'));
+  const parentJournal = new JsonlInteractionParentTurnJournal(journal);
+  const helperJournal = new JsonlInteractionHelperJournal(journal);
+  const evidence = filesystemProviderEvidenceSink(new ImmutableAssetStore(join(root, 'assets')));
+  const rawContent = providerRawContentReader(evidence);
+  try {
+    const encoder = new TextEncoder();
+    const transport = new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+      binding,
+      baseUrl: 'http://recorded.test',
+      source: 'http',
+      evidence,
+      fetch: async (_url, init) => ({
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/event-stream' }),
+        body: (async function* () {
+          const wire = JSON.parse(String(init?.body ?? '{}'));
+          const toolNames = Array.isArray(wire?.tools)
+            ? wire.tools.map((tool: any) => tool?.name).filter((name: unknown): name is string => typeof name === 'string')
+            : [];
+          if (toolNames.length === 1 && toolNames[0] === 'interaction_select_skills') {
+            yield encoder.encode([
+              { type: 'response.created', response: { id: 'recorded-skills' } },
+              {
+                type: 'response.output_item.done',
+                output_index: 0,
+                item: {
+                  type: 'function_call',
+                  id: 'recorded-skill-selection-item',
+                  call_id: 'recorded-skill-selection',
+                  name: 'interaction_select_skills',
+                  arguments: JSON.stringify({ skillIds: ['task-intake'] }),
+                },
+              },
+              { type: 'response.completed', response: { id: 'recorded-skills' } },
+            ].map((value) => `data: ${JSON.stringify(value)}\n\n`).join(''));
+            return;
+          }
+          yield encoder.encode([
+            { type: 'response.created', response: { id: 'resp-settlement-error' } },
+            {
+              type: 'response.failed',
+              response: {
+                id: 'resp-settlement-error',
+                status: 'failed',
+                error: {
+                  code: 'upstream_error',
+                  message: '模型服务暂时不可用，请稍后重试。',
+                },
+              },
+            },
+          ].map((value) => `data: ${JSON.stringify(value)}\n\n`).join(''));
+        })(),
+        text: async () => '',
+      }),
+    });
+    const port = new ProviderAdapter({
+      binding,
+      routeRef: 'recorded',
+      codec: new ResponsesProviderCodec(),
+      transport,
+      evidence,
+    });
+    const interpreter = createProviderExplicitBrainInterpreter({
+      organId: id('organ', 'explicit-test'),
+      interactionScopeId: 'runtime:settlement-error',
+      parentJournal,
+      checkpointJournal: helperJournal,
+      helperJournal,
+      turnHelperJournal: helperJournal,
+      rawEvidence: evidence,
+      rawContent,
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('unexpected helper dispatch'); },
+      binding,
+      templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'),
+      port,
+    });
+
+    await assert.rejects(
+      () => interpreter.interpret({
+        interactionId: 'interaction-settlement-error',
+        inputRevision: 1,
+        sourceRef: 'ui:settlement-error',
+        rawInput: '请检查工作区状态',
+        clarifications: [],
+        taskCandidates: [],
+      }),
+      (error: unknown) => {
+        if (!(error instanceof Error)) return false;
+        assert.match(error.message, /模型服务暂时不可用/);
+        assert.equal(error.message.includes('interaction agent ended in failed'), false);
+        return true;
+      },
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Failure basis: RCC load balancing can emit SSE `unknown_parameter` on a drain request after `humanagent_turn_end` succeeded,
+// while exhausted 429 must fail fast immediately. Impact: hung or lost turn vs explicit failure. Cost: one isolated lease and local transport.
+test('provider explicit brain retries transient RCC SSE errors across drain recovery while failing fast on exhausted 429', async () => {
+  const root = join(parentFixtureRoot, `rcc-sse-retry-${randomUUID()}`);
+  const controlRoot = join(root, 'control');
+  const workspace = join(root, 'workspace');
+  await mkdir(workspace, { recursive: true });
+  const paths = await resolveRuntimePaths({ controlRoot, workspace });
+  await ensureControlLayout(paths);
+  const lease = await acquireDaemonLease(paths);
+  const binding: ProviderBinding = {
+    bindingId: 'rcc-entry', providerId: 'rcc', protocol: 'responses',
+    endpointRef: 'rcc-v3:test', modelRef: 'model-rcc-sse-retry',
+    configDigest: 'sha256:rcc-sse-retry-config', capabilityDigest: 'sha256:rcc-sse-retry-capability',
+  };
+  const journal = new JsonlOrganJournal(join(root, 'parent.jsonl'));
+  const parentJournal = new JsonlInteractionParentTurnJournal(journal);
+  const helperJournal = new JsonlInteractionHelperJournal(journal);
+  const evidence = filesystemProviderEvidenceSink(new ImmutableAssetStore(join(root, 'assets')));
+  const rawContent = providerRawContentReader(evidence);
+  const encoder = new TextEncoder();
+  let modelRounds = 0;
+  let drainRounds = 0;
+  const prepareAgentProvider = async () => {
+    const transport = new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+      binding,
+      baseUrl: 'http://rcc-sse-retry.test',
+      source: 'rcc',
+      evidence,
+      fetch: async (_url, init) => ({
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/event-stream' }),
+        body: (async function* () {
+          const wire = JSON.parse(String(init?.body ?? '{}'));
+          if (!Array.isArray(wire?.tools)) {
+            drainRounds += 1;
+            if (drainRounds === 1) {
+              yield encoder.encode('event: error\ndata: {"type":"error","error":{"code":"unknown_parameter","message":"Unknown parameter: \'input[6].text\'."}}\n\n');
+              return;
+            }
+            yield encoder.encode([
+              { type: 'response.created', response: { id: 'rcc-drain-ok' } },
+              { type: 'response.output_text.done', item_id: 'rcc-drain-text', text: 'drain complete' },
+              { type: 'response.completed', response: { id: 'rcc-drain-ok' } },
+            ].map((value) => `data: ${JSON.stringify(value)}\n\n`).join(''));
+            return;
+          }
+          modelRounds += 1;
+          const endArgs = JSON.stringify({
+            kind: 'simple',
+            decision: { kind: 'answer', normalizedInput: '1+1?', knownFacts: [], decisionRefs: [], answer: '2' },
+            checkpointRecord: { index: { action: '回答简单问题', result: '已回答' } },
+          });
+          yield encoder.encode([
+            { type: 'response.created', response: { id: 'rcc-model-end' } },
+            {
+              type: 'response.output_item.done',
+              output_index: 0,
+              item: {
+                type: 'function_call',
+                id: 'rcc-end-item',
+                call_id: 'rcc-end-call',
+                name: 'humanagent_turn_end',
+                arguments: endArgs,
+              },
+            },
+            { type: 'response.completed', response: { id: 'rcc-model-end' } },
+          ].map((value) => `data: ${JSON.stringify(value)}\n\n`).join(''));
+        })(),
+        text: async () => '',
+      }),
+    });
+    const port = new ProviderAdapter({
+      binding,
+      routeRef: 'rcc-sse-retry',
+      codec: new ResponsesProviderCodec(),
+      transport,
+      evidence,
+    });
+    return {
+      roleId: 'interaction' as const,
+      provider: { source: 'rcc', provider: 'rcc', binding: 'rcc-entry', protocol: 'responses', model: binding.modelRef, route: 'rcc-sse-retry', baseUrl: 'http://rcc-sse-retry.test' } as const,
+      source: 'rcc' as const,
+      binding,
+      port,
+    };
+  };
+  try {
+    const interpreter = createProviderExplicitBrainInterpreter({
+      organId: id('organ', 'explicit-rcc-retry-test'),
+      interactionScopeId: 'runtime:rcc-sse-retry',
+      parentJournal,
+      checkpointJournal: helperJournal,
+      helperJournal,
+      turnHelperJournal: helperJournal,
+      rawEvidence: evidence,
+      rawContent,
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('unexpected helper dispatch'); },
+      binding,
+      templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'),
+      lease,
+      prepareAgentProvider,
+      maxTransientRetries: 3,
+      transientRetryDelaysMs: [1],
+    });
+
+    const result = await interpreter.interpret({
+      interactionId: 'interaction-rcc-drain-retry',
+      inputRevision: 1,
+      sourceRef: 'ui:rcc-drain-retry',
+      rawInput: '1+1?',
+      clarifications: [],
+      taskCandidates: [],
+    });
+    assert.equal(result.kind, 'answer');
+    if (result.kind === 'answer') assert.equal(result.answer, '2');
+    assert.equal(modelRounds, 1, 'accepted humanagent_turn_end must not re-run when only drain retries');
+    assert.equal(drainRounds, 2, 'failed drain on transient unknown_parameter must retry in next epoch');
+
+    let exhaustedRequests = 0;
+    const exhaustedInterpreter = createProviderExplicitBrainInterpreter({
+      organId: id('organ', 'explicit-rcc-exhausted-test'),
+      interactionScopeId: 'runtime:rcc-sse-exhausted',
+      parentJournal,
+      checkpointJournal: helperJournal,
+      helperJournal,
+      turnHelperJournal: helperJournal,
+      rawEvidence: evidence,
+      rawContent,
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('unexpected helper dispatch'); },
+      binding,
+      templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'),
+      lease,
+      maxTransientRetries: 3,
+      transientRetryDelaysMs: [1],
+      prepareAgentProvider: async () => ({
+        roleId: 'interaction' as const,
+        provider: { source: 'rcc', provider: 'rcc', binding: 'rcc-entry', protocol: 'responses', model: binding.modelRef, route: 'rcc-sse-exhausted', baseUrl: 'http://rcc-sse-exhausted.test' } as const,
+        source: 'rcc' as const,
+        binding,
+        port: new ProviderAdapter({
+          binding,
+          routeRef: 'rcc-sse-exhausted',
+          codec: new ResponsesProviderCodec(),
+          evidence,
+          transport: new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+            binding,
+            baseUrl: 'http://rcc-sse-exhausted.test',
+            source: 'rcc',
+            evidence,
+            fetch: async () => {
+              exhaustedRequests += 1;
+              return {
+                status: 429,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: null,
+                text: async () => JSON.stringify({ error: { message: '所有候选账号对模型 gpt-5.1 均已限额或禁用' } }),
+              };
+            },
+          }),
+        }),
+      }),
+    });
+    await assert.rejects(
+      () => exhaustedInterpreter.interpret({
+        interactionId: 'interaction-rcc-exhausted',
+        inputRevision: 1,
+        sourceRef: 'ui:rcc-exhausted',
+        rawInput: '1+1?',
+        clarifications: [],
+        taskCandidates: [],
+      }),
+      (error: unknown) => error instanceof Error && /所有候选账号对模型/.test(error.message),
+    );
+    assert.equal(exhaustedRequests, 1, 'exhausted 429 must fail fast without retrying');
+
+    // Persistent HTTP 503 must honor one bounded total retry budget (<= maxTransientRetries + 1),
+    // not multiply inner driver retries (10) x outer retries (maxTransientRetries).
+    let persistent503Requests = 0;
+    const boundedInterpreter = createProviderExplicitBrainInterpreter({
+      organId: id('organ', 'ui-explicit-rcc-bounded'),
+      interactionScopeId: 'scope:rcc-bounded',
+      parentJournal,
+      checkpointJournal: helperJournal,
+      helperJournal,
+      turnHelperJournal: helperJournal,
+      rawEvidence: evidence,
+      rawContent,
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('unexpected helper dispatch'); },
+      binding,
+      templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'),
+      lease,
+      maxTransientRetries: 2,
+      transientRetryDelaysMs: [1],
+      prepareAgentProvider: async () => ({
+        roleId: 'interaction' as const,
+        provider: { source: 'rcc', provider: 'rcc', binding: 'rcc-entry', protocol: 'responses', model: binding.modelRef, route: 'rcc-bounded-503', baseUrl: 'http://rcc-bounded-503.test' } as const,
+        source: 'rcc' as const,
+        binding,
+        port: new ProviderAdapter({
+          binding,
+          routeRef: 'rcc-bounded-503',
+          codec: new ResponsesProviderCodec(),
+          evidence,
+          transport: new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+            binding,
+            baseUrl: 'http://rcc-bounded-503.test',
+            source: 'rcc',
+            evidence,
+            fetch: async () => {
+              persistent503Requests += 1;
+              return {
+                status: 503,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: null,
+                text: async () => JSON.stringify({ error: { message: 'upstream 503' } }),
+              };
+            },
+          }),
+        }),
+      }),
+    });
+    await assert.rejects(() => boundedInterpreter.interpret({
+      interactionId: 'interaction-rcc-bounded-503',
+      inputRevision: 1,
+      sourceRef: 'ui:rcc-bounded-503',
+      rawInput: '1+1?',
+      clarifications: [],
+      taskCandidates: [],
+    }));
+    assert.equal(persistent503Requests, 3, 'persistent 503 must stay bounded to maxTransientRetries + 1 total start attempts');
+
+    // Persistent SSE server_error exhausted at transport level must NOT re-multiply in outer explicit loop.
+    let persistentSseRequests = 0;
+    const encoder = new TextEncoder();
+    const boundedSseInterpreter = createProviderExplicitBrainInterpreter({
+      organId: id('organ', 'ui-explicit-rcc-bounded-sse'),
+      interactionScopeId: 'scope:rcc-bounded-sse',
+      parentJournal,
+      checkpointJournal: helperJournal,
+      helperJournal,
+      turnHelperJournal: helperJournal,
+      rawEvidence: evidence,
+      rawContent,
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('unexpected helper dispatch'); },
+      binding,
+      templateRoot: join(process.cwd(), 'packages', 'agent-templates', 'templates'),
+      lease,
+      maxTransientRetries: 2,
+      transientRetryDelaysMs: [1],
+      prepareAgentProvider: async () => ({
+        roleId: 'interaction' as const,
+        provider: { source: 'rcc', provider: 'rcc', binding: 'rcc-entry', protocol: 'responses', model: binding.modelRef, route: 'rcc-bounded-sse', baseUrl: 'http://rcc-bounded-sse.test' } as const,
+        source: 'rcc' as const,
+        binding,
+        port: new ProviderAdapter({
+          binding,
+          routeRef: 'rcc-bounded-sse',
+          codec: new ResponsesProviderCodec(),
+          evidence,
+          transport: new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+            binding,
+            baseUrl: 'http://rcc-bounded-sse.test',
+            source: 'rcc',
+            transientStreamRetries: 2,
+            transientStreamRetryDelaysMs: [1],
+            evidence,
+            fetch: async () => {
+              persistentSseRequests += 1;
+              return {
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.enqueue(encoder.encode('event: error\ndata: {"code":"400","error":{"code":"400","type":"server_error","message":"upstream 400: server_error trailer"}}\n\n'));
+                    controller.close();
+                  },
+                }),
+                text: async () => '',
+              };
+            },
+          }),
+        }),
+      }),
+    });
+    await assert.rejects(() => boundedSseInterpreter.interpret({
+      interactionId: 'interaction-rcc-bounded-sse',
+      inputRevision: 1,
+      sourceRef: 'ui:rcc-bounded-sse',
+      rawInput: '1+1?',
+      clarifications: [],
+      taskCandidates: [],
+    }));
+    assert.equal(persistentSseRequests, 3, 'persistent SSE server_error must stay bounded to transport retry count + 1 without outer multiplication');
+  } finally {
+    await lease.release();
     await rm(root, { recursive: true, force: true });
   }
 });

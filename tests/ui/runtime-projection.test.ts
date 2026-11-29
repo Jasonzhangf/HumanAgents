@@ -301,7 +301,7 @@ test('main topic shows one linked task and relays its child ask to the user-faci
     executionEpoch: 2,
     expectedRevision: 1,
   };
-  const projection = projectMainTopic({
+  const input: Parameters<typeof projectMainTopic>[0] = {
     projectKey: 'main-topic-project',
     projectName: '报价项目',
     workspaceCwd: '/tmp/main-topic-project',
@@ -336,7 +336,8 @@ test('main topic shows one linked task and relays its child ask to the user-faci
       parentTaskId,
       inputRequest: request,
     }],
-  });
+  };
+  const projection = projectMainTopic(input);
 
   assert.deepEqual(projection.tasks.map((task) => task.taskId.value), [parentTaskId.value]);
   assert.deepEqual(projection.turns.map((turn) => turn.taskId?.value), [
@@ -352,6 +353,20 @@ test('main topic shows one linked task and relays its child ask to the user-faci
   assert.equal(projection.openInputRequest?.taskId.value, parentTaskId.value);
   assert.equal(projection.openInputRequest?.requestId, request.requestId);
   assert.deepEqual(projection.openInputRequest?.options, request.options);
+
+  // An execution can open a question before its closing operation fails.
+  // Its saved request remains evidence, but the chat must show the blocker.
+  const failed = projectMainTopic({
+    ...input,
+    tasks: input.tasks.map(task => ({
+      ...task, state: 'blocked', stateLabel: '受阻',
+      error: { code: 'runtime.execution.failure', message: '执行收尾失败', ownerId: 'runtime', retryable: false, nextAction: '核对原执行' },
+    })),
+  });
+  assert.equal(failed.openInputRequest, undefined);
+  assert.equal(failed.turns.at(-1)?.kind, 'error');
+  assert.equal(failed.turns.at(-1)?.statusFacts?.waitingForUser, false);
+  assert.equal(failed.turns.at(-1)?.statusFacts?.error?.code, 'runtime.execution.failure');
 });
 
 test('an explicit turn keeps its real request and tool steps after the task is linked', () => {
@@ -370,6 +385,12 @@ test('an explicit turn keeps its real request and tool steps after the task is l
     tasks: [{
       taskId, title: '读取预算', state: 'running', stateLabel: '执行中', currentNode: 'provider.tool', nextStep: '等待读取结果',
       output: '', updatedAt: '2026-11-22T10:00:04.000Z', sourceInteractionId: 'main-topic-tool-interaction',
+      events: [{
+        seq: 1, kind: 'provider.tool', occurredAt: '2026-11-22T10:00:04.000Z', taskId,
+        eventId: 'delegated-tool-event', evidenceRefs: [],
+        operationId: 'delegated-operation', executionEpoch: 1, state: 'tool', summary: '读取文件',
+        callId: 'delegated-call', requestId: 'delegated-request', turnId: 'delegated-turn', toolId: 'file.read',
+      }],
     }],
   });
 
@@ -379,6 +400,8 @@ test('an explicit turn keeps its real request and tool steps after the task is l
     ['request-1', 'turn-1', 'call-1'],
     ['request-1', 'turn-1', 'call-1'],
   ]);
+  const delegated = projection.turns.find(turn => turn.kind === 'status');
+  assert.equal(delegated?.statusFacts?.events?.[0]?.toolId, 'file.read');
 });
 
 test('main topic retains each consumed request and exact answer once in user turn order', () => {
@@ -1497,4 +1520,54 @@ test('I2 runtime projections preserve optional task read scope and reject mismat
       RuntimeProjectionError,
     );
   }
+});
+
+test('main topic marks removable rounds, filters hidden history without dropping active work, and exposes task control targets', () => {
+  const succeededId = id('task', 'task-removable-succeeded');
+  const blockedChildId = id('task', 'task-blocked-child');
+  const blockedParentId = id('task', 'task-blocked-parent');
+  const projection = projectMainTopic({
+    projectKey: 'main-topic-history',
+    projectName: 'History',
+    workspaceCwd: '/tmp/history',
+    mode: 'rcc',
+    hiddenRoundKeys: ['interaction:i-answer', 'interaction:i-blocked'],
+    interactions: [
+      { interactionId: 'i-answer', rawInput: '1+1?', occurredAt: '2026-11-27T10:00:00.000Z', state: 'answered', reply: '2' },
+      { interactionId: 'i-done', rawInput: 'summarize', occurredAt: '2026-11-27T10:01:00.000Z', state: 'confirmed', taskId: succeededId },
+      { interactionId: 'i-blocked', rawInput: 'audit', occurredAt: '2026-11-27T10:02:00.000Z', state: 'confirmed', taskId: blockedParentId },
+    ],
+    tasks: [
+      { taskId: succeededId, title: 'done', state: 'succeeded', stateLabel: '已完成', currentNode: '', nextStep: '', output: 'ok', updatedAt: '2026-11-27T10:01:30.000Z', sourceInteractionId: 'i-done' },
+      {
+        taskId: blockedParentId,
+        controlTaskId: blockedChildId,
+        operationId: { scope: 'operation', value: 'op-blocked' },
+        allowedActions: ['recover', 'stop'],
+        title: 'audit',
+        state: 'blocked',
+        stateLabel: '受阻',
+        currentNode: '',
+        nextStep: '恢复或停止',
+        output: '',
+        updatedAt: '2026-11-27T10:02:30.000Z',
+        sourceInteractionId: 'i-blocked',
+        error: { code: 'cold-execution.provider-settlement-unverified', message: 'blocked' },
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    projection.rounds.map((round) => ({ roundKey: round.roundKey, removable: round.removable })),
+    [
+      { roundKey: 'interaction:i-done', removable: true },
+      { roundKey: 'interaction:i-blocked', removable: false },
+    ],
+    'answered hidden round is omitted, while blocked round stays visible and non-removable',
+  );
+  assert.equal(projection.turns.some((turn) => turn.interactionId === 'i-answer'), false);
+  const blockedTaskView = projection.tasks.find((task) => task.taskId.value === blockedParentId.value);
+  assert.equal(blockedTaskView?.controlTaskId?.value, blockedChildId.value);
+  assert.equal(blockedTaskView?.operationId?.value, 'op-blocked');
+  assert.deepEqual(blockedTaskView?.allowedActions, ['recover', 'stop']);
 });

@@ -2,6 +2,7 @@ import {
   assertProviderExecutionIdentity,
   assertProviderExecutionIdentityMatch,
   id,
+  isRccAccountsExhaustedError,
   isStandardTurnEndToolId,
   validateProviderToolResult,
   validateProviderRequestLifecycleEvent,
@@ -146,6 +147,10 @@ export interface ProviderAgentDriverCommonOptions<TIdentity extends AnyProviderE
    * materialization; the driver never invents or caches context.
    */
   readonly requestContext?: ProviderRequestContextHook<TIdentity>;
+  /** Backoff delays for transient continuation/drain `port.submit` retries (10 retries by default). */
+  readonly submitRetryDelaysMs?: readonly number[];
+  /** Maximum transient retries for `start`/`submit` in this driver (defaults to 10; explicit runtime passes 0 when owning the outer retry loop). */
+  readonly maxSubmitRetries?: number;
   readonly now?: () => Date;
 }
 
@@ -499,7 +504,7 @@ export class ProviderAgentDriver<
     let receipt: ProviderStartReceipt<TIdentity>;
     try {
       const context = await this.materializeRequestContext(request, 'initial');
-      receipt = await this.track(this.port.start({
+      receipt = await this.track(this.callWithTransientRetry(() => this.port.start({
         ...this.execution,
         ...this.currentRequestIdentity(),
         inputRefs: [...this.options.inputRefs],
@@ -507,7 +512,7 @@ export class ProviderAgentDriver<
         payload: input.payload,
         ...this.requestContextFields(context),
         ...(this.options.tools === undefined ? {} : { tools: this.options.tools }),
-      }));
+      })));
       this.providerStarted = true;
       this.assertProviderIdentity(receipt, 'provider start receipt', 'start');
     } catch (cause) {
@@ -566,7 +571,7 @@ export class ProviderAgentDriver<
       // A stop or drain can begin while registration or the context hook was
       // awaited; never dispatch across that boundary.
       this.assertDispatchOpen();
-        const submitted = await this.port.submit({
+      const submitted = await this.submitWithTransientRetry({
         ...this.execution,
         ...this.continuationRequestIdentity(request),
         inputRefs: [...this.options.inputRefs],
@@ -756,7 +761,7 @@ export class ProviderAgentDriver<
             ]),
           ],
         };
-        submitted = await this.track(this.port.submit({
+        submitted = await this.track(this.submitWithTransientRetry({
           ...this.execution,
           ...this.continuationRequestIdentity(continuation),
           inputRefs: [...this.options.inputRefs],
@@ -870,7 +875,14 @@ export class ProviderAgentDriver<
   }
 
   settlement(): ProviderSettlement<TIdentity> | undefined {
-    return this.providerSettlement ? structuredClone(this.providerSettlement) : undefined;
+    if (!this.providerSettlement) return undefined;
+    const cloned = structuredClone(this.providerSettlement);
+    const exhaustedSym = Symbol.for('humanagent.transportRetriesExhausted');
+    const origErr = this.providerSettlement.error as unknown as Record<symbol, unknown> | undefined;
+    if (cloned.error && origErr?.[exhaustedSym] === true) {
+      Object.defineProperty(cloned.error, exhaustedSym, { value: true, enumerable: false, configurable: true });
+    }
+    return cloned;
   }
 
   /**
@@ -1635,6 +1647,41 @@ export class ProviderAgentDriver<
     return 'interactionTurn' in input && input.interactionTurn !== undefined;
   }
 
+  private async submitWithTransientRetry(
+    input: ProviderSubmitInput<TIdentity>,
+  ): Promise<ProviderSubmitResult<TIdentity>> {
+    return this.callWithTransientRetry(() => this.port.submit(input));
+  }
+
+  private async callWithTransientRetry<R>(
+    fn: () => Promise<R>,
+  ): Promise<R> {
+    const delays = this.options.submitRetryDelaysMs ?? DEFAULT_SUBMIT_RETRY_DELAYS_MS;
+    const maxAttempts = Math.max(0, this.options.maxSubmitRetries ?? DEFAULT_SUBMIT_MAX_RETRIES) + 1;
+    let attempt = 1;
+    while (true) {
+      try {
+        return await fn();
+      } catch (cause) {
+        if (this.stopping || this.productionClosed || attempt >= maxAttempts || !isTransientProviderSubmitFailure(cause)) {
+          throw cause;
+        }
+        const delayMs = delays[Math.min(attempt - 1, delays.length - 1)] ?? 0;
+        const controller = new AbortController();
+        this.toolControllers.add(controller);
+        try {
+          await sleepWithAbort(delayMs, controller.signal);
+        } finally {
+          this.toolControllers.delete(controller);
+        }
+        if (this.stopping || this.productionClosed || controller.signal.aborted) {
+          throw cause;
+        }
+        attempt += 1;
+      }
+    }
+  }
+
   private error(
     code: string,
     message: string,
@@ -1651,6 +1698,35 @@ export class ProviderAgentDriver<
       cause,
     });
   }
+}
+
+const DEFAULT_SUBMIT_MAX_RETRIES = 10;
+const DEFAULT_SUBMIT_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
+
+function isTransientProviderSubmitFailure(cause: unknown): boolean {
+  if (cause === null || typeof cause !== 'object' || !('providerError' in cause)) return false;
+  const error = (cause as { readonly providerError?: ProviderError }).providerError;
+  if (!error) return false;
+  if (error.category === 'timeout' || error.code === 'transport.empty.body') return true;
+  if (error.category === 'transport') return error.retryable === 'retryable';
+  if (/^http\.5\d\d$/.test(error.code)) return true;
+  return error.code === 'http.429' && !isRccAccountsExhaustedError(error.message);
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function inputPayloadMissing(): never {

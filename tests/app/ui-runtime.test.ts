@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,6 +52,7 @@ import {
 import {
   ProviderAdapter,
   ProviderAdapterError,
+  ProviderAgentDriver,
   ResponsesProviderCodec,
   V3ProviderHttpTransport,
   filesystemProviderEvidenceSink,
@@ -77,6 +78,8 @@ import { createHookRegistry, type AgentHookRegistry } from '../../packages/runti
 import {
   RuntimeTaskControlError,
   RuntimeTaskCoordinator,
+  composeBoundDeliveryBodies,
+  extractPresentedArtifactsFromMaterials,
   producedArtifactBody,
   producedArtifactPaths,
   type RuntimeCheckpointBoundary,
@@ -93,6 +96,7 @@ import {
   FakeReplayExecutionRuntimePort,
   MemoryBoundExecutionDriver,
   MemoryContextCapture,
+  nativeRetryCycleJournalPath,
   UiRuntimeJournal,
   UiRuntimeApiError,
   UiRuntimeService,
@@ -129,7 +133,13 @@ import { createJsonlRuntimeTaskCurrentStateJournal } from '../../packages/app/sr
 import { projectRuntimeTaskHistory } from '../../packages/app/src/ui-runtime/turn-history.js';
 import { validatePersistedToolExecutionFact } from '../../packages/app/src/ui-runtime/tool-fact-validation.js';
 import { AccessControlError, AccessControlService } from '../../packages/app/src/ui-runtime/access-control.js';
-import { readProducedArtifacts, RESPONSES_FILE_READ_TOOL, RESPONSES_FILE_SEARCH_TOOL, RESPONSES_FILE_WRITE_TOOL } from '../../packages/app/src/provider-tool-execution.js';
+import {
+  createProviderToolOutputStore,
+  readProducedArtifacts,
+  RESPONSES_FILE_READ_TOOL,
+  RESPONSES_FILE_SEARCH_TOOL,
+  RESPONSES_FILE_WRITE_TOOL,
+} from '../../packages/app/src/provider-tool-execution.js';
 import { DeterministicMemoryBackend } from '../../packages/adapters/memory/src/index.js';
 import { JsonlOrganJournal, JsonlTaskIdentityJournal } from '../../packages/adapters/jsonl/src/index.js';
 import type { JournalAppendInput, JournalRecord, JournalTransactionContext } from '../../packages/adapters/jsonl/src/index.js';
@@ -663,6 +673,7 @@ function serviceFor(
   taskGrantPort?: TaskGrantPort,
   principalOwner?: string,
   maxConcurrentTasks?: number,
+  taskIdentity?: TaskIdentityConsumer,
 ): UiRuntimeService {
   const runtimeJournal = journal ?? new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl'));
   return new UiRuntimeService({
@@ -683,6 +694,7 @@ function serviceFor(
     ...(taskGrantPort === undefined ? {} : { taskGrantPort }),
     ...(principalOwner === undefined ? {} : { principalOwner }),
     ...(maxConcurrentTasks === undefined ? {} : { maxConcurrentTasks }),
+    ...(taskIdentity === undefined ? {} : { taskIdentity }),
     runtimeComposition: { admitExecution: async () => {} },
   });
 }
@@ -1645,6 +1657,37 @@ class PersistentTaskCreateFailureJournal extends UiRuntimeJournal {
     super.append(record);
   }
 }
+
+test('native retry owner uses the provider retry root without project runtime paths', () => {
+  assert.equal(
+    nativeRetryCycleJournalPath({
+      providerRetryConfig: { journalRoot: '/tmp/alex/retry' },
+    }),
+    '/tmp/alex/retry/retry-cycle.jsonl',
+    'a scoped Alex launch must bind cold recovery to the retry root its provider attempts wrote',
+  );
+  assert.equal(
+    nativeRetryCycleJournalPath({
+      runtimePaths: { journalRoot: '/tmp/project/journal' },
+      providerRetryConfig: { journalRoot: '/tmp/project/retry' },
+    }),
+    '/tmp/project/retry/retry-cycle.jsonl',
+    'a configured retry owner must win over the UI-runtime fallback',
+  );
+  assert.equal(
+    nativeRetryCycleJournalPath({
+      providerRetryJournalRoot: '/tmp/alex/retry',
+      runtimePaths: { journalRoot: '/tmp/project/journal' },
+    }),
+    '/tmp/alex/retry/retry-cycle.jsonl',
+    'an independently scoped cold owner must bind without provider avoidance',
+  );
+  assert.equal(
+    nativeRetryCycleJournalPath({ runtimePaths: { journalRoot: '/tmp/project/journal' } }),
+    '/tmp/project/journal/ui-runtime/retry-cycle.jsonl',
+  );
+  assert.equal(nativeRetryCycleJournalPath({}), undefined);
+});
 
 test('ui runtime binds memory to the real operation identity and exposes deterministic recall evidence', async () => {
   const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-memory-binding-'));
@@ -4755,6 +4798,11 @@ test('parent dashboard reports multiple child executions without choosing a resu
     assert.equal(parentView.resumeIssue?.code, 'task.execution.ambiguous');
     assert.match(parentView.resumeIssue?.nextAction ?? '', /选择要继续的执行/);
     assert.deepEqual(resumeSelections, siblingTargets, 'only the exact child pages may resolve write targets');
+    const topicView = await service.readMainTopic();
+    const ambiguousTopicTask = topicView.tasks.find((item) => item.taskId.value === parent.taskId.value);
+    assert.equal(ambiguousTopicTask?.controlTaskId, undefined, 'ambiguous multi-child parent must not expose controlTaskId');
+    assert.equal(ambiguousTopicTask?.operationId, undefined, 'ambiguous multi-child parent must not expose operationId');
+    assert.deepEqual(ambiguousTopicTask?.allowedActions ?? [], [], 'ambiguous multi-child parent must withhold inline actions');
     assert.deepEqual(prepared.replay(), before, 'reading any dashboard must not write');
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -7026,6 +7074,615 @@ test('explicit brain interprets create, query, append, change, and clarification
   );
 });
 
+test('explicit request relation selects exact previous and historical interactions', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-explicit-request-relation-'));
+  let selected: 'previous' | 'historical' | 'new' = 'previous';
+  const service = serviceFor(
+    root,
+    new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+    'fake',
+    'ready',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      async interpret(input) {
+        if (selected === 'new') return {
+          kind: 'answer',
+          normalizedInput: input.rawInput,
+          knownFacts: ['the request is independent'],
+          answer: '作为独立请求处理。',
+          decisionRefs: ['decision:relation-new'],
+          requestRelation: { kind: 'new' },
+        };
+        const candidate = input.requestCandidates?.find((entry) => entry.candidateKind === selected);
+        assert.ok(candidate, `expected a ${selected} request candidate`);
+        return {
+          kind: 'answer',
+          normalizedInput: input.rawInput,
+          knownFacts: ['exact prior interaction candidate is available'],
+          answer: '已关联原请求。',
+          decisionRefs: [`decision:relation-${selected}`],
+          requestRelation: { kind: 'continue', candidateId: candidate!.candidateId },
+        };
+      },
+    },
+  );
+  const historical = await service.receiveExplicitInput({ sourceRef: 'ui:relation-old', rawInput: 'old request', channel: 'business' });
+  const prior = await service.receiveExplicitInput({ sourceRef: 'ui:relation-prior', rawInput: 'prior request', channel: 'business' });
+
+  selected = 'historical';
+  const currentHistorical = await service.receiveExplicitInput({ sourceRef: 'ui:relation-current-history', rawInput: 'answer the old question', channel: 'business' });
+  const linkedHistorical = await service.interpretExplicitInput({ interactionId: currentHistorical });
+  assert.equal(linkedHistorical.state, 'answered');
+  assert.deepEqual(linkedHistorical.requestRelation, {
+    kind: 'continue',
+    candidateId: `request-${createHash('sha256').update(historical).digest('hex').slice(0, 20)}`,
+    candidateKind: 'historical',
+    targetInteractionId: historical,
+  });
+
+  selected = 'previous';
+  const currentPrevious = await service.receiveExplicitInput({ sourceRef: 'ui:relation-current-previous', rawInput: 'answer the previous question', channel: 'business' });
+  const linkedPrevious = await service.interpretExplicitInput({ interactionId: currentPrevious });
+  assert.equal(linkedPrevious.state, 'answered');
+  assert.deepEqual(linkedPrevious.requestRelation, {
+    kind: 'continue',
+    candidateId: `request-${createHash('sha256').update(currentHistorical).digest('hex').slice(0, 20)}`,
+    candidateKind: 'previous',
+    targetInteractionId: currentHistorical,
+  });
+
+  selected = 'new';
+  const currentNew = await service.receiveExplicitInput({ sourceRef: 'ui:relation-current-new', rawInput: 'new independent request', channel: 'business' });
+  const linkedNew = await service.interpretExplicitInput({ interactionId: currentNew });
+  assert.equal(linkedNew.state, 'answered');
+  assert.deepEqual(linkedNew.requestRelation, { kind: 'new' });
+  const restored = serviceFor(
+    root,
+    new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+    'fake',
+    'ready',
+    new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl')),
+  );
+  await restored.hydrate();
+  assert.deepEqual((await restored.inspectExplicitInteraction(currentNew)).requestRelation, { kind: 'new' });
+});
+
+test('explicit request relation excludes same-scope receipts accepted after a delayed current request', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-explicit-request-order-'));
+  let delayedId = '';
+  let futureId = '';
+  const service = serviceFor(
+    root,
+    new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+    'fake',
+    'ready',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      async interpret(input) {
+        if (input.interactionId === futureId) {
+          assert.deepEqual(input.requestCandidates?.map((entry) => ({
+            interactionId: entry.interactionId,
+            candidateKind: entry.candidateKind,
+          })), [
+            { interactionId: 'interaction-1', candidateKind: 'historical' },
+            { interactionId: delayedId, candidateKind: 'previous' },
+          ]);
+          return {
+            kind: 'answer',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            answer: 'This is an independent later request.',
+            decisionRefs: ['decision:request-order-future'],
+            requestRelation: { kind: 'new' },
+          };
+        }
+        assert.equal(input.interactionId, delayedId);
+        assert.deepEqual(input.requestCandidates?.map((entry) => entry.interactionId), ['interaction-1'],
+          'a delayed interpretation cannot see a receipt accepted after the current request');
+        const target = input.requestCandidates?.[0];
+        if (target === undefined) throw new Error('missing earlier accepted request candidate');
+        return {
+          kind: 'answer',
+          normalizedInput: input.rawInput,
+          knownFacts: [],
+          answer: 'Continue the request accepted before this one.',
+          decisionRefs: ['decision:request-order-delayed'],
+          requestRelation: { kind: 'continue', candidateId: target.candidateId },
+        };
+      },
+    },
+  );
+  try {
+    await service.receiveExplicitInput({ sourceRef: 'ui:request-order-target', rawInput: 'earlier target', channel: 'business' });
+    delayedId = await service.receiveExplicitInput({
+      sourceRef: 'ui:request-order-delayed',
+      rawInput: 'delayed current request',
+      channel: 'business',
+    });
+    futureId = await service.receiveExplicitInput({
+      sourceRef: 'ui:request-order-future',
+      rawInput: 'later independent request',
+      channel: 'business',
+    });
+
+    const future = await service.interpretExplicitInput({ interactionId: futureId });
+    assert.deepEqual(future.requestRelation, { kind: 'new' });
+    const delayed = await service.interpretExplicitInput({ interactionId: delayedId });
+    assert.equal(delayed.state, 'answered');
+    assert.equal(delayed.requestRelation?.kind, 'continue');
+    if (delayed.requestRelation?.kind !== 'continue') throw new Error('missing delayed relation receipt');
+    assert.equal(delayed.requestRelation.targetInteractionId, 'interaction-1');
+    assert.equal(delayed.requestRelation.candidateKind, 'previous');
+  } finally {
+    await service.quiesceImplicitConsumption();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('resume-dispatch submits the exact unchanged historical draft once and rejects changed scope', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-resume-dispatch-'));
+  const taskIdentity = new TaskIdentityConsumer(
+    new JsonlTaskIdentityJournal(new JsonlOrganJournal(join(root, 'task-identities.jsonl'))),
+  );
+  let releaseExecution!: () => void;
+  const executionGate = new Promise<void>(resolve => { releaseExecution = resolve; });
+  const port = new GatedPayloadCapturingReplayPort({ binding, stepDelayMs: 1 }, executionGate);
+  let targetId = '';
+  let expectedTaskId: string | undefined;
+  let mode: 'draft' | 'resume' | 'invalid' | 'proposal' | 'changed' = 'draft';
+  const service = serviceFor(root, port, 'fake', 'ready',
+    undefined, undefined, undefined, undefined, {
+      async interpret(input) {
+        if (mode === 'draft') return {
+          kind: 'requirement', normalizedInput: input.rawInput, knownFacts: [], intent: 'create',
+          proposal: input.rawInput, decisionRefs: [],
+          structuredProposal: { revision: input.inputRevision, intent: 'create', title: 'original audit',
+            objective: 'read-only audit of ~/github', deliverable: 'audit report',
+            deliveryConditions: [], evidenceRefs: [], blockingGaps: [] },
+        };
+        const target = input.requestCandidates?.find(candidate => candidate.interactionId === targetId);
+        assert.ok(target, 'original create draft is present as a scoped relation candidate');
+        if (target === undefined) throw new Error('missing original draft candidate');
+        assert.equal(target.taskId, expectedTaskId, 'candidate carries the authoritative dispatched Task reference');
+        if (mode === 'resume' || mode === 'invalid') return {
+          kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], answer: 'I will submit the saved draft.', decisionRefs: [],
+          requestRelation: { kind: 'continue', candidateId: mode === 'invalid' ? 'request-not-supplied' : target.candidateId, action: 'resume-dispatch' },
+        };
+        return {
+          kind: 'requirement', normalizedInput: 'read-only audit of ~/github',
+          knownFacts: [], intent: 'create', proposal: input.rawInput, decisionRefs: [],
+          structuredProposal: { revision: input.inputRevision, intent: 'create',
+            title: mode === 'changed' ? 'expanded audit' : 'original audit',
+            objective: mode === 'changed' ? 'audit another workspace' : 'read-only audit of ~/github',
+            deliverable: mode === 'changed' ? 'expanded report' : 'audit report',
+            deliveryConditions: [], evidenceRefs: [], blockingGaps: [] },
+          requestRelation: { kind: 'continue', candidateId: target!.candidateId, action: 'resume-dispatch' },
+        };
+      },
+    }, undefined, undefined, 'humanagent.resume-test', undefined, taskIdentity);
+  try {
+    targetId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-original', rawInput: 'read-only audit of ~/github',
+      channel: 'business', requestKind: 'new-task-preview',
+      actor: { kind: 'human', sourceKind: 'product-principal', sourceRef: 'humanagent.resume-test' } });
+    await service.interpretExplicitInput({ interactionId: targetId });
+    const original = await service.inspectExplicitInteraction(targetId);
+    assert.equal(original.state, 'awaiting-confirmation');
+    assert.ok(original.draft && original.revision);
+    if (original.revision === undefined) throw new Error('missing original typed revision');
+    assert.equal(original.revision.state, 'draft');
+    mode = 'invalid';
+    const invalidId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-invalid',
+      rawInput: 'continue the unchanged original audit', channel: 'business' });
+    await assert.rejects(() => service.interpretExplicitInput({ interactionId: invalidId }),
+      (error: unknown) => error instanceof UiRuntimeApiError && error.code === 'explicit-brain.request-relation-invalid');
+    assert.equal(service.listTasks().counts.total, 0);
+    assert.deepEqual(await service.inspectExplicitInteraction(targetId), original);
+    mode = 'resume';
+    const followupId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-followup',
+      rawInput: 'continue the unchanged original audit', channel: 'business' });
+    const resumed = await service.interpretExplicitInput({ interactionId: followupId });
+    assert.equal(resumed.state, 'answered');
+    assert.equal(resumed.draft, undefined, 'follow-up closes as an answer and owns no second draft');
+    assert.equal(service.listTasks().counts.total, 1);
+    const submitted = await service.inspectExplicitInteraction(targetId);
+    assert.equal(submitted.state, 'confirmed');
+    assert.equal(submitted.confirmation?.confirmedBy, 'humanagent.resume-test',
+      'resume confirmation retains the verified principal from the original acceptance');
+    assert.equal(submitted.confirmation?.confirmedBy === 'explicit-brain:resume-dispatch', false,
+      'the model action does not create a separate authority');
+    const submittedTaskId = queuedDraftRow(service.listTasks(), original.draft!.draftId).taskId.value;
+    assert.ok(resumed.reply?.includes('original audit'));
+    assert.equal(resumed.reply?.includes(submittedTaskId), false);
+    const repeatId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-repeat',
+      rawInput: 'continue the unchanged original audit again', channel: 'business' });
+    const repeated = await service.interpretExplicitInput({ interactionId: repeatId });
+    assert.equal(repeated.state, 'answered');
+    assert.equal(service.listTasks().counts.total, 1, 'repeated continuation reuses the original submission');
+    assert.equal(queuedDraftRow(service.listTasks(), original.draft!.draftId).taskId.value,
+      submittedTaskId, 'duplicate retains the original task identity');
+    assert.equal((await service.inspectExplicitInteraction(repeatId)).reply?.includes(original.revision!.title ?? ''), true);
+
+    const dispatched = await service.dispatchNextExplicitRequirement();
+    assert.equal(dispatched.taskId.value, submittedTaskId);
+    await port.firstStarted;
+    await waitFor(() => assert.equal(service.taskDashboard(id('task', submittedTaskId)).state, 'running'));
+    const dispatchedOriginal = await service.inspectExplicitInteraction(targetId);
+    assert.equal(dispatchedOriginal.state, 'dispatched');
+    assert.equal(dispatchedOriginal.confirmation?.taskRef, undefined, 'a create has no pre-existing Task match');
+    assert.deepEqual(dispatchedOriginal.draft?.matchedTasks, []);
+    expectedTaskId = submittedTaskId;
+    for (const state of ['running', 'succeeded'] as const) {
+      if (state === 'succeeded') {
+        releaseExecution();
+        await waitFor(() => assert.equal(service.taskDashboard(id('task', submittedTaskId)).state, state));
+      }
+      const dispatchedRepeatId = await service.receiveExplicitInput({ sourceRef: `ui:resume-repeat-${state}`,
+        rawInput: 'continue the unchanged original audit again', channel: 'business' });
+      const dispatchedRepeat = await service.interpretExplicitInput({ interactionId: dispatchedRepeatId });
+      assert.equal(dispatchedRepeat.state, 'answered');
+      assert.equal(dispatchedRepeat.draft, undefined);
+      assert.equal(dispatchedRepeat.requestRelation?.kind, 'continue');
+      if (dispatchedRepeat.requestRelation?.kind !== 'continue') throw new Error('missing continuation receipt');
+      assert.equal(dispatchedRepeat.requestRelation.targetInteractionId, targetId);
+      assert.equal(dispatchedRepeat.requestRelation.taskId, submittedTaskId);
+      assert.ok(dispatchedRepeat.reply?.includes('original audit'));
+      assert.ok(dispatchedRepeat.reply?.includes(state === 'running' ? '正在执行' : '已完成'));
+      assert.equal(dispatchedRepeat.reply?.includes(submittedTaskId), false);
+      assert.equal(service.listTasks().counts.total, 1, 'dispatched continuation keeps exactly the original Task');
+      assert.equal(port.startPayloads.length, 1, 'resuming never starts another execution');
+      assert.deepEqual(await service.inspectExplicitInteraction(targetId), dispatchedOriginal);
+    }
+
+    mode = 'proposal';
+    const proposalFollowupId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-proposal',
+      rawInput: 'submit the original unchanged draft', channel: 'business' });
+    await assert.rejects(() => service.interpretExplicitInput({ interactionId: proposalFollowupId }),
+      (error: unknown) => error instanceof UiRuntimeApiError && error.code === 'explicit-brain.request-relation-resume-invalid');
+    assert.equal(service.listTasks().counts.total, 1, 'a proposal with resume action has no effect');
+
+    mode = 'changed';
+    const changedFollowupId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-changed',
+      rawInput: 'also audit another workspace', channel: 'business' });
+    await assert.rejects(() => service.interpretExplicitInput({ interactionId: changedFollowupId }),
+      (error: unknown) => error instanceof UiRuntimeApiError && error.code === 'explicit-brain.request-relation-resume-invalid');
+    assert.equal(service.listTasks().counts.total, 1, 'changed scope cannot consume the continuation action');
+    assert.equal((await service.inspectExplicitInteraction(changedFollowupId)).draft, undefined);
+
+    mode = 'draft';
+    const resentId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-full-resend', rawInput: original.rawInput,
+      channel: 'business', requestKind: 'new-task-preview',
+      actor: { kind: 'human', sourceKind: 'product-principal', sourceRef: 'humanagent.resume-test' } });
+    const resent = await service.interpretExplicitInput({ interactionId: resentId });
+    assert.equal(resent.state, 'awaiting-confirmation', 'full input resent independently still creates its own draft');
+    assert.ok(resent.draft?.draftId !== original.draft!.draftId);
+    assert.equal(resent.requestRelation, undefined);
+  } finally {
+    releaseExecution();
+    await service.quiesceImplicitConsumption();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('resume-dispatch rejects an original actor that does not match the configured principal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-resume-dispatch-actor-'));
+  let targetId = '';
+  let resume = false;
+  const service = serviceFor(root, new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }), 'fake', 'ready',
+    undefined, undefined, undefined, undefined, {
+      async interpret(input) {
+        if (!resume) return {
+          kind: 'requirement', normalizedInput: input.rawInput, knownFacts: [], intent: 'create',
+          proposal: input.rawInput, decisionRefs: [],
+          structuredProposal: { revision: input.inputRevision, intent: 'create', title: 'original audit',
+            objective: 'read-only audit', deliverable: 'audit report', deliveryConditions: [], evidenceRefs: [], blockingGaps: [] },
+        };
+        const target = input.requestCandidates?.find(candidate => candidate.interactionId === targetId);
+        assert.ok(target);
+        return {
+          kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], answer: 'Submit the saved draft.', decisionRefs: [],
+          requestRelation: { kind: 'continue', candidateId: target!.candidateId, action: 'resume-dispatch' },
+        };
+      },
+    }, undefined, undefined, 'humanagent.expected-principal');
+  try {
+    targetId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-foreign-original', rawInput: 'read-only audit',
+      channel: 'business', requestKind: 'new-task-preview',
+      actor: { kind: 'human', sourceKind: 'product-principal', sourceRef: 'humanagent.foreign-principal' } });
+    await service.interpretExplicitInput({ interactionId: targetId });
+    resume = true;
+    const followupId = await service.receiveExplicitInput({ sourceRef: 'ui:resume-foreign-followup',
+      rawInput: 'continue the saved audit', channel: 'business' });
+    await assert.rejects(() => service.interpretExplicitInput({ interactionId: followupId }),
+      (error: unknown) => error instanceof UiRuntimeApiError
+        && error.code === 'explicit-brain.request-relation-resume-actor-invalid');
+    assert.equal(service.listTasks().counts.total, 0, 'mismatched principal cannot authorize submission');
+    assert.equal((await service.inspectExplicitInteraction(targetId)).state, 'awaiting-confirmation');
+  } finally {
+    await service.quiesceImplicitConsumption();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('explicit request relation rejects unknown cross-scope and stale targets without local coupling', async () => {
+  for (const scenario of ['unknown', 'cross-scope', 'stale'] as const) {
+    const root = await mkdtemp(join(tmpdir(), `humanagent-ui-explicit-request-relation-${scenario}-`));
+    let targetId = '';
+    let selectedCandidateId = 'request-not-supplied';
+    const service = serviceFor(
+      root,
+      new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+      'fake',
+      'ready',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        async interpret(input) {
+          const target = input.requestCandidates?.find((entry) => entry.interactionId === targetId);
+          if (scenario !== 'unknown') selectedCandidateId = target?.candidateId ?? selectedCandidateId;
+          if (scenario === 'stale' && target !== undefined) await service.beginExplicitMatching(target.interactionId);
+          return {
+            kind: 'answer',
+            normalizedInput: input.rawInput,
+            knownFacts: [],
+            answer: '关联原请求。',
+            decisionRefs: [`decision:relation-${scenario}`],
+            requestRelation: { kind: 'continue', candidateId: selectedCandidateId },
+          };
+        },
+      },
+    );
+    targetId = await service.receiveExplicitInput({
+      sourceRef: 'ui:relation-target',
+      rawInput: 'target request',
+      channel: 'business',
+      ...(scenario === 'cross-scope' ? { workspace: { workspaceCwd: '/tmp/project-a', projectKey: 'project-a' } } : {}),
+    });
+    const currentId = await service.receiveExplicitInput({
+      sourceRef: 'ui:relation-current',
+      rawInput: 'continue the target request',
+      channel: 'business',
+      ...(scenario === 'cross-scope' ? { workspace: { workspaceCwd: '/tmp/project-b', projectKey: 'project-b' } } : {}),
+    });
+
+    await assert.rejects(
+      () => service.interpretExplicitInput({ interactionId: currentId }),
+      (error: unknown) => error instanceof UiRuntimeApiError
+        && error.code === (scenario === 'stale'
+          ? 'explicit-brain.request-relation-stale'
+          : 'explicit-brain.request-relation-invalid'),
+    );
+    const current = await service.inspectExplicitInteraction(currentId);
+    assert.equal(current.state, 'matching');
+    assert.equal(current.requestRelation, undefined);
+    assert.equal(service.listTasks().counts.total, scenario === 'cross-scope' ? 0 : 0);
+  }
+});
+
+test('explicit request relation reuses the confirmed original FIFO entry without another draft', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-explicit-request-relation-confirmed-'));
+  let targetId = '';
+  const service = serviceFor(
+    root,
+    new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+    'fake',
+    'ready',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      async interpret(input) {
+        const target = input.requestCandidates?.find((entry) => entry.interactionId === targetId);
+        assert.ok(target);
+        assert.equal(target!.state, 'confirmed');
+        return {
+          kind: 'status-query',
+          normalizedInput: input.rawInput,
+          knownFacts: ['the confirmed original request remains queued'],
+          answer: '原请求已在投递队列中。',
+          decisionRefs: ['decision:relation-confirmed'],
+          requestRelation: { kind: 'continue', candidateId: target!.candidateId },
+        };
+      },
+    },
+  );
+  targetId = await confirmExplicitRequirementFor(service, 'relation-original');
+  const before = service.listTasks();
+  assert.equal(before.draft.length, 1);
+
+  const currentId = await service.receiveExplicitInput({ sourceRef: 'ui:relation-follow-up', rawInput: '继续投递', channel: 'business' });
+  const current = await service.interpretExplicitInput({ interactionId: currentId });
+  assert.equal(current.state, 'status-only');
+  assert.equal(current.requestRelation?.kind, 'continue');
+  assert.equal(service.listTasks().draft.length, 1, 'the follow-up must not mint another queued draft');
+
+  const dispatched = await service.dispatchNextExplicitRequirement();
+  assert.equal(dispatched.taskId.value, queuedDraftRow(before, 'draft-1').taskId.value);
+  assert.equal(service.listTasks().counts.total, 1);
+});
+
+test('resume-dispatch reports a blocked task instead of claiming submission', async () => {
+  for (const expected of [
+    { state: 'blocked' as const, label: /受阻/ },
+  ]) {
+    const root = await mkdtemp(join(tmpdir(), `humanagent-ui-explicit-request-order-${expected.state}-`));
+    const taskIdentity = new TaskIdentityConsumer(
+      new JsonlTaskIdentityJournal(new JsonlOrganJournal(join(root, 'task-identities.jsonl'))),
+    );
+    let targetId = '';
+    let resume = false;
+    const service = serviceFor(
+      root,
+      new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 1,
+        replay: [
+          { kind: 'model', state: 'model', summary: `${expected.state} request accepted` },
+          { kind: 'terminal', state: expected.state, summary: `execution ${expected.state}`, terminalState: expected.state },
+        ],
+      }),
+      'fake',
+      'ready',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        async interpret(input) {
+          if (!resume) return {
+            kind: 'requirement', normalizedInput: input.rawInput, knownFacts: [], intent: 'create',
+            proposal: input.rawInput, decisionRefs: [],
+            structuredProposal: { revision: input.inputRevision, intent: 'create', title: `${expected.state} audit`,
+              objective: `verify ${expected.state} reporting`, deliverable: 'receipt', deliveryConditions: [], evidenceRefs: [], blockingGaps: [] },
+          };
+          const target = input.requestCandidates?.find((entry) => entry.interactionId === targetId);
+          assert.ok(target, 'the submitted original task remains available for its continuation');
+          return {
+            kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], answer: 'Continue the original task.', decisionRefs: [],
+            requestRelation: { kind: 'continue', candidateId: target!.candidateId, action: 'resume-dispatch' },
+          };
+        },
+      },
+      undefined,
+      undefined,
+      'humanagent.request-order-test',
+      undefined,
+      taskIdentity,
+    );
+    try {
+      targetId = await service.receiveExplicitInput({
+        sourceRef: `ui:request-order-${expected.state}`,
+        rawInput: 'run the audit and report the outcome',
+        channel: 'business',
+        requestKind: 'new-task-preview',
+        actor: { kind: 'human', sourceKind: 'product-principal', sourceRef: 'humanagent.request-order-test' },
+      });
+      const proposed = await service.interpretExplicitInput({ interactionId: targetId });
+      assert.ok(proposed.draft);
+      await service.confirmExplicitRequirement({
+        interactionId: targetId,
+        draftId: proposed.draft!.draftId,
+        inputRevision: 1,
+        requestKind: 'new-task-create',
+        confirmationRef: `confirmation:request-order-${expected.state}`,
+        confirmedBy: 'human:operator',
+        confirmedAt: '2026-11-25T00:00:00.000Z',
+        payloadRef: `asset://requirements/request-order-${expected.state}`,
+      });
+      const dispatched = await service.dispatchNextExplicitRequirement();
+      await waitFor(() => assert.equal(service.taskDashboard(dispatched.taskId).state, expected.state));
+
+      resume = true;
+      const followupId = await service.receiveExplicitInput({
+        sourceRef: `ui:request-order-${expected.state}-followup`,
+        rawInput: 'what happened to the original task?',
+        channel: 'business',
+      });
+      const followup = await service.interpretExplicitInput({ interactionId: followupId });
+      assert.equal(followup.state, 'answered');
+      assert.match(followup.reply ?? '', expected.label);
+      assert.equal(followup.reply?.includes('已提交'), false);
+    } finally {
+      await service.quiesceImplicitConsumption();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('resume-dispatch reports a stopped task instead of claiming submission', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-explicit-request-order-stopped-'));
+  const taskIdentity = new TaskIdentityConsumer(
+    new JsonlTaskIdentityJournal(new JsonlOrganJournal(join(root, 'task-identities.jsonl'))),
+  );
+  let releaseExecution!: () => void;
+  const executionGate = new Promise<void>((resolve) => { releaseExecution = resolve; });
+  const port = new GatedPayloadCapturingReplayPort({ binding, stepDelayMs: 1 }, executionGate);
+  let targetId = '';
+  let resume = false;
+  const service = serviceFor(
+    root,
+    port,
+    'fake',
+    'ready',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      async interpret(input) {
+        if (!resume) return {
+          kind: 'requirement', normalizedInput: input.rawInput, knownFacts: [], intent: 'create',
+          proposal: input.rawInput, decisionRefs: [],
+          structuredProposal: { revision: input.inputRevision, intent: 'create', title: 'stopped audit',
+            objective: 'verify stopped reporting', deliverable: 'receipt', deliveryConditions: [], evidenceRefs: [], blockingGaps: [] },
+        };
+        const target = input.requestCandidates?.find((entry) => entry.interactionId === targetId);
+        assert.ok(target, 'the stopped original task remains available for its continuation');
+        return {
+          kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], answer: 'Continue the original task.', decisionRefs: [],
+          requestRelation: { kind: 'continue', candidateId: target!.candidateId, action: 'resume-dispatch' },
+        };
+      },
+    },
+    undefined,
+    undefined,
+    'humanagent.request-order-test',
+    undefined,
+    taskIdentity,
+  );
+  try {
+    targetId = await service.receiveExplicitInput({
+      sourceRef: 'ui:request-order-stopped',
+      rawInput: 'run the audit and report the outcome',
+      channel: 'business',
+      requestKind: 'new-task-preview',
+      actor: { kind: 'human', sourceKind: 'product-principal', sourceRef: 'humanagent.request-order-test' },
+    });
+    const proposed = await service.interpretExplicitInput({ interactionId: targetId });
+    assert.ok(proposed.draft);
+    await service.confirmExplicitRequirement({
+      interactionId: targetId,
+      draftId: proposed.draft!.draftId,
+      inputRevision: 1,
+      requestKind: 'new-task-create',
+      confirmationRef: 'confirmation:request-order-stopped',
+      confirmedBy: 'human:operator',
+      confirmedAt: '2026-11-25T00:00:00.000Z',
+      payloadRef: 'asset://requirements/request-order-stopped',
+    });
+    const dispatched = await service.dispatchNextExplicitRequirement();
+    await port.firstStarted;
+    await waitFor(() => assert.equal(service.taskDashboard(dispatched.taskId).state, 'running'));
+    const stopping = service.stop(dispatched.taskId);
+    releaseExecution();
+    assert.equal((await stopping).state, 'stopped');
+    await waitFor(() => assert.equal(service.taskDashboard(dispatched.taskId).state, 'stopped'));
+
+    resume = true;
+    const followupId = await service.receiveExplicitInput({
+      sourceRef: 'ui:request-order-stopped-followup',
+      rawInput: 'what happened to the original task?',
+      channel: 'business',
+    });
+    const followup = await service.interpretExplicitInput({ interactionId: followupId });
+    assert.equal(followup.state, 'answered');
+    assert.match(followup.reply ?? '', /已停止/);
+    assert.equal(followup.reply?.includes('已提交'), false);
+  } finally {
+    releaseExecution();
+    await service.quiesceImplicitConsumption();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('explicit brain persists a live-shaped structured provider proposal after successful settlement', async () => {
   const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-explicit-live-proposal-'));
   const parentRoot = await mkdtemp(join(
@@ -7874,18 +8531,25 @@ test('provider output summaries remain journalable when provider text is blank',
       true,
     );
 
-    const artifactEvent = journal.operationEvents.find((event) => event.outputRefs?.includes(artifactRef));
+    const replayedEvents = journal.replay()
+      .filter((record): record is Extract<ReturnType<UiRuntimeJournal['replay']>[number], { kind: 'operation.event' }> => record.kind === 'operation.event')
+      .map((record) => record.event);
+    const artifactEvent = replayedEvents.find((event) => event.outputRefs?.includes(artifactRef));
     if (artifactEvent === undefined) throw new Error('journal did not receive the artifact output event');
     assert.equal(artifactEvent.kind, 'provider.output');
     assert.equal(artifactEvent.summary, '未投影');
-    const emptyArtifactEvent = journal.operationEvents.find((event) => event.outputRefs?.includes(emptyArtifactRef));
+    assert.equal(artifactEvent.rawText, ' ');
+    assert.equal(artifactEvent.unprojected, false);
+    const emptyArtifactEvent = replayedEvents.find((event) => event.outputRefs?.includes(emptyArtifactRef));
     if (emptyArtifactEvent === undefined) throw new Error('journal did not receive the empty output event');
     assert.equal(emptyArtifactEvent.kind, 'provider.output');
     assert.equal(emptyArtifactEvent.summary, '未投影');
-    const missingArtifactEvent = journal.operationEvents.find((event) => event.outputRefs?.includes(missingArtifactRef));
+    assert.equal(emptyArtifactEvent.unprojected, true);
+    const missingArtifactEvent = replayedEvents.find((event) => event.outputRefs?.includes(missingArtifactRef));
     if (missingArtifactEvent === undefined) throw new Error('journal did not receive the missing-summary output event');
     assert.equal(missingArtifactEvent.kind, 'provider.output');
     assert.equal(missingArtifactEvent.summary, '未投影');
+    assert.equal(missingArtifactEvent.unprojected, true);
     assert.equal(
       journal.operationEvents.some((event) => event.kind === 'provider.output' && event.summary === 'real model reply'),
       true,
@@ -11170,6 +11834,24 @@ test('produced artifact paths count only file-producing calls, in order and with
       providerEvent('file.write', { file_path: 'result.html', content: '<html>again</html>' }),
       providerEvent('file.write', { file_path: '   ' }),
       providerEvent('bash', { command: 'touch x' }),
+      // Unexecuted / rejected `present` tool calls must never count as workspace writes.
+      {
+        providerEvent: {
+          runtimeId: 'runtime-produced-artifact',
+          taskId: id('task', 'task-produced-artifact'),
+          operationId: id('operation', 'operation-produced-artifact'),
+          executionEpoch: 1,
+          eventId: 'event-present',
+          kind: 'tool' as const,
+          evidenceRefs: [],
+          toolCall: {
+            callId: 'call-present',
+            toolId: 'present',
+            arguments: { files: [{ path: 'reports/assessment.md' }, { path: 'artifact.svg' }] },
+            continuationRef: 'response-2',
+          },
+        },
+      },
     ]),
     ['result.html', 'artifact.svg'],
   );
@@ -11349,7 +12031,7 @@ test('orchestrated review is handed the produced file bodies, not only the execu
     await waitFor(() => assert.equal(
       service.listTasks().completed[0]?.state,
       'succeeded',
-      JSON.stringify(service.listTasks().counts),
+      JSON.stringify(service.listTasks()),
     ));
     assert.ok(subjectBodies.length > 0, 'the review agent was invoked');
     // The reviewer must see the artifact itself: the executor summary alone
@@ -11378,6 +12060,766 @@ test('produced artifact reader returns written files and reports paths it cannot
     assert.match(String(files[1]?.content), /^\[unreadable: /);
     assert.match(String(files[2]?.content), /^\[unreadable: path escapes workspace/);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('readProducedArtifacts resolves immutable present artifacts without masking failures or collapsing snapshots', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-presented-artifacts-'));
+  const workspaceRoot = join(root, 'workspace');
+  try {
+    await mkdir(workspaceRoot, { recursive: true });
+    await writeFile(join(workspaceRoot, 'humanagent-structure-assessment.md'), 'MUTABLE_WORKSPACE_COPY', 'utf8');
+    await symlink(join(workspaceRoot, 'humanagent-structure-assessment.md'), join(workspaceRoot, 'alias-assessment.md'));
+    const toolOutputStore = createProviderToolOutputStore(root);
+    const firstMarkdown = '# Assessment v1\n\nSnapshot one content.\n';
+    const secondMarkdown = '# Assessment v2\n\nSnapshot two content.\n';
+    const firstDescriptor = await toolOutputStore.writeArtifact({
+      outputId: 'provider-tool-present-task-1-call-1-0',
+      bytes: new TextEncoder().encode(firstMarkdown),
+    });
+    const secondDescriptor = await toolOutputStore.writeArtifact({
+      outputId: 'provider-tool-present-task-1-call-2-0',
+      bytes: new TextEncoder().encode(secondMarkdown),
+    });
+    // Both snapshots for the same path resolve distinctly even when workspaceRoot is undefined.
+    const files = await readProducedArtifacts(undefined, ['humanagent-structure-assessment.md'], {
+      toolOutputStore,
+      presentedArtifacts: [
+        { path: 'humanagent-structure-assessment.md', assetRef: firstDescriptor.assetRef, digest: firstDescriptor.digest },
+        { path: 'humanagent-structure-assessment.md', assetRef: secondDescriptor.assetRef, digest: secondDescriptor.digest },
+      ],
+    });
+    assert.deepEqual(files, [
+      { path: 'humanagent-structure-assessment.md', content: firstMarkdown, assetRef: firstDescriptor.assetRef, digest: firstDescriptor.digest },
+      { path: 'humanagent-structure-assessment.md', content: secondMarkdown, assetRef: secondDescriptor.assetRef, digest: secondDescriptor.digest },
+    ]);
+
+    const caseInsensitiveVolume = await realpath(join(workspaceRoot, 'HUMANAGENT-STRUCTURE-ASSESSMENT.MD')).catch(() => undefined)
+      === await realpath(join(workspaceRoot, 'humanagent-structure-assessment.md')).catch(() => undefined);
+    const equivalentSpellings = [
+      './humanagent-structure-assessment.md',
+      'alias-assessment.md',
+      ...(caseInsensitiveVolume ? ['HUMANAGENT-STRUCTURE-ASSESSMENT.MD'] : []),
+    ];
+
+    // A broken immutable read MUST surface [unreadable: ...] and NEVER fall back to mutable workspaceRoot,
+    // even across `./...`, symlink aliases, or (on case-insensitive volumes) case variants.
+    const mismatched = await readProducedArtifacts(
+      workspaceRoot,
+      equivalentSpellings,
+      {
+        toolOutputStore,
+        presentedArtifacts: [{
+          path: 'humanagent-structure-assessment.md',
+          assetRef: firstDescriptor.assetRef,
+          digest: `sha256:${'0'.repeat(64)}`,
+        }],
+      },
+    );
+    assert.equal(mismatched.length, 1);
+    assert.match(mismatched[0]!.content, /^\[unreadable: /);
+    assert.equal(mismatched[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
+
+    // Omitting toolOutputStore also keeps presented paths covered across equivalent spellings and refuses workspace fallback.
+    const unboundStore = await readProducedArtifacts(
+      workspaceRoot,
+      equivalentSpellings,
+      {
+        presentedArtifacts: [{
+          path: 'humanagent-structure-assessment.md',
+          assetRef: firstDescriptor.assetRef,
+          digest: firstDescriptor.digest,
+        }],
+      },
+    );
+    assert.equal(unboundStore.length, 1);
+    assert.match(unboundStore[0]!.content, /^\[unreadable: tool output store is unbound/);
+    assert.equal(unboundStore[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
+
+    // Two distinct paths sharing one immutable (assetRef, digest) must still mark BOTH paths covered against disk fallback.
+    await writeFile(join(workspaceRoot, 'second-report.md'), 'MUTABLE_SECOND_COPY', 'utf8');
+    await symlink(join(workspaceRoot, 'second-report.md'), join(workspaceRoot, 'alias-second-report.md'));
+    const sharedDescriptor = await readProducedArtifacts(
+      workspaceRoot,
+      [
+        './humanagent-structure-assessment.md',
+        'alias-second-report.md',
+        ...(caseInsensitiveVolume ? ['SECOND-REPORT.MD'] : []),
+      ],
+      {
+        toolOutputStore,
+        presentedArtifacts: [
+          { path: 'humanagent-structure-assessment.md', assetRef: firstDescriptor.assetRef, digest: `sha256:${'0'.repeat(64)}` },
+          { path: 'second-report.md', assetRef: firstDescriptor.assetRef, digest: `sha256:${'0'.repeat(64)}` },
+        ],
+      },
+    );
+    assert.equal(sharedDescriptor.length, 1);
+    assert.equal(sharedDescriptor.every((entry) => !entry.content.includes('MUTABLE_')), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('orchestrated standard-turn review with present tool receives presented file body and delivery text', async () => {
+  const fixtureRoot = join(homedir(), '.humanagent', 'test-fixtures');
+  await mkdir(fixtureRoot, { recursive: true });
+  const root = await mkdtemp(join(fixtureRoot, 'humanagent-ui-present-review-'));
+  const toolOutputStore = createProviderToolOutputStore(root);
+  const fullMarkdown = '# Structure Review Report\n\nComplete presented markdown body.';
+  const updatedMarkdown = '# Structure Review Report v2\n\nUpdated presented snapshot.';
+  const deliverySummaryText = 'Summary of structural review and recommendations.';
+  const presentedAsset = await toolOutputStore.writeArtifact({
+    outputId: 'provider-tool-present-task-1-call-present-0',
+    bytes: new TextEncoder().encode(fullMarkdown),
+  });
+  const secondAsset = await toolOutputStore.writeArtifact({
+    outputId: 'provider-tool-present-task-1-call-present-1',
+    bytes: new TextEncoder().encode(updatedMarkdown),
+  });
+  const makePresentReportJson = (asset: typeof presentedAsset) => JSON.stringify({
+    turn: 1,
+    files: [{ path: 'humanagent-structure-assessment.md', description: 'Assessment report' }],
+    artifacts: [{ path: 'humanagent-structure-assessment.md', ...asset }],
+  });
+  const presentReportJson = makePresentReportJson(presentedAsset);
+  const secondReportJson = makePresentReportJson(secondAsset);
+
+  // 1) Pure helpers preserve distinct snapshots, keep sole delivery-text/file.list intact, and merge present + summary for single-target assignments
+  const refs = [evidence('present-driver', { organId: id('organ', 'org-present-review'), taskId: id('task', 't-present'), cycleId: id('cycle', 'c-present'), operationId: id('operation', 'op-present') })];
+  const scope = refs[0]!.scope;
+  const makePresentMaterial = (reportJson: string, asset: typeof presentedAsset, callId: string, materialScope: ScopeRef = scope) => {
+    const materialRefs = [evidence(`${callId}-driver`, materialScope)];
+    const bytes = new TextEncoder().encode(reportJson);
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}` as `sha256:${string}`;
+    const locator = `asset://provider-tool/output/${callId}`;
+    const rawRef: EvidenceRef = { evidenceId: id('evidence', `${callId}-raw`), kind: 'tool', source: 'humanagent.test', locator, scope: materialScope, digest };
+    return {
+      kind: 'inspect-tool-report' as const,
+      deliveryEvidence: rawRef,
+      inspectCompletion: {
+        execution: { runtimeId: 'runtime-present', taskId: materialScope.taskId!, operationId: materialScope.operationId!, executionEpoch: 1 },
+        scope: materialScope,
+        toolOperationId: materialScope.operationId!,
+        requestId: `req-${callId}`,
+        callId,
+        toolId: 'present',
+        intentKind: 'inspect' as const,
+        status: 'succeeded' as const,
+        evidenceRefs: materialRefs,
+      },
+      acceptedToolResult: {
+        seq: 1,
+        envelope: {
+          execution: { runtimeId: 'runtime-present', taskId: materialScope.taskId!, executionEpoch: 1 },
+          scope: materialScope,
+          request: { turnId: 'turn-1', requestId: `req-${callId}` },
+          producerSeq: 1,
+          fact: {
+            kind: 'tool-result' as const,
+            contentUnitId: `${callId}-unit`,
+            callId,
+            continuationRef: `cont-${callId}`,
+            rawOutput: { ref: rawRef, view: { kind: 'utf8-text' as const } },
+            complete: true as const,
+            result: {
+              runtimeId: 'runtime-present',
+              taskId: materialScope.taskId!,
+              operationId: materialScope.operationId!,
+              executionEpoch: 1,
+              toolId: 'present',
+              callId,
+              status: 'succeeded' as const,
+              outputRef: locator,
+              outputDigest: digest,
+              outputRefs: [asset.assetRef],
+              evidenceRefs: materialRefs,
+            },
+          },
+        },
+      },
+      rawOutput: { ref: rawRef, view: { kind: 'utf8-text' as const } },
+      bytes,
+      outputRef: locator,
+      outputDigest: digest,
+      sourceEvidence: materialRefs,
+    };
+  };
+  const deliveryBytes = new TextEncoder().encode(deliverySummaryText);
+  const textDigest = `sha256:${createHash('sha256').update(deliveryBytes).digest('hex')}` as `sha256:${string}`;
+  const makeTextMaterial = (materialScope: ScopeRef = scope) => {
+    const materialRefs = [evidence('text-driver', materialScope)];
+    const textBodyRef: EvidenceRef = { evidenceId: id('evidence', 'present-text-body'), kind: 'tool', source: 'humanagent.test', locator: 'standard-turn-delivery/text/call-end', scope: materialScope, digest: textDigest };
+    return {
+      kind: 'delivery-text' as const,
+      deliveryEvidence: textBodyRef,
+      rawArguments: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
+      bodyAsset: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
+      bytes: deliveryBytes,
+      digest: textDigest,
+      sourceEvidence: materialRefs,
+      acceptedEndCall: {
+        seq: 2,
+        envelope: {
+          execution: { runtimeId: 'runtime-present', taskId: materialScope.taskId!, executionEpoch: 1 },
+          scope: materialScope,
+          request: { turnId: 'turn-1', requestId: 'req-end' },
+          producerSeq: 2,
+          fact: {
+            kind: 'tool-call' as const,
+            contentUnitId: 'end',
+            call: { callId: 'call-end', toolId: 'humanagent.turn.end', continuationRef: 'end-cont', arguments: {} },
+            rawArguments: { ref: textBodyRef, view: { kind: 'utf8-text' as const } },
+            complete: true as const,
+          },
+        },
+      },
+    };
+  };
+  const textMaterial = makeTextMaterial(scope);
+  const firstMaterial = makePresentMaterial(presentReportJson, presentedAsset, 'call-present-1');
+  const secondMaterial = makePresentMaterial(secondReportJson, secondAsset, 'call-present-2');
+  const twoSnapshotMaterials = [firstMaterial, secondMaterial];
+  const twoMeta = extractPresentedArtifactsFromMaterials(twoSnapshotMaterials);
+  assert.equal(twoMeta.artifacts.length, 2, 'two snapshots of the same path stay distinct');
+  const twoFiles = await readProducedArtifacts(undefined, twoMeta.paths, {
+    toolOutputStore,
+    presentedArtifacts: twoMeta.artifacts,
+  });
+  const twoBodies = composeBoundDeliveryBodies({
+    materials: twoSnapshotMaterials,
+    bodies: [presentReportJson, secondReportJson],
+    producedArtifacts: twoFiles,
+    targetCount: 2,
+    presentEntriesByMaterial: twoMeta.entriesByMaterialIndex,
+  });
+  assert.match(twoBodies[0]!, /Complete presented markdown body\./);
+  assert.equal(twoBodies[0]!.includes('Updated presented snapshot.'), false);
+  assert.match(twoBodies[1]!, /Updated presented snapshot\./);
+  assert.equal(twoBodies[1]!.includes('Complete presented markdown body.'), false);
+
+  // Extractor preserves distinct paths sharing one reused immutable (assetRef, digest) into readProducedArtifacts.
+  const sharedReportJson = JSON.stringify({
+    turn: 1,
+    artifacts: [
+      { path: 'first-shared.md', ...presentedAsset },
+      { path: 'second-shared.md', ...presentedAsset },
+    ],
+  });
+  const sharedMeta = extractPresentedArtifactsFromMaterials([
+    makePresentMaterial(sharedReportJson, presentedAsset, 'call-present-shared'),
+  ]);
+  assert.equal(sharedMeta.artifacts.length, 2, 'extractor keeps both paths even when assetRef+digest match');
+  assert.deepEqual(sharedMeta.paths, ['first-shared.md', 'second-shared.md']);
+  const sharedWs = join(root, 'shared-ws');
+  await mkdir(sharedWs, { recursive: true });
+  await writeFile(join(sharedWs, 'second-shared.md'), 'MUTABLE_SHARED_DISK_COPY', 'utf8');
+  await symlink(join(sharedWs, 'second-shared.md'), join(sharedWs, 'second-shared-alias.md'));
+  const sharedCaseInsensitive = await realpath(join(sharedWs, 'SECOND-SHARED.MD')).catch(() => undefined)
+    === await realpath(join(sharedWs, 'second-shared.md')).catch(() => undefined);
+  const sharedExtractedRead = await readProducedArtifacts(
+    sharedWs,
+    [
+      './first-shared.md',
+      'second-shared-alias.md',
+      ...(sharedCaseInsensitive ? ['SECOND-SHARED.MD'] : []),
+    ],
+    { presentedArtifacts: sharedMeta.artifacts },
+  );
+  assert.equal(sharedExtractedRead.length, 1);
+  assert.equal(sharedExtractedRead.every((entry) => !entry.content.includes('MUTABLE_SHARED_DISK_COPY')), true);
+
+  // Path-only `present` entries (without immutable assetRef+digest) extract nothing and never inject workspace reads.
+  const pathOnlyMeta = extractPresentedArtifactsFromMaterials([
+    makePresentMaterial(JSON.stringify({ files: [{ path: 'humanagent-structure-assessment.md' }] }), presentedAsset, 'call-present-path-only'),
+  ]);
+  assert.deepEqual(pathOnlyMeta.artifacts, []);
+  assert.deepEqual(pathOnlyMeta.paths, []);
+  assert.equal(pathOnlyMeta.entriesByMaterialIndex.size, 0);
+
+  // Sole delivery-text, file.list, inspection.check, and unrelated multi-target slots stay exact even when
+  // producedArtifacts carries unrelated workspace writes.
+  const fileListMaterial = {
+    ...makePresentMaterial(presentReportJson, presentedAsset, 'call-file-list'),
+    inspectCompletion: {
+      ...makePresentMaterial(presentReportJson, presentedAsset, 'call-file-list').inspectCompletion,
+      toolId: 'file.list',
+    },
+  };
+  const inspectionCheckMaterial = {
+    ...makePresentMaterial(presentReportJson, presentedAsset, 'call-inspection-check'),
+    inspectCompletion: {
+      ...makePresentMaterial(presentReportJson, presentedAsset, 'call-inspection-check').inspectCompletion,
+      toolId: 'inspection.check',
+    },
+  };
+  for (const [material, body] of [
+    [textMaterial, deliverySummaryText],
+    [fileListMaterial, '{"files":["a.ts"]}'],
+    [inspectionCheckMaterial, '{"check":"ok"}'],
+  ] as const) {
+    assert.deepEqual(
+      composeBoundDeliveryBodies({
+        materials: [material],
+        bodies: [body],
+        producedArtifacts: [{ path: 'scratch.txt', content: 'unrelated workspace write' }],
+        targetCount: 1,
+      }),
+      [body],
+    );
+  }
+  const mixedMeta = extractPresentedArtifactsFromMaterials([
+    fileListMaterial,
+    firstMaterial,
+    inspectionCheckMaterial,
+    textMaterial,
+  ]);
+  const mixedBodies = composeBoundDeliveryBodies({
+    materials: [fileListMaterial, firstMaterial, inspectionCheckMaterial, textMaterial],
+    bodies: ['{"files":["a.ts"]}', presentReportJson, '{"check":"ok"}', deliverySummaryText],
+    producedArtifacts: [
+      { path: 'humanagent-structure-assessment.md', content: fullMarkdown, assetRef: presentedAsset.assetRef, digest: presentedAsset.digest },
+      { path: 'scratch.txt', content: 'unrelated workspace write' },
+    ],
+    targetCount: 4,
+    presentEntriesByMaterial: mixedMeta.entriesByMaterialIndex,
+  });
+  assert.equal(mixedBodies[0], '{"files":["a.ts"]}');
+  assert.match(mixedBodies[1]!, /Complete presented markdown body\./);
+  assert.equal(mixedBodies[2], '{"check":"ok"}');
+  assert.equal(mixedBodies[3], deliverySummaryText);
+
+  // 2) Full orchestrated UI runtime run invoking bindNativeDelivery BEFORE producedArtifacts.read with workspaceRoot === undefined
+  const organId = id('organ', 'org-ui-present-artifacts');
+  const port = new CountingFakeReplayExecutionRuntimePort({
+    binding,
+    stepDelayMs: 1,
+    replay: [
+      { kind: 'model', state: 'model', summary: 'fake replay: model accepted the request' },
+      { kind: 'terminal', state: 'succeeded', summary: 'fake replay: execution succeeded', terminalState: 'succeeded' },
+    ],
+  });
+  const reviewSubjectsSeen: string[] = [];
+  const executorEvidenceSeen: string[] = [];
+  const mergedWorkerDeliveriesSeen: { readonly refs: readonly string[]; readonly bodies: readonly string[] | undefined }[] = [];
+  let capturedAssignment: Parameters<ExecutionAgentPort['execute']>[0]['assignment'] | undefined;
+  const checkpointStores = new Map<string, FileCheckpointStore>();
+  const checkpointStoreFor = (taskId: TaskId, cycleId: CycleId) => {
+    const key = `${taskId.value}:${cycleId.value}`;
+    const existing = checkpointStores.get(key);
+    if (existing !== undefined) return existing;
+    const created = new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`));
+    checkpointStores.set(key, created);
+    return created;
+  };
+  const service = new UiRuntimeService({
+    mode: 'fake',
+    organId,
+    binding,
+    port,
+    toolOutputStore,
+    checkpointStoreFor,
+    attentionPort: attentionPort(),
+    providerState: 'ready',
+    explicitBrainInterpreter: unusedExplicitBrainInterpreter,
+    journal: new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl')),
+    closurePort: new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl')),
+    memory: testMemory('project-ui-present-artifacts'),
+    runtimeComposition: {
+      admitExecution: async () => {},
+      createExecutionPorts: () => ({
+        createDriver(driverInput) {
+          const baseDriver = new ProviderAgentDriver({
+            port,
+            binding,
+            runtimeId: driverInput.runtimeId,
+            taskId: driverInput.taskId,
+            operationId: driverInput.operationId,
+            executionEpoch: driverInput.executionEpoch,
+            assignmentId: driverInput.assignmentId,
+            scope: driverInput.scope,
+            inputRefs: driverInput.inputRefs,
+            ownerId: driverInput.ownerId,
+          });
+          let standardTurnRef: RuntimeExecutionDriver['standardTurn'];
+          const driver: RuntimeExecutionDriver = {
+            kind: baseDriver.kind,
+            capabilities: () => baseDriver.capabilities(),
+            async start(request) {
+              const nativeRefs = [evidence('present-native-cp', driverInput.scope)];
+              standardTurnRef = {
+                async acceptReviews() {},
+                async readCheckpoint() {
+                  const checkpoint: Checkpoint = {
+                    id: id('checkpoint', `present-native-${driverInput.operationId.value}`),
+                    scope: driverInput.scope,
+                    cycleId: driverInput.scope.cycleId!,
+                    seq: 1,
+                    previousCheckpointId: null,
+                    directiveRevision: 1,
+                    executionEpoch: driverInput.executionEpoch,
+                    outcome: 'succeeded',
+                    summary: deliverySummaryText,
+                    recoveryStateRef: nativeRefs[0]!,
+                    evidenceRefs: nativeRefs,
+                    next: { kind: 'continue' },
+                  };
+                  const relationship = await checkpointStoreFor(driverInput.taskId, driverInput.scope.cycleId!).commitNativeCheckpoint({
+                    ownerId: 'humanagent.test-fixture',
+                    checkpoint,
+                    timeAuthority: {
+                      source: 'harness',
+                      owner: 'runtime-checkpoint-control-owner',
+                      authorityRef: `fixture:${checkpoint.id.value}`,
+                      sampleCommittedAt: async () => '2026-10-17T00:00:00.000Z',
+                    },
+                  });
+                  return {
+                    checkpoint,
+                    previous: null,
+                    commitRef: {
+                      commitId: relationship.receipt.commitIdentity,
+                      journalSeq: relationship.journalSeq,
+                      recordDigest: relationship.recordDigest,
+                    },
+                  };
+                },
+                async align() {
+                  const assignment = capturedAssignment!;
+                  const identity = {
+                    turnId: 'turn-present-native-1',
+                    workAssignmentRef: assignment.assignmentId,
+                    taskRef: assignment.taskId,
+                    scopeRef: driverInput.scope,
+                    cycleRef: driverInput.scope.cycleId!,
+                    inputRevision: assignment.inputRevision,
+                    directiveRevision: 1,
+                    executionEpoch: assignment.executionEpoch,
+                    runtimeBindingRef: binding.bindingId,
+                    permissionRevision: 'perm-1',
+                  };
+                  const alignment = {
+                    identity,
+                    checkpointId: id('checkpoint', `present-native-${driverInput.operationId.value}`),
+                    closureRef: 'closure:present-native',
+                    planRevisionId: `plan-${driverInput.executionEpoch}`,
+                    planRevisionSequence: 1,
+                    planContentDigest: 'sha256:fixture' as const,
+                    decision: 'complete' as const,
+                    alignedAt: '2026-10-17T00:00:00.000Z',
+                  };
+                  return {
+                    advanced: false,
+                    state: 'terminal',
+                    reason: 'aligned',
+                    decision: 'complete',
+                    alignment,
+                    admission: {
+                      state: 'closed',
+                      decision: 'complete',
+                      alignment,
+                      closure: {
+                        identity,
+                        checkpointId: alignment.checkpointId,
+                        closureRef: 'closure:present-native',
+                        summary: {
+                          goal: { text: 'Assess repo', evidenceRefs: nativeRefs },
+                          actions: { text: 'Presented markdown report', evidenceRefs: nativeRefs },
+                          result: { text: deliverySummaryText, evidenceRefs: nativeRefs },
+                          expectedNextStep: { text: 'Done', evidenceRefs: nativeRefs },
+                        },
+                        recoveryStateRef: nativeRefs[0]!,
+                        closedAt: '2026-10-17T00:00:00.000Z',
+                      },
+                    },
+                  };
+                },
+                async readDelivery() {
+                  const assignment = capturedAssignment!;
+                  return {
+                    assignment,
+                    acceptedEnd: {
+                      kind: 'standard-turn-end',
+                      outcome: 'completed',
+                      identity: {
+                        turnId: 'turn-present-native-1',
+                        workAssignmentRef: assignment.assignmentId,
+                        taskRef: assignment.taskId,
+                        scopeRef: driverInput.scope,
+                        cycleRef: driverInput.scope.cycleId!,
+                        inputRevision: assignment.inputRevision,
+                        directiveRevision: 1,
+                        executionEpoch: assignment.executionEpoch,
+                        runtimeBindingRef: binding.bindingId,
+                        permissionRevision: 'perm-1',
+                      },
+                      summary: {
+                        goal: 'Assess repo',
+                        actions: ['Presented markdown report'],
+                        result: { status: 'completed', text: deliverySummaryText },
+                        nextStep: 'Done',
+                      },
+                    },
+                    materials: [
+                      {
+                        ...makePresentMaterial('{"files":["a.ts"]}', presentedAsset, 'call-file-list-native', driverInput.scope),
+                        inspectCompletion: {
+                          ...makePresentMaterial('{"files":["a.ts"]}', presentedAsset, 'call-file-list-native', driverInput.scope).inspectCompletion,
+                          toolId: 'file.list',
+                        },
+                      },
+                      makePresentMaterial(presentReportJson, presentedAsset, 'call-present-native', driverInput.scope),
+                      {
+                        ...makePresentMaterial('{"check":"ok"}', presentedAsset, 'call-inspection-check-native', driverInput.scope),
+                        inspectCompletion: {
+                          ...makePresentMaterial('{"check":"ok"}', presentedAsset, 'call-inspection-check-native', driverInput.scope).inspectCompletion,
+                          toolId: 'inspection.check',
+                        },
+                      },
+                      makeTextMaterial(driverInput.scope),
+                    ],
+                  };
+                },
+              };
+              return await baseDriver.start(request);
+            },
+            resume: (input) => baseDriver.resume(input),
+            submit: (input) => baseDriver.submit(input),
+            observe: (input) => baseDriver.observe(input),
+            requestStop: (input) => baseDriver.requestStop(input),
+            settle: (input) => baseDriver.settle(input),
+            close: () => baseDriver.close(),
+            get standardTurn() {
+              return standardTurnRef;
+            },
+          };
+          return driver;
+        },
+      }),
+      createTaskAssembly({ executionAgent, maxAttempts }) {
+        const innerExecutionAgent = executionAgent!;
+        const wrappedExecutionAgent: ExecutionAgentPort = {
+          roleId: innerExecutionAgent.roleId,
+          createInstance(create) {
+            const inner = innerExecutionAgent.createInstance!(create);
+            return {
+              incarnation: inner.incarnation,
+              async execute(input) {
+                capturedAssignment = input.assignment;
+                return await inner.execute(input);
+              },
+              async dispose() { await inner.dispose(); },
+            };
+          },
+          async execute(input) {
+            capturedAssignment = input.assignment;
+            return await innerExecutionAgent.execute(input);
+          },
+        };
+        const runtimePool = new AgentRuntimePoolManager({
+          maxRuntimes: 4,
+          factory: {
+            async start(request) { return { runtimeId: request.runtimeId, generation: request.generation, capabilities: [...request.requiredCapabilities] }; },
+            async dispose() {},
+          },
+          ownerId: 'ui-runtime-test',
+          initialRuntimes: [{ runtimeId: 'ui-runtime-test-present-0', generation: 1, capabilities: ['code.search', 'file.checkpoint', 'provider.execution'] }],
+        });
+        const reviewOnce = async (input: Parameters<ReviewAgentPort['review']>[0]) => {
+          for (const subject of input.reviewMaterial?.subjects ?? []) reviewSubjectsSeen.push(subject.body);
+          for (const ev of input.reviewMaterial?.executorEvidence ?? []) executorEvidenceSeen.push(ev.summary);
+          return {
+            resultId: `review-${input.reviewAssignment.assignmentId}`,
+            assignmentId: input.reviewAssignment.assignmentId,
+            taskId: input.reviewAssignment.taskId,
+            workerAgentId: input.reviewAssignment.workerAgentId,
+            reviewKind: input.reviewAssignment.reviewKind,
+            attempt: input.reviewAssignment.attempt,
+            executionEpoch: input.reviewAssignment.executionEpoch,
+            inputRevision: input.reviewAssignment.inputRevision,
+            subjectRefs: [...input.reviewAssignment.subjectRefs],
+            status: 'passed' as const,
+            findings: [],
+            evidenceRefs: [evidence('present-artifacts-review', input.scope)],
+          };
+        };
+        const reviewAgent: ReviewAgentPort = {
+          roleId: 'ui-runtime-test-present-review',
+          createInstance(create) {
+            return {
+              incarnation: create.incarnation,
+              async review(input) {
+                const result = await reviewOnce(input);
+                return {
+                  result,
+                  output: { text: `ui review ${input.reviewAssignment.assignmentId}`, artifactRef: null, artifactDigest: null },
+                  completedAt: new Date().toISOString(),
+                };
+              },
+              async dispose() {},
+            };
+          },
+          async review(input) { return reviewOnce(input); },
+        };
+        const mergeCoordinator: MergeCoordinatorPort = {
+          async merge(request) {
+            mergedWorkerDeliveriesSeen.push({
+              refs: request.workerResult.producedArtifactRefs,
+              bodies: request.workerResult.producedArtifactBodies,
+            });
+            return {
+              status: 'merged',
+              evidenceRefs: [
+                ...request.workerResult.evidenceRefs,
+                ...request.reviewResults.flatMap((review) => review.evidenceRefs),
+                evidence(`present-artifacts-merge-${request.workerAssignment.assignmentId}`, request.scope),
+              ],
+            };
+          },
+        };
+        const orchestration = new OrchestrationManager({
+          ownerId: 'ui-runtime-test',
+          runtimePool,
+          executionAgent: wrappedExecutionAgent,
+          reviewAgent,
+          mergeCoordinator,
+          maxAttempts,
+        });
+        return { orchestration, runtimePool };
+      },
+    },
+  });
+  try {
+    service.startImplicitConsumer();
+    const interactionId = await service.receiveExplicitInput({
+      sourceRef: 'ui:present-artifacts',
+      rawInput: 'assess repo structure and present report',
+      channel: 'business',
+    });
+    await service.beginExplicitMatching(interactionId);
+    await service.recordExplicitMatch(interactionId, {
+      normalizedInput: 'assess repo structure and present report',
+      matchedTasks: [],
+      knownFacts: [],
+    });
+    await service.proposeExplicitRequirement(interactionId, {
+      proposedIntent: 'create',
+      proposal: 'assess repo structure and present report',
+    });
+    const proposed = await service.inspectExplicitInteraction(interactionId);
+    await service.confirmExplicitRequirement({
+      draftId: proposed.draft!.draftId,
+      inputRevision: 1,
+      confirmationRef: 'confirmation:present-artifacts',
+      confirmedBy: 'human:operator',
+      confirmedAt: '2026-10-02T00:00:00.000Z',
+      payloadRef: 'asset://requirements/present-artifacts',
+    });
+    await waitFor(() => assert.equal(
+      service.listTasks().completed[0]?.state,
+      'succeeded',
+      JSON.stringify(service.listTasks()),
+    ));
+    assert.ok(reviewSubjectsSeen.length > 0, 'review agent must be invoked');
+    assert.match(reviewSubjectsSeen[0]!, /--- file: humanagent-structure-assessment\.md ---/);
+    assert.match(reviewSubjectsSeen[0]!, /Complete presented markdown body\./);
+    assert.match(reviewSubjectsSeen[0]!, /Summary of structural review and recommendations\./);
+    assert.match(reviewSubjectsSeen[0]!, /\{"files":\["a\.ts"\]\}/);
+    assert.match(reviewSubjectsSeen[0]!, /\{"check":"ok"\}/);
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs.length, 4);
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[0], 'asset://provider-tool/output/call-file-list-native');
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[1], 'asset://provider-tool/output/call-present-native');
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[2], 'asset://provider-tool/output/call-inspection-check-native');
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[3], 'humanagent://standard-turn-delivery/text/present-text-body');
+    assert.deepEqual(
+      mergedWorkerDeliveriesSeen[0]?.bodies,
+      ['{"files":["a.ts"]}', presentReportJson, '{"check":"ok"}', deliverySummaryText],
+      'mixed single-target delivery must keep exact ref-to-body pairing intact beside combined review subject',
+    );
+    assert.ok(executorEvidenceSeen.some((summary) => summary.includes('1 produced file readback(s)')));
+  } finally {
+    await service.quiesceImplicitConsumption();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('non-Responses startUiRuntime launch wires immutable toolOutputStore for present readback without workspaceRoot', async () => {
+  const fixtureRoot = join(homedir(), '.humanagent', 'test-fixtures');
+  await mkdir(fixtureRoot, { recursive: true });
+  const root = await mkdtemp(join(fixtureRoot, 'humanagent-anthropic-present-'));
+  const checkpointRoot = join(root, 'checkpoints');
+  const evidenceRoot = join(root, 'evidence');
+  const workspaceRoot = join(root, 'workspace');
+  await mkdir(workspaceRoot, { recursive: true });
+  // Write the presented artifact into the exact provider-tools store startUiRuntime binds for nativeToolScope.
+  const nativeToolStore = createProviderToolOutputStore(join(evidenceRoot, 'provider-tools'));
+  const expectedMarkdown = '# Anthropic Presented Report\n\nRead via nativeToolScope store.';
+  const presentedAsset = await nativeToolStore.writeArtifact({
+    outputId: 'provider-tool-present-anthropic-0',
+    bytes: new TextEncoder().encode(expectedMarkdown),
+  });
+  const anthropicBinding: ProviderBinding = {
+    ...binding,
+    bindingId: 'anthropic-present-binding',
+    protocol: 'anthropic',
+  };
+  const runtime = await startUiRuntime({
+    mode: 'rcc',
+    organId: id('organ', 'org-anthropic-present'),
+    binding: anthropicBinding,
+    port: new CountingFakeReplayExecutionRuntimePort({ binding: anthropicBinding, stepDelayMs: 1, replay: [] }),
+    checkpointRoot,
+    evidenceRoot,
+    uiRoot: join(process.cwd(), 'packages/ui/static'),
+    providerToolWorkspaceRoot: workspaceRoot,
+    providerToolStorageKey: 'project-anthropic-present',
+    providerState: 'ready',
+    portNumber: 0,
+    explicitBrainInterpreter: unusedExplicitBrainInterpreter,
+    memory: testMemory('project-anthropic-present'),
+    runtimeComposition: {
+      prepareAgentProvider: async () => {
+        throw new Error('unused in readback wiring test');
+      },
+      prepareTaskAgentProvider: async () => {
+        throw new Error('unused in readback wiring test');
+      },
+    },
+  });
+  try {
+    const coordinator = (runtime.service as unknown as {
+      readonly coordinator: {
+        readonly options: {
+          readonly producedArtifacts?: {
+            read(request: {
+              readonly taskId: TaskId;
+              readonly operationId: OperationId;
+              readonly executionEpoch: number;
+              readonly paths: readonly string[];
+              readonly presentedArtifacts?: readonly {
+                readonly path: string;
+                readonly assetRef: string;
+                readonly digest: string;
+              }[];
+            }): Promise<readonly { readonly path: string; readonly content: string }[]>;
+          };
+        };
+      };
+    }).coordinator;
+    assert.ok(coordinator.options.producedArtifacts, 'non-Responses launch must bind producedArtifacts even without workspaceRoot');
+    const files = await coordinator.options.producedArtifacts!.read({
+      taskId: id('task', 'anthropic-readback'),
+      operationId: id('operation', 'anthropic-op'),
+      executionEpoch: 1,
+      paths: ['anthropic-report.md'],
+      presentedArtifacts: [{ path: 'anthropic-report.md', assetRef: presentedAsset.assetRef, digest: presentedAsset.digest }],
+    });
+    assert.equal(files.length, 1);
+    assert.equal(files[0]?.path, 'anthropic-report.md');
+    assert.equal(files[0]?.content, expectedMarkdown);
+  } finally {
+    await runtime.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -12628,4 +14070,255 @@ test('UiRuntimeJournal closure commit/read tail-scans without materializing the 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('GET /api/projects/roster returns configured members and explicit 400/404 for invalid or unknown projectKey', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-project-roster-'));
+  const controlRoot = join(root, 'control');
+  const workspace = join(root, 'workspace');
+  await mkdir(workspace, { recursive: true });
+  const paths = await resolveRuntimePaths({ controlRoot, workspace });
+  await ensureControlLayout(paths);
+  const auth = await testAccessControl(root);
+  const runtimeJournal = new UiRuntimeJournal(join(root, 'ui-runtime-journal.jsonl'));
+  const service = new UiRuntimeService({
+    mode: 'fake',
+    organId,
+    binding,
+    runtimePaths: paths,
+    projectKey: paths.projectKey,
+    projectCatalog: async () => ({ projects: [], failures: [] }),
+    port: new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+    checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+    attentionPort: attentionPort(),
+    providerState: 'ready',
+    memory: testMemory(paths.projectKey),
+    explicitBrainInterpreter: unusedExplicitBrainInterpreter,
+    journal: runtimeJournal,
+    closurePort: runtimeJournal,
+    agentRoster: [
+      { agentId: 'Alex', roleId: 'interaction', managementRole: 'ceo' },
+      { agentId: 'interaction-default', roleId: 'interaction', managementRole: 'project-lead' },
+      { agentId: 'orchestration-default', roleId: 'orchestration' },
+    ],
+  });
+  const server = await startUiRuntimeServer({
+    service,
+    accessControl: auth.accessControl,
+    productRoot: root,
+    uiRoot: join(process.cwd(), 'docs', 'ui'),
+    port: 0,
+  });
+  testSessionByOrigin.set(new URL(server.url).origin, auth.cookie);
+  try {
+    const missingRes = await fetch(`${server.url}/api/projects/roster`);
+    assert.equal(missingRes.status, 400);
+
+    const unknownRes = await fetch(`${server.url}/api/projects/roster?projectKey=proj-missing`);
+    assert.equal(unknownRes.status, 404);
+
+    const okRes = await fetch(`${server.url}/api/projects/roster?projectKey=${encodeURIComponent(paths.projectKey)}`);
+    assert.equal(okRes.status, 200);
+    const body = await okRes.json() as {
+      readonly projectKey: string;
+      readonly rosterState: string;
+      readonly members: readonly { readonly memberName: string; readonly agentId: string; readonly roleId: string }[];
+    };
+    assert.equal(body.projectKey, paths.projectKey);
+    assert.equal(body.rosterState, 'configured');
+    assert.deepEqual(
+      body.members.map((m) => ({ memberName: m.memberName, agentId: m.agentId, roleId: m.roleId })),
+      [
+        { memberName: 'Jenny', agentId: 'interaction-default', roleId: 'manager' },
+        { memberName: 'orchestration-default', agentId: 'orchestration-default', roleId: 'orchestration' },
+      ],
+    );
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/main-topic/history/remove hides finished rounds cleanly without deleting tasks or Journal and survives cold restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ui-history-remove-'));
+  const controlRoot = join(root, 'control');
+  const workspace = join(root, 'workspace');
+  await mkdir(workspace, { recursive: true });
+  const paths = await resolveRuntimePaths({ controlRoot, workspace });
+  await ensureControlLayout(paths);
+  const auth = await testAccessControl(root);
+  const journalPath = join(root, 'ui-runtime-journal.jsonl');
+  const makeService = () => {
+    const runtimeJournal = new UiRuntimeJournal(journalPath);
+    return new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      runtimePaths: paths,
+      projectKey: paths.projectKey,
+      projectCatalog: async () => ({ projects: [], failures: [] }),
+      port: new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `task-${taskId.value}-cycle-${cycleId.value}.jsonl`)),
+      attentionPort: attentionPort(),
+      providerState: 'ready',
+      memory: testMemory(paths.projectKey),
+      explicitBrainInterpreter: {
+        interpret: async () => ({
+          kind: 'answer',
+          normalizedInput: '1+1?',
+          knownFacts: [],
+          answer: '2',
+          decisionRefs: [],
+        }),
+      },
+      journal: runtimeJournal,
+      closurePort: runtimeJournal,
+    });
+  };
+
+  const service = makeService();
+  await service.hydrate();
+  const server = await startUiRuntimeServer({
+    service,
+    accessControl: auth.accessControl,
+    productRoot: root,
+    uiRoot: join(process.cwd(), 'docs', 'ui'),
+    port: 0,
+  });
+  testSessionByOrigin.set(new URL(server.url).origin, auth.cookie);
+  let createdTaskId = '';
+  try {
+    const inputRes = await fetch(`${server.url}/api/explicit/inputs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceRef: 'ui:entry', rawInput: '1+1?', channel: 'business', inputRevision: 1 }),
+    });
+    assert.equal(inputRes.status, 201);
+    const { interactionId } = await inputRes.json() as { readonly interactionId: string };
+    const interpretRes = await fetch(`${server.url}/api/explicit/interactions/${encodeURIComponent(interactionId)}/interpret`, {
+      method: 'POST',
+    });
+    assert.equal(interpretRes.status, 200);
+
+    const createdTask = await service.createTask({ title: '运行中不可删除', directive: 'stay running' });
+    createdTaskId = createdTask.taskId.value;
+    const roundKey = `interaction:${interactionId}`;
+    const blockedRes = await fetch(`${server.url}/api/main-topic/history/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roundKey: `task:${createdTask.taskId.value}` }),
+    });
+    assert.equal(blockedRes.status, 409);
+
+    const missingRes = await fetch(`${server.url}/api/main-topic/history/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roundKey: 'interaction:missing' }),
+    });
+    assert.equal(missingRes.status, 404);
+
+    const removeRes = await fetch(`${server.url}/api/main-topic/history/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roundKey }),
+    });
+    assert.equal(removeRes.status, 200);
+    const removedBody = await removeRes.json() as {
+      readonly removedRoundKeys: readonly string[];
+      readonly projection: { readonly rounds: readonly { readonly roundKey: string }[]; readonly turns: readonly { readonly interactionId?: string }[] };
+    };
+    assert.deepEqual(removedBody.removedRoundKeys, [roundKey]);
+    assert.equal(removedBody.projection.rounds.some((r) => r.roundKey === roundKey), false);
+    assert.equal(removedBody.projection.turns.some((t) => t.interactionId === interactionId), false);
+
+    // A second finished interaction can be cleared with action=clear-history
+    const secondInputRes = await fetch(`${server.url}/api/explicit/inputs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceRef: 'ui:entry', rawInput: '2+2?', channel: 'business', inputRevision: 1 }),
+    });
+    assert.equal(secondInputRes.status, 201);
+    const { interactionId: secondId } = await secondInputRes.json() as { readonly interactionId: string };
+    assert.equal((await fetch(`${server.url}/api/explicit/interactions/${encodeURIComponent(secondId)}/interpret`, { method: 'POST' })).status, 200);
+    const clearRes = await fetch(`${server.url}/api/main-topic/history/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'clear-history' }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearedBody = await clearRes.json() as {
+      readonly removedRoundKeys: readonly string[];
+      readonly projection: { readonly rounds: readonly { readonly roundKey: string }[] };
+    };
+    assert.deepEqual(clearedBody.removedRoundKeys, [`interaction:${secondId}`]);
+    assert.equal(clearedBody.projection.rounds.some((r) => r.roundKey === `task:${createdTask.taskId.value}`), true);
+    const sessionAfterClearRes = await fetch(`${server.url}/api/product/session?projectKey=${encodeURIComponent(paths.projectKey)}&mode=fake`);
+    assert.equal(sessionAfterClearRes.status, 200);
+    const sessionAfterClear = await sessionAfterClearRes.json() as { readonly messages: readonly { readonly ref?: { readonly eventId?: string } }[] };
+    assert.equal(sessionAfterClear.messages.some((m) => m.ref?.eventId?.startsWith(secondId)), false, 'removed history round must also be omitted from session ledger messages');
+    assert.equal(service.dashboard().recentInputs.some((entry) => entry.text === '2+2?'), false, 'removed history round must also be omitted from recentInputs');
+
+    // P2 rollback check: failed journal persist must keep round visible in memory.
+    const rollbackInput = await fetch(`${server.url}/api/explicit/inputs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceRef: 'ui:entry', rawInput: '3+3?', channel: 'business', inputRevision: 1 }),
+    });
+    assert.equal(rollbackInput.status, 201);
+    const { interactionId: thirdId } = await rollbackInput.json() as { readonly interactionId: string };
+    assert.equal((await fetch(`${server.url}/api/explicit/interactions/${encodeURIComponent(thirdId)}/interpret`, { method: 'POST' })).status, 200);
+    const serviceJournal = (service as unknown as {
+      readonly options: { readonly journal?: { append(record: unknown): void } };
+    }).options.journal!;
+    const originalAppend = serviceJournal.append.bind(serviceJournal);
+    serviceJournal.append = () => { throw new Error('disk full during history remove'); };
+    try {
+      const failedRemove = await fetch(`${server.url}/api/main-topic/history/remove`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ roundKey: `interaction:${thirdId}` }),
+      });
+      assert.equal(failedRemove.status, 500);
+      const afterFailed = await service.readMainTopic();
+      assert.equal(afterFailed.rounds.some((r) => r.roundKey === `interaction:${thirdId}`), true, 'failed persist must roll back hiddenRoundKeys');
+    } finally {
+      serviceJournal.append = originalAppend;
+    }
+    const retryRemove = await fetch(`${server.url}/api/main-topic/history/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roundKey: `interaction:${thirdId}` }),
+    });
+    assert.equal(retryRemove.status, 200);
+  } finally {
+    await server.close();
+  }
+
+  const restarted = makeService();
+  await restarted.hydrate();
+  const coldMainTopic = await restarted.readMainTopic();
+  assert.equal(coldMainTopic.rounds.some((r) => r.roundKey.startsWith('interaction:')), false);
+  const allTasks = restarted.listTasks();
+  const intact = [...allTasks.draft, ...allTasks.waiting, ...allTasks.running, ...allTasks.completed, ...allTasks.stopped, ...allTasks.failed];
+  assert.equal(intact.some((t) => t.taskId.value === createdTaskId), true, 'underlying task remains intact in runtime');
+
+  // Non-removable (running) task stays visible in both main-topic and productSessionRead even if its key was previously hidden;
+  // once stopped, the hidden key omits its task events from both surfaces.
+  const taskRoundKey = `task:${createdTaskId}`;
+  const baselineTaskSession = await restarted.productSessionRead({
+    projectKey: paths.projectKey,
+    mode: 'fake',
+    taskId: createdTaskId,
+  });
+  (restarted as unknown as { readonly hiddenMainTopicRoundKeys: Set<string> }).hiddenMainTopicRoundKeys.add(taskRoundKey);
+  const activeMainTopic = await restarted.readMainTopic();
+  assert.equal(activeMainTopic.tasks.some((t) => t.taskId.value === createdTaskId), true);
+  const activeTaskSession = await restarted.productSessionRead({
+    projectKey: paths.projectKey,
+    mode: 'fake',
+    taskId: createdTaskId,
+  });
+  assert.equal(activeTaskSession.messages.length, baselineTaskSession.messages.length);
+  assert.equal(Array.isArray(activeTaskSession.toolEvents), true);
+  await rm(root, { recursive: true, force: true });
 });

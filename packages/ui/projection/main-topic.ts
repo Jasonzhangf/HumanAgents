@@ -1,4 +1,4 @@
-import type { ExplicitTurnPartialResult, RequirementIntent, TaskId, TaskInputRequest } from '../../contracts/src/index.js'
+import type { ExplicitTurnPartialResult, OperationId, RequirementIntent, TaskId, TaskInputRequest } from '../../contracts/src/index.js'
 import type { RuntimeSseEvent, ExplicitInteractionStepProjection } from '../contracts/runtime.js'
 
 export interface ConversationStatusFacts {
@@ -10,7 +10,10 @@ export interface ConversationStatusFacts {
 }
 
 export interface ConversationStatusEvent extends Pick<RuntimeSseEvent,
-  'seq' | 'occurredAt' | 'taskId' | 'operationId' | 'executionEpoch' | 'kind' | 'state' | 'callId' | 'status' | 'error' | 'terminalPhase'> {
+  'seq' | 'occurredAt' | 'taskId' | 'operationId' | 'executionEpoch' | 'kind' | 'state' | 'summary'
+  | 'unprojected' | 'callId' | 'toolId' | 'status' | 'error' | 'attemptNumber' | 'maxAttempts'
+  | 'retryDeadlineAt' | 'retryDelayMs' | 'terminalPhase'> {
+  readonly eventId?: string
   readonly requestId?: string
   readonly turnId?: string
 }
@@ -58,6 +61,9 @@ export interface MainTopicTaskInput {
   readonly detailReadError?: { readonly message: string }
   readonly events?: readonly (RuntimeSseEvent & { readonly requestId?: string; readonly turnId?: string })[]
   readonly taskId: TaskId
+  readonly controlTaskId?: TaskId
+  readonly operationId?: OperationId
+  readonly allowedActions?: readonly string[]
   readonly parentTaskId?: TaskId
   readonly title: string
   readonly state: string
@@ -103,6 +109,9 @@ export interface MainTopicTurn {
 export interface MainTopicTaskView {
   readonly detailReadError?: MainTopicTaskInput['detailReadError']
   readonly taskId: TaskId
+  readonly controlTaskId?: TaskId
+  readonly operationId?: OperationId
+  readonly allowedActions?: readonly string[]
   readonly title: string
   readonly state: string
   readonly stateLabel: string
@@ -122,6 +131,7 @@ export interface MainTopicConversationRound {
   readonly interactionId?: string
   readonly taskId?: TaskId
   readonly lane: 'history' | 'active' | 'unknown'
+  readonly removable?: boolean
   readonly userText?: string
   readonly summary?: {
     readonly text: string
@@ -156,11 +166,14 @@ export interface MainTopicProjectionInput {
   readonly mode: 'fake' | 'rcc'
   readonly interactions: readonly MainTopicInteractionInput[]
   readonly tasks: readonly MainTopicTaskInput[]
+  readonly hiddenRoundKeys?: readonly string[]
 }
 
 const ACTIVE_TASK_STATES = new Set(['created', 'admitted', 'running', 'settling', 'waiting'])
 const FAILED_TASK_STATES = new Set(['failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+export const REMOVABLE_TASK_STATES = new Set(['succeeded', 'completed', 'stopped', 'cancelled', 'failed'])
 const CLOSED_INTERACTION_STATES = new Set(['answered', 'status-only', 'closed', 'completed', 'succeeded'])
+export const REMOVABLE_INTERACTION_STATES = new Set([...CLOSED_INTERACTION_STATES, 'rejected'])
 
 function excerpt(text: string): string {
   const normalized = text.trim().replace(/\s+/g, ' ')
@@ -313,6 +326,18 @@ function taskTurns(task: MainTopicTaskInput, sourceQuestion?: string): MainTopic
     })
     return turns
   }
+  if (task.state === 'succeeded' && (task.events?.length ?? 0) > 0) {
+    turns.push({
+      turnId: `status:${taskId.value}`,
+      role: 'jenny',
+      kind: 'status',
+      text: task.latestSummary?.trim() || '执行已完成',
+      occurredAt: task.updatedAt,
+      taskId,
+      ...(quote === undefined ? {} : { quote }),
+    })
+    return turns
+  }
   if (FAILED_TASK_STATES.has(task.state)) {
     turns.push({
       turnId: `error:${taskId.value}`,
@@ -350,7 +375,7 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   for (const task of input.tasks) {
     const parent = task.parentTaskId === undefined ? undefined : tasksById.get(task.parentTaskId.value)
     if (parent === undefined) continue
-    if (task.inputRequest !== undefined && parent.inputRequest === undefined) {
+    if (task.state === 'waiting' && task.inputRequest !== undefined && parent.inputRequest === undefined) {
       relayedRequests.set(parent.taskId.value, { ...task.inputRequest, taskId: parent.taskId })
     }
   }
@@ -358,14 +383,18 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   // evidence for that parent, never a second conversation item.
   const visibleTaskInputs = input.tasks
     .filter((task) => task.parentTaskId === undefined || !tasksById.has(task.parentTaskId.value))
-    .map((task) => {
-      const relayedRequest = relayedRequests.get(task.taskId.value)
+    .map(({ inputRequest, ...task }) => {
+      // An execution can retain an open request as evidence after it fails to
+      // close. Only a task waiting for the answer can solicit it.
+      const pendingRequest = task.state === 'waiting'
+        ? inputRequest ?? relayedRequests.get(task.taskId.value)
+        : undefined
       const consumedInputRequests = input.tasks
         .filter((child) => child.parentTaskId?.value === task.taskId.value)
         .flatMap((child) => child.consumedInputRequests ?? [])
       return {
         ...task,
-        ...(relayedRequest === undefined ? {} : { inputRequest: relayedRequest }),
+        ...(pendingRequest === undefined ? {} : { inputRequest: pendingRequest }),
         ...((task.consumedInputRequests?.length ?? 0) + consumedInputRequests.length === 0
           ? {} : { consumedInputRequests: [...(task.consumedInputRequests ?? []), ...consumedInputRequests] }),
       }
@@ -373,6 +402,9 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   const tasks = visibleTaskInputs.map((task): MainTopicTaskView => ({
     ...(task.detailReadError === undefined ? {} : { detailReadError: task.detailReadError }),
     taskId: task.taskId,
+    ...(task.controlTaskId === undefined ? {} : { controlTaskId: task.controlTaskId }),
+    ...(task.operationId === undefined ? {} : { operationId: task.operationId }),
+    ...(task.allowedActions === undefined ? {} : { allowedActions: task.allowedActions }),
     title: task.title,
     state: task.state,
     stateLabel: task.state === 'waiting' && task.inputRequest !== undefined
@@ -392,16 +424,40 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   }))
 
   const turns: MainTopicTurn[] = []
+  const visibleTasksById = new Map(visibleTaskInputs.map((task) => [task.taskId.value, task]))
   const tasksByInteraction = new Map<string, MainTopicTaskInput>()
   for (const task of visibleTaskInputs) {
     if (task.sourceInteractionId !== undefined) tasksByInteraction.set(task.sourceInteractionId, task)
   }
-
+  const interactionTask = (interaction: MainTopicInteractionInput): MainTopicTaskInput | undefined =>
+    tasksByInteraction.get(interaction.interactionId)
+    ?? (interaction.taskId === undefined ? undefined : visibleTasksById.get(interaction.taskId.value))
+  const attachedTaskTurnIds = new Set<string>()
   const interactions = [...input.interactions].sort((left, right) =>
     (left.occurredAt ?? '').localeCompare(right.occurredAt ?? ''))
+  const requestedHidden = new Set(input.hiddenRoundKeys ?? [])
+  const isInteractionHidden = (interaction: MainTopicInteractionInput, task: MainTopicTaskInput | undefined): boolean => {
+    const removable = task !== undefined
+      ? REMOVABLE_TASK_STATES.has(task.state)
+      : REMOVABLE_INTERACTION_STATES.has(interaction.state)
+    return removable && requestedHidden.has(`interaction:${interaction.interactionId}`)
+  }
+  const taskTurnOwnerByTaskId = new Map<string, string>()
+  for (const visibleOnly of [true, false]) {
+    for (const interaction of interactions) {
+      const task = interactionTask(interaction)
+      if (task === undefined) continue
+      if (visibleOnly && isInteractionHidden(interaction, task)) continue
+      if (task.sourceInteractionId === interaction.interactionId || !taskTurnOwnerByTaskId.has(task.taskId.value)) {
+        if (task.sourceInteractionId === interaction.interactionId || task.sourceInteractionId === undefined) {
+          taskTurnOwnerByTaskId.set(task.taskId.value, interaction.interactionId)
+        }
+      }
+    }
+  }
   for (const interaction of interactions) {
     const explicitTurns = interactionTurns(interaction)
-    const task = tasksByInteraction.get(interaction.interactionId)
+    const task = interactionTask(interaction)
     const steps = interaction.steps ?? []
     // A linked task owns execution progress, while a real explicit-intake step
     // remains attached to the Jenny turn that produced it. Do not lose those
@@ -418,16 +474,22 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       })
     }
     turns.push(...explicitTurns)
-    if (task !== undefined) turns.push(...taskTurns(task, interaction.rawInput))
+    if (task !== undefined && taskTurnOwnerByTaskId.get(task.taskId.value) === interaction.interactionId
+      && !attachedTaskTurnIds.has(task.taskId.value)) {
+      attachedTaskTurnIds.add(task.taskId.value)
+      turns.push(...taskTurns(task, interaction.rawInput))
+    }
   }
   // A Task without an interaction join keeps its own answered questions, but it
   // is never attributed to a guessed chat turn. Its live status still shows
   // only while it is active.
   for (const task of visibleTaskInputs) {
-    if (task.sourceInteractionId !== undefined) continue
+    if (task.sourceInteractionId !== undefined || attachedTaskTurnIds.has(task.taskId.value)) continue
     // Completed unlinked work keeps its own answered questions. It is still
     // never attributed to a guessed chat turn.
-    turns.push(...(ACTIVE_TASK_STATES.has(task.state) ? taskTurns(task) : consumedRequestTurns(task)))
+    turns.push(...(ACTIVE_TASK_STATES.has(task.state) || (task.state === 'succeeded' && task.output.trim() === '' && (task.events?.length ?? 0) > 0)
+      ? taskTurns(task)
+      : consumedRequestTurns(task)))
   }
 
   for (const task of visibleTaskInputs) {
@@ -447,10 +509,11 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     turnsByInteraction.set(turn.interactionId, group)
   }
   for (const interaction of interactions) {
-    const task = tasksByInteraction.get(interaction.interactionId)
+    const task = interactionTask(interaction)
+    const ownsSharedTaskTurns = task !== undefined && taskTurnOwnerByTaskId.get(task.taskId.value) === interaction.interactionId
     const group = [
       ...(turnsByInteraction.get(interaction.interactionId) ?? []),
-      ...(task === undefined ? [] : turns.filter((turn) =>
+      ...(!ownsSharedTaskTurns ? [] : turns.filter((turn) =>
         turn.interactionId === undefined && turn.taskId?.value === task.taskId.value)),
     ]
     const answer = [...group].reverse().find((turn) => turn.role === 'jenny' && turn.kind === 'message')
@@ -466,18 +529,23 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     const lane = task !== undefined
       ? task.state === 'succeeded' ? 'history' : ACTIVE_TASK_STATES.has(task.state) || FAILED_TASK_STATES.has(task.state) ? 'active' : 'unknown'
       : CLOSED_INTERACTION_STATES.has(interaction.state) ? 'history' : 'active'
+    const removable = task !== undefined
+      ? REMOVABLE_TASK_STATES.has(task.state)
+      : REMOVABLE_INTERACTION_STATES.has(interaction.state)
     rounds.push({
       roundKey: `interaction:${interaction.interactionId}`,
       interactionId: interaction.interactionId,
       ...(task === undefined ? {} : { taskId: task.taskId }),
       lane,
+      removable,
       userText: interaction.rawInput,
       ...(summary === undefined ? {} : { summary }),
       messageRefs: group.map((turn) => turn.turnId),
     })
   }
   for (const task of visibleTaskInputs) {
-    if (task.sourceInteractionId !== undefined) continue
+    if (task.sourceInteractionId !== undefined
+      || rounds.some((round) => round.taskId?.value === task.taskId.value)) continue
     const group = turns.filter((turn) => turn.taskId?.value === task.taskId.value)
     const result = group.find((turn) => turn.kind === 'result')
     const summaryText = task.latestSummary?.trim()
@@ -489,6 +557,7 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
       roundKey: `task:${task.taskId.value}`,
       taskId: task.taskId,
       lane: task.state === 'succeeded' ? 'history' : ACTIVE_TASK_STATES.has(task.state) || FAILED_TASK_STATES.has(task.state) ? 'active' : 'unknown',
+      removable: REMOVABLE_TASK_STATES.has(task.state),
       ...(summary === undefined ? {} : { summary }),
       messageRefs: group.map((turn) => turn.turnId),
     })
@@ -497,34 +566,66 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
   // Decorate only the current task card. Historical questions keep their own
   // answer lifecycle and never inherit the task's subsequent live phase.
   for (const task of visibleTaskInputs) {
-    const last = [...turns].reverse().find((turn) => turn.taskId?.value === task.taskId.value && turn.role === 'jenny' && turn.detailReadError === undefined
+    const matchesTask = (turn: MainTopicTurn) =>
+      turn.taskId?.value === task.taskId.value && turn.role === 'jenny' && turn.detailReadError === undefined
       && (turn.kind !== 'input-request' || (turn.requestId === task.inputRequest?.requestId
-        && turn.expectedRevision === task.inputRequest?.expectedRevision)))
+        && turn.expectedRevision === task.inputRequest?.expectedRevision))
+    const last = [...turns].reverse().find((turn) => matchesTask(turn) && turn.interactionId === undefined)
+      ?? [...turns].reverse().find((turn) => matchesTask(turn)
+        && task.sourceInteractionId !== undefined && turn.interactionId === task.sourceInteractionId
+        && turn.statusFacts === undefined)
+      ?? [...turns].reverse().find((turn) => matchesTask(turn) && turn.statusFacts === undefined)
     const index = last === undefined ? -1 : turns.indexOf(last)
     if (index < 0) continue
     turns[index] = { ...turns[index]!,
       toolEvents: (task.events ?? []).filter((event) => event.kind === 'provider.tool' || event.kind === 'provider.tool-result'),
       statusFacts: {
       state: task.state,
-      events: (task.events ?? []).map(({ seq, occurredAt, taskId, operationId, executionEpoch, kind, state,
-        requestId, turnId, callId, status, error, terminalPhase }) => ({ seq, occurredAt, taskId, operationId,
-        executionEpoch, kind, state, requestId, turnId, callId, status, error, terminalPhase })),
+      events: (task.events ?? []).map(({ eventId, seq, occurredAt, taskId, operationId, executionEpoch, kind, state, summary,
+        unprojected, requestId, turnId, callId, toolId, status, error, attemptNumber, maxAttempts, retryDeadlineAt,
+        retryDelayMs, terminalPhase }) => ({ ...(eventId === undefined ? {} : { eventId }), seq, occurredAt, taskId,
+        operationId, executionEpoch, kind, state, summary, ...(unprojected === true ? { unprojected: true } : {}),
+        requestId, turnId, callId, toolId, status, error, attemptNumber, maxAttempts, retryDeadlineAt, retryDelayMs,
+        terminalPhase })),
       waitingForUser: task.inputRequest !== undefined,
       ...(task.error === undefined ? {} : { error: task.error }),
     } }
   }
 
+  const activeHidden = new Set(
+    rounds.filter((round) => round.removable === true && requestedHidden.has(round.roundKey))
+      .map((round) => round.roundKey),
+  )
+  const visibleRounds = activeHidden.size === 0 ? rounds : rounds.filter((round) => !activeHidden.has(round.roundKey))
+  const visibleTurnIds = new Set(visibleRounds.flatMap((round) => round.messageRefs))
+  const hiddenTurnIds = new Set(
+    rounds.filter((round) => activeHidden.has(round.roundKey)).flatMap((round) => round.messageRefs),
+  )
+  const visibleTurns = activeHidden.size === 0
+    ? turns
+    : turns.filter((turn) => visibleTurnIds.has(turn.turnId) || !hiddenTurnIds.has(turn.turnId))
+  const visibleRoundTaskIds = new Set(
+    visibleRounds.map((round) => round.taskId?.value).filter((value): value is string => value !== undefined),
+  )
+  const hiddenOnlyTaskIds = new Set(
+    rounds.filter((round) => activeHidden.has(round.roundKey) && round.taskId !== undefined && !visibleRoundTaskIds.has(round.taskId.value))
+      .map((round) => round.taskId!.value),
+  )
+  const visibleTasks = hiddenOnlyTaskIds.size === 0
+    ? tasks
+    : tasks.filter((task) => !hiddenOnlyTaskIds.has(task.taskId.value))
+
   const waiting = visibleTaskInputs
-    .filter((task) => task.inputRequest !== undefined)
+    .filter((task) => task.inputRequest !== undefined && !hiddenOnlyTaskIds.has(task.taskId.value))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
   const sourceQuestion = waiting?.sourceInteractionId === undefined
     ? undefined
     : input.interactions.find((interaction) => interaction.interactionId === waiting.sourceInteractionId)?.rawInput
   const active = visibleTaskInputs
-    .filter((task) => ACTIVE_TASK_STATES.has(task.state))
+    .filter((task) => ACTIVE_TASK_STATES.has(task.state) && !hiddenOnlyTaskIds.has(task.taskId.value))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
-  const activeView = active === undefined ? undefined : tasks.find((task) => task.taskId.value === active.taskId.value)
-  const waitingView = waiting === undefined ? undefined : tasks.find((task) => task.taskId.value === waiting.taskId.value)
+  const activeView = active === undefined ? undefined : visibleTasks.find((task) => task.taskId.value === active.taskId.value)
+  const waitingView = waiting === undefined ? undefined : visibleTasks.find((task) => task.taskId.value === waiting.taskId.value)
 
   return {
     surface: 'main-topic',
@@ -534,9 +635,9 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
     agentName: 'Jenny',
     topicName: '主话题',
     mode: input.mode,
-    turns,
-    rounds,
-    tasks,
+    turns: visibleTurns,
+    rounds: visibleRounds,
+    tasks: visibleTasks,
     ...(waitingView?.error === undefined && waiting !== undefined
       ? {
         openInputRequest: {

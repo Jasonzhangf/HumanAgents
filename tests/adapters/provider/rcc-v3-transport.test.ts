@@ -2748,3 +2748,292 @@ test('RCC v3 completes single-round message requests after round-one message don
   assert.equal(turnEndObserved.some((event) => event.kind === 'tool'), true);
   assert.equal(turnEndObserved.at(-1)?.terminalState, 'waiting');
 });
+
+test('responsesPayload encodes prior assistant messages as output_text and user messages as input_text', async () => {
+  let capturedBody: { input?: Array<{ type: string; role?: string; content?: Array<{ type: string; text: string }> }> } | undefined;
+  const built = adapter(async (_url, init) => {
+    capturedBody = JSON.parse(String(init.body));
+    return response(chunks([
+      frame('response.created', { response: { id: 'resp-multi-turn' } }),
+      frame('response.completed', { response: { id: 'resp-multi-turn' } }),
+    ]));
+  }, binding, new ResponsesProviderCodec(), 'rcc');
+  const requestContext: ProviderRequestContext = {
+    units: [
+      { kind: 'message', role: 'user', text: 'first question' },
+      { kind: 'message', role: 'assistant', text: 'prior assistant answer' },
+      { kind: 'message', role: 'user', text: 'second question' },
+    ],
+  };
+  await built.adapter.start({
+    ...startInput(),
+    requestContext,
+  });
+  for await (const _event of built.adapter.observe(execution)) {
+    // drain
+  }
+  assert.ok(capturedBody?.input);
+  const assistantItem = capturedBody.input.find((item) => item.type === 'message' && item.role === 'assistant');
+  assert.deepEqual(assistantItem, {
+    type: 'message',
+    role: 'assistant',
+    content: [{ type: 'output_text', text: 'prior assistant answer' }],
+  });
+  const firstUserItem = capturedBody.input.find((item) => item.type === 'message' && item.role === 'user');
+  assert.equal(firstUserItem?.content?.[0]?.type, 'input_text');
+});
+
+test('RCC v3 observe ends a stream emitting only SSE keepalive comments within noProgressBudgetMs', async () => {
+  const encoder = new TextEncoder();
+  const body: AsyncIterable<Uint8Array> = {
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        yield encoder.encode(': keepalive\n\n');
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    },
+  };
+  const built = transportHarness({ noProgressBudgetMs: 60 });
+  seedActive(built.transport, body);
+  const guard = new Promise<never>((_resolve, reject) => {
+    setTimeout(() => reject(new Error('keepalive-only stream hung past budget')), 3_000);
+  });
+  await Promise.race([guard, assert.rejects(async () => {
+    for await (const event of built.transport.observe(execution)) void event;
+  }, (error: unknown) => {
+    assert.equal(error instanceof ProviderAdapterError, true);
+    const failure = (error as ProviderAdapterError).providerError;
+    assert.equal(failure.code, 'stream.no-progress');
+    assert.equal(failure.category, 'timeout');
+    return true;
+  })]);
+  const settled = await built.transport.settle(execution);
+  assert.equal(settled.state, 'failed');
+  assert.equal(settled.error?.code, 'stream.no-progress');
+});
+
+test('RCC v3 retries pre-output transient SSE errors seamlessly when enabled while failing fast on exhausted 429', async () => {
+  const writes: ProviderEvidenceWrite[] = [];
+  const encoder = new TextEncoder();
+  let calls = 0;
+  const transport = createV3ProviderHttpTransport({
+    binding,
+    baseUrl: 'http://rcc-stream-retry.test',
+    source: 'rcc',
+    transientStreamRetries: 4,
+    transientStreamRetryDelaysMs: [1],
+    evidence: {
+      async write(input) {
+        writes.push(input);
+        return {
+          evidenceId: id('evidence', `rcc-stream-retry-${writes.length}`),
+          kind: input.kind,
+          source: 'rcc-v3-transport-test',
+          locator: input.locator,
+          scope: input.scope,
+        };
+      },
+      async read() { return new Uint8Array(); },
+    },
+    fetch: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 200,
+          body: (async function* () {
+            yield encoder.encode(': keepalive\n\n');
+            yield encoder.encode('event: error\ndata: {"type":"error","error":{"code":"unknown_parameter","message":"Unknown parameter: \'input[9].text\'."}}\n\n');
+          })(),
+          text: async () => '',
+        };
+      }
+      if (calls === 2) {
+        return {
+          status: 200,
+          body: (async function* () {
+            yield encoder.encode(': keepalive\n\n:\n\n');
+          })(),
+          text: async () => '',
+        };
+      }
+      if (calls === 3) {
+        return {
+          status: 200,
+          body: (async function* () {
+            yield encoder.encode(':\n\n');
+            throw new TypeError('terminated');
+          })(),
+          text: async () => '',
+        };
+      }
+      if (calls === 4) {
+        return {
+          status: 200,
+          body: (async function* () {
+            yield encoder.encode(': keepalive\n\n');
+            yield encoder.encode('event: error\ndata: {"code":"400","error":{"code":"400","message":"upstream 400: invalid request parameters","type":"server_error"},"message":"upstream 400: invalid request parameters","type":"error"}\n\n');
+          })(),
+          text: async () => '',
+        };
+      }
+      return {
+        status: 200,
+        body: (async function* () {
+          yield encoder.encode('data: {"type":"response.created","response":{"id":"resp-retry-ok"}}\n\n');
+          yield encoder.encode('data: {"type":"response.output_text.done","item_id":"item-1","text":"recovered output"}\n\n');
+          yield encoder.encode('data: {"type":"response.completed","response":{"id":"resp-retry-ok"}}\n\n');
+        })(),
+        text: async () => '',
+      };
+    },
+  });
+  const ad = new ProviderAdapter({ binding, routeRef: 'rcc-stream-retry', codec: new ResponsesProviderCodec(), transport, evidence: sink() });
+  await ad.start(startInput());
+  const observed = [];
+  for await (const event of ad.observe(execution)) observed.push(event);
+  assert.equal(calls, 5);
+  assert.equal(observed.some((event) => event.kind === 'error'), false, 'retried pre-output error must stay below event boundary');
+  assert.equal(observed.at(-1)?.kind, 'terminal');
+  const settled = await ad.settle(execution);
+  assert.equal(settled.state, 'succeeded');
+
+  // Non-server_error numeric 400 (invalid_request_error) must NOT retry.
+  let badReqCalls = 0;
+  const badReqExecution = { ...execution, operationId: id('operation', 'op-bad-req-400') };
+  const badReqStart = { ...startInput(), operationId: badReqExecution.operationId };
+  const badReqTransport = createV3ProviderHttpTransport({
+    binding,
+    baseUrl: 'http://rcc-bad-req.test',
+    source: 'rcc',
+    transientStreamRetries: 4,
+    transientStreamRetryDelaysMs: [1],
+    evidence: {
+      async write(input) {
+        return {
+          evidenceId: id('evidence', `rcc-bad-req-${badReqCalls}`),
+          kind: input.kind,
+          source: 'rcc-v3-transport-test',
+          locator: input.locator,
+          scope: input.scope,
+        };
+      },
+      async read() { return new Uint8Array(); },
+    },
+    fetch: async () => {
+      badReqCalls += 1;
+      return {
+        status: 200,
+        body: (async function* () {
+          yield encoder.encode('event: error\ndata: {"error":{"code":"400","type":"invalid_request_error","message":"bad input"}}\n\n');
+        })(),
+        text: async () => '',
+      };
+    },
+  });
+  const badReqAd = new ProviderAdapter({ binding, routeRef: 'rcc-bad-req', codec: new ResponsesProviderCodec(), transport: badReqTransport, evidence: sink() });
+  await badReqAd.start(badReqStart);
+  const badReqObserved = [];
+  for await (const event of badReqAd.observe(badReqExecution)) badReqObserved.push(event);
+  assert.equal(badReqCalls, 1);
+  assert.equal(badReqObserved.find((e) => e.kind === 'error')?.error?.code, '400');
+});
+
+test('RCC v3 retries pre-output drops after response.created handshake and fails fast on English/escaped exhausted 429', async () => {
+  const encoder = new TextEncoder();
+  let calls = 0;
+  const hsExecution = { ...execution, operationId: id('operation', 'op-handshake-retry') };
+  const hsStart = { ...startInput(), operationId: hsExecution.operationId };
+  const transport = createV3ProviderHttpTransport({
+    binding,
+    baseUrl: 'http://rcc-handshake-retry.test',
+    source: 'rcc',
+    transientStreamRetries: 3,
+    transientStreamRetryDelaysMs: [1],
+    evidence: {
+      async write(input) {
+        return {
+          evidenceId: id('evidence', `rcc-handshake-${calls}`),
+          kind: input.kind,
+          source: 'rcc-v3-transport-test',
+          locator: input.locator,
+          scope: input.scope,
+        };
+      },
+      async read() { return new Uint8Array(); },
+    },
+    fetch: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 200,
+          body: (async function* () {
+            yield encoder.encode('data: {"type":"response.created","response":{"id":"resp-drop-1"}}\n\n');
+            yield encoder.encode('data: {"type":"response.in_progress","response":{"id":"resp-drop-1"}}\n\n');
+            throw new TypeError('terminated');
+          })(),
+          text: async () => '',
+        };
+      }
+      return {
+        status: 200,
+        body: (async function* () {
+          yield encoder.encode('data: {"type":"response.created","response":{"id":"resp-ok-2"}}\n\n');
+          yield encoder.encode('data: {"type":"response.output_text.done","item_id":"item-1","text":"after handshake retry"}\n\n');
+          yield encoder.encode('data: {"type":"response.completed","response":{"id":"resp-ok-2"}}\n\n');
+        })(),
+        text: async () => '',
+      };
+    },
+  });
+  const ad = new ProviderAdapter({ binding, routeRef: 'rcc-handshake-retry', codec: new ResponsesProviderCodec(), transport, evidence: sink() });
+  await ad.start(hsStart);
+  const observed = [];
+  for await (const event of ad.observe(hsExecution)) observed.push(event);
+  assert.equal(calls, 2);
+  assert.equal(observed.some((e) => e.kind === 'error'), false);
+  const modelStartCount = observed.filter((e) => e.kind === 'model').length;
+  assert.equal(modelStartCount, 1, 'buffered pre-output handshake must not duplicate response.created across retries');
+  assert.equal((await ad.settle(hsExecution)).state, 'succeeded');
+
+  for (const exhaustedBody of [
+    JSON.stringify({ error: { code: 429, message: 'All candidate accounts exhausted for model default (insufficient_quota)' } }),
+    JSON.stringify({ error: { code: 429, message: '\\u6240\\u6709\\u5019\\u9009\\u8d26\\u53f7\\u5bf9\\u6a21\\u578b default \\u5747\\u5df2\\u9650\\u989d\\u6216\\u7981\\u7528' } }),
+  ]) {
+    let exhaustedCalls = 0;
+    const exExecution = { ...execution, operationId: id('operation', `op-exhausted-${exhaustedBody.length}`) };
+    const exTransport = createV3ProviderHttpTransport({
+      binding,
+      baseUrl: 'http://rcc-exhausted-variants.test',
+      source: 'rcc',
+      transientStreamRetries: 3,
+      transientStreamRetryDelaysMs: [1],
+      evidence: {
+        async write(input) {
+          return {
+            evidenceId: id('evidence', `rcc-ex-${exhaustedCalls}`),
+            kind: input.kind,
+            source: 'rcc-v3-transport-test',
+            locator: input.locator,
+            scope: input.scope,
+          };
+        },
+        async read() { return new Uint8Array(); },
+      },
+      fetch: async () => {
+        exhaustedCalls += 1;
+        return {
+          status: 200,
+          body: (async function* () {
+            yield encoder.encode(`event: error\ndata: ${exhaustedBody}\n\n`);
+          })(),
+          text: async () => '',
+        };
+      },
+    });
+    const exAd = new ProviderAdapter({ binding, routeRef: 'rcc-ex-variant', codec: new ResponsesProviderCodec(), transport: exTransport, evidence: sink() });
+    await exAd.start({ ...startInput(), operationId: exExecution.operationId });
+    const exObserved = [];
+    for await (const event of exAd.observe(exExecution)) exObserved.push(event);
+    assert.equal(exhaustedCalls, 1, `exhausted 429 variant must not retry: ${exhaustedBody}`);
+  }
+});

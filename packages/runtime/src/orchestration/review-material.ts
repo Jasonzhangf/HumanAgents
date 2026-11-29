@@ -62,7 +62,10 @@ export function acceptanceCriteriaContent(assignment: AcceptanceCriteriaSource):
  */
 export function resolveReviewMaterial(input: ReviewMaterialRequest): ReviewMaterial {
   const { workerAssignment, workerResult } = input;
-  const result = workerResult as WorkResult & { readonly executorEvidence?: readonly ExecutorReviewEvidence[] };
+  const result = workerResult as WorkResult & {
+    readonly executorEvidence?: readonly ExecutorReviewEvidence[];
+    readonly reviewSubjectBodies?: readonly string[];
+  };
   const acceptanceCriteria = acceptanceCriteriaContent(workerAssignment);
   if (!acceptanceCriteria.trim()) {
     throw new Error('review acceptance criteria content is empty');
@@ -78,11 +81,11 @@ export function resolveReviewMaterial(input: ReviewMaterialRequest): ReviewMater
     if (!subject.body.trim()) {
       throw new Error(`review subject body is empty for ${subject.ref}`);
     }
-    const producedBody = workerResult.producedArtifactBodies?.[index];
-    if (producedBody === undefined || producedBody.trim() === '') {
+    const carriedBody = result.reviewSubjectBodies?.[index] ?? workerResult.producedArtifactBodies?.[index];
+    if (carriedBody === undefined || carriedBody.trim() === '') {
       throw new Error(`review requires the produced artifact body for ${subject.ref}`);
     }
-    if (producedBody !== subject.body) {
+    if (carriedBody !== subject.body) {
       throw new Error('review subject body must match the produced artifact body');
     }
     return { ref: subject.ref, body: subject.body };

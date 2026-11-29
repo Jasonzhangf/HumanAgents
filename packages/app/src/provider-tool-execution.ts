@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalJsonStringify } from '../../contracts/src/explicit-brain.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
-import { dirname, join, resolve, sep, relative } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { dirname, join, normalize, resolve, sep, relative } from 'node:path';
 import {
   CODE_SEARCH_CONTRACT_VERSION,
   CODE_SEARCH_SERVICE_ID,
@@ -36,6 +36,7 @@ import {
   type FileReadRequest,
   type WebSearchProviderBackendConfig,
 } from '../../adapters/operations/src/index.js';
+import { inventoryGitWorkspaceReadonly } from '../../adapters/operations/src/git-inventory-readonly.js';
 import { CodeSearchHarnessError, CodeSearchService, WebSearchService, type WebSearchProvider } from '../../runtime/src/hand/index.js';
 import type { ProviderToolExecutionPort } from '../../adapters/provider/src/index.js';
 import type {
@@ -55,12 +56,18 @@ import { createProviderToolGateway } from './tool-execution-gateway.js';
 
 const OWNER = 'humanagent.app.provider-tool-execution';
 
+const TOOL_PURPOSE_SCHEMA = {
+  type: 'string',
+  minLength: 1,
+  description: 'Short purpose of the current tool call (shown on the UI tool card).',
+};
+
 export const RESPONSES_FILE_READ_TOOL: ProviderToolDefinition = {
   toolId: 'file.read',
   description: 'Read one UTF-8 text file from the bound project workspace. Use the returned path and content as the source for file-specific answers.',
   inputSchema: {
     type: 'object',
-    properties: { path: { type: 'string' } },
+    properties: { path: { type: 'string' }, purpose: TOOL_PURPOSE_SCHEMA },
     required: ['path'],
     additionalProperties: false,
   },
@@ -74,6 +81,7 @@ export const RESPONSES_FILE_WRITE_TOOL: ProviderToolDefinition = {
     properties: {
       file_path: { type: 'string' },
       content: { type: 'string' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['file_path', 'content'],
     additionalProperties: false,
@@ -90,6 +98,7 @@ export const RESPONSES_FILE_EDIT_TOOL: ProviderToolDefinition = {
       old_string: { type: 'string' },
       new_string: { type: 'string' },
       replace_all: { type: 'boolean' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['file_path', 'old_string', 'new_string'],
     additionalProperties: false,
@@ -104,6 +113,7 @@ export const RESPONSES_BASH_TOOL: ProviderToolDefinition = {
     properties: {
       command: { type: 'string', minLength: 1 },
       description: { type: 'string', minLength: 1 },
+      purpose: TOOL_PURPOSE_SCHEMA,
       timeoutMs: { type: 'integer', minimum: 1, maximum: 120000 },
       workdir: { type: 'string' },
     },
@@ -130,6 +140,7 @@ export const RESPONSES_TODO_WRITE_TOOL: ProviderToolDefinition = {
           additionalProperties: false,
         },
       },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['todos'],
     additionalProperties: false,
@@ -139,7 +150,7 @@ export const RESPONSES_TODO_WRITE_TOOL: ProviderToolDefinition = {
 export const RESPONSES_GET_GOAL_TOOL: ProviderToolDefinition = {
   toolId: 'get_goal',
   description: 'Read the current task goal.',
-  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { purpose: TOOL_PURPOSE_SCHEMA }, additionalProperties: false },
 };
 
 export const RESPONSES_CREATE_GOAL_TOOL: ProviderToolDefinition = {
@@ -150,6 +161,7 @@ export const RESPONSES_CREATE_GOAL_TOOL: ProviderToolDefinition = {
     properties: {
       objective: { type: 'string' },
       token_budget: { type: 'integer', minimum: 1 },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['objective'],
     additionalProperties: false,
@@ -168,6 +180,7 @@ export const RESPONSES_UPDATE_GOAL_TOOL: ProviderToolDefinition = {
       objective: { type: 'string' },
       token_budget: { type: 'integer', minimum: 1 },
       blocked_reason: { type: 'string' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['goal_id', 'revision', 'action'],
     additionalProperties: false,
@@ -194,6 +207,7 @@ export const RESPONSES_PRESENT_TOOL: ProviderToolDefinition = {
           additionalProperties: false,
         },
       },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['files'],
     additionalProperties: false,
@@ -211,6 +225,7 @@ export const RESPONSES_FILE_LIST_TOOL: ProviderToolDefinition = {
         description: 'Workspace-relative directory path to list. Pass "." for the workspace root. An empty string is not a valid path.',
       },
       maxFiles: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['path'],
     additionalProperties: false,
@@ -228,6 +243,7 @@ export const RESPONSES_FILE_SEARCH_TOOL: ProviderToolDefinition = {
       queryKind: { type: 'string', enum: ['literal', 'regex', 'symbol'] },
       contextLines: { type: 'integer', minimum: 0, maximum: 20, default: 2 },
       maxResults: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['path', 'query', 'queryKind'],
     additionalProperties: false,
@@ -245,10 +261,17 @@ export const RESPONSES_WEB_SEARCH_TOOL: ProviderToolDefinition = {
       recency: { type: 'string', enum: ['day', 'week', 'month', 'year', 'any'], description: 'Recency window; defaults to "any".' },
       maxResults: { type: 'integer', minimum: 1, maximum: 50, description: 'Cap on the validated result list returned to the model; defaults to 10.' },
       requireComplete: { type: 'boolean', description: 'If true, the call fails when any page error is unresolved or the provider did not exhaust its pages.' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['query'],
     additionalProperties: false,
   },
+};
+
+export const RESPONSES_WORKSPACE_INVENTORY_TOOL: ProviderToolDefinition = {
+  toolId: 'workspace.inventory',
+  description: 'Inspect the pre-authorized local workspace inventory: directory sizes and Git repository/worktree metadata. This tool is read-only and has no path or command arguments.',
+  inputSchema: { type: 'object', properties: { purpose: TOOL_PURPOSE_SCHEMA }, additionalProperties: false },
 };
 
 export interface ResponsesFileToolExecutor extends ProviderToolExecutionPort {}
@@ -350,19 +373,121 @@ const PRODUCED_ARTIFACT_MAX_FILE_BYTES = 262_144;
 /** Whole-artifact bound so one execution cannot consume the review prompt. */
 const PRODUCED_ARTIFACT_MAX_TOTAL_BYTES = 1_048_576;
 
+export interface PresentedArtifactRef {
+  readonly path: string;
+  readonly assetRef: string;
+  readonly digest: string;
+}
+
+export interface ReadProducedArtifactFile {
+  readonly path: string;
+  readonly content: string;
+  readonly assetRef?: string;
+  readonly digest?: string;
+}
+
+function boundProducedArtifactContent(
+  content: string,
+  total: number,
+): { readonly content: string; readonly usedBytes: number } {
+  const limit = Math.min(PRODUCED_ARTIFACT_MAX_FILE_BYTES, PRODUCED_ARTIFACT_MAX_TOTAL_BYTES - total);
+  const byteLength = new TextEncoder().encode(content).length;
+  if (byteLength > limit) {
+    return { content: `${utf8Prefix(content, limit)}\n[truncated at ${limit} bytes]`, usedBytes: limit };
+  }
+  return { content, usedBytes: byteLength };
+}
+
 /**
- * Read back the files an execution wrote so the quality reviewer is handed the
- * artifact itself. Paths use the same workspace rule the file tools use, and a
- * path that cannot be read is reported in the body rather than dropped, so a
- * missing artifact is visible to the reviewer instead of silently absent.
+ * Read back the files an execution wrote or presented so the quality reviewer
+ * is handed the artifact itself. Immutable presented assets take priority over
+ * mutable workspace paths and never fall back to the mutable workspace if an
+ * immutable read fails; an unreadable item is reported in the body rather than
+ * dropped, so a missing artifact is visible to the reviewer.
  */
 export async function readProducedArtifacts(
-  workspaceRoot: string,
+  workspaceRoot: string | undefined,
   paths: readonly string[],
-): Promise<readonly { readonly path: string; readonly content: string }[]> {
-  const files: { path: string; content: string }[] = [];
+  options?: {
+    readonly presentedArtifacts?: readonly PresentedArtifactRef[];
+    readonly toolOutputStore?: UiRuntimeToolOutputStore;
+  },
+): Promise<readonly ReadProducedArtifactFile[]> {
+  const files: ReadProducedArtifactFile[] = [];
+  const coveredNormalizedPaths = new Set<string>();
+  const coveredResolvedPaths = new Set<string>();
+  const coveredRealPaths = new Set<string>();
+  const isCoveredPath = async (candidate: string): Promise<boolean> => {
+    if (coveredNormalizedPaths.has(normalize(candidate))) return true;
+    if (workspaceRoot === undefined) return false;
+    const resolved = resolve(workspaceRoot, candidate);
+    if (coveredResolvedPaths.has(resolved)) return true;
+    const real = await realpath(resolved).catch(() => undefined);
+    if (real !== undefined && coveredRealPaths.has(real)) return true;
+    return false;
+  };
+  const markCoveredPath = async (candidate: string): Promise<void> => {
+    coveredNormalizedPaths.add(normalize(candidate));
+    if (workspaceRoot === undefined) return;
+    const resolved = resolve(workspaceRoot, candidate);
+    coveredResolvedPaths.add(resolved);
+    const real = await realpath(resolved).catch(() => undefined);
+    if (real !== undefined) coveredRealPaths.add(real);
+  };
   let total = 0;
+  if (options?.presentedArtifacts?.length) {
+    const seenSnapshots = new Set<string>();
+    for (const item of options.presentedArtifacts) {
+      await markCoveredPath(item.path);
+      const snapshotKey = `${item.assetRef}\0${item.digest}`;
+      if (seenSnapshots.has(snapshotKey)) continue;
+      seenSnapshots.add(snapshotKey);
+      if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
+        files.push({
+          path: item.path,
+          content: '[omitted: review material size bound reached]',
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
+        continue;
+      }
+      if (!options.toolOutputStore) {
+        files.push({
+          path: item.path,
+          content: '[unreadable: tool output store is unbound]',
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
+        continue;
+      }
+      try {
+        const bytes = await options.toolOutputStore.readArtifact({ assetRef: item.assetRef, digest: item.digest });
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        const bounded = boundProducedArtifactContent(raw, total);
+        total += bounded.usedBytes;
+        files.push({
+          path: item.path,
+          content: bounded.content,
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
+      } catch (cause) {
+        files.push({
+          path: item.path,
+          content: `[unreadable: ${cause instanceof Error ? cause.message : 'artifact read failed'}]`,
+          assetRef: item.assetRef,
+          digest: item.digest,
+        });
+      }
+    }
+  }
   for (const path of paths) {
+    if (await isCoveredPath(path)) continue;
+    await markCoveredPath(path);
+    if (workspaceRoot === undefined) {
+      files.push({ path, content: '[unreadable: workspace root is unbound]' });
+      continue;
+    }
     if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
       files.push({ path, content: '[omitted: review material size bound reached]' });
       continue;
@@ -374,18 +499,16 @@ export async function readProducedArtifacts(
       files.push({ path, content: `[unreadable: ${cause instanceof Error ? cause.message : 'path rejected'}]` });
       continue;
     }
-    let content: string;
+    let raw: string;
     try {
-      content = await readFile(target, 'utf8');
+      raw = await readFile(target, 'utf8');
     } catch (cause) {
       files.push({ path, content: `[unreadable: ${cause instanceof Error ? cause.message : 'read failed'}]` });
       continue;
     }
-    const limit = Math.min(PRODUCED_ARTIFACT_MAX_FILE_BYTES, PRODUCED_ARTIFACT_MAX_TOTAL_BYTES - total);
-    const byteLength = new TextEncoder().encode(content).length;
-    if (byteLength > limit) content = `${utf8Prefix(content, limit)}\n[truncated at ${limit} bytes]`;
-    total += Math.min(byteLength, limit);
-    files.push({ path, content });
+    const bounded = boundProducedArtifactContent(raw, total);
+    total += bounded.usedBytes;
+    files.push({ path, content: bounded.content });
   }
   return files;
 }
@@ -611,6 +734,7 @@ interface ProviderToolIo {
   readonly webSearchService: WebSearchService | null;
   readonly toolOutputs: ToolOutputAssets;
   readonly readAssets: FileReadAssets;
+  readonly readonlyInventoryRoot?: string;
 }
 /** Tool ids this executor owns; surfaced to the provider when it calls a tool
  *  this Harness does not own (for example a backend harness tool such as
@@ -628,6 +752,7 @@ const ADVERTISED_TOOL_IDS: readonly string[] = [
   RESPONSES_UPDATE_GOAL_TOOL.toolId,
   RESPONSES_PRESENT_TOOL.toolId,
   RESPONSES_WEB_SEARCH_TOOL.toolId,
+  RESPONSES_WORKSPACE_INVENTORY_TOOL.toolId,
 ];
 
 /** Gateway registrations for the advertised provider tools. Registration is a
@@ -664,8 +789,8 @@ export function canCiteDeliveryMaterial(toolId: string | undefined): boolean {
   return toolId !== undefined && carriesDeliveryMaterial(toolId);
 }
 
-function providerToolRegistrations(): ToolRegistration[] {
-  return ADVERTISED_TOOL_IDS.map((toolId) => ({
+function providerToolRegistrations(toolIds: readonly string[]): ToolRegistration[] {
+  return toolIds.map((toolId) => ({
     toolName: toolId,
     contractVersion: '1.0.0',
     supportedKinds: [mutates(toolId) ? 'apply' as const : 'inspect' as const],
@@ -729,6 +854,8 @@ export function createResponsesFileToolExecutor(input: {
   readonly workspaceRoot: string;
   readonly projectKey: string;
   readonly artifactRoot: string;
+  /** Trusted host binding. Never populated from Provider arguments. */
+  readonly readonlyInventoryRoot?: string;
   readonly webSearchProviderConfig?: WebSearchProviderBackendConfig;
   readonly admission?: ProviderToolAdmissionInput;
 }): {
@@ -759,6 +886,7 @@ export function createResponsesFileToolExecutor(input: {
     webSearchService,
     toolOutputs,
     readAssets,
+    ...(input.readonlyInventoryRoot === undefined ? {} : { readonlyInventoryRoot: input.readonlyInventoryRoot }),
   };
   const pending = new Map<string, {
     readonly request: ToolExecRequest;
@@ -770,7 +898,22 @@ export function createResponsesFileToolExecutor(input: {
   const completion = admission === undefined
     ? undefined
     : new OperationCompletionOwner(new JsonlOperationCompletionJournal({ journal: admission.organJournal }));
-  const registrations = providerToolRegistrations();
+  const advertisedToolIds = [
+    RESPONSES_FILE_READ_TOOL.toolId,
+    RESPONSES_FILE_LIST_TOOL.toolId,
+    RESPONSES_FILE_SEARCH_TOOL.toolId,
+    RESPONSES_FILE_WRITE_TOOL.toolId,
+    RESPONSES_FILE_EDIT_TOOL.toolId,
+    RESPONSES_BASH_TOOL.toolId,
+    RESPONSES_TODO_WRITE_TOOL.toolId,
+    RESPONSES_GET_GOAL_TOOL.toolId,
+    RESPONSES_CREATE_GOAL_TOOL.toolId,
+    RESPONSES_UPDATE_GOAL_TOOL.toolId,
+    RESPONSES_PRESENT_TOOL.toolId,
+    ...(input.webSearchProviderConfig === undefined ? [] : [RESPONSES_WEB_SEARCH_TOOL.toolId]),
+    ...(input.readonlyInventoryRoot === undefined ? [] : [RESPONSES_WORKSPACE_INVENTORY_TOOL.toolId]),
+  ];
+  const registrations = providerToolRegistrations(advertisedToolIds);
   const registrationByTool = new Map(registrations.map((registration) => [registration.toolName, registration]));
   const gateway = admission ? createProviderToolGateway({
     registrations,
@@ -866,9 +1009,9 @@ export function createResponsesFileToolExecutor(input: {
     executor: {
       async execute(request): Promise<ToolExecResult> {
         if (request.signal.aborted) throw Object.assign(new Error('provider tool was stopped before admission'), { name: 'AbortError' });
-        if (!ADVERTISED_TOOL_IDS.includes(request.call.toolId)) {
+        if (!advertisedToolIds.includes(request.call.toolId)) {
           throw new Error(
-            `provider tool is not registered: ${request.call.toolId}; tools this Harness owns: ${ADVERTISED_TOOL_IDS.join(', ')}`,
+            `provider tool is not registered: ${request.call.toolId}; tools this Harness owns: ${advertisedToolIds.join(', ')}`,
           );
         }
         if (!admission || !gateway) throw new Error('provider tool control source is missing: same Journal, current task grant, principal, resource boundary, admission binding and clock are required');
@@ -1027,6 +1170,22 @@ async function executeRawTool(
     case 'update_goal': return executeUpdateGoal(request, io);
     case 'present': return executePresent(request, io);
     case 'web.search': return executeWebSearch(request, { service: io.webSearchService, assets: io.toolOutputs });
+    case 'workspace.inventory': {
+      if (io.readonlyInventoryRoot === undefined) throw new Error('workspace inventory is not authorized for this runtime');
+      const extraKeys = Object.keys(request.call.arguments).filter((key) => key !== 'purpose');
+      if (extraKeys.length !== 0) throw new Error('workspace.inventory accepts no arguments');
+      const report = await inventoryGitWorkspaceReadonly(io.readonlyInventoryRoot, request.signal);
+      const outputId = safeId(`provider-tool-inventory-${request.execution.taskId.value}-${request.call.callId}`);
+      const descriptor = await io.toolOutputs.writeReport({ outputId, report });
+      return {
+        status: 'succeeded',
+        output: JSON.stringify(report),
+        outputRefs: [descriptor.outputRef],
+        ...descriptor,
+        executorRoute: 'app.workspace-inventory.local',
+        evidenceRefs: [taskEvidence(request, 'workspace-inventory')],
+      };
+    }
     default: throw new Error(`provider tool is not registered: ${request.call.toolId}`);
   }
 }
@@ -1037,7 +1196,9 @@ async function executeFileRead(
 ): Promise<ToolExecResult> {
   if (request.signal.aborted) throw Object.assign(new Error('file.read was stopped before admission'), { name: 'AbortError' });
   const path = request.call.arguments.path;
-  if (typeof path !== 'string' || path.trim() === '') throw new Error('file.read requires a non-empty path');
+  if (typeof path !== 'string' || path.trim() === '') {
+    return invalidToolArguments(request, RESPONSES_FILE_READ_TOOL.toolId, 'file.read requires a non-empty path');
+  }
   const cycleId = request.scope.cycleId ?? id('cycle', safeId(`provider-tool-${request.execution.taskId.value}`));
   const operationId = id('operation', safeId(`provider-tool-${request.execution.operationId.value}-${request.call.callId}`));
   const scope: Scope = {
@@ -1062,7 +1223,15 @@ async function executeFileRead(
     expectedOutput: { schemaRef: 'schema://file.read.report/v1', requiredEvidenceKinds: ['tool'] },
   };
   if (request.signal.aborted) throw Object.assign(new Error('file.read was stopped before admission'), { name: 'AbortError' });
-  const observation = await params.route.execute({ intent, effectiveScope: scope, executionEpoch: request.execution.executionEpoch });
+  let observation: Awaited<ReturnType<typeof params.route.execute>>;
+  try {
+    observation = await params.route.execute({ intent, effectiveScope: scope, executionEpoch: request.execution.executionEpoch });
+  } catch (error) {
+    if (isModelCorrectablePathError(error)) {
+      return invalidToolArguments(request, RESPONSES_FILE_READ_TOOL.toolId, error.message);
+    }
+    throw error;
+  }
   const result = await params.route.verify({ intent, effectiveScope: scope, observation });
   if (request.signal.aborted) {
     throw Object.assign(new Error('file.read was stopped'), { name: 'AbortError' });
@@ -1124,9 +1293,7 @@ async function executeFileList(
     // goes back to the model instead of ending the whole execution. Only errors
     // that name the requested path qualify, so a workspace-binding mismatch
     // stays a real fault instead of being reported as the model's mistake.
-    if (error instanceof CodeSearchHarnessError
-      && error.path !== undefined
-      && (error.code === 'path-escape' || error.code === 'path-not-found')) {
+    if (isModelCorrectablePathError(error)) {
       return invalidToolArguments(request, RESPONSES_FILE_LIST_TOOL.toolId, error.message);
     }
     throw error;
@@ -1560,4 +1727,12 @@ function invalidToolArguments(request: ToolExecRequest, toolId: string, message:
       nextAction: { kind: 'continue', ref: toolId },
     },
   };
+}
+
+/** A located workspace path denial is a model-correctable argument error. A
+ *  missing workspace/path binding carries no requested path and stays fatal. */
+function isModelCorrectablePathError(error: unknown): error is CodeSearchHarnessError {
+  return error instanceof CodeSearchHarnessError
+    && error.path !== undefined
+    && (error.code === 'path-escape' || error.code === 'path-not-found');
 }

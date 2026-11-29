@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   assertPlanStepDispatchBinding,
   id,
+  isRccAccountsExhaustedError,
   standardTurnEndPublicText,
   validatePlanRevisionRecord,
   type AgentDriver,
@@ -52,6 +53,7 @@ import {
   type PublicOutputCandidate,
   type PublicOutputJournalPort,
   type PublicOutputPublication,
+  type RecoveryAssetsReadback,
 } from '../../../contracts/src/index.js';
 import type { TaskPlanRevisionConsumerPort } from '../orchestration/task-plan-revisions.js';
 import {
@@ -77,7 +79,7 @@ import type { InteractionClosureRecord } from '../checkpoints/closure.js';
 import { produceAdmittedTurn, newActiveTurnId, type RuntimeBindingSnapshot } from '../admission/admitted-turn.js';
 import { TaskGrantDeniedError } from '../admission/task-grant.js';
 import { ActiveTurnContext, RuntimeActiveTurnError, childInvocationId } from '../context/active-turn-context.js';
-import type { ActiveTurnJournalPort } from '../context/active-turn-journal.js';
+import type { ActiveTurnJournalPort, ActiveTurnSegmentCaptureExactRead } from '../context/active-turn-journal.js';
 import { ActiveTurnRecoveryCapture, type ActiveTurnProviderProducer, type RecoveryCaptureReferences } from '../context/recovery-assets.js';
 import type {
   ChildCallAdoptionInput,
@@ -125,7 +127,7 @@ import type { ExplicitIntakeState } from '../intake/explicit-intake.js';
 import type { RequirementInboxState } from '../intake/requirement-inbox.js';
 import type { ConfirmationLedgerState, PersistedSubmittedReceipt } from '../explicit-brain/router.js';
 import type { DispatchInput } from '../orchestration/types.js';
-import { resumeColdExecution, type ColdExecutionLifecycleBinding, type PreparedColdExecution,
+import { currentColdSegment, resumeColdExecution, type ColdExecutionLifecycleBinding, type PreparedColdExecution,
   type RuntimeColdExecutionProducer, type RuntimeColdExecutionResumeRequest } from './cold-execution-resume.js';
 import { classifyErrorPolicy } from '../../../core/src/error-policy.js';
 import { planBlockedRecovery } from '../../../core/src/tool-execution-lifecycle.js';
@@ -133,6 +135,9 @@ import { planBlockedRecovery } from '../../../core/src/tool-execution-lifecycle.
 const STEP_OWNER = 'humanagent.runtime';
 type TaskStepPublisher = (input: { readonly state: string; readonly summary: string }) => void;
 const taskStepPublishers = new WeakMap<AgentRuntimePoolManager, TaskStepPublisher>();
+const NATIVE_START_RETRY_LIMIT = 10;
+const NATIVE_START_MAX_ATTEMPTS = NATIVE_START_RETRY_LIMIT + 1;
+const NATIVE_START_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
 
 /**
  * The App's closed-turn Planner receives the task's existing runtime pool. This
@@ -154,6 +159,30 @@ export type RuntimeTaskError = {
   readonly evidenceRefs?: readonly EvidenceRef[];
   readonly cleanupError?: RuntimeTaskError;
 };
+
+/** A single cancellable wait before a fresh Provider start attempt. */
+export interface RuntimeTransientRetryWaitInput {
+  readonly delayMs: number;
+  readonly deadlineAt: string;
+  readonly attemptNumber: number;
+  readonly taskId: TaskId;
+  readonly operationId: OperationId;
+  readonly executionEpoch: number;
+  readonly signal: AbortSignal;
+}
+
+export type RuntimeTransientRetryWaiter = (input: RuntimeTransientRetryWaitInput) => Promise<void>;
+
+export type RuntimeTransientRetryStopObligation =
+  | 'stopped-checkpoint'
+  | 'inspection-stop-settlement'
+  | 'provider-close'
+  | 'stopped-terminal';
+
+type RuntimeTransientRetryProviderClose = Pick<
+  ProviderCloseResult,
+  'state' | 'evidenceRefs' | 'ownerId' | 'nextAction'
+> & { readonly retained: boolean };
 
 type MutableRuntimeTaskError = Omit<RuntimeTaskError, 'evidenceRefs' | 'cleanupError'> & {
   evidenceRefs?: readonly EvidenceRef[];
@@ -184,6 +213,8 @@ export interface RuntimeTaskEvent {
   readonly kind: RuntimeTaskEventKind;
   readonly state: string;
   readonly summary: string;
+  readonly rawText?: string;
+  readonly unprojected?: boolean;
   readonly evidenceRefs: readonly EvidenceRef[];
   /**
    * Real provider-reported turn identity. Only present when the provider
@@ -203,6 +234,14 @@ export interface RuntimeTaskEvent {
   readonly arguments?: unknown;
   readonly status?: 'succeeded' | 'failed' | 'blocked' | 'cancelled' | 'unknown';
   readonly error?: RuntimeTaskError;
+  /** The provider attempt that follows the declared transient-error backoff. */
+  readonly attemptNumber?: number;
+  /** Total attempts, including the initial attempt and its bounded retries. */
+  readonly maxAttempts?: number;
+  /** Typed ISO deadline for the current backoff. */
+  readonly retryDeadlineAt?: string;
+  /** The exact declared wait before the next provider attempt. */
+  readonly retryDelayMs?: number;
   /**
    * Provider wire identity, when the provider reported one. This is diagnostic
    * provenance only and never substitutes for the operation identity above.
@@ -599,6 +638,24 @@ export type RuntimeTaskJournalRecord =
       readonly zeroEffectAdmissionDenial?: true;
     }
   | {
+      /**
+       * Typed stop-control state for an execution interrupted between native
+       * attempts. An append-only successor distinguishes an uncommitted stop
+       * from a stopped checkpoint whose inspection/close path is unfinished.
+       */
+      readonly kind: 'operation.stop-settlement';
+      readonly taskId: TaskId;
+      readonly operationId: OperationId;
+      readonly executionEpoch: number;
+      readonly scope: ScopeRef;
+      readonly state: 'pending' | 'checkpoint-committed' | 'provider-closed' | 'settled';
+      readonly obligations: readonly RuntimeTransientRetryStopObligation[];
+      readonly stopControl: NonNullable<TaskRecord['stopControl']>;
+      readonly failure: RuntimeTaskError;
+      readonly providerClose?: RuntimeTransientRetryProviderClose;
+      readonly occurredAt: string;
+    }
+  | {
       readonly kind: 'explicit-brain.state';
       readonly state: RuntimeExplicitBrainJournalState;
     }
@@ -666,6 +723,38 @@ export interface RuntimePreparedExecutionStopPort {
   settle(selector: RuntimePreparedStopSelector): Promise<RuntimePreparedStopSettleResult>;
 }
 
+/** Exact inputs for deriving Provider settlement from committed native facts. */
+export type RuntimeTaskProviderSettlementCapture =
+  | { readonly version: 1; readonly source: RecoveryAssetsReadback }
+  | { readonly version: 2; readonly source: ActiveTurnSegmentCaptureExactRead };
+
+export interface RuntimeTaskProviderSettlementReadInput {
+  readonly taskId: TaskId;
+  readonly scope: ScopeRef;
+  readonly turnId: string;
+  /** Exact immutable capture selected by the cold-source tail, never an older allocation. */
+  readonly currentSegment: RuntimeTaskProviderSettlementCapture | null;
+}
+
+export type RuntimeTaskProviderSettlementRead =
+  | {
+      readonly state: 'verified';
+      readonly receipts: readonly ProviderSettleReceipt[];
+    }
+  | {
+      readonly state: 'unknown';
+      readonly reason: string;
+    };
+
+/**
+ * Owner-bound cold settlement read. The App composition derives a receipt from
+ * the committed active-turn terminal, producer drain and resource close. The
+ * public recovery request never supplies this evidence.
+ */
+export interface RuntimeTaskProviderSettlementReadPort {
+  read(input: RuntimeTaskProviderSettlementReadInput): Promise<RuntimeTaskProviderSettlementRead>;
+}
+
 export type RuntimeInspectionStopCompletion =
   | { readonly state: 'not-applicable' }
   | {
@@ -706,6 +795,16 @@ export interface RuntimeTaskCoordinatorOptions {
   readonly organId: OrganId;
   readonly defaultBoardOwner?: RuntimeTaskBoardOwner;
   readonly createDriver: RuntimeExecutionDriverFactory;
+  /** Exact committed settlement read; absence retains the unknown-settlement hold. */
+  readonly nativeProviderSettlement?: RuntimeTaskProviderSettlementReadPort;
+  /**
+   * Cold stop recovery has the durable allocation but no in-memory driver.
+   * Bind the App's retained resource owner here; Runtime never re-enters the
+   * preparation path merely to obtain a driver for close.
+   */
+  readonly closeRetainedTransientRetryProvider?: (
+    allocation: RuntimeExecutionAllocation,
+  ) => Promise<ProviderCloseResult>;
   /**
    * Same App composition's mandatory cold owners (source, grant, incarnation
    * config, original-turn recovery and native v2 composition). Absence keeps a
@@ -745,6 +844,8 @@ export interface RuntimeTaskCoordinatorOptions {
   readonly hookRegistry?: AgentHookRegistry;
   readonly taskIdPrefix?: string;
   readonly now?: () => Date;
+  /** Test seam for the same cancellable wait used by production execution. */
+  readonly transientRetryWaiter?: RuntimeTransientRetryWaiter;
   /**
    * The declared request budget applied to one provider attempt observed as
    * normalized provider events. Streamed partials are activity only; a
@@ -932,10 +1033,12 @@ export interface RefinedDeliveryStore {
   read(asset: RawAsset): Promise<Uint8Array>;
 }
 
-/** One file an execution wrote, as the reviewer must see it. */
+/** One file an execution wrote or presented, as the reviewer must see it. */
 export interface ProducedArtifactFile {
   readonly path: string;
   readonly content: string;
+  readonly assetRef?: string;
+  readonly digest?: string;
 }
 
 export interface ProducedArtifactReadRequest {
@@ -944,6 +1047,12 @@ export interface ProducedArtifactReadRequest {
   readonly executionEpoch: number;
   /** Workspace-relative paths the execution wrote, in tool-call order. */
   readonly paths: readonly string[];
+  /** Immutable presented file artifacts recorded by the `present` tool. */
+  readonly presentedArtifacts?: readonly {
+    readonly path: string;
+    readonly assetRef: string;
+    readonly digest: string;
+  }[];
 }
 
 /**
@@ -1018,6 +1127,7 @@ export interface TaskRecord {
   allocation?: RuntimeExecutionAllocation;
   release?: RuntimeExecutionRelease;
   releasePending?: Promise<RuntimeExecutionRelease>;
+  coldBoundaryPending?: boolean;
   advancingTurn?: boolean;
   resolveRelease?: (release: RuntimeExecutionRelease) => void;
   rejectRelease?: (error: unknown) => void;
@@ -1060,6 +1170,16 @@ export interface TaskRecord {
   orchestrated: boolean;
   running: boolean;
   stopping: boolean;
+  /** Wakes the current transient-retry wait when execution stop is requested. */
+  transientRetryCancel?: () => void;
+  /** Recovery facts for a stop interrupted while waiting between native attempts. */
+  transientRetryStopRecovery?: {
+    readonly failure: RuntimeTaskError;
+    readonly scope: ScopeRef;
+    readonly providerClose?: RuntimeTransientRetryProviderClose;
+  };
+  /** One in-process owner for an overlapping retry-stop request. */
+  transientRetryStopCompletion?: Promise<void>;
   /**
    * The single typed stop control that owns this task's pending settlement.
    * `retryStop` reuses this reason and actor instead of re-labelling the stop,
@@ -1276,6 +1396,26 @@ export interface TaskJournalReplayState {
   deletedTaskIds: Set<string>;
   deletedBoardHistory: Map<string, TaskRecord>;
   boardHistory: RuntimeTaskBoardHistoryEntry[];
+}
+
+function applyPersistedTransientRetryStopFact(
+  task: TaskRecord,
+  record: Extract<RuntimeTaskJournalRecord, { readonly kind: 'operation.stop-settlement' }>,
+): void {
+  task.stopControl = structuredClone(record.stopControl);
+  if (record.state === 'settled') {
+    task.transientRetryStopRecovery = undefined;
+    task.error = undefined;
+    task.postCommitRecoveryPending = false;
+    return;
+  }
+  task.transientRetryStopRecovery = {
+    failure: structuredClone(record.failure),
+    scope: structuredClone(record.scope),
+    ...(record.providerClose === undefined ? {} : { providerClose: structuredClone(record.providerClose) }),
+  };
+  task.error = structuredClone(record.failure);
+  task.postCommitRecoveryPending = record.state === 'checkpoint-committed' || record.state === 'provider-closed';
 }
 
 /**
@@ -1527,6 +1667,30 @@ export function replayTaskJournalRecords(
         }
         if (record.event.kind === 'provider.tool') task.currentNode = RUNTIME_NODE_MARKERS.providerTool;
         if (record.event.kind === 'provider.model') task.currentNode = RUNTIME_NODE_MARKERS.providerModel;
+        if (record.event.kind === 'execution.terminal'
+          && record.event.state === 'stopped'
+          && record.event.terminalPhase === 'final') {
+          task.transientRetryStopRecovery = undefined;
+          task.postCommitRecoveryPending = false;
+        }
+        break;
+      }
+      case 'operation.stop-settlement': {
+        const operation = state.operations.get(record.operationId.value);
+        if (!operation || !state.tasks.has(record.taskId.value)) break;
+        if (operation.taskId.value !== record.taskId.value
+          || operation.executionEpoch !== record.executionEpoch
+          || !sameScope(operation.allocation?.scope ?? record.scope, record.scope)) {
+          throw new RuntimeTaskControlError(
+            'journal.corrupt',
+            RUNTIME_OWNER,
+            `journal stop settlement ${record.operationId.value} identity does not match its operation`,
+            'repair or discard the UI runtime journal before restarting',
+          );
+        }
+        const task = state.tasks.get(record.taskId.value)!;
+        applyPersistedTransientRetryStopFact(task, record);
+        task.updatedAt = record.occurredAt;
         break;
       }
       case 'explicit-brain.state': {
@@ -1883,23 +2047,24 @@ export async function projectDurableTaskInventory(input: {
 function providerEventSummary(event: ProviderEvent): string {
   if (event.kind === 'terminal') return `execution ${event.terminalState ?? 'unknown'}`;
   if (event.kind === 'error') return event.error?.message ?? 'provider error';
-  if (event.kind === 'output') return event.summary?.trim() ? event.summary : '未投影';
+  if (event.kind === 'output') return typeof event.summary === 'string' && event.summary.trim().length > 0 ? event.summary : '未投影';
   if (event.summary) return event.summary;
   if (event.outputRefs && event.outputRefs.length > 0) return `${event.kind}: ${event.outputRefs.join(', ')}`;
   return event.kind;
 }
 
-/** Tools whose successful call writes a file into the bound workspace. */
+/** Tools whose successful call writes workspace deliverables. */
 const FILE_PRODUCING_TOOL_IDS = new Set<string>(['file.write', 'file.edit']);
 
 /**
- * The workspace-relative path a file-producing tool call targets, or undefined
- * for any other call.
+ * The workspace-relative path a file-producing tool call targets. Unexecuted
+ * `present` calls are excluded so rejected calls never trigger workspace reads;
+ * accepted `present` snapshots come only from verified delivery materials.
  */
-function producedFilePath(call: ProviderToolCall | undefined): string | undefined {
-  if (call === undefined || !FILE_PRODUCING_TOOL_IDS.has(call.toolId)) return undefined;
+function producedFilePaths(call: ProviderToolCall | undefined): readonly string[] {
+  if (call === undefined || !FILE_PRODUCING_TOOL_IDS.has(call.toolId)) return [];
   const filePath = call.arguments.file_path;
-  return typeof filePath === 'string' && filePath.trim() !== '' ? filePath : undefined;
+  return typeof filePath === 'string' && filePath.trim() !== '' ? [filePath] : [];
 }
 
 /**
@@ -1912,8 +2077,9 @@ export function producedArtifactPaths(
 ): readonly string[] {
   const paths: string[] = [];
   for (const event of events) {
-    const path = producedFilePath(event.providerEvent?.toolCall);
-    if (path !== undefined && !paths.includes(path)) paths.push(path);
+    for (const path of producedFilePaths(event.providerEvent?.toolCall)) {
+      if (!paths.includes(path)) paths.push(path);
+    }
   }
   return paths;
 }
@@ -1927,6 +2093,107 @@ export function producedArtifactBody(output: string, files: readonly ProducedArt
   if (files.length === 0) return output;
   const sections = files.map((file) => `--- file: ${file.path} ---\n${file.content}`);
   return `${output}\n\n--- produced files ---\n${sections.join('\n')}\n`;
+}
+
+export interface PresentedMaterialEntry {
+  readonly path: string;
+  readonly assetRef: string;
+  readonly digest: string;
+}
+
+interface PresentedMaterialArtifacts {
+  readonly paths: readonly string[];
+  readonly artifacts: readonly { readonly path: string; readonly assetRef: string; readonly digest: string }[];
+  readonly entriesByMaterialIndex: ReadonlyMap<number, readonly PresentedMaterialEntry[]>;
+}
+
+export function extractPresentedArtifactsFromMaterials(
+  materials: StandardTurnDeliveryBinding['readback']['materials'],
+): PresentedMaterialArtifacts {
+  const paths: string[] = [];
+  const artifacts: { readonly path: string; readonly assetRef: string; readonly digest: string }[] = [];
+  const seenSnapshots = new Set<string>();
+  const entriesByMaterialIndex = new Map<number, readonly PresentedMaterialEntry[]>();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  for (const [index, material] of materials.entries()) {
+    if (material.kind !== 'inspect-tool-report' || material.inspectCompletion.toolId !== 'present') continue;
+    let parsed: { readonly artifacts?: unknown };
+    try {
+      parsed = JSON.parse(decoder.decode(material.bytes)) as { readonly artifacts?: unknown };
+    } catch {
+      continue;
+    }
+    const materialEntries: PresentedMaterialEntry[] = [];
+    if (Array.isArray(parsed.artifacts)) {
+      for (const entry of parsed.artifacts) {
+        if (!entry || typeof entry !== 'object') continue;
+        const record = entry as { readonly path?: unknown; readonly assetRef?: unknown; readonly digest?: unknown };
+        if (typeof record.path !== 'string' || record.path.trim() === '') continue;
+        if (typeof record.assetRef === 'string' && record.assetRef.trim() !== ''
+          && typeof record.digest === 'string' && record.digest.trim() !== '') {
+          const artifactKey = `${record.path}\0${record.assetRef}\0${record.digest}`;
+          if (!seenSnapshots.has(artifactKey)) {
+            seenSnapshots.add(artifactKey);
+            artifacts.push({ path: record.path, assetRef: record.assetRef, digest: record.digest });
+          }
+          if (!materialEntries.some((existing) => existing.assetRef === record.assetRef && existing.digest === record.digest)) {
+            materialEntries.push({ path: record.path, assetRef: record.assetRef, digest: record.digest });
+          }
+          if (!paths.includes(record.path)) paths.push(record.path);
+        }
+      }
+    }
+    if (materialEntries.length > 0) entriesByMaterialIndex.set(index, materialEntries);
+  }
+  return { paths, artifacts, entriesByMaterialIndex };
+}
+
+function matchProducedArtifactsForMaterial(
+  entries: readonly PresentedMaterialEntry[],
+  producedArtifacts: readonly ProducedArtifactFile[],
+): readonly ProducedArtifactFile[] {
+  const matched: ProducedArtifactFile[] = [];
+  for (const entry of entries) {
+    const found = producedArtifacts.find((file) => file.assetRef === entry.assetRef && file.digest === entry.digest);
+    if (found !== undefined) matched.push(found);
+  }
+  return matched;
+}
+
+export function composeBoundDeliveryBodies(input: {
+  readonly materials: StandardTurnDeliveryBinding['readback']['materials'];
+  readonly bodies: readonly string[];
+  readonly producedArtifacts: readonly ProducedArtifactFile[];
+  readonly targetCount: number;
+  readonly presentEntriesByMaterial?: ReadonlyMap<number, readonly PresentedMaterialEntry[]>;
+}): readonly string[] {
+  const { materials, bodies, producedArtifacts, targetCount, presentEntriesByMaterial } = input;
+  if (bodies.length === 0) return [];
+  if (!presentEntriesByMaterial || presentEntriesByMaterial.size === 0) {
+    return [...bodies];
+  }
+  const enriched = bodies.map((body, index) => {
+    const entries = presentEntriesByMaterial.get(index);
+    if (!entries || entries.length === 0) return body;
+    const files = matchProducedArtifactsForMaterial(entries, producedArtifacts);
+    return producedArtifactBody(body, files);
+  });
+  if (targetCount === 1 && enriched.length > 1) {
+    const summaryFirst = [
+      ...materials
+        .map((material, index) => ({ kind: material.kind, body: enriched[index] ?? '' }))
+        .filter((entry) => entry.kind === 'delivery-text' && entry.body.trim() !== '')
+        .map((entry) => entry.body),
+      ...materials
+        .map((material, index) => ({ kind: material.kind, body: enriched[index] ?? '' }))
+        .filter((entry) => entry.kind !== 'delivery-text' && entry.body.trim() !== '')
+        .map((entry) => entry.body),
+    ];
+    if (summaryFirst.length > 0) {
+      enriched[0] = summaryFirst.join('\n\n');
+    }
+  }
+  return enriched;
 }
 function runtimeProviderEventKind(event: ProviderEvent): RuntimeTaskEventKind {
   if (event.kind === 'tool' && event.toolPhase === 'result') return 'provider.tool-result';
@@ -1980,10 +2247,27 @@ function retryableNativeStartFailure(error: unknown): {
     return { failure, retryable: false };
   }
   const providerError = (error as { readonly providerError?: ProviderError }).providerError;
+  const transient429 = providerError?.code === 'http.429' && !isRccAccountsExhaustedError(providerError.message);
   return {
     failure,
-    retryable: providerError?.phase === 'start' && /^http\.5\d\d$/.test(providerError.code),
+    retryable: providerError?.phase === 'start' && (/^http\.5\d\d$/.test(providerError.code) || transient429),
   };
+}
+
+function waitForTransientRetryTimer(input: RuntimeTransientRetryWaitInput): Promise<void> {
+  if (input.signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      done();
+    };
+    const timer = setTimeout(done, input.delayMs);
+    function done(): void {
+      input.signal.removeEventListener('abort', onAbort);
+      resolve();
+    }
+    input.signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function recoveryProjection(recovery: StopSettlementRecovery): RuntimeTaskError {
@@ -2508,6 +2792,33 @@ export class RuntimeTaskCoordinator {
     return this.snapshot(record);
   }
 
+  /**
+   * Update only the display title of a task (at most 50 Unicode code points)
+   * without altering its directive or execution identity. Safe to call when
+   * a model turn returns a concise taskTitle.
+   */
+  updateTaskTitle(taskId: TaskId, rawTitle: string): RuntimeTaskSnapshot {
+    const record = this.requireTask(taskId);
+    const collapsed = rawTitle.replace(/\s+/gu, ' ').trim();
+    if (!collapsed) {
+      throw new RuntimeTaskControlError('task.title.required', RUNTIME_OWNER, 'task title cannot be empty', 'provide a task title');
+    }
+    const title = Array.from(collapsed).slice(0, 50).join('');
+    if (title === record.title) return this.snapshot(record);
+    const updatedAt = this.now().toISOString();
+    this.journal?.append({
+      kind: 'task.updated',
+      taskId,
+      title,
+      directive: record.directive,
+      directiveRevision: record.directiveRevision,
+      updatedAt,
+    });
+    record.title = title;
+    record.updatedAt = updatedAt;
+    return this.snapshot(record);
+  }
+
   deleteTask(taskId: TaskId): { readonly taskId: TaskId; readonly deleted: true } {
     const record = this.requireTask(taskId);
     if (record.release?.state === 'prepared' || record.stopping || record.state === 'running' || record.state === 'settling') {
@@ -2676,7 +2987,7 @@ export class RuntimeTaskCoordinator {
     return record.operationId !== undefined
       && record.executionEpoch !== undefined
       && record.state !== 'created'
-      && (record.state !== 'waiting' || record.driver !== undefined);
+      && (record.state !== 'waiting' || record.driver !== undefined || record.coldBoundaryPending === true);
   }
 
   private async readCurrentStateFacts(
@@ -3151,7 +3462,7 @@ export class RuntimeTaskCoordinator {
     record.running = true;
     record.state = 'running';
     record.currentState = '运行中';
-    record.nextStep = '等待 Provider 事件';
+    record.nextStep = '等待模型响应';
     this.activeExecutions.add(operation.operationId.value);
     record.resolveRelease?.(record.release);
     record.resolveRelease = undefined;
@@ -3169,6 +3480,17 @@ export class RuntimeTaskCoordinator {
     operationId: RuntimeExecutionAllocation['operationId'],
     request: RuntimeColdExecutionResumeRequest,
   ): Promise<RuntimeExecutionRelease> {
+    return this.resumeColdExecutionInternal(taskId, operationId, request);
+  }
+
+  private resumeColdExecutionInternal(
+    taskId: RuntimeExecutionAllocation['taskId'],
+    operationId: RuntimeExecutionAllocation['operationId'],
+    request: RuntimeColdExecutionResumeRequest,
+    operatorRecovery?: {
+      readonly settlements: readonly ProviderSettleReceipt[];
+    },
+  ): Promise<RuntimeExecutionRelease> {
     return resumeColdExecution({
       tasks: this.tasks,
       operations: this.operations,
@@ -3176,16 +3498,18 @@ export class RuntimeTaskCoordinator {
       lifecycle: this.coldLifecycle(),
       effectLedgerFor: this.options.effectLedgerFor,
       checkpointStoreFor: this.options.checkpointStoreFor,
-    }, taskId, operationId, request);
+      nativeProviderSettlement: this.options.nativeProviderSettlement,
+    }, taskId, operationId, request, operatorRecovery);
   }
 
   /**
    * Explicit operator recovery from a `recovery-hold-effect-unknown` hold.
-   * Re-evaluates persisted recovery facts. An unknown mutating tool effect stays
-   * held unless the ledger already contains a trusted reconciled fact; operator
-   * notes and Provider settlement are not external tool-effect confirmation.
-   * A safe recovery commits `recovery-auto-resumed` and resumes the same business
-   * Turn without replaying the held mutating tool call.
+   * Re-evaluates persisted recovery facts and current Provider settlement. An
+   * unknown mutating tool effect stays held unless the ledger already contains
+   * a trusted reconciled fact; operator notes and Provider settlement are not
+   * external tool-effect confirmation. A safe recovery commits
+   * `recovery-auto-resumed` and resumes the same business Turn without replaying
+   * the held mutating tool call.
    * Duplicate or concurrent calls for the same held Turn are idempotent.
    */
   async recoverTask(
@@ -3255,6 +3579,47 @@ export class RuntimeTaskCoordinator {
           scope,
           `recovery/${operation.operationId.value}`,
         );
+        let executionEpoch = record.executionEpoch ?? operation.executionEpoch;
+        let currentSegment: RuntimeTaskProviderSettlementCapture | null = null;
+        const cold = this.options.coldExecution;
+        if (cold?.resolveColdExecutionResumeRequest && operation.allocation) {
+          const request = await cold.resolveColdExecutionResumeRequest({ taskId, operationId: operation.operationId });
+          const source = await cold.readColdExecutionSource({ allocation: operation.allocation, request });
+          currentSegment = currentColdSegment(source);
+          executionEpoch = source.segments.at(-1)?.binding.execution.executionEpoch
+            ?? (source.initial.kind === 'captured' ? source.initial.body.binding.execution.executionEpoch : source.initial.binding.execution.executionEpoch);
+        }
+        const nativeSettlement = await this.options.nativeProviderSettlement?.read({
+          taskId: record.taskId,
+          scope,
+          turnId,
+          currentSegment,
+        });
+        const hasUnknownMutatingEffect = entries.some(
+          ({ entry }) => entry.effectPolicy === 'mutating' && entry.state === 'dispatched-effect-unknown',
+        );
+        const operatorInterruptedSettlements: readonly ProviderSettleReceipt[] | undefined =
+          this.options.nativeProviderSettlement !== undefined
+          && nativeSettlement?.state !== 'verified'
+          && currentSegment === null
+          && !hasUnknownMutatingEffect
+            ? [{
+                providerRequestId: operation.operationId.value,
+                state: 'stopped',
+                verifiedBy: 'lease-process-exit-reconcile',
+                verifiedAt: this.now().toISOString(),
+              }]
+            : undefined;
+        // Once the native owner is bound, a caller supplied receipt cannot
+        // override its unknown result. Only legacy coordinators without this
+        // owner may use the explicit operator receipt path; when an interrupted
+        // cold segment has zero un-reconciled mutating effects, explicit
+        // operator recover confirms continuing past that interrupted request.
+        const providerSettlements = this.options.nativeProviderSettlement === undefined
+          ? options?.providerSettlements
+          : nativeSettlement?.state === 'verified'
+            ? nativeSettlement.receipts
+            : operatorInterruptedSettlements ?? [];
         const decision = await reconcileHeldTurnEffectsForRecover({
           ledger,
           checkpointStore,
@@ -3262,9 +3627,9 @@ export class RuntimeTaskCoordinator {
           scope,
           turnId,
           directiveRevision: record.directiveRevision,
-          executionEpoch: record.executionEpoch ?? operation.executionEpoch,
+          executionEpoch,
           recoveryStateRef,
-          providerSettlements: options?.providerSettlements,
+          providerSettlements,
           operatorNote: options?.operatorNote,
         });
         if (decision.checkpoint) {
@@ -3279,13 +3644,13 @@ export class RuntimeTaskCoordinator {
           record.state = 'waiting';
           record.currentState = '已对账安全副作用，自动恢复中';
           record.nextStep = '在同一业务 Turn 继续执行';
-          this.resumeInterruptedTaskTurn(record, operation, scope);
+          await this.resumeInterruptedTaskTurn(record, operation, scope, operatorInterruptedSettlements);
         } else if (decision.outcome === 'recovery-hold-effect-unknown') {
           record.state = 'blocked';
           record.running = false;
           record.stopping = false;
-          record.currentState = '变更副作用或 Provider 结算状态待确认';
-          record.nextStep = '确认外部变更与 Provider 请求收拢结果后执行恢复或停止任务';
+          record.currentState = '存在未确认的外部改动或中断请求，暂不能自动继续';
+          record.nextStep = '确认外部变更结果后点击恢复继续，或先停止任务';
           record.allowedActions = ['recover', 'stop'];
         }
         return this.snapshot(record);
@@ -3298,12 +3663,24 @@ export class RuntimeTaskCoordinator {
     return promise;
   }
 
-  private resumeInterruptedTaskTurn(
+  private async resumeInterruptedTaskTurn(
     record: TaskRecord,
     operation: OperationRecord,
     scope: ScopeRef,
-  ): void {
+    operatorInterruptedSettlements?: readonly ProviderSettleReceipt[],
+  ): Promise<void> {
     if (record.running || record.releasePending) return;
+    const cold = this.options.coldExecution;
+    if (cold?.resolveColdExecutionResumeRequest) {
+      const request = await cold.resolveColdExecutionResumeRequest({ taskId: record.taskId, operationId: operation.operationId });
+      await this.resumeColdExecutionInternal(
+        record.taskId,
+        operation.operationId,
+        request,
+        operatorInterruptedSettlements === undefined ? undefined : { settlements: operatorInterruptedSettlements },
+      );
+      return;
+    }
     const allocation: RuntimeExecutionAllocation = operation.allocation ?? {
       taskId: record.taskId,
       operationId: operation.operationId,
@@ -3425,9 +3802,14 @@ export class RuntimeTaskCoordinator {
     // executor, which resolves the driver from this record instead of a second
     // acquire or a stale placeholder.
     record.driver = prepared.driver;
+    record.executionReady = new Promise<boolean>((resolve) => { record.resolveExecutionReady = resolve; });
     this.bindChildCallManager(prepared.driver, assembly, record, operation, scope);
     const assignment = prepared.source.assignment;
     const stageNodeId = `stage-${operation.operationId.value}`;
+    record.stopping = false;
+    record.postCommitRecoveryPending = false;
+    record.error = undefined;
+    record.allowedActions = ['stop'];
     record.currentNode = RUNTIME_NODE_MARKERS.orchestrationPlan;
     record.nextStep = '编排执行、审查并合并';
     this.markExecutionReleased(record, operation);
@@ -3485,6 +3867,56 @@ export class RuntimeTaskCoordinator {
       return { state: 'released' };
     } catch (error) {
       failure = error;
+      record.resolveExecutionReady?.(false);
+      record.resolveExecutionReady = undefined;
+      if (!record.postCommitRecoveryPending && record.state !== 'stopped') {
+        const primaryError: MutableRuntimeTaskError | undefined = record.error;
+        const effectiveError: MutableRuntimeTaskError = primaryError ?? errorFromUnknown(error);
+        const attachCleanupError = (cleanupError: unknown) => {
+          const cleanup = errorFromUnknown(cleanupError);
+          if (cleanup.code === effectiveError.code && cleanup.message === effectiveError.message) return;
+          effectiveError.cleanupError = cleanup;
+        };
+        if (primaryError !== undefined) attachCleanupError(error);
+        record.error = effectiveError;
+        record.running = false;
+        record.state = 'blocked';
+        record.currentState = '执行中断，等待恢复';
+        record.nextStep = effectiveError.nextAction;
+        record.allowedActions = ['recover', 'stop'];
+        let closedProviderEvidenceRefs: readonly EvidenceRef[] = [];
+        this.activeExecutions.delete(operation.operationId.value);
+        if (!record.stopping) {
+          try {
+            // Each cold-resumed generation owns its own driver binding and
+            // failed-turn capture; unrelated active executions must not suppress it.
+            const close = await prepared.driver.close();
+            if (close.state !== 'closed') {
+              attachCleanupError(new RuntimeTaskControlError(
+                'provider.close.failed',
+                close.ownerId ?? RUNTIME_OWNER,
+                `provider close is ${close.state}`,
+                toNextActionText(close.nextAction) ?? 'inspect provider close evidence',
+              ));
+            } else {
+              closedProviderEvidenceRefs = close.evidenceRefs;
+            }
+          } catch (cleanupError) {
+            attachCleanupError(cleanupError);
+          }
+        }
+        await this.tryPersistCurrentState(
+          record,
+          `turn-pending:${record.taskId.value}:${operation.operationId.value}:${effectiveError.code}`,
+          scope,
+        );
+        this.pushEvent(record, operation, 'provider.error', 'blocked', effectiveError.message,
+          [], effectiveError.ownerId, effectiveError.retryable, effectiveError.nextAction, { error: effectiveError });
+        this.pushEvent(record, operation, 'execution.terminal', 'blocked', effectiveError.message,
+          closedProviderEvidenceRefs, effectiveError.ownerId, effectiveError.retryable, effectiveError.nextAction, { error: effectiveError }, 'final');
+      } else {
+        this.activeExecutions.delete(operation.operationId.value);
+      }
       throw error;
     } finally {
       try {
@@ -3514,21 +3946,37 @@ export class RuntimeTaskCoordinator {
     // The retained boundary keeps its historical physical epoch. Report that
     // exact epoch instead of the original allocation epoch.
     record.executionEpoch = prepared.execution.executionEpoch;
-    await prepared.finishBoundary();
     record.running = false;
     record.currentState = '收拢中';
     record.nextStep = '等待 checkpoint';
     record.allowedActions = [];
-    await this.completeStandardTurn({
-      record,
-      operation,
-      scope,
-      standardTurn: prepared.standardTurn,
-      expectedExecutionEpoch: prepared.execution.executionEpoch,
-      // `finishBoundary` already completed the once-owned native/Provider close.
-      closeOwned: async () => {},
-    });
-    return { state: 'released' };
+    record.coldBoundaryPending = true;
+    try {
+      await prepared.finishBoundary();
+      await this.completeStandardTurn({
+        record,
+        operation,
+        scope,
+        standardTurn: prepared.standardTurn,
+        expectedExecutionEpoch: prepared.execution.executionEpoch,
+        // `finishBoundary` already completed the once-owned native/Provider close.
+        closeOwned: async () => {},
+      });
+      return { state: 'released' };
+    } catch (error) {
+      if (!record.postCommitRecoveryPending && record.state !== 'stopped') {
+        const boundaryError = errorFromUnknown(error);
+        record.error = boundaryError;
+        record.running = false;
+        record.state = 'blocked';
+        record.currentState = '执行中断，等待恢复';
+        record.nextStep = boundaryError.nextAction;
+        record.allowedActions = ['recover', 'stop'];
+      }
+      throw error;
+    } finally {
+      record.coldBoundaryPending = false;
+    }
   }
 
   /**
@@ -3584,6 +4032,10 @@ export class RuntimeTaskCoordinator {
       this.providerAttemptReport(input, input.assignment.attempt, lease.executionEpoch),
       composition,
       composition.runtime,
+      (ready) => {
+        record.resolveExecutionReady?.(ready);
+        record.resolveExecutionReady = undefined;
+      },
     );
     record.resumedClosure = attempt.closure;
     return attempt.result;
@@ -4213,11 +4665,60 @@ export class RuntimeTaskCoordinator {
     actorKind: 'human-operator' | 'harness-control' = 'human-operator',
   ): Promise<{ readonly state: string; readonly operationId?: string }> {
     const record = this.requireTask(taskId);
-    if ((!record.running && record.release?.state !== 'prepared') || record.stopping || !record.operationId || !record.executionEpoch) {
+    const heldBlockedStopAllowed =
+      !record.running
+      && !record.stopping
+      && record.state === 'blocked'
+      && record.allowedActions.includes('stop')
+      && record.checkpoint?.recoveryOutcome === 'recovery-hold-effect-unknown'
+      && record.operationId !== undefined
+      && record.executionEpoch !== undefined;
+    if ((!record.running && record.release?.state !== 'prepared' && !heldBlockedStopAllowed) || record.stopping || !record.operationId || !record.executionEpoch) {
       throw new RuntimeTaskControlError('task.not.running', RUNTIME_OWNER, 'task has no running execution to stop', 'start an execution first');
     }
-    record.stopControl = { reason: stopReason, actorKind };
+    if (heldBlockedStopAllowed) {
+      return this.stopHeldBlockedTask(record, stopReason, actorKind);
+    }
+    const transientRetryWasActive = record.transientRetryCancel !== undefined;
+    const stopControl = { reason: stopReason, actorKind } as const;
+    if (transientRetryWasActive && record.operationId) {
+      const operation = this.operations.get(record.operationId.value);
+      const scope = this.scopes.get(record.operationId.value);
+      if (operation && scope?.cycleId) {
+        const failure = record.error ?? {
+          code: 'stop.requested',
+          ownerId: RUNTIME_OWNER,
+          message: 'stop requested while retry backoff was active',
+          retryable: false,
+          nextAction: 'continue the persisted stop settlement',
+        };
+        const recovery = { failure, scope };
+        this.persistTransientRetryStopSettlement(
+          record,
+          operation,
+          recovery,
+          'pending',
+          ['stopped-checkpoint', 'inspection-stop-settlement', 'provider-close', 'stopped-terminal'],
+          stopControl,
+        );
+        record.transientRetryStopRecovery = recovery;
+      }
+    }
+    record.stopControl = stopControl;
     record.stopping = true;
+    record.transientRetryCancel?.();
+    if (transientRetryWasActive) {
+      const completion = this.operations.get(record.operationId.value)?.executionCompletion;
+      if (completion !== undefined) await completion;
+      if (record.state === 'stopped') return { state: 'stopped', operationId: record.operationId.value };
+      const failure = record.error;
+      throw new RuntimeTaskControlError(
+        failure?.code ?? 'stop.failed',
+        failure?.ownerId ?? RUNTIME_OWNER,
+        failure?.message ?? 'transient retry stop did not settle',
+        failure?.cleanupError?.nextAction ?? failure?.nextAction ?? 'inspect the stopped retry checkpoint',
+      );
+    }
     if (record.release?.state === 'prepared' && !record.releasePending) {
       const state = await this.stopPreparedExecution(record, this.operations.get(record.operationId.value)!);
       return { state: state === 'pending' ? 'settling' : 'stopped', operationId: record.operationId.value };
@@ -4326,8 +4827,102 @@ export class RuntimeTaskCoordinator {
     }
   }
 
+  private async stopHeldBlockedTask(
+    record: TaskRecord,
+    stopReason: string,
+    actorKind: 'human-operator' | 'harness-control',
+  ): Promise<{ readonly state: string; readonly operationId?: string }> {
+    const operationId = record.operationId!;
+    const operation = this.operations.get(operationId.value);
+    const previous = record.checkpoint ?? null;
+    const scope = previous?.scope ?? this.scopes.get(operationId.value);
+    const cycleId = previous?.cycleId ?? scope?.cycleId;
+    if (!operation || !scope || !cycleId) {
+      throw new RuntimeTaskControlError(
+        'operation.scope.missing',
+        RUNTIME_OWNER,
+        'held task has no recoverable operation scope to stop',
+        'start a new execution',
+      );
+    }
+    const executionEpoch = previous?.executionEpoch ?? record.executionEpoch ?? operation.executionEpoch;
+    const seq = Math.max(record.checkpointSeq, previous?.seq ?? 0) + 1;
+    const recoveryStateRef: EvidenceRef = {
+      evidenceId: id('evidence', `recovery-${operationId.value}`),
+      kind: 'operation',
+      source: RUNTIME_OWNER,
+      locator: `operation/${operationId.value}/recovery`,
+      scope,
+    };
+    const evidenceRefs = previous
+      ? [...previous.evidenceRefs, recoveryStateRef]
+      : [recoveryStateRef];
+    const checkpoint: Checkpoint = {
+      id: id('checkpoint', `checkpoint-${record.taskId.value}-${executionEpoch}-${seq}`),
+      scope,
+      cycleId,
+      seq,
+      previousCheckpointId: previous?.id ?? null,
+      directiveRevision: record.directiveRevision,
+      executionEpoch,
+      outcome: 'stopped',
+      summary: `held execution stopped: ${stopReason}`,
+      recoveryStateRef,
+      evidenceRefs,
+      next: { kind: 'stop', ref: stopReason },
+    };
+    const store = this.options.checkpointStoreFor(record.taskId, cycleId);
+    const boundary = record.checkpointBoundary ?? new ContextCheckpointBoundary(store, this.now);
+    record.checkpointBoundary = boundary;
+    record.stopControl = { reason: stopReason, actorKind };
+    record.stopping = true;
+    try {
+      const committed = await boundary.commit(checkpoint, previous);
+      await boundary.publish(committed, previous, this.options.checkpointBoundary);
+      this.recordCommittedCheckpoint(record, committed, 'stopped');
+      await this.settleInspectionStopAfterCommit(record, operation, committed.checkpoint.evidenceRefs, 'regular');
+      record.error = undefined;
+      record.postCommitRecoveryPending = false;
+      this.pushEvent(
+        record,
+        operation,
+        'execution.terminal',
+        'stopped',
+        'held execution stopped by operator',
+        committed.checkpoint.evidenceRefs,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'final',
+      );
+      this.finalize(record, 'stopped');
+      return { state: 'stopped', operationId: operationId.value };
+    } catch (error) {
+      record.stopping = false;
+      throw error;
+    }
+  }
+
   async retryStop(taskId: TaskId): Promise<{ readonly state: string; readonly operationId?: string }> {
     const record = this.requireTask(taskId);
+    const transientRetryRecovery = record.transientRetryStopRecovery;
+    if (transientRetryRecovery && record.operationId) {
+      const operation = this.operations.get(record.operationId.value);
+      if (!operation) throw new RuntimeTaskControlError('operation.recovery.missing', RUNTIME_OWNER, 'pending stop operation is missing', 'start a new execution');
+      try {
+        await this.recoverTransientRetryStopOnce(record, operation, transientRetryRecovery);
+        return { state: 'stopped', operationId: operation.operationId.value };
+      } catch {
+        const primary = record.error!;
+        throw new RuntimeTaskControlError(
+          primary.code,
+          primary.ownerId,
+          primary.message,
+          primary.cleanupError?.nextAction ?? primary.nextAction,
+        );
+      }
+    }
     if (record.stopping && record.release?.state === 'prepared' && record.operationId) {
       const prepared = this.operations.get(record.operationId.value)!;
       const state = await this.stopPreparedExecution(record, prepared);
@@ -4792,8 +5387,9 @@ export class RuntimeTaskCoordinator {
           summary: providerEventSummary(event.providerEvent),
           evidenceRefs: [...event.providerEvent.evidenceRefs],
         });
-        const producedPath = producedFilePath(event.providerEvent.toolCall);
-        if (producedPath !== undefined && !producedPaths.includes(producedPath)) producedPaths.push(producedPath);
+        for (const producedPath of producedFilePaths(event.providerEvent.toolCall)) {
+          if (!producedPaths.includes(producedPath)) producedPaths.push(producedPath);
+        }
       }
       await coordinator.recordProviderEvent(record, operation, event.providerEvent);
       }
@@ -4850,12 +5446,23 @@ export class RuntimeTaskCoordinator {
     record.nextStep = '等待编排审查和 checkpoint';
     record.allowedActions = [];
     const closure = await composition.settle();
-    const producedArtifacts = this.options.producedArtifacts !== undefined && producedPaths.length > 0
+    const nativeDeliveryTurn = record.driver?.standardTurn;
+    const deliveryBinding = closure.state === 'succeeded' && nativeDeliveryTurn !== undefined
+      ? await this.bindNativeDelivery(input.assignment, nativeDeliveryTurn)
+      : undefined;
+    const presentedMeta = deliveryBinding !== undefined
+      ? extractPresentedArtifactsFromMaterials(deliveryBinding.readback.materials)
+      : undefined;
+    const producedArtifacts = this.options.producedArtifacts !== undefined
+      && (producedPaths.length > 0 || (presentedMeta?.artifacts.length ?? 0) > 0)
       ? await this.options.producedArtifacts.read({
           taskId: report.taskId,
           operationId: operation.operationId,
           executionEpoch: report.executionEpoch,
           paths: [...producedPaths],
+          ...(presentedMeta && presentedMeta.artifacts.length > 0
+            ? { presentedArtifacts: presentedMeta.artifacts }
+            : {}),
         })
       : [];
     if (closure.state === 'succeeded') {
@@ -4881,11 +5488,10 @@ export class RuntimeTaskCoordinator {
         : closure.state === 'blocked' || closure.state === 'failed' || closure.state === 'unknown'
           ? 'attention'
           : 'settle';
-    const nativeDeliveryTurn = record.driver?.standardTurn;
-    const deliveryBinding = closure.state === 'succeeded' && nativeDeliveryTurn !== undefined
-      ? await this.bindNativeDelivery(input.assignment, nativeDeliveryTurn)
-      : undefined;
-    const workResult: WorkResult & { readonly executorEvidence?: readonly ExecutorReviewEvidence[] } = {
+    const workResult: WorkResult & {
+      readonly executorEvidence?: readonly ExecutorReviewEvidence[];
+      readonly reviewSubjectBodies?: readonly string[];
+    } = {
       taskId: report.taskId,
       pipelineNodeId: report.pipelineNodeId,
       agentId: report.agentId,
@@ -4894,7 +5500,20 @@ export class RuntimeTaskCoordinator {
       executionEpoch: input.assignment.executionEpoch,
       inputRevision: report.inputRevision,
       producedArtifactRefs: deliveryBinding !== undefined ? [...deliveryBinding.producedArtifactRefs] : [outputRef],
-      producedArtifactBodies: deliveryBinding !== undefined ? [...deliveryBinding.producedArtifactBodies] : [artifactBody],
+      producedArtifactBodies: deliveryBinding !== undefined
+        ? [...deliveryBinding.producedArtifactBodies]
+        : [artifactBody],
+      ...(deliveryBinding !== undefined && presentedMeta && presentedMeta.entriesByMaterialIndex.size > 0
+        ? {
+            reviewSubjectBodies: composeBoundDeliveryBodies({
+              materials: deliveryBinding.readback.materials,
+              bodies: deliveryBinding.producedArtifactBodies,
+              producedArtifacts,
+              targetCount: input.assignment.targetRefs.length,
+              presentEntriesByMaterial: presentedMeta.entriesByMaterialIndex,
+            }),
+          }
+        : {}),
       executorEvidence,
       status,
       summary: `provider execution ${closure.state}`,
@@ -6274,6 +6893,9 @@ export class RuntimeTaskCoordinator {
             };
             break;
           }
+          if (closure.state === 'waiting') {
+            break;
+          }
           const policy = classifyErrorPolicy({
             layer: 'background',
             attempt: attemptNumber,
@@ -6310,6 +6932,14 @@ export class RuntimeTaskCoordinator {
             currentAssignment = remediation;
             record.assignment = currentAssignment;
             attemptNumber += 1;
+            const retryError: RuntimeTaskError | undefined = problem === undefined ? undefined : {
+              code: problem.code,
+              ownerId: problem.ownerId,
+              message: retryReason,
+              retryable: dispatched.status === 'retryable',
+              nextAction: toNextActionText(problem.nextAction) ?? `recover:assignment.retry.${currentAssignment.assignmentId}`,
+              evidenceRefs: problem.evidenceRefs,
+            };
             this.pushEvent(
               record,
               operation,
@@ -6320,11 +6950,15 @@ export class RuntimeTaskCoordinator {
               STEP_OWNER,
               true,
               toNextActionText({ kind: 'recover', ref: `assignment.retry.${currentAssignment.assignmentId}` }),
+              retryError === undefined ? undefined : { error: retryError },
             );
             dispatched = activeTurn
               ? await activeTurn.runProducer(() => runDispatch(currentAssignment))
               : await runDispatch(currentAssignment);
             continue;
+          }
+          if (attemptNumber === 1 && remediation === undefined && !committedSideEffects) {
+            break;
           }
           // 尝试上限耗尽、已提交副作用或不可重试：显式失败，保留首次原因与证据。
           const finalReason = firstFailureReason ?? problem?.reason ?? `执行在 ${maxAttempts} 次尝试后未通过`;
@@ -6426,9 +7060,33 @@ export class RuntimeTaskCoordinator {
         await composition!.start();
         let submission = orchestratedStepPrompt;
         let nativeAttemptObserved = false;
+        let nativePendingFailure: RuntimeTaskError | undefined;
+        let nativePendingAttemptNumber: number | undefined;
+        let nativePendingDelayMs: number | undefined;
+        let nativePendingMaxAttempts: number | undefined;
         const completedOrchestratedSteps: OrchestratorCompletedStepOutcome[] = [];
-        const nativeAttempt = async () => {
+        const nativeAttempt = async (): Promise<{
+          readonly closure: AgentRuntimeClosure | undefined;
+          readonly status: 'succeeded' | 'failed' | 'blocked' | 'cancelled';
+        }> => {
           while (true) {
+            if (record.stopping && nativePendingFailure !== undefined) {
+              if (nativePendingAttemptNumber !== undefined
+                && nativePendingDelayMs !== undefined
+                && nativePendingMaxAttempts !== undefined) {
+                await this.completeTransientRetryStop(
+                  record,
+                  operation,
+                  scope,
+                  nativePendingFailure,
+                  nativePendingAttemptNumber,
+                  nativePendingDelayMs,
+                  nativePendingMaxAttempts,
+                );
+              }
+              return { closure: undefined, status: 'cancelled' as const };
+            }
+            record.transientRetryCancel = undefined;
             await composition!.submit(submission);
             completeExecutionReady(true);
             if (record.stopping || record.postCommitRecoveryPending) {
@@ -6516,7 +7174,7 @@ export class RuntimeTaskCoordinator {
           }
           return { closure: settled, status: settled.state === 'succeeded' ? 'succeeded' as const : 'failed' as const };
         };
-        const nativeMaxAttempts = 2;
+        const nativeMaxAttempts = NATIVE_START_MAX_ATTEMPTS;
         let nativeAttemptNumber = 1;
         let nativeFirstFailure: RuntimeTaskError | undefined;
         while (true) {
@@ -6544,14 +7202,59 @@ export class RuntimeTaskCoordinator {
               this.pushEvent(record, operation, 'execution.retry', 'blocked',
                 `已达尝试上限（${nativeMaxAttempts} 次），保留首次失败原因：${exhaustedFailure.message}`,
                 exhaustedFailure.evidenceRefs ?? [], exhaustedFailure.ownerId, false, exhaustedFailure.nextAction,
-                { error: exhaustedFailure });
+                { error: exhaustedFailure, retry: { maxAttempts: nativeMaxAttempts } });
               throw error;
             }
             nativeFirstFailure ??= failure;
+            // The first real Provider request already crossed the release
+            // boundary. A stop must be able to interrupt the following wait
+            // instead of being mistaken for a pre-release cancellation.
+            completeExecutionReady(true);
             submission = `${orchestratedStepPrompt}\n\n纠正说明：第 ${nativeAttemptNumber} 次尝试执行失败，原因：${failure.message}。请根据上一轮失败原因修正后再次执行。`;
+            const retryDelayMs = NATIVE_START_RETRY_DELAYS_MS[
+              Math.min(nativeAttemptNumber - 1, NATIVE_START_RETRY_DELAYS_MS.length - 1)
+            ]!;
+            const retryStartedAt = this.now();
+            const retryDeadlineAt = new Date(retryStartedAt.getTime() + retryDelayMs).toISOString();
+            const nextAttemptNumber = nativeAttemptNumber + 1;
+            nativePendingFailure = failure;
+            nativePendingAttemptNumber = nextAttemptNumber;
+            nativePendingDelayMs = retryDelayMs;
+            nativePendingMaxAttempts = nativeMaxAttempts;
             this.pushEvent(record, operation, 'execution.retry', 'retrying',
-              `第 ${nativeAttemptNumber + 1} 次尝试（重试原因：${failure.message}）`, failure.evidenceRefs ?? [],
-              STEP_OWNER, true, `recover:execution.retry.${record.taskId.value}`);
+              `第 ${nextAttemptNumber} 次尝试，等待 ${retryDelayMs / 1_000} 秒后开始（重试原因：${failure.message}）`,
+              failure.evidenceRefs ?? [],
+              STEP_OWNER, true, `recover:execution.retry.${record.taskId.value}`,
+              {
+                error: failure,
+                occurredAt: retryStartedAt.toISOString(),
+                retry: { attemptNumber: nextAttemptNumber, maxAttempts: nativeMaxAttempts,
+                  retryDeadlineAt, retryDelayMs },
+              });
+            const retryReady = await this.waitForTransientRetry(record, operation, scope, {
+              delayMs: retryDelayMs,
+              deadlineAt: retryDeadlineAt,
+              attemptNumber: nextAttemptNumber,
+            });
+            if (!retryReady) {
+              if (record.stopping) {
+                try {
+                  await this.completeTransientRetryStop(
+                    record,
+                    operation,
+                    scope,
+                    failure,
+                    nativeAttemptNumber + 1,
+                    retryDelayMs,
+                    nativeMaxAttempts,
+                  );
+                } catch (stopFailure) {
+                  record.error = errorFromUnknown(stopFailure);
+                  throw stopFailure;
+                }
+              }
+              return;
+            }
             nativeAttemptNumber += 1;
             continue;
           }
@@ -6730,7 +7433,7 @@ export class RuntimeTaskCoordinator {
           if (cleanup.code === effectiveError.code && cleanup.message === effectiveError.message) return;
           effectiveError.cleanupError = cleanup;
         };
-        if (primaryError !== undefined) attachCleanupError(projection);
+        if (primaryError !== undefined) attachCleanupError(error);
         let closedProviderEvidenceRefs: readonly EvidenceRef[] = [];
         try {
           const close = await this.closeForExecution(operation.operationId, driver, []);
@@ -6965,6 +7668,373 @@ export class RuntimeTaskCoordinator {
     }
   }
 
+  private async waitForTransientRetry(
+    record: TaskRecord,
+    operation: OperationRecord,
+    scope: ScopeRef,
+    input: Pick<RuntimeTransientRetryWaitInput, 'delayMs' | 'deadlineAt' | 'attemptNumber'>,
+  ): Promise<boolean> {
+    if (!this.transientRetryIdentityCurrent(record, operation, scope)) return false;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    record.transientRetryCancel = cancel;
+    const wait = this.options.transientRetryWaiter ?? waitForTransientRetryTimer;
+    try {
+      const scheduled = wait({
+        ...input,
+        taskId: record.taskId,
+        operationId: operation.operationId,
+        executionEpoch: operation.executionEpoch,
+        signal: controller.signal,
+      }).then(() => true, (error: unknown) => {
+        if (controller.signal.aborted) return false;
+        throw error;
+      });
+      await Promise.race([
+        scheduled,
+        new Promise<false>((resolve) => {
+          if (controller.signal.aborted) resolve(false);
+          else controller.signal.addEventListener('abort', () => resolve(false), { once: true });
+        }),
+      ]);
+    } finally {
+      if (record.transientRetryCancel === cancel) {
+        record.transientRetryCancel = undefined;
+      }
+    }
+    return this.transientRetryIdentityCurrent(record, operation, scope) && !controller.signal.aborted;
+  }
+
+  /**
+   * Completes a stop requested during backoff before any retry request exists.
+   * The failed start proved that no Provider session was acquired for the retry,
+   * so the checkpoint owner records a stopped execution without inventing a
+   * Provider stop receipt or settling an absent session.
+   */
+  private async completeTransientRetryStop(
+    record: TaskRecord,
+    operation: OperationRecord,
+    scope: ScopeRef,
+    failure: RuntimeTaskError,
+    cancelledAttemptNumber: number,
+    retryDelayMs: number,
+    maxAttempts: number,
+  ): Promise<void> {
+    const stopReason = record.stopControl?.reason ?? 'operator-stop';
+    const failureEvidence = failure.evidenceRefs ?? [];
+    this.pushEvent(
+      record,
+      operation,
+      'execution.retry',
+      'cancelled',
+      `已停止等待，第 ${cancelledAttemptNumber} 次请求未发送（上次失败：${failure.message}）`,
+      failureEvidence,
+      failure.ownerId,
+      false,
+      'inspect the stopped execution',
+      {
+        error: failure,
+        occurredAt: this.now().toISOString(),
+        retry: { retryDelayMs, maxAttempts },
+      },
+    );
+    const recovery = { failure, scope };
+    record.transientRetryStopRecovery = recovery;
+    try {
+      await this.recoverTransientRetryStopOnce(record, operation, recovery);
+    } catch {
+      // A failed settle is retained below the original Provider failure by the
+      // shared recovery owner; the execution tail still has to finish so the
+      // public stop call observes that typed blocked state.
+    }
+  }
+
+  /**
+   * Claims the recovery before yielding. Overlapping public retry-stop calls
+   * await this exact promise, so only one close/terminal owner can exist for an
+   * operation even when both callers entered before the first await resolved.
+   */
+  private recoverTransientRetryStopOnce(
+    record: TaskRecord,
+    operation: OperationRecord,
+    recovery: NonNullable<TaskRecord['transientRetryStopRecovery']>,
+  ): Promise<void> {
+    const existing = record.transientRetryStopCompletion;
+    if (existing !== undefined) return existing;
+    let completion!: Promise<void>;
+    completion = this.recoverTransientRetryStop(record, operation, recovery)
+      .catch((error: unknown) => {
+        this.retainTransientRetryStopFailure(record, operation, recovery, error);
+        throw error;
+      })
+      .finally(() => {
+        if (record.transientRetryStopCompletion === completion) {
+          record.transientRetryStopCompletion = undefined;
+        }
+      });
+    record.transientRetryStopCompletion = completion;
+    return completion;
+  }
+
+  private persistTransientRetryStopSettlement(
+    record: TaskRecord,
+    operation: OperationRecord,
+    recovery: NonNullable<TaskRecord['transientRetryStopRecovery']>,
+    state: Extract<RuntimeTaskJournalRecord, { readonly kind: 'operation.stop-settlement' }>['state'],
+    obligations: readonly RuntimeTransientRetryStopObligation[],
+    stopControl: NonNullable<TaskRecord['stopControl']> = record.stopControl
+      ?? { reason: 'operator-stop', actorKind: 'human-operator' },
+    providerClose?: RuntimeTransientRetryProviderClose,
+  ): void {
+    this.journal?.append({
+      kind: 'operation.stop-settlement',
+      taskId: record.taskId,
+      operationId: operation.operationId,
+      executionEpoch: operation.executionEpoch,
+      scope: recovery.scope,
+      state,
+      obligations: [...obligations],
+      stopControl,
+      failure: structuredClone(recovery.failure),
+      ...(providerClose === undefined ? {} : { providerClose: structuredClone(providerClose) }),
+      occurredAt: this.now().toISOString(),
+    });
+  }
+
+  /** Shared stop-owner path for the initial cancellation and its public recovery. */
+  private async recoverTransientRetryStop(
+    record: TaskRecord,
+    operation: OperationRecord,
+    recovery: NonNullable<TaskRecord['transientRetryStopRecovery']>,
+  ): Promise<void> {
+    const scope = recovery.scope;
+    const stoppedCheckpoint = record.checkpoint?.outcome === 'stopped'
+      && sameCheckpointBusinessScope(scope, record.checkpoint.scope)
+      ? record.checkpoint
+      : undefined;
+    record.checkpointBoundary ??= new ContextCheckpointBoundary(
+      this.options.checkpointStoreFor(record.taskId, scope.cycleId!),
+      this.now,
+    );
+    if (!stoppedCheckpoint) {
+      await this.commitBusinessCheckpoint(
+        record,
+        scope,
+        'stopped',
+        [],
+        record.stopControl?.reason ?? 'operator-stop',
+      );
+    }
+    const checkpoint = record.checkpoint!;
+    if (recovery.providerClose === undefined) {
+      this.persistTransientRetryStopSettlement(
+        record,
+        operation,
+        recovery,
+        'checkpoint-committed',
+        ['inspection-stop-settlement', 'provider-close', 'stopped-terminal'],
+      );
+      await this.settleInspectionStopAfterCommit(record, operation, checkpoint.evidenceRefs, 'regular');
+    }
+    let closed = recovery.providerClose;
+    if (closed === undefined) {
+      const allocation = operation.allocation;
+      let candidate: RuntimeTransientRetryProviderClose;
+      const retainedClose = this.options.closeRetainedTransientRetryProvider;
+      if (record.driver !== undefined) {
+        try {
+          if (retainedClose === undefined) {
+            candidate = await this.closeForExecution(operation.operationId, record.driver, checkpoint.evidenceRefs);
+          } else {
+            // The live driver still owns the original acquisition and its
+            // prepareCapture/close sequence. Remove only this operation so an
+            // unrelated active execution does not suppress this close.
+            this.activeExecutions.delete(operation.operationId.value);
+            const result = await record.driver.close();
+            candidate = {
+              state: result.state,
+              evidenceRefs: result.evidenceRefs,
+              ownerId: result.ownerId,
+              nextAction: result.nextAction,
+              retained: false,
+            };
+          }
+        } catch (error) {
+          const projection = errorFromUnknown(error);
+          throw new RuntimeTaskControlError(
+            'provider.close.failed',
+            projection.ownerId,
+            projection.message,
+            projection.nextAction,
+          );
+        }
+      } else if (retainedClose !== undefined) {
+        if (allocation === undefined) {
+          throw new RuntimeTaskControlError(
+            'provider.close.allocation.missing',
+            RUNTIME_OWNER,
+            'stopped retry execution has no durable allocation for provider close',
+            'inspect the stopped retry resource',
+          );
+        }
+        try {
+          const result = await retainedClose(allocation);
+          candidate = {
+            state: result.state,
+            evidenceRefs: result.evidenceRefs,
+            ownerId: result.ownerId,
+            nextAction: result.nextAction,
+            retained: false,
+          };
+        } catch (error) {
+          if (error instanceof RuntimeTaskControlError) throw error;
+          const projection = errorFromUnknown(error);
+          throw new RuntimeTaskControlError(
+            'provider.close.failed',
+            projection.ownerId,
+            projection.message,
+            projection.nextAction,
+          );
+        }
+      } else {
+        throw new RuntimeTaskControlError(
+          'provider.close.port.missing',
+          RUNTIME_OWNER,
+          'cold stopped retry execution has no retained provider close port',
+          'bind closeRetainedTransientRetryProvider for the original allocation',
+        );
+      }
+      if (candidate.state !== 'closed' || candidate.retained) {
+        throw new RuntimeTaskControlError(
+          'provider.close.failed',
+          candidate.ownerId ?? RUNTIME_OWNER,
+          candidate.retained
+            ? `provider close retained active executions in state ${candidate.state}`
+            : `provider close is ${candidate.state}`,
+          toNextActionText(candidate.nextAction) ?? 'inspect provider close evidence',
+        );
+      }
+      this.persistTransientRetryStopSettlement(
+        record,
+        operation,
+        recovery,
+        'provider-closed',
+        ['stopped-terminal'],
+        undefined,
+        candidate,
+      );
+      record.transientRetryStopRecovery = { ...recovery, providerClose: candidate };
+      closed = candidate;
+    }
+    const hasTerminal = operation.events.some((event) =>
+      event.kind === 'execution.terminal'
+      && event.state === 'stopped'
+      && event.terminalPhase === 'final',
+    );
+    if (!hasTerminal) {
+      this.pushEvent(
+        record,
+        operation,
+        'execution.terminal',
+        'stopped',
+        `execution stopped during transient retry backoff (${record.stopControl?.reason ?? 'operator-stop'})`,
+        [...checkpoint.evidenceRefs, ...closed.evidenceRefs],
+        undefined,
+        false,
+        undefined,
+        undefined,
+        'final',
+      );
+    }
+    this.persistTransientRetryStopSettlement(record, operation, recovery, 'settled', []);
+    record.transientRetryStopRecovery = undefined;
+    record.postCommitRecoveryPending = false;
+    this.finalize(record, 'stopped');
+  }
+
+  private retainTransientRetryStopFailure(
+    record: TaskRecord,
+    operation: OperationRecord,
+    recovery: NonNullable<TaskRecord['transientRetryStopRecovery']>,
+    failure: unknown,
+  ): void {
+    const cleanup = errorFromUnknown(failure);
+    const durableRecovery = record.transientRetryStopRecovery?.providerClose !== undefined
+      ? record.transientRetryStopRecovery
+      : recovery;
+    const previousCleanup = durableRecovery.failure.cleanupError;
+    const primary: RuntimeTaskError = {
+      ...durableRecovery.failure,
+      cleanupError: previousCleanup === undefined
+        ? cleanup
+        : appendInspectionError(cleanup, previousCleanup),
+    };
+    const checkpointCommitted = record.checkpoint?.outcome === 'stopped'
+      && sameCheckpointBusinessScope(durableRecovery.scope, record.checkpoint.scope);
+    record.transientRetryStopRecovery = {
+      failure: primary,
+      scope: durableRecovery.scope,
+      ...(durableRecovery.providerClose === undefined ? {} : { providerClose: durableRecovery.providerClose }),
+    };
+    record.error = primary;
+    record.state = 'blocked';
+    record.running = false;
+    record.stopping = true;
+    record.allowedActions = ['retry-stop'];
+    record.nextStep = cleanup.nextAction;
+    record.updatedAt = this.now().toISOString();
+    if (checkpointCommitted) {
+      this.markCommittedCheckpointRecovery(record, cleanup.nextAction);
+      record.stopping = true;
+      record.allowedActions = ['retry-stop'];
+      record.currentState = durableRecovery.providerClose !== undefined
+        ? '停止与资源已提交，终态待发布'
+        : '停止已提交，资源收拢未完成';
+    } else {
+      record.postCommitRecoveryPending = false;
+      record.currentState = '停止未提交，可重试收拢';
+    }
+    this.persistTransientRetryStopSettlement(
+      record,
+      operation,
+      record.transientRetryStopRecovery,
+      durableRecovery.providerClose !== undefined
+        ? 'provider-closed'
+        : checkpointCommitted ? 'checkpoint-committed' : 'pending',
+      durableRecovery.providerClose !== undefined
+        ? ['stopped-terminal']
+        : checkpointCommitted
+          ? ['inspection-stop-settlement', 'provider-close', 'stopped-terminal']
+          : ['stopped-checkpoint', 'inspection-stop-settlement', 'provider-close', 'stopped-terminal'],
+      undefined,
+      durableRecovery.providerClose,
+    );
+    this.pushEvent(
+      record,
+      operation,
+      'provider.error',
+      'blocked',
+      cleanup.message,
+      cleanup.evidenceRefs ?? [],
+      cleanup.ownerId,
+      true,
+      cleanup.nextAction,
+      { error: primary },
+    );
+  }
+
+  private transientRetryIdentityCurrent(
+    record: TaskRecord,
+    operation: OperationRecord,
+    scope: ScopeRef,
+  ): boolean {
+    return !record.stopping
+      && !record.postCommitRecoveryPending
+      && record.operationId?.value === operation.operationId.value
+      && record.executionEpoch === operation.executionEpoch
+      && record.cycleId?.value === scope.cycleId?.value;
+  }
+
   private async closeForExecution(
     operationId: OperationId,
     driver: RuntimeExecutionDriver,
@@ -7143,6 +8213,16 @@ export class RuntimeTaskCoordinator {
         ...(event.externalResponseId === undefined ? {} : { externalResponseId: event.externalResponseId }),
         ...(event.responseModel === undefined ? {} : { responseModel: event.responseModel }),
         ...(outputRefs === undefined ? {} : { outputRefs }),
+        ...(event.kind === 'output'
+          ? (() => {
+            const rawText = typeof event.summary === 'string' ? event.summary : '';
+            const isWrapperRef = Array.isArray(outputRefs) && outputRefs.length > 0 && outputRefs.every((ref) =>
+              ref.includes(':response.function_call_arguments.done:'));
+            if (rawText.trim().length > 0) return { unprojected: false };
+            if (rawText.length > 0 && !isWrapperRef) return { rawText, unprojected: false };
+            return { unprojected: true };
+          })()
+          : {}),
       },
       event.kind === 'terminal' ? 'provider' : undefined,
     );
@@ -7230,8 +8310,14 @@ export class RuntimeTaskCoordinator {
     }
   }
 
-  private async commitBusinessCheckpoint(record: TaskRecord, executionScope: ScopeRef, outcome: string, extraEvidenceRefs: readonly EvidenceRef[] = []): Promise<void> {
-    const checkpointOutcome = (['succeeded', 'waiting', 'blocked', 'failed', 'cancelled', 'unknown'] as const).find((candidate) => candidate === outcome) ?? 'unknown';
+  private async commitBusinessCheckpoint(
+    record: TaskRecord,
+    executionScope: ScopeRef,
+    outcome: string,
+    extraEvidenceRefs: readonly EvidenceRef[] = [],
+    stopReason?: string,
+  ): Promise<void> {
+    const checkpointOutcome = (['succeeded', 'waiting', 'blocked', 'failed', 'cancelled', 'stopped', 'unknown'] as const).find((candidate) => candidate === outcome) ?? 'unknown';
     // A checkpoint committed out of band (stop-control cleanup or a child
     // assembly) can be the real predecessor even though this record has not
     // observed it yet. Locate it first, then derive the business scope from the
@@ -7278,8 +8364,8 @@ export class RuntimeTaskCoordinator {
       ? { kind: 'wait', ref: `recovery-${record.operationId?.value ?? 'none'}` }
       : checkpointOutcome === 'failed' || checkpointOutcome === 'blocked' || checkpointOutcome === 'unknown'
         ? { kind: 'recover', ref: `task://${record.taskId.value}/recovery` }
-        : checkpointOutcome === 'cancelled'
-          ? { kind: 'stop', ref: `task://${record.taskId.value}/terminal` }
+        : checkpointOutcome === 'cancelled' || checkpointOutcome === 'stopped'
+          ? { kind: 'stop', ref: stopReason ?? `task://${record.taskId.value}/terminal` }
           : { kind: 'continue', ref: `task://${record.taskId.value}/next` };
     const checkpoint: Checkpoint = {
       // The checkpoint sequence is per task, but execution epochs reuse the
@@ -7574,6 +8660,14 @@ export class RuntimeTaskCoordinator {
     details?: {
       readonly taskOutput?: string;
       readonly error?: RuntimeTaskError;
+      /** Typed control-clock occurrence for retry backoff; never provider time. */
+      readonly occurredAt?: string;
+      readonly retry?: {
+        readonly attemptNumber?: number;
+        readonly maxAttempts?: number;
+        readonly retryDeadlineAt?: string;
+        readonly retryDelayMs?: number;
+      };
       /**
        * Real provider-reported request identity and occurrence time. Only the
        * provider binding may produce these; the runtime never invents them.
@@ -7597,16 +8691,18 @@ export class RuntimeTaskCoordinator {
       readonly externalResponseId?: string;
       readonly responseModel?: string;
       readonly outputRefs?: readonly string[];
+      readonly rawText?: string;
+      readonly unprojected?: boolean;
       readonly zeroEffectAdmissionDenial?: true;
     },
     terminalPhase?: 'provider' | 'final',
     deferEmission = false,
   ): RuntimeTaskEvent {
-    operation.seq += 1;
+    const nextSeq = operation.seq + 1;
     const event: RuntimeTaskEvent = {
-      eventId: `${operation.operationId.value}-${operation.seq}`,
-      seq: operation.seq,
-      occurredAt: this.now().toISOString(),
+      eventId: `${operation.operationId.value}-${nextSeq}`,
+      seq: nextSeq,
+      occurredAt: details?.occurredAt ?? this.now().toISOString(),
       taskId: record.taskId,
       operationId: operation.operationId.value,
       executionEpoch: operation.executionEpoch,
@@ -7617,6 +8713,13 @@ export class RuntimeTaskCoordinator {
       ownerId,
       retryable,
       nextAction,
+      ...(details?.error === undefined ? {} : { error: details.error }),
+      ...(details?.retry === undefined ? {} : {
+        ...(details.retry.attemptNumber === undefined ? {} : { attemptNumber: details.retry.attemptNumber }),
+        ...(details.retry.maxAttempts === undefined ? {} : { maxAttempts: details.retry.maxAttempts }),
+        ...(details.retry.retryDeadlineAt === undefined ? {} : { retryDeadlineAt: details.retry.retryDeadlineAt }),
+        ...(details.retry.retryDelayMs === undefined ? {} : { retryDelayMs: details.retry.retryDelayMs }),
+      }),
       ...(terminalPhase === undefined ? {} : { terminalPhase }),
       ...(details?.turn?.turnId === undefined ? {} : { turnId: details.turn.turnId }),
       ...(details?.turn?.requestId === undefined ? {} : { requestId: details.turn.requestId }),
@@ -7635,12 +8738,14 @@ export class RuntimeTaskCoordinator {
       ...(details?.externalResponseId === undefined ? {} : { externalResponseId: details.externalResponseId }),
       ...(details?.responseModel === undefined ? {} : { responseModel: details.responseModel }),
       ...(details?.outputRefs === undefined ? {} : { outputRefs: details.outputRefs }),
+      ...(details?.rawText === undefined ? {} : { rawText: details.rawText }),
+      ...(details?.unprojected === undefined ? {} : { unprojected: details.unprojected }),
       ...(operation.boundPlanRevisionId === undefined ? {} : { boundPlanRevisionId: operation.boundPlanRevisionId }),
       ...(operation.boundPlanStepId === undefined ? {} : { boundPlanStepId: operation.boundPlanStepId }),
     };
-    operation.events.push(event);
-    record.events.push(event);
-    record.updatedAt = event.occurredAt;
+    // The Journal is the durability owner. A failed append must leave the
+    // in-memory sequence unchanged so a retry rebuilds the same event identity
+    // and the Journal can recognize an already committed line as a duplicate.
     this.journal?.append({
       kind: 'operation.event',
       operationId: operation.operationId,
@@ -7649,6 +8754,10 @@ export class RuntimeTaskCoordinator {
       error: details?.error,
       ...(details?.zeroEffectAdmissionDenial === undefined ? {} : { zeroEffectAdmissionDenial: details.zeroEffectAdmissionDenial }),
     });
+    operation.seq = nextSeq;
+    operation.events.push(event);
+    record.events.push(event);
+    record.updatedAt = event.occurredAt;
     if (!deferEmission) {
       this.listeners.emit(operation.operationId.value, event);
       this.listeners.emit(`task:${record.taskId.value}`, event);
@@ -7873,6 +8982,30 @@ export class RuntimeTaskCoordinator {
           }
           if (record.event.kind === 'provider.tool') task.currentNode = RUNTIME_NODE_MARKERS.providerTool;
           if (record.event.kind === 'provider.model') task.currentNode = RUNTIME_NODE_MARKERS.providerModel;
+          if (record.event.kind === 'execution.terminal'
+            && record.event.state === 'stopped'
+            && record.event.terminalPhase === 'final') {
+            task.transientRetryStopRecovery = undefined;
+            task.postCommitRecoveryPending = false;
+          }
+          break;
+        }
+        case 'operation.stop-settlement': {
+          const operation = this.operations.get(record.operationId.value);
+          const task = this.tasks.get(record.taskId.value);
+          if (!operation || !task) break;
+          if (operation.taskId.value !== record.taskId.value
+            || operation.executionEpoch !== record.executionEpoch
+            || !sameScope(operation.allocation?.scope ?? record.scope, record.scope)) {
+            throw new RuntimeTaskControlError(
+              'journal.corrupt',
+              RUNTIME_OWNER,
+              `journal stop settlement ${record.operationId.value} identity does not match its operation`,
+              'repair or discard the UI runtime journal before restarting',
+            );
+          }
+          applyPersistedTransientRetryStopFact(task, record);
+          task.updatedAt = record.occurredAt;
           break;
         }
         case 'explicit-brain.state': {
@@ -7925,14 +9058,89 @@ export class RuntimeTaskCoordinator {
           cycleId: scope.cycleId,
         };
         const latest = await store.readLatest(scope) ?? await store.readLatest(businessScope);
+        const pendingTransientStop = task.transientRetryStopRecovery
+          && task.operationId?.value === operation.operationId.value
+          && task.executionEpoch === operation.executionEpoch
+          && task.transientRetryStopRecovery.scope.operationId?.value === operation.operationId.value
+          ? task.transientRetryStopRecovery
+          : undefined;
+        if (pendingTransientStop !== undefined) {
+          const stopped = latest !== null
+            && latest.checkpoint.outcome === 'stopped'
+            && sameCheckpointBusinessScope(scope, latest.checkpoint.scope)
+            && latest.checkpoint.scope.operationId?.value === operation.operationId.value;
+          if (stopped) {
+            const recalled = await recallCheckpoint(store, { ownerId: RUNTIME_OWNER, scope: latest.checkpoint.scope });
+            if (!recalled
+              || recalled.checkpoint.id.value !== latest.checkpoint.id.value
+              || !sameCheckpointBusinessScope(scope, recalled.checkpoint.scope)) {
+              this.markRecoveryRequired(task);
+              continue;
+            }
+            task.checkpoint = recalled.checkpoint;
+            task.checkpointSeq = recalled.checkpoint.seq;
+            const exactRecord = await store.readCommitted(recalled.checkpoint.scope, recalled.checkpoint.id);
+            task.checkpointReceipt = exactRecord === null
+              ? undefined
+              : (await readDurableCheckpointReceipt(store, exactRecord)) ?? undefined;
+          } else {
+            task.checkpoint = latest !== null && sameCheckpointBusinessScope(scope, latest.checkpoint.scope)
+              ? latest.checkpoint
+              : undefined;
+            task.checkpointSeq = task.checkpoint?.seq ?? 0;
+            task.checkpointReceipt = undefined;
+          }
+          task.error = structuredClone(pendingTransientStop.failure);
+          task.state = 'blocked';
+          task.running = false;
+          task.stopping = true;
+          task.allowedActions = ['retry-stop'];
+          task.currentState = pendingTransientStop.providerClose !== undefined
+            ? '停止与资源已提交，终态待发布'
+            : stopped ? '停止已提交，资源收拢未完成' : '停止未提交，可重试收拢';
+          task.nextStep = pendingTransientStop.failure.cleanupError?.nextAction
+            ?? pendingTransientStop.failure.nextAction;
+          task.postCommitRecoveryPending = stopped;
+          task.currentNode = RUNTIME_NODE_MARKERS.checkpointCommit;
+          task.updatedAt = this.now().toISOString();
+          continue;
+        }
         if (this.options.effectLedgerFor) {
-          const isTerminalCheckpoint =
+          let isTerminalCheckpoint =
             latest !== null
             && sameCheckpointBusinessScope(scope, latest.checkpoint.scope)
             && (latest.checkpoint.outcome === 'succeeded'
               || latest.checkpoint.outcome === 'stopped'
               || latest.checkpoint.outcome === 'failed'
               || latest.checkpoint.outcome === 'cancelled');
+          if (!isTerminalCheckpoint && latest !== null && sameCheckpointBusinessScope(scope, latest.checkpoint.scope)) {
+            const currentStatePort = source ? source.currentState : this.options.currentStatePort;
+            if (currentStatePort) {
+              const committed = await store.readCommitted(latest.checkpoint.scope, latest.checkpoint.id);
+              if (committed && sameCheckpointBusinessScope(scope, committed.checkpoint.scope)) {
+                const readScope: ScopeRef = {
+                  organId: latest.checkpoint.scope.organId,
+                  taskId: latest.checkpoint.scope.taskId,
+                  cycleId: scope.cycleId,
+                  operationId: scope.operationId,
+                };
+                const preSelection = selectRuntimeTaskCurrentState({
+                  checkpointOutcome: committed.checkpoint.outcome,
+                  scope,
+                  checkpointCommitRef: committed.commitRef,
+                  currentState: await currentStatePort.read(readScope),
+                });
+                if (
+                  preSelection.basis === 'terminal'
+                  && (preSelection.lifecycle === 'succeeded'
+                    || preSelection.lifecycle === 'stopped'
+                    || preSelection.lifecycle === 'cancelled')
+                ) {
+                  isTerminalCheckpoint = true;
+                }
+              }
+            }
+          }
           if (!isTerminalCheckpoint) {
             const ledger = this.options.effectLedgerFor(task.taskId, scope.cycleId);
             const fullStore = this.options.checkpointStoreFor(task.taskId, scope.cycleId);
@@ -7963,6 +9171,13 @@ export class RuntimeTaskCoordinator {
                 scope,
                 `recovery/${operation.operationId.value}`,
               );
+              const cold = this.options.coldExecution;
+              if (cold?.resolveColdExecutionResumeRequest && operation.allocation) {
+                const request = await cold.resolveColdExecutionResumeRequest({ taskId: task.taskId, operationId: operation.operationId });
+                const current = await cold.readColdExecutionSource({ allocation: operation.allocation, request });
+                task.executionEpoch = current.segments.at(-1)?.binding.execution.executionEpoch
+                  ?? (current.initial.kind === 'captured' ? current.initial.body.binding.execution.executionEpoch : current.initial.binding.execution.executionEpoch);
+              }
               const decision = await evaluateAndPersistTurnRecovery({
                 ledger,
                 checkpointStore: fullStore,
@@ -7972,6 +9187,8 @@ export class RuntimeTaskCoordinator {
                 directiveRevision: task.directiveRevision,
                 executionEpoch: task.executionEpoch ?? operation.executionEpoch,
                 recoveryStateRef,
+                // Hydration does not authorize native generation from a cached receipt.
+                ...(this.options.nativeProviderSettlement === undefined ? {} : { providerSettlements: [] }),
               });
               if (decision.checkpoint) {
                 task.checkpoint = decision.checkpoint.checkpoint;
@@ -8013,7 +9230,7 @@ export class RuntimeTaskCoordinator {
                 task.nextStep = '在同一业务 Turn 继续执行';
                 task.allowedActions = ['stop'];
                 if (this.options.autoResumeOnHydrate !== false) {
-                  this.resumeInterruptedTaskTurn(task, operation, scope);
+                  await this.resumeInterruptedTaskTurn(task, operation, scope);
                 }
                 continue;
               }
@@ -8127,6 +9344,15 @@ export class RuntimeTaskCoordinator {
         }
         task.running = false;
         task.stopping = false;
+        if (
+          task.state === 'succeeded'
+          || task.state === 'stopped'
+          || task.state === 'failed'
+          || task.state === 'cancelled'
+        ) {
+          task.release = undefined;
+          task.releasePending = undefined;
+        }
         if (selection?.basis === 'terminal') {
           applySettledTaskProjection(task, task.state === 'waiting' || task.state === 'blocked'
             ? pendingTaskNextStepText(checkpoint.next)

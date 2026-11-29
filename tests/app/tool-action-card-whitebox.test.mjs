@@ -169,15 +169,15 @@ test('real tools → scoped reader → action mapper, including same callId acro
         const pending = contract(fileSemantics(s.call.toolId, s.call.arguments, undefined));
         const card = contract(fileSemantics(s.call.toolId, s.call.arguments, s.report));
         s.pending = pending; s.card = card;
-        assert.equal(typeof pending.summary, 'string');
-        assert.notDeepEqual(pending, card, 'undefined report must mean no body yet');
+        assert.equal(pending.summary, undefined);
+        if (s.c.toolId !== 'file.read') assert.notDeepEqual(pending, card, 'undefined report must mean no body yet');
         if (s.c.toolId !== 'file.search') assert.ok(text(card).includes(s.c.args.file_path ?? s.c.args.path), 'actual path must be visible');
         else assert.ok(text(card).includes(s.c.args.query), 'search subject must preserve the query');
         if (['create', 'overwrite', 'edit'].includes(s.c.callId)) {
           assert.ok(card.lines?.some(l => l.kind === 'add' && l.text.includes(s.c.callId === 'edit' ? 'edited' : s.c.callId === 'overwrite' ? 'after' : 'before')));
           if (s.c.callId !== 'create') assert.ok(card.lines.some(l => l.kind === 'remove' && l.text.includes(s.c.callId === 'edit' ? 'after' : 'before')));
         }
-        if (s.c.callId === 'read') assert.ok(text(card).includes('<script>literal & safe</script>'));
+        if (s.c.callId === 'read') assert.ok(text(card).includes(s.report.path));
         if (s.c.callId === 'hit') {
           assert.ok(text(card).includes(`${s.label} edited`));
           assert.ok(text(card).includes(`${s.label}/空 格.txt`), 'actual matched path must be visible');
@@ -206,6 +206,11 @@ test('real tools → scoped reader → action mapper, including same callId acro
         get textContent() { return this.value; }
         set innerHTML(_) { assert.fail('report must never enter an HTML parser'); }
         append(...nodes) { for (const n of nodes) { n.remove(); n.parent = this; this.children.push(n); } }
+        insertBefore(node, reference) {
+          node.remove();
+          node.parent = this;
+          this.children.splice(this.children.indexOf(reference), 0, node);
+        }
         remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined; }
         setAttribute() {}
         addEventListener(name, fn) { this.listeners[name] = fn; }
@@ -234,7 +239,7 @@ test('real tools → scoped reader → action mapper, including same callId acro
         const b = receipt.samples.find(s => s.label === 'beta' && s.c.callId === 'read');
         ui.renderToolBody(host, [a.call, b.call], read);
         assert.equal(reads, 0);
-        assert.match(domText(host), /执行工具等待结果/);
+        assert.equal(host.children[0].dataset.status, 'pending');
         ui.renderToolBody(host, [a.call, b.call, b.result, a.result], read);
         assert.equal(host.children.length, 2);
         for (const s of [a, b]) {
@@ -261,18 +266,17 @@ test('real tools → scoped reader → action mapper, including same callId acro
           await find(card, 'tool-read-output').listeners.click();
           const semantic = find(card, 'tool-semantic');
           assert.ok(domText(semantic).includes(s.report.path));
-          assert.ok(domText(semantic).includes(s.report.content.trimEnd()));
           assert.ok(!domText(semantic).includes(`${s.label === 'alpha' ? 'beta' : 'alpha'} edited`));
           assert.equal(find(card, 'tool-report-original'), undefined, 'read does not construct folded JSON');
           const raw = disclosure(card, 'tool-raw-report');
           assert.equal(raw.dialog.open, false);
           openDisclosure(raw);
           assert.equal(find(raw.content, 'tool-report-original').textContent, JSON.stringify(s.report, null, 2));
+          assert.ok(find(raw.content, 'tool-report-original').textContent.includes('<script>literal & safe</script>'));
           closeDisclosure(raw);
           openDisclosure(raw);
           assert.equal(raw.content.children.length, 1, 'repeated open does not duplicate original report');
           s.dom = domText(card);
-          assert.ok(domText(card).includes('<script>literal & safe</script>'));
         }
         assert.equal(reads, 2);
         const shell = receipt.samples.find(s => s.c.callId === 'shell');
@@ -288,8 +292,11 @@ test('real tools → scoped reader → action mapper, including same callId acro
         assert.deepEqual(JSON.parse(find(facts.content, 'tool-arguments').textContent), shell.c.args);
         closeDisclosure(facts);
         await find(host, 'tool-read-output').listeners.click();
-        assert.ok(domText(find(host, 'tool-semantic')).includes(shell.report.stdout.text));
-        assert.ok(domText(find(host, 'tool-semantic')).includes(shell.report.stderr.text));
+        assert.equal(host.children[0].dataset.status, 'succeeded');
+        assert.equal(find(host, 'tool-state'), undefined);
+        assert.doesNotMatch(domText(find(host, 'tool-semantic')), /退出码：0|执行成功/);
+        assert.ok(domText(find(host, 'tool-output')).includes(shell.report.stdout.text));
+        assert.ok(domText(find(host, 'tool-output')).includes(shell.report.stderr.text));
         assert.doesNotMatch(domText(host), /等待结果正文|尚无结果正文|执行工具等待结果/);
         shell.dom = domText(host);
         const failed = { ...shell.result, status: 'failed', error: { code: 'shell.denied', message: '命令被拒绝', ownerId: 'executor' } };
@@ -299,8 +306,8 @@ test('real tools → scoped reader → action mapper, including same callId acro
         assert.doesNotMatch(domText(host), /等待结果正文|尚无结果正文|执行工具等待结果/);
         assert.equal(find(host, 'tool-read-output'), undefined);
         ui.renderToolBody(host, [shell.call, { ...shell.result, outputRef: undefined }], read);
-        assert.match(domText(host), /结果正文未提供/);
-        assert.doesNotMatch(domText(host), /等待结果正文|尚无结果正文|执行工具等待结果/);
+        assert.equal(host.children[0].dataset.status, 'succeeded');
+        assert.doesNotMatch(domText(host), /等待结果正文|尚无结果正文|执行工具等待结果|结果正文未提供/);
 
         // A full file.write body is expensive. Its JSON must be constructed only
         // after an explicit details open, even when the result is already read.
