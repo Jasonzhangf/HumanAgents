@@ -1025,6 +1025,7 @@ async function refreshMainTopic({ forceUsage = false } = {}) {
           taskRow && taskRow.sourceInteractionId === id && attempt.parentTaskId && rowTaskId && attempt.parentTaskId !== rowTaskId,
         )
         if (switchingProvisionalTask) {
+          executionStepStops.get(id)?.()
           attempt.operationId = undefined
           attempt.executionStarted = undefined
           attempt.executionTerminal = undefined
@@ -1763,10 +1764,11 @@ function observeAttemptExecution(attempt, landing, { allowBlockedPrestart = fals
   }
   const existingTaskId = existingTask ? taskIdValue(existingTask.taskId) : undefined
   const resolvedControlId = existingTask ? taskIdValue(existingTask.controlTaskId) : undefined
-  const parentId = existingTaskId || attempt.parentTaskId || landedTaskId
+  const priorParentId = attempt.parentTaskId
+  const parentId = existingTaskId || priorParentId || landedTaskId
   const id = attempt.interactionId
   if (!resolvedControlId && executionStepStops.has(id) && attempt.executionStreamTaskId
-    && landedTaskId === parentId && attempt.executionStreamTaskId !== parentId) {
+    && priorParentId === parentId && landedTaskId === parentId && attempt.executionStreamTaskId !== parentId) {
     attempt.parentTaskId = parentId
     return
   }

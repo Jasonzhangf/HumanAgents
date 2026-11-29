@@ -486,8 +486,9 @@ export function submissionView(projection, attempts) {
         existingGov && (!execRow || !executionGovernanceSupersedes(candidateGov, existingGov)),
       )
       const winningExecRow = keepExistingExecRow ? existingExecRow : execRow
+      const freezeDurableRows = winningExecRow?.terminalPhase === 'final' && winningExecRow.running === false
       const mergedLocalStatus = winningExecRow
-        ? [...baseRows.filter(row => row.phase !== 'execution').map(row => ({ ...row, running: false })), winningExecRow]
+        ? [...baseRows.filter(row => row.phase !== 'execution').map(row => (freezeDurableRows ? { ...row, running: false } : row)), winningExecRow]
         : (baseRows.length ? target.localStatus : undefined)
       const outputKey = (event) => {
         const taskVal = typeof event.taskId === 'string' ? event.taskId : event.taskId?.value ?? null

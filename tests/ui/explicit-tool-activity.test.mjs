@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import vm from 'node:vm'
 import { conversationStatus } from '../../docs/ui/conversation-status.js'
 import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished, explicitToolRows, isTurnToolActivityFinished } from '../../docs/ui/explicit-tool-activity.js'
-import { submissionView } from '../../docs/ui/send-lifecycle.js'
+import { isTerminalStaleForTarget, startSupersedesDurableTerminal, submissionView } from '../../docs/ui/send-lifecycle.js'
 import { renderTurnProgressDetail } from '../../docs/ui/turn-progress-detail.js'
 
 const at = (second) => new Date(Date.UTC(2026, 10, 23, 0, 0, second)).toISOString()
@@ -638,5 +640,117 @@ test('progress drawer retains official request phases alongside merged execution
     assert.equal(clkTurn?.localStatus, undefined, 'stale old start must not emit a freezing execution overlay over current op')
     assert.equal(clkRows.find(r => r.phase === 'total')?.running, true, 'old cached start at same ms must not freeze current total clock')
     assert.equal(clkRows.find(r => r.phase === 'model-wait')?.running, true, 'old cached start at same ms must not freeze current model-wait clock')
+
+    // Exact replay of current execution.started alongside active durable model-wait must keep total & model-wait clocks running
+    const sameOpReplayView = submissionView({
+      turns: [{
+        turnId: 'status:t-same-clk', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-same-clk' },
+        statusFacts: {
+          state: 'running',
+          events: [
+            { kind: 'execution.started', taskId: { scope: 'task', value: 't-same-clk' }, operationId: 'op-same', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+            { kind: 'provider.model', state: 'dispatched', taskId: { scope: 'task', value: 't-same-clk' }, operationId: 'op-same', executionEpoch: 1, requestId: 'req-same', seq: 2, occurredAt: at(3) },
+          ],
+        },
+      }],
+      tasks: [{
+        taskId: { scope: 'task', value: 't-same-clk' },
+        operationId: { scope: 'operation', value: 'op-same' },
+        state: 'running',
+      }],
+    }, {
+      key: 'k-same-clk', interactionId: 'i-same-clk', rawInput: '当前输入',
+      executionTaskId: 't-same-clk',
+      executionStarted: { kind: 'execution.started', operationId: 'op-same', executionEpoch: 1, seq: 1, occurredAt: at(2) },
+    })
+    const sameClkRows = sameOpReplayView.turns.find(t => t.turnId === 'status:t-same-clk')?.localStatus ?? []
+    assert.equal(sameClkRows.find(r => r.phase === 'total')?.running, true, 'cached current execution.started must not freeze durable total clock')
+    assert.equal(sameClkRows.find(r => r.phase === 'model-wait')?.running, true, 'cached current execution.started must not freeze durable model-wait clock')
   } finally { globalThis.document = previousDocument }
+})
+
+test('refreshMainTopic closes stale provisional stream when authoritative sourceInteractionId task arrives in running or terminal state', async () => {
+  const entrySource = readFileSync(new URL('../../docs/ui/entry.js', import.meta.url), 'utf8')
+  const refreshStart = entrySource.indexOf('async function refreshMainTopic(')
+  const refreshEnd = entrySource.indexOf('\nlet latestRuntimeStatus = null', refreshStart)
+  const observeStart = entrySource.indexOf('function observeAttemptExecution(')
+  const observeEnd = entrySource.indexOf('\nfunction value(', observeStart)
+  const mergeStart = entrySource.indexOf('function mergeOrderedOperationFact(')
+  const mergeEnd = entrySource.indexOf('\n/**\n * Continue an accepted task', mergeStart)
+  const refreshSource = entrySource.slice(refreshStart, refreshEnd)
+  const observeSource = entrySource.slice(observeStart, observeEnd)
+  const mergeSource = entrySource.slice(mergeStart, mergeEnd)
+
+  for (const state of ['running', 'succeeded']) {
+    const subscriptions = new Map()
+    const closes = []
+    const attempt = {
+      key: 'k-switch',
+      interactionId: 'i-switch',
+      rawInput: '检查',
+      confirmation: { taskRef: 'provisional' },
+      startedAt: at(0),
+      toolEvents: [],
+      outputEvents: [],
+    }
+    const taskRef = (value) => ({ scope: 'task', value })
+    const projection = {
+      tasks: [
+        { taskId: taskRef('provisional'), state: 'running', updatedAt: at(1) },
+        { taskId: taskRef('authoritative'), sourceInteractionId: 'i-switch', state, updatedAt: at(2) },
+      ],
+      turns: [
+        { turnId: 'status:authoritative', taskId: taskRef('authoritative'), role: 'jenny', kind: 'status', statusFacts: { state, events: [] } },
+      ],
+    }
+    let painted = []
+    const ctx = vm.createContext({
+      attempt,
+      pageLeaving: false,
+      conversationScope: {},
+      mainTopicUsageForce: false,
+      mainTopicRefreshing: null,
+      latestMainTopic: { tasks: projection.tasks.slice(0, 1) },
+      dispatchTracking: { sync() {} },
+      api: { readMainTopic: async () => projection, inspectExplicitInteraction: async () => ({ state: 'confirmed', steps: [] }) },
+      window: { history: { replaceState() {} }, location: { href: 'http://localhost/' } },
+      submissionAttempts: [attempt],
+      executionStepStops: new Map(),
+      explicitStepStops: new Map(),
+      workspaceShell: { update: () => ({ available: true }) },
+      template: { hosts: { composer: {} } },
+      mainTopicHost: { replaceChildren() {}, append() {} },
+      mainTopicReadSeq: 0,
+      mainTopicUsage: { refresh() {}, clear() {} },
+      mainTopicReadFailures: 0,
+      mainTopicRefreshQueued: false,
+      intakeFinished: new Set(['confirmed']),
+      canContinueSubmission: () => false,
+      draftReviewFromSnapshot: () => undefined,
+      pendingDrafts: new Map(),
+      taskIdValue: (value) => value?.value ?? value,
+      syncComposerIdentity() {},
+      refreshEntryDecision() {},
+      mainTopicUsageScope() {},
+      scheduleMainTopicPoll() {},
+      paintSubmission: () => { painted = submissionView(projection, attempt).turns },
+      isTerminalStaleForTarget,
+      startSupersedesDurableTerminal,
+      subscribeTaskStepStream(taskId, callback) {
+        const stop = () => closes.push(taskId)
+        subscriptions.set(taskId, callback)
+        return stop
+      },
+    })
+    vm.runInContext(`${refreshSource}\n${mergeSource}\n${observeSource}`, ctx)
+    vm.runInContext("observeAttemptExecution(attempt, { taskId: 'provisional' }, { provisional: true })", ctx)
+    const staleStream = subscriptions.get('provisional')
+    staleStream({ kind: 'execution.started', taskId: taskRef('provisional'), operationId: 'op-old', seq: 1, occurredAt: at(1) })
+    await vm.runInContext('refreshMainTopic()', ctx)
+    assert.equal(closes.includes('provisional'), true, `old provisional stream must close when authoritative task arrives (${state})`)
+    staleStream({ kind: 'provider.output', taskId: taskRef('provisional'), operationId: 'op-old', seq: 2, summary: 'STALE_PROSE' })
+    assert.equal(attempt.executionTaskId, 'authoritative', `late event on closed provisional stream must not overwrite authoritative task (${state})`)
+    const authEvents = painted.find(t => t.turnId === 'status:authoritative')?.statusFacts?.events ?? []
+    assert.equal(authEvents.some(e => e.summary === 'STALE_PROSE'), false)
+  }
 })
