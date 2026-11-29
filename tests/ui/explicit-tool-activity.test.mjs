@@ -308,5 +308,28 @@ test('progress drawer retains official request phases alongside merged execution
       false,
       'fresh resumed execution.started newer than blocked durable terminal must keep live tool rendering active before refresh',
     )
+
+    const providerPhaseDuringBlocked = submissionView({
+      turns: [{
+        turnId: 'status:t-rec', role: 'jenny', kind: 'status', taskId: { scope: 'task', value: 't-rec' },
+        statusFacts: {
+          state: 'blocked',
+          events: [
+            { kind: 'execution.terminal', taskId: { scope: 'task', value: 't-rec' }, operationId: 'op-1', executionEpoch: 1, seq: 5, terminalPhase: 'final', state: 'blocked', occurredAt: at(1) },
+          ],
+        },
+      }],
+      tasks: [{ taskId: { scope: 'task', value: 't-rec' }, state: 'blocked' }],
+    }, {
+      key: 'k-rec', interactionId: 'i-rec', rawInput: '恢复',
+      executionTaskId: 't-rec',
+      executionStarted: { kind: 'execution.started', operationId: 'op-1', executionEpoch: 1, seq: 6, occurredAt: at(2) },
+      executionTerminal: { kind: 'execution.terminal', operationId: 'op-1', executionEpoch: 1, seq: 7, terminalPhase: 'provider', state: 'succeeded', occurredAt: at(3) },
+    })
+    assert.equal(
+      isTurnToolActivityFinished(providerPhaseDuringBlocked.turns.find(t => t.turnId === 'status:t-rec'), providerPhaseDuringBlocked.tasks[0]),
+      false,
+      'intermediate provider terminal during fresh recovery must keep live timeline active until final terminal arrives',
+    )
   } finally { globalThis.document = previousDocument }
 })

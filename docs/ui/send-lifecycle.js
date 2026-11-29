@@ -138,8 +138,11 @@ function buildExecutionRow(executionStarted, executionTerminal, durableEvents = 
     ? undefined
     : executionTerminal
   if (effectiveTerminal) {
+    const resumedAfterTerminal = effectiveTerminal.terminalPhase !== 'final'
+      && startSupersedesDurableTerminal(executionStarted, durableEvents, targetTask)
     return {
       key: 'execution-terminal', phase: 'execution', running: false,
+      ...(resumedAfterTerminal ? { resumedAfterTerminal: true } : {}),
       terminalPhase: effectiveTerminal.terminalPhase,
       label: effectiveTerminal.terminalPhase === 'final' ? '本轮执行完成' : '执行进入收尾',
       startedAt: executionStarted?.occurredAt, endedAt: effectiveTerminal.occurredAt, tone: 'success',
