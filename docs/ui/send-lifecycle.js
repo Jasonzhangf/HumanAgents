@@ -580,7 +580,21 @@ export function submissionView(projection, attempts) {
     }) : undefined)
       ?? (parentTaskValue ? projection.tasks?.find(task => (typeof task?.taskId === 'string' ? task.taskId : task?.taskId?.value) === parentTaskValue) : undefined)
     const settledStates = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled', 'stale'])
-    if (attempt.syntheticRecovery && (!durableTask || settledStates.has(durableTask.state))) continue
+    const durableTaskEvents = durableTask
+      ? (projection.turns?.find(turn => {
+        const turnTid = typeof turn?.taskId === 'string' ? turn.taskId : turn?.taskId?.value
+        const targetTid = typeof durableTask.taskId === 'string' ? durableTask.taskId : durableTask.taskId?.value
+        return turnTid === targetTid && turn?.statusFacts?.events
+      })?.statusFacts?.events ?? [])
+      : []
+    const syntheticHasFreshStart = Boolean(
+      executionStarted
+      && (!executionTerminal
+        || executionTerminal.terminalPhase !== 'final'
+        || isTerminalStaleForTarget(executionTerminal, executionStarted, durableTaskEvents, durableTask))
+      && startSupersedesDurableTerminal(executionStarted, durableTaskEvents, durableTask),
+    )
+    if (attempt.syntheticRecovery && (!durableTask || settledStates.has(durableTask.state) || (durableTask.state === 'blocked' && !syntheticHasFreshStart))) continue
     if (officialIndex !== -1 && !attempt.error) {
       const target = turns[officialIndex]
       const mergedSteps = target.statusFacts?.steps?.length
@@ -667,6 +681,8 @@ export function submissionView(projection, attempts) {
       })()
       : rawLocalExecRow
     turns.push({ turnId: `local-status:${attempt.key}`, role: 'jenny', kind: 'status', text: '',
+      ...(id ? { attemptInteractionId: id } : {}),
+      ...(attemptTaskValue ? { attemptTaskId: attemptTaskValue } : {}),
       explicitSteps: localExplicitSteps,
       ...(localToolEvents.length ? { toolEvents: localToolEvents } : {}),
       ...((localOutputEvents.length || durableTask || executionTerminal?.terminalPhase === 'final')

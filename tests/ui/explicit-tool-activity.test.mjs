@@ -93,7 +93,10 @@ class Node {
   replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes) }
   remove() { if (this.parent) { const idx = this.parent.children.indexOf(this); if (idx !== -1) this.parent.children.splice(idx, 1) } this.parent = undefined }
   setAttribute(name, value) { this[name] = value }
-  addEventListener(name, fn) { this.listeners[name] = fn }
+  addEventListener(name, fn) {
+    const prev = this.listeners[name]
+    this.listeners[name] = prev ? async (...args) => { await prev(...args); return fn(...args) } : fn
+  }
   showModal() { this.open = true }
   close() { this.open = false; this.listeners.close?.() }
   focus() {}
@@ -967,18 +970,22 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
     await vm.runInContext('refreshMainTopic()', ctx)
     assert.equal(painted.length, 0, 'removed round must never come back as a ghost local-status card')
 
-    // Direct submissionView must also ignore settled or missing synthetic observers before applying overlays
+    // Direct submissionView must also ignore settled, blocked (without fresh start), or missing synthetic observers before applying overlays
     for (const staleTasks of [
       [{ taskId: taskRef('t-cold'), state: 'succeeded' }],
+      [{ taskId: taskRef('t-cold'), state: 'blocked' }],
       [],
     ]) {
-      const resultTurn = { turnId: 'result:t-cold', taskId: taskRef('t-cold'), role: 'jenny', kind: 'result', statusFacts: { state: 'succeeded', events: [] } }
-      const guarded = submissionView({ tasks: staleTasks, turns: [resultTurn] }, [{
+      const targetTurn = staleTasks[0]?.state === 'blocked'
+        ? { turnId: 'error:t-cold', taskId: taskRef('t-cold'), role: 'jenny', kind: 'error', statusFacts: { state: 'blocked', events: [{ kind: 'execution.terminal', operationId: 'op-cold', executionEpoch: 1, terminalPhase: 'final', seq: 2, taskId: taskRef('t-cold'), state: 'blocked' }] } }
+        : { turnId: 'result:t-cold', taskId: taskRef('t-cold'), role: 'jenny', kind: 'result', statusFacts: { state: 'succeeded', events: [] } }
+      const guarded = submissionView({ tasks: staleTasks, turns: [targetTurn] }, [{
         key: 'syn', interactionId: 'i-cold', syntheticRecovery: true,
         parentTaskId: 't-cold', executionTaskId: 't-cold', landing: { taskId: 't-cold' },
         outputEvents: [{ kind: 'provider.output', eventId: 'stale-out', taskId: taskRef('t-cold'), operationId: 'op-cold', seq: 9, summary: 'STALE_CACHED' }],
       }])
-      assert.equal((guarded.turns[0]?.statusFacts?.events ?? []).length, 0, 'settled/missing synthetic observer must not inject cached output into result turn')
+      const leaked = (guarded.turns[0]?.statusFacts?.events ?? []).some(e => e.eventId === 'stale-out')
+      assert.equal(leaked, false, 'settled, blocked, or missing synthetic observer must not inject cached output')
     }
   }
 
@@ -1039,6 +1046,8 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
       )
       assert.equal(intervals.size, 1)
       await find(modalContent.content, 'tool-read-output').listeners.click()
+      const resultDisclosure = find(modalContent.content, 'tool-result-detail')
+      assert.equal(find(resultDisclosure, 'detail-disclosure-dialog').open, true, 'tool result dialog must open on click')
       assert.equal(find(modalContent.content, 'tool-output').hidden, false)
       assert.equal(find(modalContent.content, 'tool-output').textContent, 'FULL_BASH_OUTPUT_LINE')
 
@@ -1055,14 +1064,46 @@ test('refreshMainTopic closes stale provisional stream when authoritative source
           ],
         },
       }
+      const diagnosticTurn = {
+        turnId: 'detail-read-error:t-open', role: 'jenny', kind: 'error', detailReadError: true,
+        taskId: { scope: 'task', value: 't-open' }, text: '诊断读取错误',
+      }
       nowMs = Date.parse(at(12))
       ctx.__settledTurn = settledTurn
-      vm.runInContext("activeProgressDetail.sync({ turns: [__settledTurn] }, { tasks: [{ taskId: { scope: 'task', value: 't-open' }, state: 'succeeded' }] })", ctx)
+      ctx.__diagnosticTurn = diagnosticTurn
+      vm.runInContext("activeProgressDetail.sync({ turns: [__settledTurn, __diagnosticTurn] }, { tasks: [{ taskId: { scope: 'task', value: 't-open' }, state: 'succeeded' }] })", ctx)
       assert.equal(intervals.size, 0, 'settled result turn transition must cancel open drawer interval immediately')
       const settledText = nodeText(modalContent.content)
       assert.match(settledText, /等待模型响应[\s\S]*7 秒/)
+      assert.doesNotMatch(settledText, /尚无实际步骤/)
+      assert.equal(find(find(modalContent.content, 'tool-result-detail'), 'detail-disclosure-dialog').open, true, 'open tool result dialog must remain open across settlement')
       assert.equal(find(modalContent.content, 'tool-output').hidden, false, 'already expanded tool output must stay visible across drawer updates')
       assert.equal(find(modalContent.content, 'tool-output').textContent, 'FULL_BASH_OUTPUT_LINE')
+      modalContent.onClose()
+
+      // Drawer opened from local-status:* must also transition cleanly when durable reply arrives
+      ctx.submissionAttempts = [{ key: 'k-local', interactionId: 'i-local', startedAt: at(1) }]
+      const localView = submissionView({ turns: [] }, ctx.submissionAttempts)
+      const localTurn = localView.turns.find(t => t.turnId === 'local-status:k-local')
+      ctx.openMainTopicProgressDetail(
+        new Node('button'),
+        localTurn,
+        { tasks: [] },
+        { now: () => nowMs, schedule: (fn) => { const id = nextIntervalId++; intervals.set(id, fn); return id }, cancel: (id) => { intervals.delete(id) } },
+      )
+      ctx.__durableReplyTurn = {
+        turnId: 'result:i-local', interactionId: 'i-local', role: 'jenny', kind: 'result',
+        statusFacts: {
+          state: 'succeeded',
+          events: [
+            { kind: 'provider.model', state: 'dispatched', operationId: 'op-l', requestId: 'req-l', seq: 1, occurredAt: at(3) },
+            { kind: 'provider.output', operationId: 'op-l', requestId: 'req-l', seq: 2, occurredAt: at(8), summary: '完成' },
+          ],
+        },
+      }
+      vm.runInContext("activeProgressDetail.sync({ turns: [__durableReplyTurn] }, { tasks: [] })", ctx)
+      assert.match(nodeText(modalContent.content), /等待模型响应[\s\S]*5 秒/)
+      assert.equal(intervals.size, 0)
       modalContent.onClose()
     } finally { globalThis.document = previousDocument }
   }

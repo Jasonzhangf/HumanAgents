@@ -1666,12 +1666,17 @@ function progressDetailSignature(turn, task) {
 function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefined) {
   disposeActiveProgressDetail()
   const lookupTask = (targetTurn, targetScope) => {
-    const turnTaskId = targetTurn?.taskId?.value ?? targetTurn?.taskId
+    const turnTaskId = targetTurn?.taskId?.value ?? targetTurn?.taskId ?? targetTurn?.attemptTaskId
     return targetTurn?.dispatchTask ?? (turnTaskId
       ? targetScope?.tasks?.find(item => (item.taskId?.value ?? item.taskId) === turnTaskId)
       : undefined)
   }
-  const initialTaskId = turn.taskId?.value ?? turn.taskId
+  const localAttemptKey = typeof turn.turnId === 'string' && turn.turnId.startsWith('local-status:')
+    ? turn.turnId.slice('local-status:'.length)
+    : undefined
+  const localAttempt = () => (localAttemptKey && typeof submissionAttempts !== 'undefined'
+    ? submissionAttempts.find(item => item?.key === localAttemptKey)
+    : undefined)
   const wrapper = element('div', undefined, 'stack progress-detail-host')
   const task = lookupTask(turn, scope)
   const detail = renderTurnProgressDetail(turn, { readOutput: api.readToolOutput, task, ...(clockOptions || {}) })
@@ -1682,20 +1687,27 @@ function openMainTopicProgressDetail(trigger, turn, scope, clockOptions = undefi
     return anchor
   })() : undefined
   wrapper.replaceChildren(detail.content, ...(link ? [link] : []))
+  const isCandidateTurn = (item) => !item?.detailReadError && !String(item?.turnId ?? '').startsWith('detail-read-error:')
   activeProgressDetail = {
     sync(view, nextScope) {
       if (!wrapper.isConnected) { disposeActiveProgressDetail(); return }
+      const trackedAttempt = localAttempt()
+      const targetTaskId = turn.taskId?.value ?? turn.taskId ?? turn.attemptTaskId
+        ?? trackedAttempt?.executionTaskId ?? trackedAttempt?.parentTaskId
+      const targetInteractionId = turn.interactionId ?? turn.attemptInteractionId ?? trackedAttempt?.interactionId
       const nextTurn = view?.turns?.find(item => item.turnId === turn.turnId)
-        ?? (initialTaskId
+        ?? (targetTaskId
           ? view?.turns?.findLast(item =>
-            item.role !== 'user'
-            && (item.taskId?.value ?? item.taskId) === initialTaskId
+            isCandidateTurn(item)
+            && item.role !== 'user'
+            && (item.taskId?.value ?? item.taskId) === targetTaskId
             && ['status', 'result', 'error', 'input-request'].includes(item.kind))
           : undefined)
-        ?? (turn.interactionId
+        ?? (targetInteractionId
           ? view?.turns?.findLast(item =>
-            item.role !== 'user'
-            && item.interactionId === turn.interactionId
+            isCandidateTurn(item)
+            && item.role !== 'user'
+            && (item.interactionId === targetInteractionId || item.attemptInteractionId === targetInteractionId)
             && ['status', 'result', 'error', 'draft', 'message', 'clarification'].includes(item.kind))
           : undefined)
       if (!nextTurn) {
