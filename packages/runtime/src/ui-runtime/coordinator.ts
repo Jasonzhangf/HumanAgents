@@ -2131,9 +2131,9 @@ export function extractPresentedArtifactsFromMaterials(
         if (typeof record.path !== 'string' || record.path.trim() === '') continue;
         if (typeof record.assetRef === 'string' && record.assetRef.trim() !== ''
           && typeof record.digest === 'string' && record.digest.trim() !== '') {
-          const snapshotKey = `${record.assetRef}\0${record.digest}`;
-          if (!seenSnapshots.has(snapshotKey)) {
-            seenSnapshots.add(snapshotKey);
+          const artifactKey = `${record.path}\0${record.assetRef}\0${record.digest}`;
+          if (!seenSnapshots.has(artifactKey)) {
+            seenSnapshots.add(artifactKey);
             artifacts.push({ path: record.path, assetRef: record.assetRef, digest: record.digest });
           }
           if (!materialEntries.some((existing) => existing.assetRef === record.assetRef && existing.digest === record.digest)) {

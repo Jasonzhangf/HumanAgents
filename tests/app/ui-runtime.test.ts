@@ -12128,6 +12128,22 @@ test('readProducedArtifacts resolves immutable present artifacts without masking
     assert.equal(unboundStore.length, 1);
     assert.match(unboundStore[0]!.content, /^\[unreadable: tool output store is unbound/);
     assert.equal(unboundStore[0]!.content.includes('MUTABLE_WORKSPACE_COPY'), false);
+
+    // Two distinct paths sharing one immutable (assetRef, digest) must still mark BOTH paths covered against disk fallback.
+    await writeFile(join(workspaceRoot, 'second-report.md'), 'MUTABLE_SECOND_COPY', 'utf8');
+    const sharedDescriptor = await readProducedArtifacts(
+      workspaceRoot,
+      ['./humanagent-structure-assessment.md', 'SECOND-REPORT.MD'],
+      {
+        toolOutputStore,
+        presentedArtifacts: [
+          { path: 'humanagent-structure-assessment.md', assetRef: firstDescriptor.assetRef, digest: `sha256:${'0'.repeat(64)}` },
+          { path: 'second-report.md', assetRef: firstDescriptor.assetRef, digest: `sha256:${'0'.repeat(64)}` },
+        ],
+      },
+    );
+    assert.equal(sharedDescriptor.length, 1);
+    assert.equal(sharedDescriptor.every((entry) => !entry.content.includes('MUTABLE_')), true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -12342,7 +12358,7 @@ test('orchestrated standard-turn review with present tool receives presented fil
   });
   const reviewSubjectsSeen: string[] = [];
   const executorEvidenceSeen: string[] = [];
-  const mergedWorkerBodiesSeen: (readonly string[] | undefined)[] = [];
+  const mergedWorkerDeliveriesSeen: { readonly refs: readonly string[]; readonly bodies: readonly string[] | undefined }[] = [];
   let capturedAssignment: Parameters<ExecutionAgentPort['execute']>[0]['assignment'] | undefined;
   const checkpointStores = new Map<string, FileCheckpointStore>();
   const checkpointStoreFor = (taskId: TaskId, cycleId: CycleId) => {
@@ -12510,6 +12526,13 @@ test('orchestrated standard-turn review with present tool receives presented fil
                         },
                       },
                       makePresentMaterial(presentReportJson, presentedAsset, 'call-present-native', driverInput.scope),
+                      {
+                        ...makePresentMaterial('{"check":"ok"}', presentedAsset, 'call-inspection-check-native', driverInput.scope),
+                        inspectCompletion: {
+                          ...makePresentMaterial('{"check":"ok"}', presentedAsset, 'call-inspection-check-native', driverInput.scope).inspectCompletion,
+                          toolId: 'inspection.check',
+                        },
+                      },
                       makeTextMaterial(driverInput.scope),
                     ],
                   };
@@ -12597,7 +12620,10 @@ test('orchestrated standard-turn review with present tool receives presented fil
         };
         const mergeCoordinator: MergeCoordinatorPort = {
           async merge(request) {
-            mergedWorkerBodiesSeen.push(request.workerResult.producedArtifactBodies);
+            mergedWorkerDeliveriesSeen.push({
+              refs: request.workerResult.producedArtifactRefs,
+              bodies: request.workerResult.producedArtifactBodies,
+            });
             return {
               status: 'merged',
               evidenceRefs: [
@@ -12656,10 +12682,16 @@ test('orchestrated standard-turn review with present tool receives presented fil
     assert.match(reviewSubjectsSeen[0]!, /Complete presented markdown body\./);
     assert.match(reviewSubjectsSeen[0]!, /Summary of structural review and recommendations\./);
     assert.match(reviewSubjectsSeen[0]!, /\{"files":\["a\.ts"\]\}/);
+    assert.match(reviewSubjectsSeen[0]!, /\{"check":"ok"\}/);
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs.length, 4);
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[0], 'asset://provider-tool/output/call-file-list-native');
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[1], 'asset://provider-tool/output/call-present-native');
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[2], 'asset://provider-tool/output/call-inspection-check-native');
+    assert.equal(mergedWorkerDeliveriesSeen[0]?.refs[3], 'humanagent://standard-turn-delivery/text/present-text-body');
     assert.deepEqual(
-      mergedWorkerBodiesSeen[0],
-      ['{"files":["a.ts"]}', presentReportJson, deliverySummaryText],
-      'mixed single-target delivery must keep original bound producedArtifactBodies intact beside combined review subject',
+      mergedWorkerDeliveriesSeen[0]?.bodies,
+      ['{"files":["a.ts"]}', presentReportJson, '{"check":"ok"}', deliverySummaryText],
+      'mixed single-target delivery must keep exact ref-to-body pairing intact beside combined review subject',
     );
     assert.ok(executorEvidenceSeen.some((summary) => summary.includes('1 produced file readback(s)')));
   } finally {

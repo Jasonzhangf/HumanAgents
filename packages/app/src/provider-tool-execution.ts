@@ -438,10 +438,10 @@ export async function readProducedArtifacts(
   if (options?.presentedArtifacts?.length) {
     const seenSnapshots = new Set<string>();
     for (const item of options.presentedArtifacts) {
+      await markCoveredPath(item.path);
       const snapshotKey = `${item.assetRef}\0${item.digest}`;
       if (seenSnapshots.has(snapshotKey)) continue;
       seenSnapshots.add(snapshotKey);
-      await markCoveredPath(item.path);
       if (total >= PRODUCED_ARTIFACT_MAX_TOTAL_BYTES) {
         files.push({
           path: item.path,
