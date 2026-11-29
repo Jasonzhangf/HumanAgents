@@ -242,8 +242,7 @@ function sameAllocation(left: RuntimeExecutionAllocation, right: RuntimeExecutio
   return left.operationId.value === right.operationId.value
     && left.assignmentId === right.assignmentId
     && left.executionEpoch === right.executionEpoch
-    && left.taskId.value === right.taskId.value
-    && left.cycleId.value === right.cycleId.value;
+    && left.taskId.value === right.taskId.value;
 }
 
 function factOf(record: JournalRecord): PreparedExecutionStopFact | null {

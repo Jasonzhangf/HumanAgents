@@ -11,15 +11,6 @@ import { FakeAgentDriver } from '../../adapters/testing/src/index.js';
 import { ProviderAgentDriver } from '../../adapters/provider/src/index.js';
 import { assembleProviderExecutionPort, type ProviderAssemblyInput } from './provider-assembly.js';
 import {
-  createAcpClientDriver,
-  createAntigravityRuntime,
-  createDshRuntime,
-  createOpencodeRuntime,
-  DSH_DEFAULT_ARGS,
-  OPENCODE_DEFAULT_ARGS,
-  type AcpRuntimeAdaptor,
-} from '../../adapters/acp/index.js';
-import {
   id,
   type AnyProviderExecutionIdentityRef,
   type AgentDriver,
@@ -394,92 +385,17 @@ const ACP_OWNER = 'humanagent.app.acp-composition';
  * Evidence scope comes from HumanAgent, not from the runtime: the ACP session
  * id stays inside the adaptor and never becomes an AgentRuntimeId.
  */
-function composeAcpDriver(input: {
-  readonly runtime: AcpRuntimeAdaptor;
-  readonly workspace: string;
-  readonly command: string;
-  readonly args?: readonly string[];
-  readonly timeoutMs?: number;
-}): ComposedAgentDriver {
-  return {
-    driver: createAcpClientDriver({
-      runtime: input.runtime,
-      workspace: input.workspace,
-      command: input.command,
-      ...(input.args === undefined ? {} : { args: input.args }),
-      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-    }),
-  };
-}
-
-/**
- * Explicitly composes the configured driver. There is no fallback: an unknown
- * driverRef, a DSH agent without DSH execution config, an ACP agent without
- * its ACP execution config, or an RCC agent without a serve-owned RCC port
- * fails closed.
- */
 export function composeAgentDriver(input: DshCompositionInput): ComposedAgentDriver {
   if (input.agent.driverRef === 'fake') {
     return { driver: new FakeAgentDriver() };
   }
-  if (input.agent.driverRef === 'opencode') {
-    const config = input.opencode;
-    if (!config) {
-      throw new AppLifecycleError(
-        'acp-config-missing',
-        'agent uses the opencode driver but execution.opencode is not configured',
-        'configure execution.opencode in the user config before running the agent',
-        ACP_OWNER,
-      );
-    }
-    const args = config.args ?? OPENCODE_DEFAULT_ARGS;
-    return composeAcpDriver({
-      runtime: createOpencodeRuntime({ args, ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }) }),
-      workspace: input.workspace,
-      command: config.command,
-      args,
-      ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
-    });
-  }
-  if (input.agent.driverRef === 'antigravity') {
-    const config = input.antigravity;
-    if (!config) {
-      throw new AppLifecycleError(
-        'acp-config-missing',
-        'agent uses the antigravity driver but execution.antigravity is not configured',
-        'configure execution.antigravity in the user config before running the agent',
-        ACP_OWNER,
-      );
-    }
-    return composeAcpDriver({
-      runtime: createAntigravityRuntime({
-        ...(config.args === undefined ? {} : { args: config.args }),
-        ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
-      }),
-      workspace: input.workspace,
-      command: config.command,
-      ...(config.args === undefined ? {} : { args: config.args }),
-      ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
-    });
-  }
-  if (input.agent.driverRef === 'acp-dsh') {
-    const config = input.dshAcp;
-    if (!config) {
-      throw new AppLifecycleError(
-        'acp-config-missing',
-        'agent uses the acp-dsh driver but execution.dshAcp is not configured',
-        'configure execution.dshAcp in the user config before running the agent',
-        ACP_OWNER,
-      );
-    }
-    const args = config.args ?? DSH_DEFAULT_ARGS;
-    return composeAcpDriver({
-      runtime: createDshRuntime({ args, ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }) }),
-      workspace: input.workspace,
-      command: config.command,
-      args,
-      ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
-    });
+  if (input.agent.driverRef === 'opencode' || input.agent.driverRef === 'antigravity' || input.agent.driverRef === 'acp-dsh') {
+    throw new AppLifecycleError(
+      'acp-disabled-in-mvp',
+      `driver ${input.agent.driverRef} is outside MVP scope`,
+      'configure an rcc or fake agent driver for MVP execution',
+      ACP_OWNER,
+    );
   }
   if (input.agent.driverRef === 'rcc') {
     const config = input.rcc;
