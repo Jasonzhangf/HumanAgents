@@ -337,9 +337,12 @@ export function shellSemantics(toolId, args, report) {
       lines.push({ kind: 'text', text: text.length > 240 ? text.slice(0, 240) + '…' : text })
     }
   }
-  const workSummary = typeof args?.description === 'string' && args.description.trim() !== ''
-    ? bounded(args.description.trim(), 240)
-    : undefined
+  const rawPurpose = typeof args?.purpose === 'string' && args.purpose.trim() !== ''
+    ? args.purpose.trim()
+    : typeof args?.description === 'string' && args.description.trim() !== ''
+      ? args.description.trim()
+      : undefined
+  const workSummary = rawPurpose !== undefined ? bounded(rawPurpose, 240) : undefined
   const workdir = typeof args?.workdir === 'string' && args.workdir.trim() !== ''
     ? bounded(args.workdir.trim(), 240)
     : undefined

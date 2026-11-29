@@ -110,7 +110,12 @@ export function fileSemantics(toolId, args = {}, report) {
       ? `在 ${string(report?.path) ?? string(args?.path) ?? '（路径未提供）'} 搜索 ${query}`
       : `在${Array.isArray(domains) && domains.length ? ` ${domains.join('、')} ` : '公开网络'}搜索 ${query}；${time}`
     : string(report?.path) ?? string(toolId === 'file.write' || toolId === 'file.edit' ? args?.file_path : args?.path)
-  const card = { title: TITLES[toolId] ?? '工具结果', ...(subject !== undefined ? { subject } : {}) }
+  const purpose = string(args?.purpose)?.trim() || string(args?.description)?.trim()
+  const card = {
+    title: TITLES[toolId] ?? '工具结果',
+    ...(subject !== undefined ? { subject } : {}),
+    ...(purpose ? { workSummary: bounded(purpose) } : {}),
+  }
   const finish = (summary, lines = [], omitted = false) => preview(summary ? { ...card, summary } : card, lines, omitted)
   if (report === undefined) return finish('')
   if (report === null || typeof report !== 'object' || Array.isArray(report)) return finish('结果正文未提供可解析字段')

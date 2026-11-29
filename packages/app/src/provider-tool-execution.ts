@@ -56,12 +56,18 @@ import { createProviderToolGateway } from './tool-execution-gateway.js';
 
 const OWNER = 'humanagent.app.provider-tool-execution';
 
+const TOOL_PURPOSE_SCHEMA = {
+  type: 'string',
+  minLength: 1,
+  description: 'Short purpose of the current tool call (shown on the UI tool card).',
+};
+
 export const RESPONSES_FILE_READ_TOOL: ProviderToolDefinition = {
   toolId: 'file.read',
   description: 'Read one UTF-8 text file from the bound project workspace. Use the returned path and content as the source for file-specific answers.',
   inputSchema: {
     type: 'object',
-    properties: { path: { type: 'string' } },
+    properties: { path: { type: 'string' }, purpose: TOOL_PURPOSE_SCHEMA },
     required: ['path'],
     additionalProperties: false,
   },
@@ -75,6 +81,7 @@ export const RESPONSES_FILE_WRITE_TOOL: ProviderToolDefinition = {
     properties: {
       file_path: { type: 'string' },
       content: { type: 'string' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['file_path', 'content'],
     additionalProperties: false,
@@ -91,6 +98,7 @@ export const RESPONSES_FILE_EDIT_TOOL: ProviderToolDefinition = {
       old_string: { type: 'string' },
       new_string: { type: 'string' },
       replace_all: { type: 'boolean' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['file_path', 'old_string', 'new_string'],
     additionalProperties: false,
@@ -105,6 +113,7 @@ export const RESPONSES_BASH_TOOL: ProviderToolDefinition = {
     properties: {
       command: { type: 'string', minLength: 1 },
       description: { type: 'string', minLength: 1 },
+      purpose: TOOL_PURPOSE_SCHEMA,
       timeoutMs: { type: 'integer', minimum: 1, maximum: 120000 },
       workdir: { type: 'string' },
     },
@@ -131,6 +140,7 @@ export const RESPONSES_TODO_WRITE_TOOL: ProviderToolDefinition = {
           additionalProperties: false,
         },
       },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['todos'],
     additionalProperties: false,
@@ -140,7 +150,7 @@ export const RESPONSES_TODO_WRITE_TOOL: ProviderToolDefinition = {
 export const RESPONSES_GET_GOAL_TOOL: ProviderToolDefinition = {
   toolId: 'get_goal',
   description: 'Read the current task goal.',
-  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { purpose: TOOL_PURPOSE_SCHEMA }, additionalProperties: false },
 };
 
 export const RESPONSES_CREATE_GOAL_TOOL: ProviderToolDefinition = {
@@ -151,6 +161,7 @@ export const RESPONSES_CREATE_GOAL_TOOL: ProviderToolDefinition = {
     properties: {
       objective: { type: 'string' },
       token_budget: { type: 'integer', minimum: 1 },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['objective'],
     additionalProperties: false,
@@ -169,6 +180,7 @@ export const RESPONSES_UPDATE_GOAL_TOOL: ProviderToolDefinition = {
       objective: { type: 'string' },
       token_budget: { type: 'integer', minimum: 1 },
       blocked_reason: { type: 'string' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['goal_id', 'revision', 'action'],
     additionalProperties: false,
@@ -195,6 +207,7 @@ export const RESPONSES_PRESENT_TOOL: ProviderToolDefinition = {
           additionalProperties: false,
         },
       },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['files'],
     additionalProperties: false,
@@ -212,6 +225,7 @@ export const RESPONSES_FILE_LIST_TOOL: ProviderToolDefinition = {
         description: 'Workspace-relative directory path to list. Pass "." for the workspace root. An empty string is not a valid path.',
       },
       maxFiles: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['path'],
     additionalProperties: false,
@@ -229,6 +243,7 @@ export const RESPONSES_FILE_SEARCH_TOOL: ProviderToolDefinition = {
       queryKind: { type: 'string', enum: ['literal', 'regex', 'symbol'] },
       contextLines: { type: 'integer', minimum: 0, maximum: 20, default: 2 },
       maxResults: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['path', 'query', 'queryKind'],
     additionalProperties: false,
@@ -246,6 +261,7 @@ export const RESPONSES_WEB_SEARCH_TOOL: ProviderToolDefinition = {
       recency: { type: 'string', enum: ['day', 'week', 'month', 'year', 'any'], description: 'Recency window; defaults to "any".' },
       maxResults: { type: 'integer', minimum: 1, maximum: 50, description: 'Cap on the validated result list returned to the model; defaults to 10.' },
       requireComplete: { type: 'boolean', description: 'If true, the call fails when any page error is unresolved or the provider did not exhaust its pages.' },
+      purpose: TOOL_PURPOSE_SCHEMA,
     },
     required: ['query'],
     additionalProperties: false,
@@ -255,7 +271,7 @@ export const RESPONSES_WEB_SEARCH_TOOL: ProviderToolDefinition = {
 export const RESPONSES_WORKSPACE_INVENTORY_TOOL: ProviderToolDefinition = {
   toolId: 'workspace.inventory',
   description: 'Inspect the pre-authorized local workspace inventory: directory sizes and Git repository/worktree metadata. This tool is read-only and has no path or command arguments.',
-  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { purpose: TOOL_PURPOSE_SCHEMA }, additionalProperties: false },
 };
 
 export interface ResponsesFileToolExecutor extends ProviderToolExecutionPort {}
@@ -1080,7 +1096,8 @@ async function executeRawTool(
     case 'web.search': return executeWebSearch(request, { service: io.webSearchService, assets: io.toolOutputs });
     case 'workspace.inventory': {
       if (io.readonlyInventoryRoot === undefined) throw new Error('workspace inventory is not authorized for this runtime');
-      if (Object.keys(request.call.arguments).length !== 0) throw new Error('workspace.inventory accepts no arguments');
+      const extraKeys = Object.keys(request.call.arguments).filter((key) => key !== 'purpose');
+      if (extraKeys.length !== 0) throw new Error('workspace.inventory accepts no arguments');
       const report = await inventoryGitWorkspaceReadonly(io.readonlyInventoryRoot, request.signal);
       const outputId = safeId(`provider-tool-inventory-${request.execution.taskId.value}-${request.call.callId}`);
       const descriptor = await io.toolOutputs.writeReport({ outputId, report });

@@ -68,6 +68,7 @@ export function createTaskExecutionPreparation(
     principalOwner: input.principalOwner,
     currentState,
     publishCurrentTurnState: (taskId) => coordinator.publishCurrentTurnState(taskId),
+    onTaskTitle: ({ taskId, title }) => coordinator.updateTaskTitle(taskId, title),
     closedTurnPlannerPool: (taskId) => coordinator.closedTurnPlannerPool(taskId),
   });
   const coordinator = new RuntimeTaskCoordinator({

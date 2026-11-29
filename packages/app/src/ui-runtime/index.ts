@@ -674,6 +674,7 @@ export async function startUiRuntime(options: UiRuntimeLaunchOptions): Promise<U
           now: executionNow,
           currentState,
           publishCurrentTurnState: (taskId) => coordinator.publishCurrentTurnState(taskId),
+          onTaskTitle: ({ taskId, title }) => coordinator.updateTaskTitle(taskId, title),
           openTaskInputRequest: (input) => coordinator.openTaskInputRequest(input),
           closedTurnPlannerPool: (taskId) => coordinator.closedTurnPlannerPool(taskId),
           taskIdentity,
