@@ -1184,31 +1184,6 @@ export function validateRouteSelection(selection: RouteSelection, registration?:
   }
 }
 
-export function validateOperationLease(input: OperationLease): void {
-  assertNonEmpty(input.leaseId, 'leaseId');
-  assertScope(input.operationId, 'operation');
-  assertNonEmpty(input.operationId.value, 'lease operationId');
-  assertScope(input.taskId, 'task');
-  assertNonEmpty(input.taskId.value, 'lease taskId');
-  assertExecutionEpoch(input.executionEpoch);
-  assertNonEmpty(input.routeId, 'lease routeId');
-  assertNonEmpty(input.routeVersion, 'lease routeVersion');
-  validateScope(input.effectiveScope, 'lease effective scope');
-  if (input.effectiveScope.taskId !== undefined
-    && !sameScopedId(input.effectiveScope.taskId, input.taskId)) {
-    throw new ContractError('lease scope taskId does not match lease');
-  }
-  if (input.effectiveScope.operationId !== undefined
-    && !sameScopedId(input.effectiveScope.operationId, input.operationId)) {
-    throw new ContractError('lease scope operationId does not match lease');
-  }
-  if (!['active', 'expired', 'released'].includes(input.state)) throw new ContractError('operation lease state is invalid');
-  assertValidTime(input.issuedAt, 'lease issuedAt');
-  assertValidTime(input.expiresAt, 'lease expiresAt');
-  if (Date.parse(input.expiresAt) <= Date.parse(input.issuedAt)) {
-    throw new ContractError('operation lease expiresAt must follow issuedAt');
-  }
-}
 
 export function validateOperationFailure(input: OperationFailure): void {
   assertNonEmpty(input.errorId, 'errorId');
@@ -1931,17 +1906,6 @@ export function validateOccurrenceSettlementInput(input: OccurrenceSettlementInp
   }
 }
 
-export function validateOccurrenceResult(input: OccurrenceResult): void {
-  validateOccurrenceTaskBinding(input.binding);
-  if (!['succeeded', 'failed', 'blocked', 'cancelled', 'skipped-busy'].includes(input.outcome)) {
-    throw new ContractError('occurrence result outcome is invalid');
-  }
-  assertNonEmpty(input.terminalReceiptRef, 'occurrence result terminalReceiptRef');
-  assertNonEmpty(input.settlementReceiptRef, 'occurrence result settlementReceiptRef');
-  if (input.evidenceRefs.length === 0) throw new ContractError('occurrence result requires evidence');
-  for (const evidence of input.evidenceRefs) assertEvidenceRef(evidence);
-  assertValidTime(input.completedAt, 'occurrence result completedAt');
-}
 
 function validateToolTraceDescriptor(input: ToolTraceDescriptor): void {
   assertNonEmpty(input.callId, 'tool trace callId');

@@ -307,12 +307,6 @@ export function originalBusinessTurnRefFromBinding(
   };
 }
 
-export function validateActiveTurnSegmentIdentity(input: unknown): asserts input is ActiveTurnSegmentIdentity {
-  assertPlainObject(input, 'segment identity');
-  assertNonEmptyString(input.businessTurnId, 'segment identity businessTurnId');
-  assertNonEmptyString(input.segmentId, 'segment identity segmentId');
-  assertPositiveSafeInteger(input.executionEpoch, 'segment identity executionEpoch');
-}
 
 export function validateActiveTurnInitialOpenAnchor(input: unknown): asserts input is ActiveTurnInitialOpenAnchor {
   assertPlainObject(input, 'initial-open anchor');

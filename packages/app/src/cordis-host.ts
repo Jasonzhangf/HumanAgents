@@ -1,6 +1,3 @@
-import { createHash } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type {
   AgentCapabilities,
   AgentDriver,
@@ -451,56 +448,3 @@ export class CordisHost {
 
 export function createCordisHost(extensionPlugins: readonly CordisExtensionPlugin[]): CordisHost { return new CordisHost(extensionPlugins); }
 
-function assertHostManifest(value: unknown): asserts value is CordisHostManifest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw fail('host-manifest-invalid', 'host manifest must be an object', 'cordis-host', 'manifest', 'repair-host-manifest');
-  const manifest = value as Partial<CordisHostManifest>;
-  if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.plugins)) throw fail('host-manifest-invalid', 'host manifest schema or plugins are invalid', 'cordis-host', 'manifest', 'repair-host-manifest');
-  for (const plugin of manifest.plugins) assertHarnessPluginManifest(plugin);
-}
-
-export async function readCordisHostManifest(manifestPath: string): Promise<CordisHostManifest> {
-  let parsed: unknown;
-  try { parsed = JSON.parse(await readFile(manifestPath, 'utf8')) as unknown; } catch (error) { throw fail('host-manifest-read-failed', `failed to read host manifest: ${manifestPath}`, 'cordis-host', 'manifest', 'install-host-manifest', error); }
-  assertHostManifest(parsed);
-  return parsed;
-}
-
-async function resolvePluginEntry(manifestPath: string, entry: string, ownerId: string): Promise<string> {
-  if (isAbsolute(entry) || !entry.startsWith('.')) throw fail('plugin-entry-specifier-invalid', `plugin entry ${entry} must be an explicit relative path`, ownerId, 'load', 'replace-with-approved-relative-plugin-entry');
-  let root: string;
-  let candidate: string;
-  try {
-    root = await realpath(dirname(manifestPath));
-    candidate = await realpath(resolve(root, entry));
-  } catch (error) {
-    throw fail('plugin-entry-read-failed', `failed to resolve plugin entry ${entry}`, ownerId, 'load', 'repair-plugin-entry', error);
-  }
-  const candidateRelative = relative(root, candidate);
-  if (!candidateRelative || candidateRelative === '..' || candidateRelative.startsWith(`..${sep}`) || isAbsolute(candidateRelative)) throw fail('plugin-entry-outside-approved-root', `plugin entry ${entry} resolves outside the approved plugin root`, ownerId, 'load', 'use-an-entry-inside-the-plugin-root');
-  return candidate;
-}
-
-async function loadPlugin(manifestPath: string, declared: HarnessPluginManifest): Promise<HarnessPlugin> {
-  const artifact = await resolvePluginEntry(manifestPath, declared.entry, declared.pluginId);
-  let bytes: Uint8Array;
-  try {
-    bytes = await readFile(artifact);
-  } catch (error) {
-    throw fail('plugin-entry-read-failed', `failed to read plugin entry ${declared.entry}`, declared.pluginId, 'load', 'repair-plugin-entry', error);
-  }
-  const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-  if (declared.digest !== digest) throw fail('plugin-digest-mismatch', `plugin entry digest does not match declared digest for ${declared.entry}`, declared.pluginId, 'load', 'restore-approved-plugin-artifact');
-  let module: { readonly default?: unknown };
-  try { module = await import(artifact) as { readonly default?: unknown }; } catch (error) { throw fail('plugin-entry-load-failed', `failed to load plugin entry ${declared.entry}`, declared.pluginId, 'load', 'repair-plugin-entry', error); }
-  const plugin = module.default;
-  if (typeof plugin !== 'object' || plugin === null || typeof (plugin as { readonly register?: unknown }).register !== 'function' || !('manifest' in plugin)) throw fail('plugin-entry-invalid', `plugin entry ${declared.entry} must default-export a HarnessPlugin`, declared.pluginId, 'load', 'export-default-harness-plugin');
-  assertPluginManifestMatches(declared, (plugin as HarnessPlugin).manifest, declared.entry);
-  return plugin as HarnessPlugin;
-}
-
-export async function loadCordisHost(manifestPath: string): Promise<CordisHost> {
-  const manifest = await readCordisHostManifest(manifestPath);
-  const plugins: HarnessPlugin[] = [];
-  for (const declared of manifest.plugins) plugins.push(await loadPlugin(manifestPath, declared));
-  return new CordisHost(plugins);
-}

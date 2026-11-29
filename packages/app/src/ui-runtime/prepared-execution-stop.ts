@@ -237,6 +237,13 @@ function sameRef(left: JournalCommitRef, right: JournalCommitRef): boolean {
     && left.recordDigest === right.recordDigest;
 }
 
+function sameScope(left: ScopeRef, right: ScopeRef): boolean {
+  return left.organId.value === right.organId.value
+    && left.taskId?.value === right.taskId?.value
+    && left.cycleId?.value === right.cycleId?.value
+    && left.operationId?.value === right.operationId?.value;
+}
+
 function sameAllocation(left: RuntimeExecutionAllocation, right: RuntimeExecutionAllocation): boolean {
   return left.operationId.value === right.operationId.value
     && left.assignmentId === right.assignmentId
@@ -416,7 +423,7 @@ function activeTurnMatches(
   return binding.execution.runtimeId === allocation.runtimeId
     && binding.execution.executionEpoch === allocation.executionEpoch
     && binding.assignment.assignmentId === allocation.assignmentId
-    && canonicalJsonStringify(binding.scope) === canonicalJsonStringify(allocation.scope);
+    && sameScope(binding.scope, allocation.scope);
 }
 
 function runExclusive<T>(
@@ -1090,8 +1097,8 @@ export class PreparedExecutionStop {
       || !sameScopedId(allocation.operationId, request.intent.operationId)
       || request.intent.inputDigest !== requested.fact.inputDigest
       || !allocation.inputRefs.includes(request.intent.inputRef)
-      || canonicalJsonStringify(request.intent.requestedScope) !== canonicalJsonStringify(allocation.scope)
-      || canonicalJsonStringify(request.route.effectiveScope) !== canonicalJsonStringify(allocation.scope)
+      || !sameScope(request.intent.requestedScope, allocation.scope)
+      || !sameScope(request.route.effectiveScope, allocation.scope)
       || !sameScopedId(request.route.operationId, allocation.operationId)) {
       throw stopError(
         'prepared-execution-stop.request-mismatch',
@@ -1152,7 +1159,7 @@ export class PreparedExecutionStop {
     if (record.binding.agentRuntimeId !== allocation.runtimeId
       || record.binding.harnessExecutionEpoch !== allocation.executionEpoch
       || !sameScopedId(record.binding.parentOperationId, allocation.operationId)
-      || canonicalJsonStringify(record.binding.scope) !== canonicalJsonStringify(allocation.scope)) {
+      || !sameScope(record.binding.scope, allocation.scope)) {
       throw stopError(
         'prepared-execution-stop.admission-mismatch',
         'the operation-control binding does not match the retained admitted allocation',

@@ -1,8 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import type { AgentCapabilities, AgentDriver, ExecutionRuntimePort, HarnessPlugin } from '../../packages/contracts/src/index.js';
 import {
@@ -11,7 +7,6 @@ import {
   FIXED_HARNESS_KERNEL_PLUGIN_ID,
   createCordisHost,
   fixedHarnessKernelPlugin,
-  loadCordisHost,
   type CordisExtensionPlugin,
 } from '../../packages/app/src/index.js';
 
@@ -224,34 +219,4 @@ test('Cordis host exposes provider readiness failure explicitly', async () => {
       && error.phase === 'readiness'
       && error.ownerId === 'provider',
   );
-});
-
-test('Cordis loader rejects an invalid artifact API digest before import', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'humanagent-cordis-host-'));
-  try {
-    const source = 'export default { manifest: {}, register() {} };\n';
-    await writeFile(join(root, 'plugin.mjs'), source, 'utf8');
-    await writeFile(join(root, 'manifest.json'), JSON.stringify({
-      schemaVersion: 1,
-      plugins: [{
-        kind: 'humanagent.plugin',
-        pluginId: 'invalid-digest',
-        version: '1.0.0',
-        apiVersion: 1,
-        entry: './plugin.mjs',
-        dependencies: [],
-        provides: [],
-        consumes: [],
-        permissions: [],
-        digest: `sha256:${'0'.repeat(64)}`,
-      }],
-    }), 'utf8');
-    await assert.rejects(
-      () => loadCordisHost(join(root, 'manifest.json')),
-      (error: unknown) => error instanceof CordisHostError && error.code === 'plugin-digest-mismatch',
-    );
-    assert.equal(createHash('sha256').update(source).digest('hex').length, 64);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });

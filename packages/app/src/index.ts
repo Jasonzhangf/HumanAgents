@@ -195,8 +195,6 @@ export {
   assertPluginManifestMatches,
   createCordisHost,
   fixedHarnessKernelPlugin,
-  loadCordisHost,
-  readCordisHostManifest,
 } from './cordis-host.js';
 export type {
   CordisExtensionPlugin,

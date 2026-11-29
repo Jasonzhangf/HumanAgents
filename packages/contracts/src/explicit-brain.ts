@@ -1075,22 +1075,6 @@ export function validateDraftRejectClosure(input: DraftRejectClosure): void {
   nonEmpty(input.draftRevisionHash, 'rejection draftRevisionHash');
 }
 
-export function validateDraftRevisionFailure(input: DraftRevisionFailure): void {
-  includesValue([
-    'stale-revision',
-    'revision-hash-mismatch',
-    'confirmation-stale',
-    'unauthorized-final-submit',
-    'duplicate-submit',
-    'invalid-refinement',
-  ] as const, input.code, 'draft revision failure code');
-  nonEmpty(input.message, 'draft revision failure message');
-  nonEmpty(input.draftId, 'draft revision failure draftId');
-  if (input.expectedRevisionVersion !== undefined) positiveInteger(input.expectedRevisionVersion, 'failure expectedRevisionVersion');
-  if (input.expectedRevisionHash !== undefined) nonEmpty(input.expectedRevisionHash, 'failure expectedRevisionHash');
-  if (input.actualRevisionVersion !== undefined) positiveInteger(input.actualRevisionVersion, 'failure actualRevisionVersion');
-  if (input.actualRevisionHash !== undefined) nonEmpty(input.actualRevisionHash, 'failure actualRevisionHash');
-}
 
 export function validateToolIntent(input: ToolIntent): void {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
