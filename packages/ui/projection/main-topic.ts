@@ -498,11 +498,11 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
         : interaction.failure
           ? {
             code: interaction.failure.code,
-            message: interaction.failure.message,
+            message: sanitizeSummaryOutput(interaction.failure.message).trim() || '请求执行出现异常',
             ...(interaction.failure.occurredAt === undefined ? {} : { occurredAt: interaction.failure.occurredAt }),
           }
           : interaction.failureSummary?.trim()
-            ? { code: 'explicit-brain.interpret-failed', message: interaction.failureSummary.trim() }
+            ? { code: 'explicit-brain.interpret-failed', message: sanitizeSummaryOutput(interaction.failureSummary).trim() || '处理未完成' }
             : undefined
       const statusFacts = {
         state: interaction.state,

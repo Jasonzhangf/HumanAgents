@@ -201,4 +201,10 @@ test('runtime projection preserves significant output whitespace while removing 
   assert.doesNotMatch(row.output, /<thinking>/u)
   assertNoInternalFields(row.output, 'whitespace-preserving projected task output')
   assert.match(row.output, /保留的失败原因：真实失败原因/u)
+
+  const { sanitizeUserVisibleText } = await import('../../docs/ui/step-labels.js')
+  assert.equal(
+    sanitizeUserVisibleText('<thinking>outer <thinking>inner</thinking>PRIVATE</thinking>Provider unavailable'),
+    'Provider unavailable',
+  )
 })

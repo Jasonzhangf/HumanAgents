@@ -66,9 +66,21 @@ const EVENT_STATE_LABELS = new Map([
 ])
 
 const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?:\s[^>]*)?>/giu
+const THINKING_INNER_BLOCK_PATTERN = /<(think(?:ing)?)(?:\s[^>]*)?>(?:(?!<\/?\1(?:\s|>))[\s\S])*?<\/\1(?:\s[^>]*)?>/giu
+const THINKING_UNCLOSED_PATTERN = /<think(?:ing)?(?:\s[^>]*)?>[\s\S]*$/giu
 const TOOL_RESULT_ID_PATTERN = /\bprovider-[a-z0-9]+-tool-result-output-provider-tool-result-call-[a-z0-9-]+\b/giu
 const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s·]*)?/giu
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu
+
+function stripThinkingBlocks(value) {
+  let current = value
+  while (true) {
+    const next = current.replace(THINKING_INNER_BLOCK_PATTERN, '')
+    if (next === current) break
+    current = next
+  }
+  return current.replace(THINKING_UNCLOSED_PATTERN, '')
+}
 
 export function localizedEventKind(kind) {
   const text = typeof kind === 'string' ? kind.trim() : ''
@@ -87,7 +99,7 @@ export function localizedEventState(state) {
 export function sanitizeUserVisibleText(value) {
   const text = typeof value === 'string' ? value : ''
   if (text === '') return ''
-  const cleaned = text
+  const cleaned = stripThinkingBlocks(text)
     .replace(THINKING_TAG_PATTERN, '')
     .replace(TOOL_RESULT_ID_PATTERN, '')
     .replace(MECHANICAL_STEP_PATTERN, '')

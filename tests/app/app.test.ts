@@ -3636,6 +3636,10 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   const contentRef = 'humanagent://checkpoint/explicit-recovery';
   const organId = id('organ', `agent-${configuration.effective.project?.defaultAgent ?? configuration.agentRoster[0]!.agentId}`);
   let reads = 0;
+  let concurrentBarrierReads = 0;
+  let releaseConcurrentA: (() => void) | undefined;
+  let releaseConcurrentB: (() => void) | undefined;
+  let concurrentRaceActive = false;
   const compose = () => composeMemoryRuntime({
     paths,
     configuration,
@@ -3653,6 +3657,21 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
       read: async ({ evidence: requested }) => {
         reads += 1;
         if (reads === 2) throw new Error('injected analysis publication failure');
+        if (concurrentRaceActive) {
+          concurrentBarrierReads += 1;
+          if (concurrentBarrierReads === 1) {
+            // A reads before either persists; wait until B also passed readPendingExplicitSubmissionByIdentity!
+            await new Promise<void>((resolve) => { releaseConcurrentA = resolve; });
+          } else if (concurrentBarrierReads === 2) {
+            // B passed readPendingExplicitSubmissionByIdentity while pending file was absent; release A first so A wins link!
+            releaseConcurrentA?.();
+            await new Promise<void>((resolve) => { releaseConcurrentB = resolve; });
+          } else if (concurrentBarrierReads === 3) {
+            // A reached explicitSubmissionPublisher AFTER winning link; now release B so B hits EEXIST while A's pending file is alive!
+            releaseConcurrentB?.();
+            await new Promise((resolve) => setTimeout(resolve, 40));
+          }
+        }
         return {
           sourceRef: requested.locator,
           sourceDigest: requested.digest!,
@@ -3750,6 +3769,35 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   })).length, 1);
   assert.equal((await pendingFiles()).length, 0);
   assert.equal((await restarted.consume()).committed.length, 1);
+
+  // Concurrent conflicting submissions racing on absent pending record must also reject loser on EEXIST
+  const racedSubmissionA = {
+    ...submission,
+    submissionId: 'submission-concurrent-conflict-1',
+    requestId: 'request:concurrent-1',
+    operationId: id('operation', 'concurrent-conflict-op-1'),
+  };
+  const racedSubmissionB = {
+    ...racedSubmissionA,
+    inputDigest: `sha256:${createHash('sha256').update('concurrent-conflicting-b').digest('hex')}`,
+    observation: 'concurrent conflicting B',
+  };
+  concurrentRaceActive = true;
+  const racedResults = await Promise.allSettled([
+    restarted.composition.submissions.submitCandidate(racedSubmissionA),
+    restarted.composition.submissions.submitCandidate(racedSubmissionB),
+  ]);
+  concurrentRaceActive = false;
+  assert.equal(racedResults.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(racedResults.filter((r) => r.status === 'rejected').length, 1);
+  assert.ok(
+    racedResults.some(
+      (r) => r.status === 'rejected'
+        && r.reason instanceof AppLifecycleError
+        && (r.reason.code === 'memory-explicit-submission-recovery-conflict' || r.reason.code === 'memory-explicit-submission-conflict'),
+    ),
+    'concurrent conflicting submit must fail with conflict rather than overwriting or publishing mismatched intent',
+  );
 
   await runtime.lock.release();
   await rm(root, { recursive: true, force: true });

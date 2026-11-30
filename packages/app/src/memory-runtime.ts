@@ -631,6 +631,27 @@ async function syncDirectory(path: string): Promise<void> {
   }
 }
 
+function assertMatchingPendingExplicitSubmission(
+  existing: PendingExplicitSubmission,
+  incoming: PendingExplicitSubmission,
+): void {
+  const sameIntent = existing.schemaVersion === incoming.schemaVersion
+    && existing.bindingRef === incoming.bindingRef
+    && existing.consumerKey === incoming.consumerKey
+    && existing.streamId === incoming.streamId
+    && existing.executionEpoch === incoming.executionEpoch
+    && sameScope(existing.scope, incoming.scope)
+    && canonicalJsonStringify(existing.submission) === canonicalJsonStringify(incoming.submission);
+  if (!sameIntent) {
+    throw new AppLifecycleError(
+      'memory-explicit-submission-recovery-conflict',
+      `pending explicit memory submission identity conflicts with durable state: ${incoming.submission.submissionId}`,
+      'preserve the pending submission and inspect its durable record',
+      OWNER,
+    );
+  }
+}
+
 async function persistPendingExplicitSubmission(input: {
   readonly locksRoot: string;
   readonly pending: PendingExplicitSubmission;
@@ -644,21 +665,7 @@ async function persistPendingExplicitSubmission(input: {
   });
   const existing = await loadPendingExplicitSubmission(path);
   if (existing) {
-    const sameIntent = existing.schemaVersion === input.pending.schemaVersion
-      && existing.bindingRef === input.pending.bindingRef
-      && existing.consumerKey === input.pending.consumerKey
-      && existing.streamId === input.pending.streamId
-      && existing.executionEpoch === input.pending.executionEpoch
-      && sameScope(existing.scope, input.pending.scope)
-      && JSON.stringify(existing.submission) === JSON.stringify(input.pending.submission);
-    if (!sameIntent) {
-      throw new AppLifecycleError(
-        'memory-explicit-submission-recovery-conflict',
-        `pending explicit memory submission identity conflicts with durable state: ${input.pending.submission.submissionId}`,
-        'preserve the pending submission and inspect its durable record',
-        OWNER,
-      );
-    }
+    assertMatchingPendingExplicitSubmission(existing, input.pending);
     return existing;
   }
   const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
@@ -678,7 +685,10 @@ async function persistPendingExplicitSubmission(input: {
     await rm(temp, { force: true }).catch(() => undefined);
     if ((error as { readonly code?: string }).code === 'EEXIST') {
       const raced = await loadPendingExplicitSubmission(path);
-      if (raced) return raced;
+      if (raced) {
+        assertMatchingPendingExplicitSubmission(raced, input.pending);
+        return raced;
+      }
     }
     throw error;
   }

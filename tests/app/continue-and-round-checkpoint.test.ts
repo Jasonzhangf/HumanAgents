@@ -1512,7 +1512,7 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       explicitBrainInterpreter: {
         async interpret(input) {
           if (input.rawInput.includes('trigger-marker-failure')) {
-            throw new Error('<thinking>secret</thinking> boom provider-p1-tool-result-output-provider-tool-result-call-1');
+            throw new Error('<thinking>outer <thinking>inner</thinking>PRIVATE</thinking> boom provider-p1-tool-result-output-provider-tool-result-call-1');
           }
           return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
         },
@@ -1756,6 +1756,74 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       false,
     );
+    const task123 = svcAny.coordinator.createTask({ taskId: id('task', 'task-123'), title: 'Task 123', directive: 'run 123' });
+    await service.startExecution(task123.taskId, { prompt: 'run 123' });
+    await waitFor(() => service.taskDashboard(task123.taskId).state === 'blocked', 'task-123 blocked');
+    const task123Snap = svcAny.coordinator.taskSnapshot(task123.taskId);
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-3', rawInput: 'Resume task-123 tomorrow' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-4', rawInput: 'Resume task-123 if the customer signs off.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
+
+    // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
+    const parentRaced = service.createTask({ title: 'Parent Zero Op Race', directive: 'parent run' });
+    const childRaced = service.createTask({ title: 'Child Target Of Raced Parent', directive: 'child run' });
+    await service.startExecution(childRaced.taskId, { prompt: 'child run' });
+    await waitFor(() => service.taskDashboard(childRaced.taskId).state === 'blocked', 'childRaced blocked');
+    const prevTaskIdentity = mutableService.options.taskIdentity;
+    const prevSubControl = mutableService.subscriptionControl;
+    let enteredParentLookup: (() => void) | undefined;
+    const waitParentLookup = new Promise<void>((resolve) => {
+      enteredParentLookup = resolve;
+    });
+    let releaseParentLookup: (() => void) | undefined;
+    let interceptParentOnce = true;
+    mutableService.options.taskIdentity = {
+      read: async ({ taskId: readId }: { readonly taskId: { readonly value: string } }) => {
+        if (interceptParentOnce && readId.value === parentRaced.taskId.value) {
+          interceptParentOnce = false;
+          enteredParentLookup?.();
+          await new Promise<void>((resolve) => {
+            releaseParentLookup = resolve;
+          });
+        }
+        if (readId.value === parentRaced.taskId.value) {
+          return { taskId: parentRaced.taskId, source: { requirementId: 'req-parent-race-1' } };
+        }
+        return undefined;
+      },
+    };
+    mutableService.subscriptionControl = {
+      list: async () => [{
+        subscription: { subscriptionId: 'sub-parent-race-1', goalId: 'req-parent-race-1', scheduleRevision: 1, state: 'active', busyPolicy: 'skip', currentOccurrenceOrdinal: 1 },
+        claims: [{ taskId: childRaced.taskId, occurrenceId: 'occ-parent-race-1' }],
+      }],
+    };
+    const parentRacePromise = service.continueTask(parentRaced.taskId, { idempotencyKey: 'parent-zero-op-race-key' });
+    await waitParentLookup;
+    await service.startExecution(parentRaced.taskId, { prompt: 'parent op 1 during lookup' });
+    await waitFor(() => service.taskDashboard(parentRaced.taskId).state === 'blocked', 'parentRaced epoch 1 settled');
+    releaseParentLookup?.();
+    await assert.rejects(
+      () => parentRacePromise,
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
+    );
+    mutableService.options.taskIdentity = prevTaskIdentity;
+    mutableService.subscriptionControl = prevSubControl;
 
     // 3h. Child producer invocationId & operationId match child-run-composition SHA-256 hash
     const sampleParentExec = {
@@ -1788,9 +1856,151 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     const summaryText = failRound?.summary?.text ?? '';
     assert.ok(summaryText.length > 0, 'failed interaction produces round summary');
     assert.equal(summaryText.includes('<thinking>'), false, 'round failure summary must strip thinking tags');
-    assert.equal(summaryText.includes('secret'), false, 'round failure summary must strip private thinking body');
+    assert.equal(summaryText.includes('PRIVATE'), false, 'round failure summary must strip nested private thinking body');
+    assert.equal(summaryText.includes('inner'), false, 'round failure summary must strip inner thinking body');
     assert.equal(summaryText.includes('boom'), true, 'round failure summary preserves visible failure text');
     assert.equal(summaryText.includes('provider-p1-tool-result-output'), false, 'round failure summary must strip internal tool result IDs');
+    const failedStatusTurn = failedTopic.turns.find((t) => t.interactionId === failInteract && t.statusFacts?.error);
+    assert.equal(failedStatusTurn?.statusFacts?.error?.message?.includes('PRIVATE'), false, 'statusFacts.error.message must strip thinking blocks');
+    assert.equal(failedStatusTurn?.statusFacts?.error?.message?.includes('inner'), false, 'statusFacts.error.message must strip nested thinking blocks');
+
+    // 4b. Legacy operation.started replay without operation.prepared (executedDirectiveRevision === undefined) keeps child's newer directive
+    const legacyReplayDir = join(root, 'legacy-started-only');
+    await mkdir(legacyReplayDir, { recursive: true });
+    const legacyParentId = id('task', 'legacy-parent-1');
+    const legacyChildId = id('task', 'legacy-child-1');
+    const legacyOpId = id('operation', 'legacy-op-1');
+    const legacyCycleId = id('cycle', 'legacy-cycle-1');
+    const legacyStartedJournal = new UiRuntimeJournal(join(legacyReplayDir, 'journal.jsonl'));
+    legacyStartedJournal.append({ kind: 'task.created', taskId: legacyParentId, taskCounter: 1, title: 'Legacy Parent', directive: 'parent initial', directiveRevision: 1, createdAt: '2026-11-29T00:00:00.000Z' });
+    legacyStartedJournal.append({ kind: 'task.created', taskId: legacyChildId, taskCounter: 2, title: 'Legacy Child', directive: 'child initial', directiveRevision: 1, createdAt: '2026-11-29T00:00:01.000Z' });
+    legacyStartedJournal.append({ kind: 'operation.started', taskId: legacyChildId, operationId: legacyOpId, cycleId: legacyCycleId, scope: { organId, taskId: legacyChildId, cycleId: legacyCycleId, operationId: legacyOpId }, operationCounter: 1, cycleCounter: 1, executionEpoch: 1, startedAt: '2026-11-29T00:00:02.000Z', input: 'child initial' });
+    legacyStartedJournal.append({ kind: 'task.updated', taskId: legacyParentId, title: 'Legacy Parent', directive: 'older parent rev 2', directiveRevision: 2, updatedAt: '2026-11-29T00:00:03.000Z' });
+    legacyStartedJournal.append({ kind: 'task.updated', taskId: legacyChildId, title: 'Legacy Child', directive: 'newer child rev 2', directiveRevision: 2, updatedAt: '2026-11-29T00:00:04.000Z' });
+    const legacyCkptStore = new FileCheckpointStore(join(legacyReplayDir, `ckpt-${legacyChildId.value}-${legacyCycleId.value}.jsonl`));
+    await legacyCkptStore.commit({
+      id: id('checkpoint', 'ckpt-legacy-started-only'),
+      scope: { organId, taskId: legacyChildId, cycleId: legacyCycleId, operationId: legacyOpId },
+      cycleId: legacyCycleId,
+      seq: 1,
+      previousCheckpointId: null,
+      directiveRevision: 1,
+      executionEpoch: 1,
+      outcome: 'blocked',
+      summary: 'legacy started-only blocked',
+      recoveryStateRef: { evidenceId: id('evidence', 'legacy-rec'), kind: 'operation', source: 'humanagent.runtime', locator: 'op/rec', scope: { organId, taskId: legacyChildId, cycleId: legacyCycleId, operationId: legacyOpId } },
+      evidenceRefs: [],
+      next: { kind: 'wait', ref: 'legacy' },
+    });
+    const legacyStartedService = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 5,
+        replay: [{ kind: 'terminal', state: 'blocked', summary: 'replayed legacy child', terminalState: 'blocked' }],
+      }),
+      checkpointStoreFor: (tid, cid) => tid.value === legacyChildId.value && cid.value === legacyCycleId.value
+        ? legacyCkptStore
+        : new FileCheckpointStore(join(legacyReplayDir, `ckpt-${tid.value}-${cid.value}.jsonl`)),
+      closurePort: legacyStartedJournal,
+      journal: legacyStartedJournal,
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-legacy-started-only',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const legacyMutable = legacyStartedService as unknown as {
+      options: { taskIdentity?: unknown };
+      subscriptionControl?: unknown;
+      coordinator: RuntimeTaskCoordinator;
+      continueTaskWithReceipt: (tid: ReturnType<typeof id>, opts?: { readonly idempotencyKey?: string }) => Promise<unknown>;
+    };
+    legacyMutable.options.taskIdentity = {
+      read: async ({ taskId: readId }: { readonly taskId: { readonly value: string } }) =>
+        readId.value === legacyParentId.value
+          ? { taskId: legacyParentId, source: { requirementId: 'req-legacy-started' } }
+          : undefined,
+    };
+    legacyMutable.subscriptionControl = {
+      list: async () => [{
+        subscription: { subscriptionId: 'sub-legacy-started', goalId: 'req-legacy-started', scheduleRevision: 1, state: 'active', busyPolicy: 'skip', currentOccurrenceOrdinal: 1 },
+        claims: [{ taskId: legacyChildId, occurrenceId: 'occ-legacy-started' }],
+      }],
+    };
+    await (legacyMutable.coordinator as unknown as { hydrate: () => Promise<void> }).hydrate();
+    // Manually settle final execution.terminal on the legacy checkpoint so start action is allowed
+    legacyStartedJournal.append({
+      kind: 'operation.event',
+      operationId: legacyOpId,
+      event: {
+        eventId: 'evt-legacy-term',
+        seq: 1,
+        occurredAt: '2026-11-29T00:00:02.500Z',
+        taskId: legacyChildId,
+        operationId: legacyOpId.value,
+        executionEpoch: 1,
+        kind: 'execution.terminal',
+        state: 'blocked',
+        summary: 'legacy blocked',
+        evidenceRefs: [],
+        terminalPhase: 'final',
+        unprojected: true,
+      },
+    });
+    const legacyStartedServiceReopened = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 5,
+        replay: [{ kind: 'terminal', state: 'blocked', summary: 'replayed legacy child', terminalState: 'blocked' }],
+      }),
+      checkpointStoreFor: (tid, cid) => tid.value === legacyChildId.value && cid.value === legacyCycleId.value
+        ? legacyCkptStore
+        : new FileCheckpointStore(join(legacyReplayDir, `ckpt-${tid.value}-${cid.value}.jsonl`)),
+      closurePort: legacyStartedJournal,
+      journal: new UiRuntimeJournal(join(legacyReplayDir, 'journal.jsonl')),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-legacy-started-only',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const legacyReopenedMutable = legacyStartedServiceReopened as unknown as typeof legacyMutable;
+    legacyReopenedMutable.options.taskIdentity = legacyMutable.options.taskIdentity;
+    legacyReopenedMutable.subscriptionControl = legacyMutable.subscriptionControl;
+    await (legacyReopenedMutable.coordinator as unknown as { hydrate: () => Promise<void> }).hydrate();
+    await legacyReopenedMutable.continueTaskWithReceipt(legacyChildId, { idempotencyKey: 'legacy-started-only-key' });
+    assert.equal(legacyReopenedMutable.coordinator.taskSnapshot(legacyChildId).input, 'newer child rev 2');
+    await waitFor(() => legacyStartedServiceReopened.taskDashboard(legacyChildId).state === 'blocked', 'legacy started-only continued settled');
 
     // 3f (run last so shared journal stays monotonic with service).
     // Cold restart preserves child's newer own directive instead of reverting to older parent revision.

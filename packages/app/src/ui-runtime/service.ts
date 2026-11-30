@@ -6846,8 +6846,9 @@ export class UiRuntimeService {
     const latestUtterance = utterances.at(-1)!;
     const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
     if (negativeOrMeta.test(latestUtterance)) return false;
-    const conditionalOrDeferred = /\b(?:only\s+(?:after|if|when|once)|after\s+(?:i|we|you)\s+(?:approve|confirm|verify|review|check|sign\s+off|say\s+so)|once\s+(?:i|we)\s+(?:approve|confirm)|when\s+(?:i|we)\s+(?:approve|confirm|say)|if\s+(?:i|we)\s+(?:approve|confirm)|if\s+(?:approved|confirmed|needed|necessary|it\s+(?:passes|succeeds|fails|is\s+ready))|unless|provided\s+that|until\b|wait(?:ing)?\s+(?:for|until)|pending\s+(?:approval|confirmation|review|sign-?off)|before\s+(?:continuing|resuming|running|starting|(?:i|you)\s+(?:continue|resume|run|start))|hold\s+off|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若).*(?:才|再|之后)|等(?:我|你|到|一?下).*(?:再|批准|审批|同意|确认)|(?:批准|审批|同意|确认|核准|授权|说完|审核)(?:后|之后)(?:再|才)?|(?:先|暂)不(?:立即)?(?:继续|恢复|执行)/i;
-    if (conditionalOrDeferred.test(latestUtterance)) return false;
+    const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
+    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening)|this\s+(?:evening|afternoon)|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold\s+off|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
+    if (conditionalOrDeferred.test(unquotedLatest)) return false;
     const unparsedAfterQuote = /["”」]\s+(?!(?:please|pls|now|immediately|today|asap)\b)[A-Za-z\u4e00-\u9fff]/i;
     if (unparsedAfterQuote.test(latestUtterance)) return false;
     const explicitQuestion = /[?？]\s*$/.test(latestUtterance)
@@ -9537,6 +9538,7 @@ export class UiRuntimeService {
         this.coordinator.taskSnapshots().map((snapshot) => [
           snapshot.taskId.value,
           {
+            state: snapshot.state,
             ...(snapshot.operationId === undefined ? {} : { operationId: snapshot.operationId }),
             ...(snapshot.executionEpoch === undefined ? {} : { executionEpoch: snapshot.executionEpoch }),
           },
@@ -9553,6 +9555,25 @@ export class UiRuntimeService {
         );
       }
       const executionId = resolved.executionTaskId;
+      if (executionId.value !== taskId.value
+        && options?.expectedOperationId === undefined
+        && options?.expectedExecutionEpoch === undefined) {
+        const preTarget = preAsyncSnapshots.get(taskId.value);
+        if (preTarget !== undefined) {
+          const currentTarget = this.coordinatorOrQueuedTaskSnapshot(taskId);
+          if (currentTarget.operationId !== preTarget.operationId
+            || currentTarget.executionEpoch !== preTarget.executionEpoch
+            || currentTarget.state !== preTarget.state) {
+            throw new UiRuntimeApiError(
+              'task.continue.stale-source',
+              RUNTIME_OWNER,
+              '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+              '刷新任务状态后再试',
+              409,
+            );
+          }
+        }
+      }
       const source = this.boundProjectSource();
       if (source !== undefined) {
         await this.verifyControllableTaskTarget(executionId, source.projectKey, this.mode);
@@ -9590,6 +9611,7 @@ export class UiRuntimeService {
           readonly dashboard: ReturnType<UiRuntimeService['taskDashboard']>;
           readonly executionSnapshot: RuntimeTaskSnapshot;
         } => {
+          const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
           const dashboard = this.taskDashboard(executionId);
           if (dashboard.state === 'succeeded') {
             throw new UiRuntimeApiError(
@@ -9600,7 +9622,6 @@ export class UiRuntimeService {
               409,
             );
           }
-          const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
           return { dashboard, executionSnapshot };
         };
         const preSync = preAsyncSnapshots.get(executionId.value);
@@ -9709,8 +9730,12 @@ export class UiRuntimeService {
           const parentChanged = parent.taskId.value !== snap.taskId.value
             && parent.directiveSeq !== undefined
             && parent.directiveSeq > baselineSeq;
-          const childChanged = snap.executedDirectiveRevision !== undefined
-            && snap.directiveRevision > snap.executedDirectiveRevision;
+          const childChangedBySeq = snap.lastExecutionSeq !== undefined
+            && snap.directiveSeq !== undefined
+            && snap.directiveSeq > snap.lastExecutionSeq;
+          const childChanged = childChangedBySeq
+            || (snap.executedDirectiveRevision !== undefined
+              && snap.directiveRevision > snap.executedDirectiveRevision);
           const directiveChanged = parentChanged || childChanged;
           const useParentDirective = parentChanged
             && (!childChanged || (parent.directiveSeq ?? 0) >= (snap.directiveSeq ?? 0));
@@ -10223,7 +10248,7 @@ export class UiRuntimeService {
           const cleanSummary = sanitizeSummaryOutput(message).trim();
           this.explicitIntake.recordFailure(snapshot.interactionId, {
             code,
-            message,
+            message: cleanSummary || '请求执行出现异常',
             summary: cleanSummary ? `处理未完成：${cleanSummary}` : '处理未完成',
           });
           const commitRef = this.persistExplicitBrainState();
