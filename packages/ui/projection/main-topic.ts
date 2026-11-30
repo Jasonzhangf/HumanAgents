@@ -602,7 +602,8 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
             ? interaction.state
             : undefined)
           : undefined
-    const checkpointSummary = task?.checkpoint?.summary?.trim() || summary?.text
+    const rawCheckpointSummary = task?.checkpoint?.summary?.trim()
+    const checkpointSummary = (rawCheckpointSummary ? excerpt(rawCheckpointSummary) : '') || summary?.text
     const checkpointRef = task !== undefined
       ? task.checkpoint?.checkpointId
       : hasActiveFailure && interaction.failure !== undefined
@@ -649,7 +650,8 @@ export function projectMainTopic(input: MainTopicProjectionInput): MainTopicProj
           ? { text: excerpt(errorTurn.text), source: 'failure-excerpt' as const, sourceRef: errorTurn.turnId }
           : undefined
     const checkpointOutcome = task.checkpoint?.outcome
-    const checkpointSummary = task.checkpoint?.summary?.trim() || summary?.text
+    const rawCheckpointSummary = task.checkpoint?.summary?.trim()
+    const checkpointSummary = (rawCheckpointSummary ? excerpt(rawCheckpointSummary) : '') || summary?.text
     const checkpoint = checkpointOutcome !== undefined && checkpointSummary !== undefined && task.checkpoint?.checkpointId !== undefined
       ? { outcome: checkpointOutcome, summary: checkpointSummary, ref: task.checkpoint.checkpointId }
       : undefined

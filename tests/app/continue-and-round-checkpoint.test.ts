@@ -1558,7 +1558,7 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       'exact taskId must authorize the matching task even when titles collide',
     );
 
-    // 2. Concurrent epoch advance during async taskDashboardResumeAction + selector mismatch on idempotency replay
+    // 2. Concurrent epoch advance during async taskDashboardResumeAction (both explicit selectors and selectorless) + selector mismatch on idempotency replay
     const racedTask = service.createTask({ title: 'Raced Task', directive: 'initial' });
     const alloc1 = await service.startExecution(racedTask.taskId, { prompt: 'initial' });
     await waitFor(() => service.taskDashboard(racedTask.taskId).state === 'blocked', 'raced epoch 1 blocked');
@@ -1575,9 +1575,7 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       return origResumeAction(snapshot, execId);
     };
     const stalePromise = service.continueTask(racedTask.taskId, {
-      expectedOperationId: alloc1.operationId.value,
-      expectedExecutionEpoch: alloc1.executionEpoch,
-      idempotencyKey: 'race-key',
+      idempotencyKey: 'race-selectorless-key',
     });
     await waitEnteredGate;
     const alloc2 = await service.startExecution(racedTask.taskId, { prompt: 'concurrent epoch 2' });
@@ -1603,25 +1601,43 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
     );
 
-    // 3. Continuing a child execution with parentTaskId prefers updated parent directive over stale child directive
+    // 3. Unrelated parentTaskId hint must reject task.continue.parent-mismatch, while real lineage resolves parent directive even when called via childTaskId
     const parentTask = service.createTask({ title: 'Parent', directive: 'old directive' });
-    const childTask = service.createTask({ title: 'Child', directive: 'old directive' });
-    const childAlloc = await service.startExecution(childTask.taskId, { prompt: 'old directive' });
-    await waitFor(() => service.taskDashboard(childTask.taskId).state === 'blocked', 'child epoch 1 blocked');
+    const unrelatedChild = service.createTask({ title: 'Child', directive: 'own child directive' });
+    await service.startExecution(unrelatedChild.taskId, { prompt: 'own child directive' });
+    await waitFor(() => service.taskDashboard(unrelatedChild.taskId).state === 'blocked', 'unrelated child blocked');
     await service.updateTask(parentTask.taskId, { directive: 'updated parent directive' });
-    const childContinue = await svcAny.continueTaskWithReceipt(childTask.taskId, {
-      parentTaskId: parentTask.taskId.value,
-      expectedOperationId: childAlloc.operationId.value,
-      expectedExecutionEpoch: childAlloc.executionEpoch,
-      idempotencyKey: 'child-parent-dir-key',
-    });
-    assert.equal(
-      svcAny.coordinator.taskSnapshot(childTask.taskId).input,
-      'updated parent directive',
-      'continuing child execution must pick updated parent directive when parent revision > executedDirectiveRevision',
+    await assert.rejects(
+      () => svcAny.continueTaskWithReceipt(unrelatedChild.taskId, {
+        parentTaskId: parentTask.taskId.value,
+        idempotencyKey: 'unrelated-parent-key',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.parent-mismatch',
     );
-    assert.equal(typeof childContinue.executionEpoch, 'number');
-    await waitFor(() => service.taskDashboard(childTask.taskId).state === 'blocked', 'child continued blocked');
+    assert.equal(svcAny.coordinator.taskSnapshot(unrelatedChild.taskId).input, 'own child directive');
+
+    // Linked child via taskIdentity + subscriptionControl prefers updated parent directive
+    const lineageParent = service.createTask({ title: 'Lineage Parent', directive: 'old lineage directive' });
+    const lineageChild = service.createTask({ title: 'Lineage Child', directive: 'old lineage directive' });
+    await service.startExecution(lineageChild.taskId, { prompt: 'old lineage directive' });
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'lineage child blocked');
+    await service.updateTask(lineageParent.taskId, { directive: 'updated lineage directive' });
+    const mutableService = service as unknown as { options: { taskIdentity?: unknown }; subscriptionControl?: unknown };
+    mutableService.options.taskIdentity = {
+      read: async ({ taskId: readId }: { readonly taskId: { readonly value: string } }) =>
+        readId.value === lineageParent.taskId.value
+          ? { taskId: lineageParent.taskId, source: { requirementId: 'req-lineage-1' } }
+          : undefined,
+    };
+    mutableService.subscriptionControl = {
+      list: async () => [{
+        subscription: { subscriptionId: 'sub-lineage-1', goalId: 'req-lineage-1', scheduleRevision: 1, state: 'active', busyPolicy: 'skip', currentOccurrenceOrdinal: 1 },
+        claims: [{ taskId: lineageChild.taskId, occurrenceId: 'occ-1' }],
+      }],
+    };
+    await svcAny.continueTaskWithReceipt(lineageChild.taskId, { idempotencyKey: 'linked-child-key' });
+    assert.equal(svcAny.coordinator.taskSnapshot(lineageChild.taskId).input, 'updated lineage directive');
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'lineage child continued');
 
     // 4. Failure summary strips internal markers
     const failInteract = await service.receiveExplicitInput({ sourceRef: 'ui:marker-fail', rawInput: 'trigger-marker-failure', channel: 'business' });

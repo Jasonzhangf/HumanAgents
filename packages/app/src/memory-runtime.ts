@@ -905,7 +905,7 @@ async function readPendingExplicitSubmissionByIdentity(input: {
   } catch (error) {
     const code = (error as { readonly cause?: { readonly code?: string }; readonly code?: string }).cause?.code
       ?? (error as { readonly code?: string }).code;
-    if (code !== 'ENOENT') throw error;
+    if (code !== 'ENOENT' && code !== 'memory-explicit-submission-recovery-missing') throw error;
     return await readPendingExplicitSubmission(legacyExplicitSubmissionPendingPath(input));
   }
 }

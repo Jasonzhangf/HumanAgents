@@ -299,6 +299,9 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
     const key = step.requestId && step.turnId ? JSON.stringify([step.turnId, step.requestId]) : undefined
     const group = key === undefined ? undefined : models.get(key)
     const totalKey = explicitTotalKeyForStep(step)
+    if (allRequests && lastExplicitTotalKey !== undefined && totalKey !== lastExplicitTotalKey) {
+      lastExplicitTotalKey = undefined
+    }
     if (step.kind === 'request.dispatching') {
       if (!group) model(key ?? `unpaired:${step.seq}`, step.occurredAt, true, true)
       ensureTotal(totalKey, step.occurredAt)
@@ -319,6 +322,7 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
       const completedKey = step.turnId ? `explicit-turn:${step.turnId}:total` : (lastExplicitTurnTotalKey ?? 'explicit-turn:total')
       completedTurnTotalKeys.add(completedKey)
       finishTotal(completedKey, step.occurredAt)
+      if (allRequests) lastExplicitTotalKey = undefined
     }
   }
   const errorEnd = validTime(facts.error?.occurredAt) ? facts.error.occurredAt : undefined

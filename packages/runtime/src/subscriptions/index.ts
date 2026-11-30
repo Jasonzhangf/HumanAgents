@@ -152,15 +152,27 @@ function stateFromJournal(records: readonly { readonly payload?: Record<string, 
 }
 
 function normalizeSnapshot(input: SubscriptionSnapshot): SubscriptionSnapshot {
-  const normalized = { ...input, settlements: input.settlements ?? [] as readonly OccurrenceSettlementRecord[] };
-  validateSubscription(normalized.subscription);
-  validateExecutionPolicyDefinition(normalized.policy);
-  if (normalized.policyHash !== executionPolicyHash(normalized.policy)) {
+  validateSubscription(input.subscription);
+  validateExecutionPolicyDefinition(input.policy);
+  const expectedPolicyHash = executionPolicyHash(input.policy);
+  const canonicalPolicyHash = canonicalJsonStringify(input.policy);
+  if (input.policyHash !== expectedPolicyHash && input.policyHash !== canonicalPolicyHash) {
     throw new SubscriptionSchedulerError('invalid-transition', 'subscription policy hash does not match the persisted policy');
   }
+  const normalized: SubscriptionSnapshot = {
+    ...input,
+    policyHash: expectedPolicyHash,
+    claims: input.claims.map((claim) => {
+      validateOccurrenceClaim(claim);
+      const claimHash = executionPolicyHash(claim.policy);
+      return claim.policyHash === canonicalJsonStringify(claim.policy)
+        ? { ...claim, policyHash: claimHash }
+        : claim;
+    }),
+    settlements: input.settlements ?? [] as readonly OccurrenceSettlementRecord[],
+  };
   for (const receipt of normalized.receipts) validateSubscriptionControlReceipt(receipt);
   for (const occurrence of normalized.occurrences) validateOccurrence(occurrence);
-  for (const claim of normalized.claims) validateOccurrenceClaim(claim);
   for (const settlement of normalized.settlements) {
     validateOccurrence(settlement.occurrence);
     validateServeTaskTerminalReceipt(settlement.terminal);

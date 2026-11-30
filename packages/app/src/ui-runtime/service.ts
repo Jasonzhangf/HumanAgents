@@ -9433,28 +9433,36 @@ export class UiRuntimeService {
     executionId: TaskId,
     explicitParentTaskId?: string,
   ): Promise<TaskId> {
-    if (explicitParentTaskId && explicitParentTaskId !== executionId.value) {
-      return id('task', explicitParentTaskId);
+    let authoritativeParentId: TaskId | undefined = taskId.value !== executionId.value ? taskId : undefined;
+    if (authoritativeParentId === undefined) {
+      const taskIdentity = this.options.taskIdentity;
+      if (taskIdentity !== undefined && this.subscriptionControl !== undefined) {
+        const snapshots = this.coordinator.taskSnapshots();
+        const identities = new Map<string, TaskIdentityRecord>();
+        await Promise.all(snapshots.map(async (snapshot) => {
+          const identity = await taskIdentity.read({ organId: this.options.organId, taskId: snapshot.taskId });
+          if (identity !== undefined) identities.set(snapshot.taskId.value, identity);
+        }));
+        const lineage = executionLineageByChildId(
+          snapshots.map((snapshot) => toRuntimeTaskSnapshotInput(snapshot)),
+          identities,
+          await this.subscriptionControl.list(),
+        );
+        authoritativeParentId = lineage.get(executionId.value)?.parentTaskId;
+      }
     }
-    if (taskId.value !== executionId.value) {
-      return taskId;
+    if (explicitParentTaskId !== undefined && explicitParentTaskId !== executionId.value) {
+      if (authoritativeParentId === undefined || explicitParentTaskId !== authoritativeParentId.value) {
+        throw new UiRuntimeApiError(
+          'task.continue.parent-mismatch',
+          RUNTIME_OWNER,
+          '指定的父任务与该执行记录的归属不一致。',
+          '请从原任务或刷新后的执行卡片重试',
+          409,
+        );
+      }
     }
-    const taskIdentity = this.options.taskIdentity;
-    if (taskIdentity === undefined || this.subscriptionControl === undefined) {
-      return taskId;
-    }
-    const snapshots = this.coordinator.taskSnapshots();
-    const identities = new Map<string, TaskIdentityRecord>();
-    await Promise.all(snapshots.map(async (snapshot) => {
-      const identity = await taskIdentity.read({ organId: this.options.organId, taskId: snapshot.taskId });
-      if (identity !== undefined) identities.set(snapshot.taskId.value, identity);
-    }));
-    const lineage = executionLineageByChildId(
-      snapshots.map((snapshot) => toRuntimeTaskSnapshotInput(snapshot)),
-      identities,
-      await this.subscriptionControl.list(),
-    );
-    return lineage.get(executionId.value)?.parentTaskId ?? taskId;
+    return authoritativeParentId ?? executionId;
   }
 
   async recoverTask(
@@ -9545,7 +9553,10 @@ export class UiRuntimeService {
         }
       }
       const run = (async () => {
-        const checkReadyToContinue = (): {
+        const checkReadyToContinue = (expected?: {
+          readonly expectedOperationId?: string;
+          readonly expectedExecutionEpoch?: number;
+        }): {
           readonly dashboard: ReturnType<UiRuntimeService['taskDashboard']>;
           readonly executionSnapshot: RuntimeTaskSnapshot;
         } => {
@@ -9559,10 +9570,16 @@ export class UiRuntimeService {
               409,
             );
           }
-          const executionSnapshot = this.assertExpectedContinuationSource(executionId, options);
+          const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
           return { dashboard, executionSnapshot };
         };
-        const initial = checkReadyToContinue();
+        const initial = checkReadyToContinue(options);
+        const effectiveExpected = {
+          ...(options?.expectedOperationId === undefined
+            ? (initial.executionSnapshot.operationId === undefined ? {} : { expectedOperationId: initial.executionSnapshot.operationId })
+            : { expectedOperationId: options.expectedOperationId }),
+          expectedExecutionEpoch: options?.expectedExecutionEpoch ?? initial.executionSnapshot.executionEpoch,
+        };
         if (['running', 'settling', 'admitted'].includes(initial.dashboard.state)) {
           return {
             snapshot: toRuntimeTaskSnapshotInput(initial.executionSnapshot),
@@ -9579,10 +9596,7 @@ export class UiRuntimeService {
           );
         }
         if (initial.dashboard.allowedActions.includes('recover')) {
-          const recovered = await this.recoverTask(executionId, {
-            ...(options?.expectedOperationId === undefined ? {} : { expectedOperationId: options.expectedOperationId }),
-            ...(options?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: options.expectedExecutionEpoch }),
-          });
+          const recovered = await this.recoverTask(executionId, effectiveExpected);
           const recoveryOutcome = this.coordinator.taskSnapshot(executionId).checkpoint?.recoveryOutcome;
           const continuation = recovered.state === 'succeeded'
             ? ('complete' as const)
@@ -9599,7 +9613,7 @@ export class UiRuntimeService {
           };
         }
         const resumeAction = await this.taskDashboardResumeAction(initial.executionSnapshot, executionId);
-        const refreshed = checkReadyToContinue();
+        const refreshed = checkReadyToContinue(effectiveExpected);
         if (['running', 'settling', 'admitted'].includes(refreshed.dashboard.state)) {
           return {
             snapshot: toRuntimeTaskSnapshotInput(refreshed.executionSnapshot),
@@ -9620,8 +9634,7 @@ export class UiRuntimeService {
             id('task', resumeAction.resumeTarget.taskId),
             {
               operationId: id('operation', resumeAction.resumeTarget.operationId),
-              ...(options?.expectedOperationId === undefined ? {} : { expectedOperationId: options.expectedOperationId }),
-              ...(options?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: options.expectedExecutionEpoch }),
+              ...effectiveExpected,
             },
           );
           return {
@@ -9634,7 +9647,7 @@ export class UiRuntimeService {
         }
         if (refreshed.dashboard.allowedActions.includes('start')) {
           const resolvedParentId = await this.resolveContinuationParentTaskId(taskId, executionId, options?.parentTaskId);
-          checkReadyToContinue();
+          checkReadyToContinue(effectiveExpected);
           const snap = this.coordinator.taskSnapshot(executionId);
           const parent = snap.taskId.value === resolvedParentId.value
             ? snap
@@ -9656,8 +9669,7 @@ export class UiRuntimeService {
           const receipt = await this.startExecution(executionId, {
             prompt,
             ...(snap.orchestrated === undefined ? {} : { orchestrate: snap.orchestrated }),
-            ...(options?.expectedOperationId === undefined ? {} : { expectedOperationId: options.expectedOperationId }),
-            ...(options?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: options.expectedExecutionEpoch }),
+            ...effectiveExpected,
           });
           return {
             snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
