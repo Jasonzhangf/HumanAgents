@@ -3981,6 +3981,111 @@ test('runtime memory preserves legacy pending submission timestamp and skips dup
   assert.equal(legacyFiles.length, 0);
 
   await runtime.lock.release();
+
+  // Upgrade case: legacy pending submission carrying pre-upgrade unhashed `checkpoint:<id>` digest
+  // must recover cleanly when read by the real sha256 checkpoint evidence reader.
+  const legacyCheckpointScope = {
+    organId,
+    taskId,
+    cycleId: id('cycle', 'legacy-pending-ckpt-cycle-1'),
+    operationId: id('operation', 'legacy-pending-ckpt-op-1'),
+  };
+  const legacyRecRef: EvidenceRef = {
+    evidenceId: id('evidence', 'legacy-pending-ckpt-rec-1'),
+    kind: 'operation',
+    source: 'test',
+    locator: 'op/legacy-ckpt-1',
+    scope: legacyCheckpointScope,
+  };
+  const legacyCheckpoint: Checkpoint = {
+    id: id('checkpoint', 'legacy-pending-ckpt-1'),
+    scope: legacyCheckpointScope,
+    cycleId: legacyCheckpointScope.cycleId!,
+    seq: 1,
+    previousCheckpointId: null,
+    directiveRevision: 1,
+    executionEpoch: 1,
+    outcome: 'succeeded',
+    summary: 'legacy checkpoint evidence summary',
+    recoveryStateRef: legacyRecRef,
+    evidenceRefs: [legacyRecRef],
+    next: { kind: 'continue', ref: 'done' },
+  };
+  const ckptJournal = new JsonlOrganJournal(join(paths.journalRoot, 'checkpoints.jsonl'));
+  await ckptJournal.append({
+    commitId: `legacy-pending-ckpt-commit-1`,
+    kind: 'checkpoint',
+    scope: legacyCheckpointScope,
+    checkpoint: legacyCheckpoint,
+  });
+  const legacyDigestSubId = 'submission-legacy-ckpt-digest-3';
+  const legacyDigestRef = `humanagent://checkpoint/${legacyCheckpoint.id.value}`;
+  await mkdir(legacyDir, { recursive: true });
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(legacyDigestSubId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId: legacyDigestSubId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission: {
+        ...submission,
+        submissionId: legacyDigestSubId,
+        requestId: 'request:legacy-pending-3',
+        operationId: id('operation', 'legacy-pending-op-3'),
+        contentRef: legacyDigestRef,
+        contentDigest: `checkpoint:${legacyCheckpoint.id.value}`,
+        evidenceRefs: [legacyDigestRef],
+        observation: 'legacy unhashed checkpoint digest recovery',
+      },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  const recoveredRealCkpt = await composeMemoryRuntime({
+    paths,
+    configuration,
+    workspaceCwd: paths.workspaceCwd,
+    sessionsRoot: paths.sessionsRoot,
+    runNotesRoot: paths.runNotesRoot,
+    auditPromptRoot: join(paths.controlRoot, 'memory-audit'),
+    auditPromptRef: 'project-memory-audit',
+    autoUpdate: false,
+    assignmentId: 'legacy-pending-ckpt-assignment',
+    agentRuntimeId: 'legacy-pending-ckpt-runtime',
+    roleId: 'interaction',
+    driverFor: () => new MemoryAnalysisDriver(),
+    binding: {
+      bindingRef,
+      projectKey: paths.projectKey,
+      executionEpoch: 1,
+      scope,
+      taskId,
+      mainAgentId: 'legacy-pending-main',
+      actor: {
+        actorId: 'memory-agent',
+        roleId: 'memory',
+        permissions: ['memory.read', 'memory.propose'],
+        projectKey: paths.projectKey,
+      },
+    },
+  });
+  const eventsAfterRealCkpt = await recoveredRealCkpt.journal.readEvents({
+    streamId,
+    afterSequence: 0,
+    limit: 10,
+  });
+  const ckptRecoveredEvent = eventsAfterRealCkpt.find(
+    (event) => event.messageId === `memory-submission-${createHash('sha256').update(legacyDigestSubId).digest('hex')}`,
+  );
+  assert.ok(ckptRecoveredEvent, 'legacy pending submission with pre-upgrade checkpoint:<id> digest recovers cleanly');
+  if (!ckptRecoveredEvent) throw new Error('missing recovered checkpoint event');
+  assert.equal(ckptRecoveredEvent.evidenceRefs[0]?.digest, checkpointEvidenceDigest(legacyCheckpoint));
+  assert.deepEqual(await readdir(legacyDir).catch(() => []), []);
+
   await rm(root, { recursive: true, force: true });
 });
 

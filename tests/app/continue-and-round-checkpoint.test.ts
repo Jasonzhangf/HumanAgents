@@ -20,7 +20,8 @@ import {
 } from '../../packages/app/src/explicit-brain-runtime.js';
 import { acquireDaemonLease } from '../../packages/app/src/supervisor/index.js';
 import { appChildInvocationId, appChildOperationId } from '../../packages/app/src/ui-runtime/child-producer.js';
-import { FakeReplayExecutionRuntimePort, FileCheckpointStore, UiRuntimeJournal, UiRuntimeService } from '../../packages/app/src/ui-runtime/index.js';
+import { AccessControlService } from '../../packages/app/src/ui-runtime/access-control.js';
+import { FakeReplayExecutionRuntimePort, FileCheckpointStore, startUiRuntime, UiRuntimeJournal, UiRuntimeService } from '../../packages/app/src/ui-runtime/index.js';
 import { ensureControlLayout, resolveRuntimePaths } from '../../packages/config/src/index.js';
 import {
   id,
@@ -34,6 +35,7 @@ import type { ExplicitInteractionStepInput } from '../../packages/runtime/src/in
 import { MemoryCoordinator } from '../../packages/runtime/src/memory/index.js';
 import { projectDurableTaskInventory, RuntimeTaskCoordinator } from '../../packages/runtime/src/ui-runtime/coordinator.js';
 import { projectMainTopic } from '../../packages/ui/projection/main-topic.js';
+import { sanitizeSummaryOutput } from '../../packages/ui/projection/runtime.js';
 
 const organId = id('organ', 'organ-continue-test');
 const binding: ProviderBinding = {
@@ -1796,12 +1798,32 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       false,
     );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-7', rawInput: 'Continue task "Alpha report"; subject to approval.' },
+        alphaSnap,
+        alphaSnap,
+        [alphaSnap],
+      ),
+      false,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-8', rawInput: 'Resume "Alpha report", waiting for review.' },
+        alphaSnap,
+        alphaSnap,
+        [alphaSnap],
+      ),
+      false,
+    );
 
     // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
+    // even when caller supplies child's expectedOperationId and expectedExecutionEpoch.
     const parentRaced = service.createTask({ title: 'Parent Zero Op Race', directive: 'parent run' });
     const childRaced = service.createTask({ title: 'Child Target Of Raced Parent', directive: 'child run' });
     await service.startExecution(childRaced.taskId, { prompt: 'child run' });
     await waitFor(() => service.taskDashboard(childRaced.taskId).state === 'blocked', 'childRaced blocked');
+    const childRacedSnap = svcAny.coordinator.taskSnapshot(childRaced.taskId);
     const prevTaskIdentity = mutableService.options.taskIdentity;
     const prevSubControl = mutableService.subscriptionControl;
     let enteredParentLookup: (() => void) | undefined;
@@ -1831,7 +1853,11 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         claims: [{ taskId: childRaced.taskId, occurrenceId: 'occ-parent-race-1' }],
       }],
     };
-    const parentRacePromise = service.continueTask(parentRaced.taskId, { idempotencyKey: 'parent-zero-op-race-key' });
+    const parentRacePromise = service.continueTask(parentRaced.taskId, {
+      expectedOperationId: childRacedSnap.operationId,
+      expectedExecutionEpoch: childRacedSnap.executionEpoch,
+      idempotencyKey: 'parent-zero-op-race-key',
+    });
     await waitParentLookup;
     await service.startExecution(parentRaced.taskId, { prompt: 'parent op 1 during lookup' });
     await waitFor(() => service.taskDashboard(parentRaced.taskId).state === 'blocked', 'parentRaced epoch 1 settled');
@@ -1842,6 +1868,47 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     );
     mutableService.options.taskIdentity = prevTaskIdentity;
     mutableService.subscriptionControl = prevSubControl;
+
+    // 3g-c. task.read_result pins target execution across parent->child transition before task.resume
+    const pinParent = service.createTask({ title: 'Pin Parent', directive: 'pin parent' });
+    const pinChild = service.createTask({ title: 'Pin Child', directive: 'pin child' });
+    await service.startExecution(pinChild.taskId, { prompt: 'pin child' });
+    await waitFor(() => service.taskDashboard(pinChild.taskId).state === 'blocked', 'pinChild blocked');
+    const pinPrevTaskIdentity = mutableService.options.taskIdentity;
+    const pinPrevSubControl = mutableService.subscriptionControl;
+    mutableService.options.taskIdentity = {
+      read: async ({ taskId: readId }: { readonly taskId: { readonly value: string } }) =>
+        readId.value === pinParent.taskId.value
+          ? { taskId: pinParent.taskId, source: { requirementId: 'req-pin-1' } }
+          : undefined,
+    };
+    mutableService.subscriptionControl = {
+      list: async () => [{
+        subscription: { subscriptionId: 'sub-pin-1', goalId: 'req-pin-1', scheduleRevision: 1, state: 'active', busyPolicy: 'skip', currentOccurrenceOrdinal: 1 },
+        claims: [{ taskId: pinChild.taskId, occurrenceId: 'occ-pin-1' }],
+      }],
+    };
+    const pinReadSelectors = new Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>();
+    const pinInteraction = {
+      interactionId: 'int-pin-1',
+      inputRevision: 1,
+      sourceRef: 'ui:pin',
+      rawInput: `Continue ${pinParent.taskId.value}`,
+      receivedAt: '2026-11-29T00:00:00.000Z',
+      state: 'matching',
+    };
+    const pinReader = (svcAny as unknown as { explicitTaskResultReader: (i: unknown, m: unknown) => (id: string) => Promise<unknown> })
+      .explicitTaskResultReader(pinInteraction, pinReadSelectors);
+    const pinResumer = (svcAny as unknown as { explicitTaskResumer: (i: unknown, m: unknown) => (id: string) => Promise<unknown> })
+      .explicitTaskResumer(pinInteraction, pinReadSelectors);
+    await pinReader(pinParent.taskId.value);
+    await service.startExecution(pinParent.taskId, { prompt: 'pin parent own exec after read' });
+    await waitFor(() => service.taskDashboard(pinParent.taskId).state === 'blocked', 'pinParent own exec settled');
+    const pinResumeResult = await pinResumer(pinParent.taskId.value) as { readonly continuation: string; readonly blocker?: { readonly code?: string } };
+    assert.equal(pinResumeResult.continuation, 'blocked');
+    assert.equal(pinResumeResult.blocker?.code, 'task.continue.stale-source');
+    mutableService.options.taskIdentity = pinPrevTaskIdentity;
+    mutableService.subscriptionControl = pinPrevSubControl;
 
     // 3h. Child producer invocationId & operationId match child-run-composition SHA-256 hash
     const sampleParentExec = {
@@ -1887,6 +1954,170 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     const failedStatusTurn = failedTopic.turns.find((t) => t.interactionId === failInteract && t.statusFacts?.error);
     assert.equal(failedStatusTurn?.statusFacts?.error?.message?.includes('PRIVATE'), false, 'statusFacts.error.message must strip thinking blocks');
     assert.equal(failedStatusTurn?.statusFacts?.error?.message?.includes('inner'), false, 'statusFacts.error.message must strip nested thinking blocks');
+
+    // 4a-1. Mismatched nested <think>/<thinking> close must not leak inner private text
+    assert.equal(
+      sanitizeSummaryOutput('<think>PRIVATE <thinking>inner</thinking> LEAK</think>boom').trim(),
+      'boom',
+    );
+    assert.equal(
+      sanitizeSummaryOutput('<thinking>PRIVATE <think>inner</think> LEAK</thinking>ok').trim(),
+      'ok',
+    );
+
+    // 4a-2. HTTP error response sanitizes deep nested cause chains
+    const httpErrRoot = await mkdtemp(join(tmpdir(), 'humanagent-http-cause-sanitize-'));
+    const runtimeHttpSanitize = await startUiRuntime({
+      mode: 'fake',
+      organId,
+      binding,
+      accessControl: await AccessControlService.open({ credentialPath: join(httpErrRoot, 'access.json'), create: true }),
+      port: new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+      productRoot: join(httpErrRoot, 'product'),
+      checkpointRoot: join(httpErrRoot, 'checkpoints'),
+      evidenceRoot: join(httpErrRoot, 'evidence'),
+      uiRoot: join(process.cwd(), 'packages/ui/static'),
+      projectKey: 'project-http-cause-sanitize',
+      workspaceRoot: httpErrRoot,
+      explicitBrainInterpreter: {
+        async interpret() {
+          const deepCause = new Error('<thinking>DEEP_SECRET</thinking>deep visible');
+          const midCause = new Error('<think>MID_SECRET</think>mid visible', { cause: deepCause });
+          throw new Error('<think>TOP_SECRET</think>top visible', { cause: midCause });
+        },
+      },
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-http-cause-sanitize',
+        roleId: 'execution',
+      },
+    });
+    try {
+      const httpInputRes = await fetch(`${runtimeHttpSanitize.server.url}/api/explicit/inputs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sourceRef: 'ui:http-cause', rawInput: 'trigger deep cause', channel: 'business' }),
+      });
+      assert.equal(httpInputRes.status, 201);
+      const { interactionId: httpInteractId } = await httpInputRes.json() as { readonly interactionId: string };
+      const httpInterpretRes = await fetch(`${runtimeHttpSanitize.server.url}/api/explicit/interactions/${encodeURIComponent(httpInteractId)}/interpret`, {
+        method: 'POST',
+      });
+      const bodyText = await httpInterpretRes.text();
+      assert.equal(bodyText.includes('DEEP_SECRET'), false);
+      assert.equal(bodyText.includes('MID_SECRET'), false);
+      assert.equal(bodyText.includes('TOP_SECRET'), false);
+    } finally {
+      await runtimeHttpSanitize.server.close();
+      await rm(httpErrRoot, { recursive: true, force: true });
+    }
+
+    // 4a-3. Failed operation.prepared journal append does not advance coordinator lastExecutionSeq or allocation
+    const coordFailRoot = await mkdtemp(join(tmpdir(), 'humanagent-coord-append-fail-'));
+    try {
+      const coordSvc = createTestService(
+        coordFailRoot,
+        new FakeReplayExecutionRuntimePort({
+          binding,
+          stepDelayMs: 5,
+          replay: [{ kind: 'terminal', state: 'blocked', summary: 'v1 blocked', terminalState: 'blocked' }],
+        }),
+      );
+      const coordSvcAny = coordSvc as unknown as {
+        coordinator: RuntimeTaskCoordinator;
+        journal?: UiRuntimeJournal;
+      };
+      const failTask = coordSvc.createTask({ title: 'Fail Prepared Append', directive: 'v1' });
+      await coordSvc.startExecution(failTask.taskId, { prompt: 'v1' });
+      await waitFor(() => coordSvc.taskDashboard(failTask.taskId).state === 'blocked', 'failTask epoch 1 blocked');
+      await coordSvc.updateTask(failTask.taskId, { directive: 'v2' });
+      const beforeFailSnap = coordSvcAny.coordinator.taskSnapshot(failTask.taskId);
+      const innerJournal = (coordSvcAny.coordinator as unknown as { journal: UiRuntimeJournal }).journal;
+      const origAppend = innerJournal.append.bind(innerJournal);
+      (innerJournal as unknown as { append: (rec: { readonly kind: string }) => void }).append = (rec) => {
+        if (rec.kind === 'operation.prepared') throw new Error('disk full on operation.prepared');
+        return origAppend(rec as never);
+      };
+      await assert.rejects(
+        () => coordSvc.startExecution(failTask.taskId, { prompt: 'v2' }),
+        /disk full on operation\.prepared/,
+      );
+      const afterFailSnap = coordSvcAny.coordinator.taskSnapshot(failTask.taskId);
+      assert.equal(afterFailSnap.lastExecutionSeq, beforeFailSnap.lastExecutionSeq);
+      assert.equal(afterFailSnap.operationId, beforeFailSnap.operationId);
+      assert.equal((afterFailSnap.directiveSeq ?? 0) > (afterFailSnap.lastExecutionSeq ?? 0), true);
+    } finally {
+      await rm(coordFailRoot, { recursive: true, force: true });
+    }
+
+    // 4a-4. Failed C07 resumePartial persistence rolls back in-memory resumed/matching state
+    const c07PersistRoot = await mkdtemp(join(tmpdir(), 'humanagent-c07-persist-fail-'));
+    try {
+      const c07Service = createTestService(
+        c07PersistRoot,
+        new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 1 }),
+        {
+          async interpret(input) {
+            return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'unexpected interpret' };
+          },
+        },
+      );
+      const c07IntId = await c07Service.receiveExplicitInput({ sourceRef: 'ui:c07-persist', rawInput: 'c07 partial', channel: 'business' });
+      const c07Any = c07Service as unknown as {
+        explicitIntake: {
+          beginMatching: (id: string) => Promise<void>;
+          inputRevision: (id: string) => number;
+          recordPartial: (id: string, input: {
+            readonly kind: 'partial';
+            readonly partialRef: string;
+            readonly interactionId: string;
+            readonly inputRevision: number;
+            readonly turnId: string;
+            readonly failedAttempt: number;
+            readonly maxAttempts: number;
+            readonly recoverable: true;
+            readonly errors: readonly { readonly path: string; readonly message: string }[];
+            readonly userMessage: string;
+          }) => void;
+          inspect: (id: string) => Promise<{ readonly state: string; readonly partial?: { readonly partialRef: string; readonly resumed?: boolean } }>;
+        };
+        persistExplicitBrainState: () => void;
+      };
+      await c07Any.explicitIntake.beginMatching(c07IntId);
+      c07Any.explicitIntake.recordPartial(c07IntId, {
+        kind: 'partial',
+        partialRef: 'partial-rollback-1',
+        interactionId: c07IntId,
+        inputRevision: c07Any.explicitIntake.inputRevision(c07IntId),
+        turnId: 'turn-rollback-1',
+        failedAttempt: 1,
+        maxAttempts: 2,
+        recoverable: true,
+        errors: [{ path: 'answer', message: 'incomplete' }],
+        userMessage: 'partial step',
+      });
+      const origPersist = c07Any.persistExplicitBrainState.bind(c07Any);
+      let failPersist = true;
+      c07Any.persistExplicitBrainState = () => {
+        if (failPersist) throw new Error('disk full on explicit state persist');
+        origPersist();
+      };
+      await assert.rejects(
+        () => c07Service.continueExplicitPartial({ interactionId: c07IntId, partialRef: 'partial-rollback-1' }),
+        /disk full on explicit state persist/,
+      );
+      const afterPartialFail = await c07Any.explicitIntake.inspect(c07IntId);
+      assert.equal(afterPartialFail.state, 'partial');
+      assert.equal(Boolean(afterPartialFail.partial?.resumed), false);
+      failPersist = false;
+      await assert.rejects(
+        () => c07Service.interpretExplicitInput({ interactionId: c07IntId }),
+        /explicit input cannot be interpreted from partial/,
+      );
+    } finally {
+      await rm(c07PersistRoot, { recursive: true, force: true });
+    }
 
     // 4b. Legacy operation.started replay without operation.prepared (executedDirectiveRevision === undefined) keeps child's newer directive
     const legacyReplayDir = join(root, 'legacy-started-only');

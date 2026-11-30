@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   assertOccurrenceClaimFence,
   assertOccurrenceClaimable,
@@ -154,6 +155,12 @@ function stateFromJournal(records: readonly { readonly payload?: Record<string, 
   return cloneState(EMPTY);
 }
 
+const SCOPED_CLAIM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function legacySafeClaimToken(occurrenceId: string): string {
+  return createHash('sha256').update(occurrenceId).digest('hex').slice(0, 20);
+}
+
 function normalizeSnapshot(input: SubscriptionSnapshot): SubscriptionSnapshot {
   validateSubscription(input.subscription);
   validateExecutionPolicyDefinition(input.policy);
@@ -168,9 +175,25 @@ function normalizeSnapshot(input: SubscriptionSnapshot): SubscriptionSnapshot {
     claims: input.claims.map((claim) => {
       validateOccurrenceClaim(claim);
       const claimHash = executionPolicyHash(claim.policy);
-      return claim.policyHash === canonicalJsonStringify(claim.policy)
-        ? { ...claim, policyHash: claimHash }
-        : claim;
+      const normalizedHash = claim.policyHash === canonicalJsonStringify(claim.policy)
+        ? claimHash
+        : claim.policyHash;
+      const token = legacySafeClaimToken(claim.occurrenceId);
+      const taskId = SCOPED_CLAIM_ID_PATTERN.test(claim.taskId.value)
+        ? claim.taskId
+        : { scope: 'task' as const, value: `scheduled-task-${token}` };
+      const operationId = SCOPED_CLAIM_ID_PATTERN.test(claim.operationId.value)
+        ? claim.operationId
+        : { scope: 'operation' as const, value: `scheduled-operation-${token}` };
+      if (normalizedHash === claim.policyHash && taskId === claim.taskId && operationId === claim.operationId) {
+        return claim;
+      }
+      return {
+        ...claim,
+        policyHash: normalizedHash,
+        taskId,
+        operationId,
+      };
     }),
     settlements: input.settlements ?? [] as readonly OccurrenceSettlementRecord[],
   };

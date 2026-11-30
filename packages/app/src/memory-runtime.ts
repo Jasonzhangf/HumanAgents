@@ -762,13 +762,42 @@ function assertPendingExplicitSubmissionBinding(input: {
   }
 }
 
-async function publishPendingExplicitSubmission(input: {
-  readonly pending: PendingExplicitSubmission;
+function matchesLegacyCheckpointDigest(
+  submission: MemorySubmission,
+  content: { readonly sourceRef: string; readonly sourceDigest: string; readonly text: string },
+  textDigest: string,
+): boolean {
+  if (content.sourceDigest !== textDigest) return false;
+  if (submission.contentRef.startsWith('humanagent://checkpoint/')) {
+    const checkpointId = submission.contentRef.slice('humanagent://checkpoint/'.length);
+    if (submission.contentDigest !== `checkpoint:${checkpointId}`) return false;
+    try {
+      const parsed = JSON.parse(content.text) as { readonly id?: { readonly value?: unknown } };
+      return parsed.id?.value === checkpointId;
+    } catch {
+      return false;
+    }
+  }
+  if (submission.contentRef.startsWith('humanagent://checkpoint-closure/')) {
+    const closureId = submission.contentRef.slice('humanagent://checkpoint-closure/'.length);
+    if (submission.contentDigest !== content.text) return false;
+    try {
+      const parsed = JSON.parse(content.text) as { readonly closureId?: unknown };
+      return parsed.closureId === closureId;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function verifyAndReadExplicitSubmissionEvidence(input: {
+  readonly submission: MemorySubmission;
+  readonly scope: ScopeRef;
   readonly evidenceSource: MemoryEvidenceSourcePort;
-  readonly ports: EventBusPorts;
-}): Promise<void> {
-  const { submission, scope, executionEpoch, occurredAt, streamId } = input.pending;
-  const unsupportedEvidence = submission.evidenceRefs.find((ref) => ref !== submission.contentRef);
+  readonly allowLegacyCheckpointDigest?: boolean;
+}): Promise<{ readonly evidence: EvidenceRef }> {
+  const unsupportedEvidence = input.submission.evidenceRefs.find((ref) => ref !== input.submission.contentRef);
   if (unsupportedEvidence !== undefined) {
     throw new AppLifecycleError(
       'memory-explicit-submission-evidence-unsupported',
@@ -778,33 +807,56 @@ async function publishPendingExplicitSubmission(input: {
     );
   }
   const contentEvidence: EvidenceRef = {
-    evidenceId: id('evidence', `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`),
+    evidenceId: id('evidence', `memory-submission-${createHash('sha256').update(input.submission.submissionId).digest('hex')}`),
     kind: 'operation',
     source: OWNER,
-    locator: submission.contentRef,
-    digest: submission.contentDigest,
-    scope,
+    locator: input.submission.contentRef,
+    digest: input.submission.contentDigest,
+    scope: input.scope,
   };
   const content = await input.evidenceSource.read({
-    projectKey: submission.projectKey,
-    scope: scope.taskId === undefined
-      ? { kind: 'organ', organId: scope.organId }
-      : { kind: 'task', organId: scope.organId, taskId: scope.taskId },
+    projectKey: input.submission.projectKey,
+    scope: input.scope.taskId === undefined
+      ? { kind: 'organ', organId: input.scope.organId }
+      : { kind: 'task', organId: input.scope.organId, taskId: input.scope.taskId },
     evidence: contentEvidence,
   });
+  const textDigest = `sha256:${createHash('sha256').update(content.text).digest('hex')}`;
+  const exactDigestMatch = content.sourceDigest === input.submission.contentDigest
+    && textDigest === input.submission.contentDigest;
+  const legacyDigestMatch = input.allowLegacyCheckpointDigest === true
+    && matchesLegacyCheckpointDigest(input.submission, content, textDigest);
   if (
-    content.sourceRef !== submission.contentRef
-    || content.sourceDigest !== submission.contentDigest
-    || `sha256:${createHash('sha256').update(content.text).digest('hex')}` !== submission.contentDigest
+    content.sourceRef !== input.submission.contentRef
     || !content.text.trim()
+    || (!exactDigestMatch && !legacyDigestMatch)
   ) {
     throw new AppLifecycleError(
       'memory-explicit-submission-evidence-invalid',
-      `explicit submission content digest or identity drifted: ${submission.contentRef}`,
+      `explicit submission content digest or identity drifted: ${input.submission.contentRef}`,
       'refresh the submitted content evidence before requesting memory analysis',
       OWNER,
     );
   }
+  return {
+    evidence: legacyDigestMatch
+      ? { ...contentEvidence, digest: content.sourceDigest }
+      : contentEvidence,
+  };
+}
+
+async function publishPendingExplicitSubmission(input: {
+  readonly pending: PendingExplicitSubmission;
+  readonly evidenceSource: MemoryEvidenceSourcePort;
+  readonly ports: EventBusPorts;
+}): Promise<void> {
+  const { submission, scope, executionEpoch, occurredAt, streamId } = input.pending;
+  const { evidence: contentEvidence } = await verifyAndReadExplicitSubmissionEvidence({
+    submission,
+    scope,
+    evidenceSource: input.evidenceSource,
+    allowLegacyCheckpointDigest: true,
+  });
   const hashedMessageId = `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`;
   const legacyMessageId = `memory-submission-${submission.submissionId}`;
   const existingLegacy = legacyMessageId === hashedMessageId
@@ -832,44 +884,9 @@ async function validateExplicitSubmissionEvidence(input: {
   readonly submission: MemorySubmission;
   readonly scope: ScopeRef;
   readonly evidenceSource: MemoryEvidenceSourcePort;
+  readonly allowLegacyCheckpointDigest?: boolean;
 }): Promise<void> {
-  const unsupportedEvidence = input.submission.evidenceRefs.find((ref) => ref !== input.submission.contentRef);
-  if (unsupportedEvidence !== undefined) {
-    throw new AppLifecycleError(
-      'memory-explicit-submission-evidence-unsupported',
-      `explicit submission evidence cannot be verified without a digest: ${unsupportedEvidence}`,
-      'submit only the verified contentRef until the evidence source can provide a digest',
-      OWNER,
-    );
-  }
-  const contentEvidence: EvidenceRef = {
-    evidenceId: id('evidence', `memory-submission-${createHash('sha256').update(input.submission.submissionId).digest('hex')}`),
-    kind: 'operation',
-    source: OWNER,
-    locator: input.submission.contentRef,
-    digest: input.submission.contentDigest,
-    scope: input.scope,
-  };
-  const content = await input.evidenceSource.read({
-    projectKey: input.submission.projectKey,
-    scope: input.scope.taskId === undefined
-      ? { kind: 'organ', organId: input.scope.organId }
-      : { kind: 'task', organId: input.scope.organId, taskId: input.scope.taskId },
-    evidence: contentEvidence,
-  });
-  if (
-    content.sourceRef !== input.submission.contentRef
-    || content.sourceDigest !== input.submission.contentDigest
-    || `sha256:${createHash('sha256').update(content.text).digest('hex')}` !== input.submission.contentDigest
-    || !content.text.trim()
-  ) {
-    throw new AppLifecycleError(
-      'memory-explicit-submission-evidence-invalid',
-      `explicit submission content digest or identity drifted: ${input.submission.contentRef}`,
-      'refresh the submitted content evidence before requesting memory analysis',
-      OWNER,
-    );
-  }
+  await verifyAndReadExplicitSubmissionEvidence(input);
 }
 
 function explicitSubmissionScope(input: {
@@ -2428,6 +2445,7 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
           submission,
           scope: existingPending.scope,
           evidenceSource: explicitSubmissionEvidenceSource,
+          allowLegacyCheckpointDigest: true,
         });
         if (canonicalJsonStringify(existingPending.submission) !== canonicalJsonStringify(submission)) {
           throw new AppLifecycleError(

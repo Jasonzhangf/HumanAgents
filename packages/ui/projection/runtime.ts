@@ -372,20 +372,33 @@ function isFailed(state: LifecycleState): boolean {
 }
 
 const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?:\s[^>]*)?>/giu;
-const THINKING_INNER_BLOCK_PATTERN = /<(think(?:ing)?)(?:\s[^>]*)?>(?:(?!<\/?\1(?:\s|>))[\s\S])*?<\/\1(?:\s[^>]*)?>/giu;
-const THINKING_UNCLOSED_PATTERN = /<think(?:ing)?(?:\s[^>]*)?>[\s\S]*$/giu;
 const TOOL_RESULT_ID_PATTERN = /\bprovider-[a-z0-9]+-tool-result-output-provider-tool-result-call-[a-z0-9-]+\b/giu;
 const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s·]*)?/giu;
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu;
 
 function stripThinkingBlocks(value: string): string {
-  let current = value;
-  while (true) {
-    const next = current.replace(THINKING_INNER_BLOCK_PATTERN, '');
-    if (next === current) break;
-    current = next;
+  const tagPattern = /<(\/)?think(?:ing)?(?:\s[^>]*)?(\/?)>/giu;
+  let result = '';
+  let lastIndex = 0;
+  let depth = 0;
+  for (const match of value.matchAll(tagPattern)) {
+    const index = match.index ?? 0;
+    const isClose = match[1] === '/';
+    const isSelfClosing = !isClose && match[2] === '/';
+    if (depth === 0) {
+      result += value.slice(lastIndex, index);
+    }
+    if (!isClose) {
+      if (!isSelfClosing) depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+    }
+    lastIndex = index + match[0].length;
   }
-  return current.replace(THINKING_UNCLOSED_PATTERN, '');
+  if (depth === 0) {
+    result += value.slice(lastIndex);
+  }
+  return result;
 }
 
 export function sanitizeUserVisibleOutput(value: string): string {

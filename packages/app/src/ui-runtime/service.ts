@@ -6815,16 +6815,19 @@ export class UiRuntimeService {
 
   private explicitTaskResultReader(
     interaction: ExplicitInteractionSnapshot,
-    readSelectors?: Map<string, { readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+    readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
   ): (taskId: string) => Promise<unknown> {
     return async (rawTaskId) => {
       const { task, execution, ambiguous } = await this.explicitTaskTarget(interaction, rawTaskId);
       if (execution === undefined) return { taskId: rawTaskId, title: task.title, status: task.state,
         publicationState: 'ambiguous', executionTaskIds: ambiguous, commits: [], resultAvailable: false };
-      readSelectors?.set(execution.taskId.value, {
+      const selector = {
+        executionTaskId: execution.taskId.value,
         ...(execution.operationId === undefined ? {} : { expectedOperationId: execution.operationId }),
         ...(execution.executionEpoch === undefined ? {} : { expectedExecutionEpoch: execution.executionEpoch }),
-      });
+      };
+      readSelectors?.set(rawTaskId, selector);
+      readSelectors?.set(execution.taskId.value, selector);
       const binding = publicOutputBindingFor(execution, this.options.organId);
       const result = selectProductOutput(await this.authoritativePublicOutputForTask(execution.taskId), binding);
       return { taskId: rawTaskId, title: task.title, executionTaskId: execution.taskId.value, status: execution.state,
@@ -6847,9 +6850,9 @@ export class UiRuntimeService {
     const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
     if (negativeOrMeta.test(latestUtterance)) return false;
     const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
-    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold\s+off|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
+    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
     if (conditionalOrDeferred.test(unquotedLatest)) return false;
-    const unparsedAfterQuote = /["”」]\s+(?!(?:please|pls|now|immediately|today|asap)\b)[A-Za-z\u4e00-\u9fff]/i;
+    const unparsedAfterQuote = /["”」][\s,;:.!?，。；：、]+(?!(?:please|pls|now|immediately|today|asap)(?:[\s,.!?。！？]*$))[A-Za-z\u4e00-\u9fff]/i;
     if (unparsedAfterQuote.test(latestUtterance)) return false;
     const explicitQuestion = /[?？]\s*$/.test(latestUtterance)
       || /^(?:what|why|how|when|where|who|which|should|could|would|can|do|does|did|is|are|may|might)\b/i.test(latestUtterance)
@@ -6995,7 +6998,7 @@ export class UiRuntimeService {
 
   private explicitTaskResumer(
     interaction: ExplicitInteractionSnapshot,
-    readSelectors?: Map<string, { readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+    readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
   ): (taskId: string) => Promise<unknown> {
     return async (rawTaskId) => {
       const { task, execution, ambiguous } = await this.explicitTaskTarget(interaction, rawTaskId);
@@ -7023,6 +7026,25 @@ export class UiRuntimeService {
           '请先明确确认继续目标任务后重试',
           403,
         );
+      }
+      const selector = readSelectors?.get(rawTaskId) ?? readSelectors?.get(execution.taskId.value);
+      if (selector !== undefined && (
+        selector.executionTaskId !== execution.taskId.value
+        || selector.expectedOperationId !== execution.operationId
+        || selector.expectedExecutionEpoch !== execution.executionEpoch
+      )) {
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: execution.taskId.value,
+          status: execution.state,
+          continuation: 'blocked',
+          blocker: {
+            code: 'task.continue.stale-source',
+            reason: '该任务的执行轮次在读取结果后已发生变化，当前操作已过期，请刷新后查看最新状态。',
+            nextStep: execution.nextStep || '重新读取任务结果后再试',
+          },
+        };
       }
       if (['running', 'settling', 'admitted'].includes(execution.state)) {
         return {
@@ -7062,9 +7084,12 @@ export class UiRuntimeService {
         };
       }
       try {
-        const selector = readSelectors?.get(execution.taskId.value);
         const outcome = await this.continueTaskWithReceipt(execution.taskId, {
-          ...(selector?.expectedOperationId === undefined ? {} : { expectedOperationId: selector.expectedOperationId }),
+          ...(selector === undefined
+            ? {}
+            : selector.expectedOperationId === undefined
+              ? { requireNoOperation: true }
+              : { expectedOperationId: selector.expectedOperationId }),
           ...(selector?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: selector.expectedExecutionEpoch }),
           idempotencyKey: `explicit:${interaction.interactionId}:${interaction.inputRevision ?? 1}:${execution.taskId.value}`,
         });
@@ -9523,6 +9548,7 @@ export class UiRuntimeService {
     options?: {
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
       readonly idempotencyKey?: string;
       readonly parentTaskId?: string;
     },
@@ -9556,9 +9582,7 @@ export class UiRuntimeService {
       }
       const executionId = resolved.executionTaskId;
       const assertPreAsyncParentUnchanged = (): void => {
-        if (executionId.value !== taskId.value
-          && options?.expectedOperationId === undefined
-          && options?.expectedExecutionEpoch === undefined) {
+        if (executionId.value !== taskId.value) {
           const preTarget = preAsyncSnapshots.get(taskId.value);
           if (preTarget !== undefined) {
             const currentTarget = this.coordinatorOrQueuedTaskSnapshot(taskId);
@@ -9629,13 +9653,15 @@ export class UiRuntimeService {
           return { dashboard, executionSnapshot };
         };
         const preSync = preAsyncSnapshots.get(executionId.value);
-        const preRequireNoOperation = options?.expectedOperationId === undefined
-          && options?.expectedExecutionEpoch === undefined
-          && preSync !== undefined
-          && preSync.operationId === undefined
-          && preSync.executionEpoch === undefined;
+        const preRequireNoOperation = options?.requireNoOperation === true
+          || (options?.expectedOperationId === undefined
+            && options?.expectedExecutionEpoch === undefined
+            && preSync !== undefined
+            && preSync.operationId === undefined
+            && preSync.executionEpoch === undefined);
         const initialExpected = options?.expectedOperationId === undefined
           && options?.expectedExecutionEpoch === undefined
+          && options?.requireNoOperation !== true
           && preSync !== undefined
           ? (preRequireNoOperation
             ? { requireNoOperation: true }
@@ -10127,8 +10153,14 @@ export class UiRuntimeService {
           return await this.continueExplicitPartial({ ...input, partialRef: snapshot.partial.partialRef });
         }
         if (snapshot.state === 'received') {
+          const beforeBegin = this.explicitIntake.exportState();
           await this.explicitIntake.beginMatching(input.interactionId);
-          this.persistExplicitBrainState();
+          try {
+            this.persistExplicitBrainState();
+          } catch (persistError) {
+            this.explicitIntake.restoreState(beforeBegin);
+            throw persistError;
+          }
           snapshot = await this.explicitIntake.inspect(input.interactionId);
         }
         if (snapshot.state !== 'matching') {
@@ -10171,7 +10203,15 @@ export class UiRuntimeService {
       const existing = this.explicitPartialContinuations.get(input.interactionId);
       if (existing !== undefined) return await existing;
       if (snapshot.partial.resumed && snapshot.state !== 'matching' && snapshot.state !== 'partial') return snapshot;
-      if (this.explicitIntake.resumePartial(input.interactionId, input.partialRef)) this.persistExplicitBrainState();
+      const beforeResume = this.explicitIntake.exportState();
+      if (this.explicitIntake.resumePartial(input.interactionId, input.partialRef)) {
+        try {
+          this.persistExplicitBrainState();
+        } catch (persistError) {
+          this.explicitIntake.restoreState(beforeResume);
+          throw persistError;
+        }
+      }
       const execution = (async () => {
         try {
           return await this.settleExplicitInterpretation(await this.explicitIntake.inspect(input.interactionId));
@@ -10208,7 +10248,7 @@ export class UiRuntimeService {
       || requestCandidateContext.candidates.some((c) => c.taskId !== undefined);
     const allowsContinuation = hasContinuableCandidate
       && this.isExplicitTaskContinuationAuthorized(snapshot, undefined, undefined, taskSnapshots);
-    const readSelectors = new Map<string, { readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>();
+    const readSelectors = new Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>();
     if (snapshot.failure !== undefined && this.explicitIntake.clearActiveFailure(snapshot.interactionId)) {
       const beforeClear = snapshot.failure;
       try {

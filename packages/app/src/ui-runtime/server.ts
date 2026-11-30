@@ -407,12 +407,17 @@ function sanitizeHttpErrorMessage(value: string): string {
   return /<think/iu.test(value) ? (sanitizeSummaryOutput(value).trim() || '请求执行出现异常') : value;
 }
 
-function sanitizeHttpErrorBody<T extends { readonly message: string; readonly cause?: { readonly code?: string; readonly ownerId?: string; readonly message: string } }>(body: T): T {
+type HttpErrorBodyLike = {
+  readonly message: string;
+  readonly cause?: HttpErrorBodyLike;
+};
+
+function sanitizeHttpErrorBody<T extends HttpErrorBodyLike>(body: T, seen: Set<object> = new Set()): T {
+  if (seen.has(body)) return body;
+  seen.add(body);
   const message = sanitizeHttpErrorMessage(body.message);
-  const cause = body.cause === undefined
-    ? undefined
-    : { ...body.cause, message: sanitizeHttpErrorMessage(body.cause.message) };
-  if (message === body.message && cause?.message === body.cause?.message) return body;
+  const cause = body.cause === undefined ? undefined : sanitizeHttpErrorBody(body.cause, seen);
+  if (message === body.message && cause === body.cause) return body;
   return {
     ...body,
     message,

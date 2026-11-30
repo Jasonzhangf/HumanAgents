@@ -3422,9 +3422,7 @@ export class RuntimeTaskCoordinator {
         ...(input.role === undefined ? {} : { role: input.role }),
         ...(input.configuredAgentId === undefined ? {} : { configuredAgentId: input.configuredAgentId }),
       });
-      operation.allocation = allocation;
-      record.allocation = allocation;
-      record.lastExecutionSeq = ++this.mutationSeq;
+      const nextMutationSeq = this.mutationSeq + 1;
       this.journal?.append({
         kind: 'operation.prepared',
         allocation,
@@ -3432,6 +3430,10 @@ export class RuntimeTaskCoordinator {
         operationCounter,
         cycleCounter,
       });
+      this.mutationSeq = nextMutationSeq;
+      operation.allocation = allocation;
+      record.allocation = allocation;
+      record.lastExecutionSeq = nextMutationSeq;
       this.journal?.append({
         kind: 'operation.started',
         operationId,

@@ -621,25 +621,53 @@ test('legacy canonical-JSON claim policyHash normalizes identically across list,
             'subscription-a': {
               ...snapshot,
               policyHash: legacyCanonicalHash,
-              claims: snapshot.claims.map((item) => ({ ...item, policyHash: legacyCanonicalHash })),
+              claims: snapshot.claims.map((item) => ({
+                ...item,
+                policyHash: legacyCanonicalHash,
+                taskId: { scope: 'task' as const, value: `scheduled-task-${item.occurrenceId}` },
+                operationId: { scope: 'operation' as const, value: `scheduled-operation-${item.occurrenceId}` },
+              })),
             },
           },
         },
       },
     });
 
-    const expectedReceipt = terminal();
+    let expectedReceipt: ServeTaskTerminalReceipt | undefined;
+    const executionJournal = new JsonlOrganJournal(join(dirname(file), 'legacy-claim-exec.jsonl'));
     const reopened = new SubscriptionControlPort(legacyJournal, scope, legacyFile, {
       ownsFirstAdmissionAuthority: true,
-      executeOccurrence: async () => expectedReceipt,
+      executeOccurrence: async ({ claim: claimArg }) => {
+        await executionJournal.append({
+          commitId: `legacy-claim-${claimArg.operationId.value}`,
+          kind: 'event',
+          scope: {
+            organId: scope.organId,
+            taskId: claimArg.taskId,
+            cycleId: { scope: 'cycle', value: 'cycle-legacy-claim-1' },
+            operationId: claimArg.operationId,
+          },
+          payload: { type: 'legacy-claim-executed' },
+        });
+        const base = terminal(claimArg.taskId);
+        expectedReceipt = {
+          ...base,
+          operationId: claimArg.operationId,
+          verification: { ...base.verification, operationId: claimArg.operationId },
+        };
+        return expectedReceipt;
+      },
     });
     const listed = await reopened.list();
     assert.equal(listed[0]?.policyHash, shaHash);
     const listedClaim = listed[0]?.claims[0];
     assert.ok(listedClaim);
     assert.equal(listedClaim.policyHash, shaHash);
+    assert.equal(listedClaim.taskId.value.includes('::'), false, 'normalized claim taskId satisfies journal scope grammar');
+    assert.equal(listedClaim.operationId.value.includes('::'), false, 'normalized claim operationId satisfies journal scope grammar');
     assert.deepEqual(await reopened.claimRecord(claimed.occurrenceId), listedClaim);
     const receipt = await reopened.consumeExecution(claimed.occurrenceId, listedClaim);
+    assert.ok(expectedReceipt);
     assert.deepEqual(receipt, expectedReceipt);
   });
 });
