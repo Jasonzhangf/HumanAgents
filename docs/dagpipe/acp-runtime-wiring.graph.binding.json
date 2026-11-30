@@ -14,20 +14,20 @@
       "ownerRel": "packages/app/src/agent-driver-composition.ts"
     },
     "open_acp_session": {
-      "ownerPath": "packages/adapters/acp/acp-client-driver.ts",
-      "ownerRel": "packages/adapters/acp/acp-client-driver.ts"
+      "ownerPath": "packages/app/src/agent-driver-composition.ts",
+      "ownerRel": "packages/app/src/agent-driver-composition.ts"
     },
     "run_opencode_adaptor": {
-      "ownerPath": "packages/adapters/acp/opencode.ts",
-      "ownerRel": "packages/adapters/acp/opencode.ts"
+      "ownerPath": "packages/app/src/agent-driver-composition.ts",
+      "ownerRel": "packages/app/src/agent-driver-composition.ts"
     },
     "run_antigravity_shim": {
-      "ownerPath": "packages/adapters/acp/antigravity.ts",
-      "ownerRel": "packages/adapters/acp/antigravity.ts"
+      "ownerPath": "packages/app/src/agent-driver-composition.ts",
+      "ownerRel": "packages/app/src/agent-driver-composition.ts"
     },
     "run_dsh_shim": {
-      "ownerPath": "packages/adapters/acp/dsh.ts",
-      "ownerRel": "packages/adapters/acp/dsh.ts"
+      "ownerPath": "packages/app/src/agent-driver-composition.ts",
+      "ownerRel": "packages/app/src/agent-driver-composition.ts"
     },
     "observe_driver_events": {
       "ownerPath": "packages/app/src/agent-execution.ts",
