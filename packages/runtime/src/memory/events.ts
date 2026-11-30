@@ -177,7 +177,7 @@ function nonEmpty(value: string, label: string): string {
 }
 
 function safeOperationSegment(value: string): boolean {
-  return typeof value === 'string' && value.trim() !== '' && !/[\r\n]/.test(value);
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,96}$/.test(value);
 }
 
 function operationIdForEvent(event: EventRecord): string {

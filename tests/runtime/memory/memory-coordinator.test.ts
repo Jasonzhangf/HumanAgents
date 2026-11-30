@@ -1189,7 +1189,7 @@ test('memory interaction port resolves source identity and reads full source con
         requestId: input.requestId,
         status: 'ready' as const,
         entries: (() => {
-          assert.equal(input.operationId.value, 'memory-source-journal://task-a/1');
+          assert.equal(/^memory-source-[0-9a-f]{24}$/.test(input.operationId.value), true);
           return [{
             memoryId: 'memory-project-a',
             namespace: 'project' as const,
