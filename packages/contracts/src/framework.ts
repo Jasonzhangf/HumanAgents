@@ -343,20 +343,6 @@ export function canonicalMemoryScopeToLegacy(input: CanonicalMemoryScopeCompatib
   return { kind: 'approved-global', organId: { scope: 'organ', value: 'global' } };
 }
 
-export function validateMemoryBinding(input: MemoryBinding): void {
-  nonEmpty(input.bindingRef, 'memory bindingRef');
-  if (input.kind === 'interaction') {
-    nonEmpty(input.interactionScopeId, 'memory interactionScopeId');
-    return;
-  }
-  if ((input as { readonly kind?: string }).kind !== 'task') {
-    throw new ContractError(`unknown memory binding kind: ${(input as { readonly kind?: string }).kind ?? 'missing'}`);
-  }
-  assertScopedTask(input.taskId, 'memory taskId');
-  nonEmpty(input.assignmentId, 'memory assignmentId');
-  assertPositiveSafeInteger(input.executionEpoch, 'memory executionEpoch');
-}
-
 export function validateMemoryActor(input: MemoryActorContext): void {
   nonEmpty(input.actorId, 'memory actorId');
   if (!MEMORY_ACTOR_ROLES.includes(input.roleId)) throw new ContractError(`unknown memory actor role: ${input.roleId}`);
@@ -391,36 +377,6 @@ export function validateEpisodicMemorySource(input: {
   if (!['input', 'checkpoint', 'operation', 'tool', 'output', 'error', 'review'].includes(input.kind)) {
     throw new ContractError(`unknown episodic source kind: ${input.kind}`);
   }
-}
-
-export function validateSemanticMemoryCandidate(input: SemanticMemoryCandidate): void {
-  nonEmpty(input.candidateId, 'semantic candidateId');
-  if (!MEMORY_NAMESPACES.includes(input.namespace)) throw new ContractError('invalid semantic namespace');
-  nonEmpty(input.projectKey, 'semantic projectKey');
-  nonEmpty(input.statement, 'semantic statement');
-  assertRefList(input.entities, 'semantic entities');
-  assertRefList(input.sourceRefs, 'semantic sourceRefs');
-  assertRefList(input.sourceDigests, 'semantic sourceDigests');
-  if (input.sourceRefs.length !== input.sourceDigests.length) throw new ContractError('semantic source refs and digests must match');
-  if (!['observed', 'supported', 'confirmed'].includes(input.confidence)) throw new ContractError('invalid semantic confidence');
-  if (input.validity.kind === 'until') assertValidTime(input.validity.until ?? '', 'semantic validity.until');
-  if (input.validity.kind !== 'open' && input.validity.kind !== 'until') throw new ContractError('invalid semantic validity kind');
-  if (input.review !== 'required' && input.review !== 'approved' && input.review !== 'rejected') throw new ContractError('invalid semantic review state');
-  if (input.supersedes !== undefined) assertRefList(input.supersedes, 'semantic supersedes');
-}
-
-export function validateProceduralMemoryCandidate(input: ProceduralMemoryCandidate): void {
-  nonEmpty(input.candidateId, 'procedural candidateId');
-  if (!MEMORY_NAMESPACES.includes(input.namespace)) throw new ContractError('invalid procedural namespace');
-  nonEmpty(input.projectKey, 'procedural projectKey');
-  nonEmpty(input.name, 'procedural name');
-  nonEmpty(input.intent, 'procedural intent');
-  assertRefList(input.preconditions, 'procedural preconditions');
-  assertNonEmptyRefList(input.steps, 'procedural steps');
-  assertNonEmptyRefList(input.failureBoundaries, 'procedural failureBoundaries');
-  assertNonEmptyRefList(input.successEvidenceRefs, 'procedural successEvidenceRefs');
-  if (!['one-off', 'observed', 'recurring'].includes(input.repeatability)) throw new ContractError('invalid procedural repeatability');
-  if (input.review !== 'required' && input.review !== 'approved' && input.review !== 'rejected') throw new ContractError('invalid procedural review state');
 }
 
 export function validateMemorySubmission(input: MemorySubmission): void {
@@ -606,27 +562,6 @@ export function validateMemoryFollowUpRequest(input: MemoryFollowUpRequest): voi
   if (input.evidenceRefs.length !== input.evidenceDigests.length) throw new ContractError('memory follow-up evidence refs and digests must match');
   assertRefList(input.sourceRefs, 'memory follow-up sourceRefs');
   nonEmpty(input.inputDigest, 'memory follow-up inputDigest');
-}
-
-export function validateMemoryContextPolicy(input: MemoryContextPolicy): void {
-  if (input.namespaces.length === 0) throw new ContractError('memory context policy requires a namespace');
-  for (const namespace of input.namespaces) if (!MEMORY_NAMESPACES.includes(namespace)) throw new ContractError(`unknown memory context namespace: ${namespace}`);
-  if (input.layers.length === 0) throw new ContractError('memory context policy requires a layer');
-  for (const layer of input.layers) {
-    if (!['working', 'episodic', 'semantic', 'procedural'].includes(layer)) throw new ContractError(`unknown memory context layer: ${layer}`);
-  }
-  assertPositiveSafeInteger(input.maxTokenBudget, 'memory context policy maxTokenBudget');
-  if (typeof input.allowCandidates !== 'boolean' || typeof input.evidenceRequired !== 'boolean') {
-    throw new ContractError('memory context policy flags must be boolean');
-  }
-}
-
-export function validateMemoryRecallRequest(input: MemoryRecallRequest): void {
-  nonEmpty(input.agentRuntimeId, 'memory recall agentRuntimeId');
-  nonEmpty(input.bindingRef, 'memory recall bindingRef');
-  nonEmpty(input.projectKey, 'memory recall projectKey');
-  validateMemoryContextPolicy(input.policy);
-  if (input.query !== undefined) nonEmpty(input.query, 'memory recall query');
 }
 
 export interface EventHandlerCommitIntent {
@@ -959,118 +894,6 @@ export function validateAgentBinding(binding: AgentBinding): void {
   nonEmpty(binding.bindingFingerprint, 'bindingFingerprint');
 }
 
-export function validateAgentRequestControl(input: AgentRequestControl): void {
-  if (input.protocolVersion !== 1) throw new ContractError('protocolVersion must be 1');
-  nonEmpty(input.requestId, 'requestId');
-  nonEmpty(input.attemptId, 'attemptId');
-  validateAgentBinding(input.binding);
-  validateAgentProviderBinding(input.providerBinding);
-  nonEmpty(input.contextViewRef, 'contextViewRef');
-  nonEmpty(input.permissionRevision, 'permissionRevision');
-  nonEmpty(input.idempotencyKey, 'idempotencyKey');
-  if (input.replyMode !== 'terminal' && input.replyMode !== 'stream') throw new ContractError('replyMode must be terminal or stream');
-}
-
-export function validateAgentRequestEnvelope(input: AgentRequestEnvelope): void {
-  if (input.version !== 1) throw new ContractError('AgentRequestEnvelope version must be 1');
-  validateAgentRequestControl(input.control);
-  assertRefList(input.data.inputRefs, 'data.inputRefs');
-  nonEmpty(input.data.outputContractRef, 'data.outputContractRef');
-  nonEmpty(input.data.capabilitySetRef, 'data.capabilitySetRef');
-  if (input.data.memoryRecallRefs !== undefined) assertRefList(input.data.memoryRecallRefs, 'data.memoryRecallRefs');
-}
-
-export function validateAgentDriverReceipt(input: AgentDriverReceipt): void {
-  nonEmpty(input.requestId, 'requestId');
-  nonEmpty(input.attemptId, 'attemptId');
-  nonEmpty(input.runtimeId, 'runtimeId');
-  assertPositiveSafeInteger(input.executionEpoch, 'executionEpoch');
-  nonEmpty(input.driverRef, 'driverRef');
-  if (input.providerSessionRef !== undefined) nonEmpty(input.providerSessionRef, 'providerSessionRef');
-  if (input.operationRef !== undefined) nonEmpty(input.operationRef, 'operationRef');
-  if (!DRIVER_RECEIPT_STATUSES.includes(input.status)) throw new ContractError(`unknown driver receipt status: ${input.status}`);
-  validateEvidenceRefs(input.evidenceRefs);
-  if (input.status === 'unknown' && input.operationRef === undefined) {
-    throw new ContractError('unknown driver receipt requires an operation reference for reconcile');
-  }
-}
-
-export function validateAgentDispatchReceipt(input: AgentDispatchReceipt): void {
-  nonEmpty(input.requestId, 'requestId');
-  nonEmpty(input.attemptId, 'attemptId');
-  nonEmpty(input.runtimeId, 'runtimeId');
-  assertPositiveSafeInteger(input.executionEpoch, 'executionEpoch');
-  nonEmpty(input.driverRef, 'driverRef');
-  if (input.operationRef !== undefined) nonEmpty(input.operationRef, 'operationRef');
-  if (!DRIVER_RECEIPT_STATUSES.includes(input.status)) throw new ContractError(`unknown driver receipt status: ${input.status}`);
-  validateEvidenceRefs(input.evidenceRefs);
-  if (input.status === 'unknown' && input.operationRef === undefined) {
-    throw new ContractError('unknown dispatch receipt requires an operation reference for reconcile');
-  }
-}
-
-export function validateAgentObservationEvent(input: AgentObservationEvent): void {
-  nonEmpty(input.requestId, 'requestId');
-  nonEmpty(input.attemptId, 'attemptId');
-  assertPositiveSafeInteger(input.sequence, 'sequence');
-  nonEmpty(input.cursor, 'cursor');
-  nonEmpty(input.kind, 'kind');
-  assertRefList(input.evidenceRefs, 'evidenceRefs');
-}
-
-export function validateAgentResult(input: AgentResult): void {
-  if (!AGENT_SETTLE_STATES.includes(input.status)) throw new ContractError(`unknown agent result status: ${input.status}`);
-  validateEvidenceRefs(input.evidenceRefs);
-}
-
-export function validateAgentStopReceipt(input: AgentStopReceipt): void {
-  validateAgentDriverReceipt(input);
-}
-
-export function validateAgentReconcileResult(input: AgentReconcileResult): void {
-  validateAgentDriverReceipt(input);
-  nonEmpty(input.operationRef, 'operationRef');
-  validateEvidenceRefs(input.evidenceRefs);
-}
-
-export function validateAgentSettleReceipt(input: AgentSettleReceipt): void {
-  validateAgentDriverReceipt(input);
-  if (!AGENT_SETTLE_STATES.includes(input.state)) throw new ContractError(`unknown agent settle state: ${input.state}`);
-  validateEvidenceRefs(input.evidenceRefs);
-}
-
-export function validateAgentCloseReceipt(input: AgentCloseReceipt): void {
-  validateAgentDriverReceipt(input);
-  if (typeof input.closed !== 'boolean') throw new ContractError('closed must be a boolean');
-  validateEvidenceRefs(input.evidenceRefs);
-}
-
-export function validateAgentMessageEnvelope(input: AgentMessageEnvelope): void {
-  if (input.schemaVersion !== 1) throw new ContractError('AgentMessageEnvelope schemaVersion must be 1');
-  nonEmpty(input.messageId, 'messageId');
-  nonEmpty(input.streamId, 'streamId');
-  assertPositiveSafeInteger(input.sequence, 'sequence');
-  if (!MESSAGE_CLASSES.includes(input.class)) throw new ContractError(`unknown agent message class: ${input.class as string}`);
-  nonEmpty(input.kind, 'kind');
-  nonEmpty(input.publisherBindingRef, 'publisherBindingRef');
-  nonEmpty(input.scopeRef, 'scopeRef');
-  nonEmpty(input.payloadRef, 'payloadRef');
-  nonEmpty(input.sourceFactRef, 'sourceFactRef');
-  assertValidTime(input.emittedAt, 'emittedAt');
-  if (input.targetRef !== undefined) nonEmpty(input.targetRef, 'targetRef');
-  if (input.capabilityRef !== undefined) nonEmpty(input.capabilityRef, 'capabilityRef');
-  if (input.correlation.assignmentId !== undefined) nonEmpty(input.correlation.assignmentId, 'correlation.assignmentId');
-  if (input.correlation.requestId !== undefined) nonEmpty(input.correlation.requestId, 'correlation.requestId');
-  if (input.correlation.parentMessageId !== undefined) nonEmpty(input.correlation.parentMessageId, 'correlation.parentMessageId');
-  if (input.correlation.inputRevision !== undefined) nonEmpty(input.correlation.inputRevision, 'correlation.inputRevision');
-  if (input.correlation.taskId !== undefined) assertScopedTask(input.correlation.taskId, 'correlation.taskId');
-  if (input.correlation.operationId !== undefined) {
-    if (input.correlation.operationId.scope !== 'operation' || !input.correlation.operationId.value.trim()) {
-      throw new ContractError('correlation.operationId must be a non-empty operation scoped id');
-    }
-  }
-}
-
 export function validateScopeAcl(input: ScopeAcl): void {
   nonEmpty(input.scopeRef, 'scopeRef');
   nonEmpty(input.principalRef, 'principalRef');
@@ -1104,13 +927,6 @@ export function checkScopeAcl(acl: ScopeAcl, subject: ScopeAclSubject): ScopeAcl
     return { allowed: false, reason: 'message-class-denied' };
   }
   return { allowed: true };
-}
-
-export function assertScopeAcl(acl: ScopeAcl, subject: ScopeAclSubject): void {
-  const decision = checkScopeAcl(acl, subject);
-  if (!decision.allowed) {
-    throw new ContractError(`scope ACL denied: ${decision.reason}`);
-  }
 }
 
 export function assertPermissionRevisionMatches(current: string, expected: string): void {
@@ -1154,36 +970,6 @@ export function validateEventRetryObligation(input: EventRetryObligation): void 
   nonEmpty(input.ownerRef, 'ownerRef');
   nonEmpty(input.failureRef, 'failureRef');
   if (!RETRY_OBLIGATION_STATES.includes(input.state)) throw new ContractError(`unknown retry obligation state: ${input.state}`);
-}
-
-export function validateEventHandlerCommit(input: EventHandlerCommit): void {
-  nonEmpty(input.consumerKey, 'consumerKey');
-  nonEmpty(input.messageId, 'messageId');
-  if ('retryObligation' in input) {
-    validateEventRetryObligation(input.retryObligation);
-    if (input.retryObligation.consumerKey !== input.consumerKey || input.retryObligation.messageId !== input.messageId) {
-      throw new ContractError('retry obligation must match handler commit identity');
-    }
-    if (input.retryObligation.state !== 'pending') {
-      throw new ContractError('retry intent requires a pending retry obligation');
-    }
-    return;
-  }
-  if (!RECEIPT_DISPOSITIONS.includes(input.disposition)) throw new ContractError(`unknown handler commit disposition: ${input.disposition}`);
-  if ((input.disposition as EventConsumerReceiptDisposition) === 'terminal-failure') {
-    throw new ContractError('terminal-failure is reserved for retry exhaustion');
-  }
-  if (input.completionMode !== 'journal-atomic' && input.completionMode !== 'operation-barrier') {
-    throw new ContractError('completionMode must be journal-atomic or operation-barrier');
-  }
-  assertRefList(input.internalEffectFacts, 'internalEffectFacts');
-  assertRefList(input.externalOperationRefs, 'externalOperationRefs');
-  if (input.completionMode === 'journal-atomic' && input.externalOperationRefs.length !== 0) {
-    throw new ContractError('journal-atomic commit cannot carry external operation refs');
-  }
-  if (input.completionMode === 'operation-barrier' && input.externalOperationRefs.length === 0) {
-    throw new ContractError('operation-barrier commit requires external operation refs');
-  }
 }
 
 export function validateCheckpointClosureRecord(input: CheckpointClosureRecord): void {
@@ -1234,46 +1020,6 @@ export function validateCheckpointReentryRecord(input: CheckpointReentryRecord):
     if (fenced.has(epoch)) throw new ContractError('fencedEpochs must not contain duplicates');
     fenced.add(epoch);
   }
-}
-
-export function validateInteractionClosure(input: InteractionClosure): void {
-  nonEmpty(input.interactionScopeId, 'interactionScopeId');
-  nonEmpty(input.requestId, 'requestId');
-  nonEmpty(input.attemptId, 'attemptId');
-  if (!INTERACTION_CLOSURE_DISPOSITIONS.includes(input.disposition)) {
-    throw new ContractError(`unknown interaction closure disposition: ${input.disposition}`);
-  }
-  assertRefList(input.inputRefs, 'inputRefs');
-  assertRefList(input.feedbackRefs, 'feedbackRefs');
-  validateEvidenceRefs(input.evidenceRefs);
-  nonEmpty(input.closureRef, 'closureRef');
-  assertValidTime(input.closedAt, 'closedAt');
-}
-
-export function validateControlWatchdogPolicy(input: ControlWatchdogPolicy): void {
-  assertPositiveSafeInteger(input.maxSilentDurationMs, 'maxSilentDurationMs');
-  assertPositiveSafeInteger(input.maxTurnDurationMs, 'maxTurnDurationMs');
-  assertPositiveSafeInteger(input.maxTotalTurns, 'maxTotalTurns');
-  assertPositiveSafeInteger(input.maxTurnsBetweenProbes, 'maxTurnsBetweenProbes');
-  assertPositiveSafeInteger(input.maxNoProgressTurns, 'maxNoProgressTurns');
-  assertPositiveSafeInteger(input.maxControlRepairAttempts, 'maxControlRepairAttempts');
-}
-
-export function validateControlProbeRecord(input: ControlProbeRecord): void {
-  nonEmpty(input.runtimeRef, 'runtimeRef');
-  nonEmpty(input.requestRef, 'requestRef');
-  nonEmpty(input.turnRef, 'turnRef');
-  if (!CONTROL_PROBE_POINTS.includes(input.probePoint)) throw new ContractError(`unknown control probe point: ${input.probePoint}`);
-  assertValidTime(input.triggeredAt, 'triggeredAt');
-  if (input.requiredSummary !== true) throw new ContractError('control probe requires summary');
-}
-
-export function validateGoalRecord(input: GoalRecord): void {
-  nonEmpty(input.goalId, 'goalId');
-  nonEmpty(input.scopeRef, 'scopeRef');
-  nonEmpty(input.acceptedRevision, 'acceptedRevision');
-  if (!GOAL_STATUSES.includes(input.status)) throw new ContractError(`unknown goal status: ${input.status}`);
-  if (input.status !== 'active') nonEmpty(input.statusReason, 'statusReason');
 }
 
 export function validateSubscription(input: Subscription): void {
@@ -1330,17 +1076,6 @@ export function validateReminder(input: Reminder): void {
   assertPositiveSafeInteger(input.occurrenceOrdinal, 'occurrenceOrdinal');
   if (!REMINDER_STATES.includes(input.state)) throw new ContractError(`unknown reminder state: ${input.state}`);
   assertValidTime(input.dueAt, 'dueAt');
-}
-
-export function validateSchedulerLease(input: SchedulerLease): void {
-  nonEmpty(input.leaseId, 'leaseId');
-  nonEmpty(input.schedulerInstanceId, 'schedulerInstanceId');
-  assertPositiveSafeInteger(input.generation, 'generation');
-  nonEmpty(input.scopeRef, 'scopeRef');
-  assertValidTime(input.acquiredAt, 'acquiredAt');
-  assertValidTime(input.expiresAt, 'expiresAt');
-  if (Date.parse(input.expiresAt) <= Date.parse(input.acquiredAt)) throw new ContractError('lease expiresAt must be later than acquiredAt');
-  if (!LEASE_STATES.includes(input.state)) throw new ContractError(`unknown lease state: ${input.state}`);
 }
 
 export function occurrenceIdempotencyKey(occurrence: Pick<Occurrence, 'subscriptionId' | 'scheduleRevision' | 'occurrenceOrdinal'>): string {

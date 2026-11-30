@@ -5,28 +5,25 @@ import {
   ContractError, assertAgentRuntimeId, assertBusinessPayload, assertCapabilities, assertCheckpointLink, assertContextBudget, assertExecutionEpoch,
   assertAgentLoopCheckpointLink,
   assertNotExpired, assertPermissionRevisionMatches, assertProviderBindingMatch, assertProviderEventEpoch, assertProviderExecutionIdentity, assertProviderExecutionIdentityMatch, assertProviderReadinessBinding,
-  assertScopeAcl,
   assertSameScope, assertScope, checkProviderEventEpoch, checkScopeAcl, classifyOperationSubmission, consumerKey, effectiveOperationScope, id,
   occurrenceIdempotencyKey, operationIdempotencyKey, operationSemanticFingerprint, operationSemanticFingerprintKey, runtimeId,
-  validateAgentCloseReceipt, validateAgentDispatchReceipt, validateAgentDriverReceipt, validateAgentObservationEvent, validateAgentReconcileResult,
   validateAgentLoopBudget, validateAgentLoopBudgetUsage, validateAgentLoopCheckpoint, validateAgentLoopCheckpointRef, validateAgentLoopEventWatermark,
   validateAgentModeState, validateAgentModeTransition, validateContextReplacement, validateContextView,
   validateModeCapabilityProfile, validateModeLease, validateObservationBatch, validateObservationDelta, validateObservationScope,
-  validateAgentRequestEnvelope, validateAgentResult, validateAgentSettleReceipt, validateAgentStopReceipt,
-  validateAgentMessageEnvelope, validateAgentProviderBinding, validateAgentRequestControl,
-  validateCheckpointClosureRecord, validateCheckpointReentryRecord, validateControlProbeRecord, validateControlWatchdogPolicy, validateInteractionClosure,
-  validateEventConsumerCursor, validateEventConsumerReceipt, validateEventHandlerCommit, validateEventRetryObligation, validateExecutionBinding,
-  validateGoalRecord, validateOccurrence, validateProviderBinding, validateProviderCapabilities,
+  validateAgentProviderBinding,
+  validateCheckpointClosureRecord, validateCheckpointReentryRecord,
+  validateEventConsumerCursor, validateEventConsumerReceipt, validateEventRetryObligation, validateExecutionBinding,
+  validateOccurrence, validateProviderBinding, validateProviderCapabilities,
   MEMORY_SCOPE_COMPATIBILITY_VERSION, canonicalMemoryScopeToLegacy,
-  validateCanonicalMemoryScope, validateMemoryActor, validateMemoryBinding, validateMemoryCurationResult, validateMemoryFollowUpRequest,
-  validateMemoryForgettingPlan, validateMemoryForgettingRequest, validateMemoryPromotionReceipt, validateMemoryQueryRequest, validateMemoryRecallRequest,
+  validateCanonicalMemoryScope, validateMemoryActor, validateMemoryCurationResult, validateMemoryFollowUpRequest,
+  validateMemoryForgettingPlan, validateMemoryForgettingRequest, validateMemoryPromotionReceipt, validateMemoryQueryRequest,
   validateMemoryReviewReceipt, validateMemorySubmission, validateProjectSourceUpdateProposal,
-  validateAuditPromptSnapshot, validateEpisodicMemorySource, validateProceduralMemoryCandidate, validateSemanticMemoryCandidate,
+  validateAuditPromptSnapshot, validateEpisodicMemorySource,
   validateProviderCloseResult, validateProviderError, validateProviderEvent, validateProviderReadiness, validateProviderRecoveryResult, validateProviderResumeInput,
   validateInteractionProviderSettlementReceipt,
   validateProviderSettleInput, validateProviderSettlement, validateProviderStartInput, validateProviderStartReceipt, validateProviderStopReceipt,
   validateProviderStopRequest, validateProviderSubmitInput, validateProviderSubmitResult, validateProviderToolResult, validateRequirementEnvelope,
-  validateReminder, validateRuntimeBinding, validateSchedulerLease, validateScopeAcl, validateSubscription,
+  validateReminder, validateRuntimeBinding, validateScopeAcl, validateSubscription,
   validateDraftRevision,
   validateOperationIntentForRegistration, validateOperationResult,
   validateWorkAssignment, validateWorkResult, validateReviewAssignment, validateReviewResult,
@@ -1289,30 +1286,15 @@ const driverBinding = (overrides: Partial<AcpDriverBinding> = {}): AcpDriverBind
   delegatedCapabilities: ['stop'], delegationProofRef: 'fact://proof-a', permissionRevision: 'permission-r1', ...overrides,
 });
 
-test('framework runtime, provider, message, and ACP bindings validate positively and reject forged shapes', () => {
+test('framework runtime and provider bindings validate positively and reject forged shapes', () => {
   assert.doesNotThrow(() => validateRuntimeBinding(runtimeBinding()));
   assert.doesNotThrow(() => validateAgentProviderBinding(providerBindingFramework()));
-  assert.doesNotThrow(() => validateAgentMessageEnvelope(messageEnvelope()));
 
   assert.throws(() => validateRuntimeBinding({ ...runtimeBinding(), executionEpoch: 0 }), ContractError);
   assert.throws(() => validateRuntimeBinding({ ...runtimeBinding(), assignmentId: '   ' }), ContractError);
   assert.throws(() => validateRuntimeBinding({ ...runtimeBinding(), interactionScopeId: 'interaction-a' }), ContractError);
   assert.throws(() => validateRuntimeBinding({ ...runtimeBinding(), taskId: undefined, assignmentId: undefined }), ContractError);
   assert.throws(() => validateAgentProviderBinding({ ...providerBindingFramework(), capabilityDigest: '' }), ContractError);
-  assert.throws(() => validateAgentMessageEnvelope({ ...messageEnvelope(), class: 'nonsense' as never }), ContractError);
-  assert.throws(() => validateAgentMessageEnvelope({ ...messageEnvelope(), payloadRef: '' }), ContractError);
-});
-
-test('agent request control and runtime binding fingerprints reject task/interaction forgery', () => {
-  const request = {
-    protocolVersion: 1 as const, requestId: 'request-a', attemptId: 'attempt-a',
-    binding: { kind: 'task' as const, taskId: task, assignmentId: 'assignment-a', executionEpoch: 1, bindingFingerprint: 'sha256:binding-a' },
-    providerBinding: providerBindingFramework(), contextViewRef: 'context://view-a', permissionRevision: 'permission-r1',
-    idempotencyKey: 'idem-a', replyMode: 'terminal' as const,
-  };
-  assert.doesNotThrow(() => validateAgentRequestControl(request));
-  assert.throws(() => validateAgentRequestControl({ ...request, binding: { kind: 'task' as const, taskId: task, executionEpoch: 1, bindingFingerprint: 'sha256:binding-a', assignmentId: '' } }), ContractError);
-  assert.throws(() => validateAgentRequestControl({ ...request, binding: { kind: 'interaction' as const, interactionScopeId: 'interaction-a', bindingFingerprint: 'sha256:binding-a' }, permissionRevision: '' }), ContractError);
 });
 
 test('versioned driver contract keeps dispatch, observation, result, reconcile, settle, and close separate', async () => {
@@ -1326,69 +1308,6 @@ test('versioned driver contract keeps dispatch, observation, result, reconcile, 
     },
     data: { inputRefs: ['asset://input-a'], outputContractRef: 'contract://output-a', capabilitySetRef: 'capability://set-a' },
   };
-  assert.doesNotThrow(() => validateAgentRequestEnvelope(request));
-  assert.throws(() => validateAgentRequestEnvelope({ ...request, data: { ...request.data, inputRefs: [''] } }), ContractError);
-  assert.throws(() => validateAgentRequestEnvelope({ ...request, data: { ...request.data, capabilitySetRef: ' ' } }), ContractError);
-  assert.doesNotThrow(() => validateAgentDriverReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', evidenceRefs: [providerEvidence('driver-receipt')],
-  }));
-  assert.throws(() => validateAgentDriverReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: '', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', evidenceRefs: [providerEvidence('driver-receipt')],
-  }), ContractError);
-  assert.throws(() => validateAgentDriverReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'unknown', evidenceRefs: [providerEvidence('driver-receipt')],
-  }), ContractError);
-  assert.doesNotThrow(() => validateAgentDispatchReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    operationRef: 'operation-a', status: 'accepted', evidenceRefs: [providerEvidence('dispatch-receipt')],
-  }));
-  assert.throws(() => validateAgentDispatchReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    operationRef: '', status: 'accepted', evidenceRefs: [providerEvidence('dispatch-receipt')],
-  }), ContractError);
-  assert.doesNotThrow(() => validateAgentObservationEvent({
-    requestId: 'request-a', attemptId: 'attempt-a', sequence: 1, cursor: 'cursor-a', kind: 'progress', evidenceRefs: ['fact://observation'],
-  }));
-  assert.throws(() => validateAgentObservationEvent({
-    requestId: 'request-a', attemptId: 'attempt-a', sequence: 0, cursor: 'cursor-a', kind: 'progress', evidenceRefs: [],
-  }), ContractError);
-  assert.doesNotThrow(() => validateAgentResult({ status: 'succeeded', evidenceRefs: [providerEvidence('result')] }));
-  assert.throws(() => validateAgentResult({ status: 'running' as never, evidenceRefs: [] }), ContractError);
-  assert.doesNotThrow(() => validateAgentStopReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', evidenceRefs: [providerEvidence('stop-receipt')],
-  }));
-  assert.throws(() => validateAgentStopReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: '', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', evidenceRefs: [providerEvidence('stop-receipt')],
-  }), ContractError);
-  assert.doesNotThrow(() => validateAgentReconcileResult({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    operationRef: 'operation-a', status: 'accepted', reconciled: true, evidenceRefs: [providerEvidence('reconcile')],
-  }));
-  assert.throws(() => validateAgentReconcileResult({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    operationRef: '', status: 'accepted', reconciled: false, evidenceRefs: [],
-  }), ContractError);
-  assert.doesNotThrow(() => validateAgentSettleReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', state: 'stopped', evidenceRefs: [providerEvidence('settle')],
-  }));
-  assert.throws(() => validateAgentSettleReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', state: 'running' as never, evidenceRefs: [],
-  }), ContractError);
-  assert.doesNotThrow(() => validateAgentCloseReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', closed: true, evidenceRefs: [providerEvidence('close')],
-  }));
-  assert.throws(() => validateAgentCloseReceipt({
-    requestId: 'request-a', attemptId: 'attempt-a', runtimeId: 'runtime-a', executionEpoch: 1, driverRef: 'driver-a',
-    status: 'accepted', closed: true, evidenceRefs: [{ ...providerEvidence('close'), source: '' }],
-  }), ContractError);
   const driver: AgentDriverV1 = {
     protocolVersion: 1,
     kind: 'fake',
@@ -1425,15 +1344,6 @@ test('versioned driver contract keeps dispatch, observation, result, reconcile, 
 
 test('scope ACL and permission revision prevent cross-scope reads and revoked permissions', () => {
   assert.doesNotThrow(() => validateScopeAcl(scopeAcl()));
-  const allowedSubject = {
-    principalRef: 'agent-a', scopeRef: 'organ-a::task-a', permissionRevision: 'permission-r1', requestedCapability: 'stop', messageClass: 'control',
-  } as const;
-  assertScopeAcl(scopeAcl(), allowedSubject);
-  assert.throws(() => assertScopeAcl(scopeAcl(), { ...allowedSubject, principalRef: 'agent-b' }), ContractError);
-  assert.throws(() => assertScopeAcl(scopeAcl(), { ...allowedSubject, scopeRef: 'organ-a::other-task' }), ContractError);
-  assert.throws(() => assertScopeAcl(scopeAcl(), { ...allowedSubject, permissionRevision: 'permission-r2' }), ContractError);
-  assert.throws(() => assertScopeAcl(scopeAcl(), { ...allowedSubject, requestedCapability: 'read' }), ContractError);
-  assert.throws(() => assertScopeAcl(scopeAcl(), { ...allowedSubject, messageClass: 'observation' }), ContractError);
   assert.equal(checkScopeAcl(scopeAcl(), {
     principalRef: 'agent-a', scopeRef: 'organ-a::other-task', permissionRevision: 'permission-r1',
   }).allowed, false);
@@ -1443,38 +1353,13 @@ test('scope ACL and permission revision prevent cross-scope reads and revoked pe
   assert.throws(() => assertPermissionRevisionMatches('permission-r2', 'permission-r1'), ContractError);
 });
 
-test('consumer cursors, receipts, retry obligations, and commit intents keep final ACK separate from retry', () => {
+test('consumer cursors, receipts, and retry obligations keep final ACK separate from retry', () => {
   validateEventConsumerCursor(consumerCursor());
   validateEventConsumerReceipt(consumerReceipt());
   validateEventRetryObligation(retryObligation());
-  validateEventHandlerCommit({ consumerKey: retryObligation().consumerKey, messageId: retryObligation().messageId, retryObligation: retryObligation() });
-  assert.throws(() => validateEventHandlerCommit({
-    consumerKey: retryObligation().consumerKey, messageId: retryObligation().messageId,
-    retryObligation: retryObligation({ state: 'exhausted' }),
-  }), ContractError);
-  assert.throws(() => validateEventHandlerCommit({
-    consumerKey: retryObligation().consumerKey, messageId: retryObligation().messageId,
-    retryObligation: retryObligation({ state: 'cancelled' }),
-  }), ContractError);
-  validateEventHandlerCommit({
-    consumerKey: consumerReceipt().consumerKey, messageId: consumerReceipt().messageId, disposition: 'applied',
-    completionMode: 'journal-atomic', internalEffectFacts: ['asset://effect-a'], externalOperationRefs: [],
-  });
-  assert.throws(() => validateEventHandlerCommit({
-    consumerKey: consumerReceipt().consumerKey, messageId: consumerReceipt().messageId, disposition: 'terminal-failure' as never,
-    completionMode: 'journal-atomic', internalEffectFacts: [], externalOperationRefs: [], failureRef: 'failure://forced',
-  }), ContractError);
   assert.equal(consumerKey({ consumerOwner: 'event-owner', scopeRef: 'organ-a::task-a', contractVersion: 'v1' }), 'event-owner::organ-a::task-a::v1');
   assert.throws(() => validateEventConsumerReceipt({ ...consumerReceipt(), disposition: 'applied', effectRefs: [] }), ContractError);
   assert.throws(() => validateEventConsumerReceipt({ ...consumerReceipt({ disposition: 'terminal-failure' }), failureRef: undefined }), ContractError);
-  assert.throws(() => validateEventHandlerCommit({
-    consumerKey: consumerReceipt().consumerKey, messageId: consumerReceipt().messageId, disposition: 'applied',
-    completionMode: 'journal-atomic', internalEffectFacts: [], externalOperationRefs: ['asset://external'],
-  }), ContractError);
-  assert.throws(() => validateEventHandlerCommit({
-    consumerKey: consumerReceipt().consumerKey, messageId: consumerReceipt().messageId, disposition: 'applied',
-    completionMode: 'operation-barrier', internalEffectFacts: [], externalOperationRefs: [],
-  }), ContractError);
 });
 
 test('checkpoint closure and reentry keep committed facts separate from reentry permission', () => {
@@ -1488,33 +1373,13 @@ test('checkpoint closure and reentry keep committed facts separate from reentry 
   assert.throws(() => validateCheckpointReentryRecord({ ...reentryRecord({ newExecutionEpoch: 1 }) }), ContractError);
 });
 
-test('interaction closure is independent from task checkpoint closure', () => {
-  validateInteractionClosure(interactionClosure());
-  assert.throws(() => validateInteractionClosure({ ...interactionClosure(), disposition: 'bogus' as never }), ContractError);
-  assert.throws(() => validateInteractionClosure({ ...interactionClosure(), interactionScopeId: '' }), ContractError);
-  assert.throws(() => validateInteractionClosure({ ...interactionClosure(), evidenceRefs: [{ ...providerEvidence('interaction-closure'), locator: '' }] }), ContractError);
-});
-
-test('watchdog, goal, schedule, occurrence, reminder, and lease invariants reject invalid state shapes', () => {
-  validateControlWatchdogPolicy({
-    maxSilentDurationMs: 1, maxTurnDurationMs: 2, maxTotalTurns: 3, maxTurnsBetweenProbes: 4, maxNoProgressTurns: 5, maxControlRepairAttempts: 6,
-  });
-  validateControlProbeRecord({
-    runtimeRef: 'runtime-a', requestRef: 'request-a', turnRef: 'turn-a', probePoint: 'after-tool-result', triggeredAt: '2099-01-01T00:00:00Z', requiredSummary: true,
-  });
-  assert.throws(() => validateControlWatchdogPolicy({
-    maxSilentDurationMs: 0, maxTurnDurationMs: 2, maxTotalTurns: 3, maxTurnsBetweenProbes: 4, maxNoProgressTurns: 5, maxControlRepairAttempts: 6,
-  }), ContractError);
-  validateGoalRecord(goalRecord());
-  assert.throws(() => validateGoalRecord({ ...goalRecord({ status: 'completed' }) }), ContractError);
+test('schedule, occurrence, and reminder invariants reject invalid state shapes', () => {
   validateSubscription(subscription());
   assert.throws(() => validateSubscription({ ...subscription({ state: 'bogus' as never }) }), ContractError);
   validateOccurrence(occurrence());
   assert.throws(() => validateOccurrence({ ...occurrence({ occurrenceOrdinal: 0 }) }), ContractError);
   validateReminder(reminder());
   assert.throws(() => validateReminder({ ...reminder({ dueAt: 'nope' }) }), ContractError);
-  validateSchedulerLease(lease());
-  assert.throws(() => validateSchedulerLease({ ...lease({ expiresAt: '2026-01-01T00:00:00Z' }) }), ContractError);
   assert.equal(occurrenceIdempotencyKey(occurrence()), 'subscription-a::1::1');
 });
 
@@ -1541,11 +1406,6 @@ test('memory contracts keep canonical scope, provenance, review, and promotion b
     scope: projectScope,
   }), ContractError);
 
-  validateMemoryBinding({ kind: 'task', taskId: task, assignmentId: 'assignment-a', executionEpoch: 1, bindingRef: 'binding-a' });
-  validateMemoryBinding({ kind: 'interaction', interactionScopeId: 'interaction-a', bindingRef: 'binding-a' });
-  assert.throws(() => validateMemoryBinding({ kind: 'task', taskId: task, assignmentId: '', executionEpoch: 1, bindingRef: 'binding-a' }), ContractError);
-  assert.throws(() => validateMemoryBinding({ kind: 'interaction', interactionScopeId: '', bindingRef: 'binding-a' }), ContractError);
-
   validateEpisodicMemorySource({
     sourceRef: 'journal://project-a/1',
     sourceDigest: 'sha256:source-a',
@@ -1564,16 +1424,7 @@ test('memory contracts keep canonical scope, provenance, review, and promotion b
   }), ContractError);
 });
 
-test('memory candidates and submissions reject missing evidence and actor project drift', () => {
-  validateSemanticMemoryCandidate(semanticCandidate());
-  assert.throws(() => validateSemanticMemoryCandidate(semanticCandidate({ sourceRefs: ['journal://project-a/1'], sourceDigests: [] })), ContractError);
-  assert.throws(() => validateSemanticMemoryCandidate(semanticCandidate({ validity: { kind: 'until' } })), ContractError);
-  assert.throws(() => validateSemanticMemoryCandidate(semanticCandidate({ review: 'bogus' as never })), ContractError);
-
-  validateProceduralMemoryCandidate(proceduralCandidate());
-  assert.throws(() => validateProceduralMemoryCandidate(proceduralCandidate({ steps: [] })), ContractError);
-  assert.throws(() => validateProceduralMemoryCandidate(proceduralCandidate({ successEvidenceRefs: [] })), ContractError);
-
+test('memory submissions reject missing evidence and actor project drift', () => {
   validateMemorySubmission(memorySubmission());
   assert.throws(() => validateMemorySubmission(memorySubmission({ actor: memoryActor({ projectKey: 'other-project' }) })), ContractError);
   assert.throws(() => validateMemorySubmission(memorySubmission({ evidenceRefs: [] })), ContractError);
@@ -1695,20 +1546,6 @@ test('memory curation, follow-up, audit prompt, recall policy, and source propos
     evidenceDigests: [],
     sourceRefs: [],
     inputDigest: 'sha256:follow-up-a',
-  }), ContractError);
-
-  validateMemoryRecallRequest({
-    agentRuntimeId: 'runtime-a',
-    bindingRef: 'binding-a',
-    projectKey: 'project-a',
-    policy: { namespaces: ['project', 'global'], layers: ['working', 'semantic'], allowCandidates: false, maxTokenBudget: 100, evidenceRequired: true },
-    query: 'checkpoint',
-  });
-  assert.throws(() => validateMemoryRecallRequest({
-    agentRuntimeId: 'runtime-a',
-    bindingRef: 'binding-a',
-    projectKey: 'project-a',
-    policy: { namespaces: [], layers: ['working'], allowCandidates: false, maxTokenBudget: 100, evidenceRequired: true },
   }), ContractError);
 
   const proposal: ProjectSourceUpdateProposal = {
