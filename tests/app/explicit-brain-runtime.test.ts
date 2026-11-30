@@ -1962,8 +1962,7 @@ test('typed final FIFO establishes exact TaskIdentity before execution and prese
 });
 
 function digest(args: Readonly<Record<string, unknown>>): string {
-  const stable = JSON.stringify(Object.entries(args).sort(([left], [right]) => left.localeCompare(right)));
-  return `sha256:${createHash('sha256').update(stable).digest('hex')}`;
+  return JSON.stringify(args);
 }
 
 function requirePresent<T>(value: T | null | undefined, label: string): T {

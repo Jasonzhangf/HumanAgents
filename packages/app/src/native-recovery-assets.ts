@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   validatePreparedRecoveryCapture,
@@ -139,7 +140,7 @@ function nonNegativeInteger(value: unknown, label: string): number {
 }
 
 function sha256Hex(value: string): string {
-  return value;
+  return createHash('sha256').update(value).digest('hex');
 }
 
 function sameScope(left: ScopeRef, right: ScopeRef): boolean {

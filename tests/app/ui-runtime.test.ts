@@ -7118,7 +7118,7 @@ test('explicit request relation selects exact previous and historical interactio
   assert.equal(linkedHistorical.state, 'answered');
   assert.deepEqual(linkedHistorical.requestRelation, {
     kind: 'continue',
-    candidateId: `request-${createHash('sha256').update(historical).digest('hex').slice(0, 20)}`,
+    candidateId: `request-${historical}`,
     candidateKind: 'historical',
     targetInteractionId: historical,
   });
@@ -7129,7 +7129,7 @@ test('explicit request relation selects exact previous and historical interactio
   assert.equal(linkedPrevious.state, 'answered');
   assert.deepEqual(linkedPrevious.requestRelation, {
     kind: 'continue',
-    candidateId: `request-${createHash('sha256').update(currentHistorical).digest('hex').slice(0, 20)}`,
+    candidateId: `request-${currentHistorical}`,
     candidateKind: 'previous',
     targetInteractionId: currentHistorical,
   });

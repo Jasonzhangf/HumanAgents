@@ -444,7 +444,7 @@ export class ExplicitIntake {
       nextInteractionSeq: this.nextInteractionSeq,
       nextDraftSeq: this.nextDraftSeq,
       nextRequestNumber: this.nextRequestNumber,
-      interactions: [...this.interactions.values()].map((interaction) => interaction),
+      interactions: [...this.interactions.values()].map((interaction) => structuredClone(interaction)),
     };
   }
 
@@ -455,7 +455,7 @@ export class ExplicitIntake {
     this.nextDraftSeq = state.nextDraftSeq;
     this.nextRequestNumber = state.nextRequestNumber ?? 1;
     for (const input of state.interactions) {
-      const interaction = input as InteractionRecord;
+      const interaction = structuredClone(input) as InteractionRecord;
       if (!Array.isArray(interaction.steps)) interaction.steps = [];
       this.interactions.set(interaction.interactionId, interaction);
       if (interaction.draft) this.draftInteractions.set(interaction.draft.draftId, interaction.interactionId);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
 import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
 import {
@@ -172,7 +173,7 @@ export function createJsonlNativeTurnSave(input: {
       turnId: intent.key.turn.turnId,
       boundaryId: intent.key.boundaryId,
       cut: prepared.body.cut,
-      captureDigest: `capture:${intent.key.turn.turnId}:${intent.key.boundaryId}`,
+      captureDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(prepared.body)).digest('hex')}`,
       controlRecordCount: prepared.controlRecordCount,
     });
     return { prepared, ref };
