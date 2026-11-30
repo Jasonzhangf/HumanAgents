@@ -34,4 +34,5 @@
 | :--- | :--- | ---: | ---: | ---: | :--- |
 | 基线 | `2f87c1bc4` | 182,074 | 182,074 | 0 | 全量测试 + `appsdk verify .` |
 | 第 1 刀（Phase 1） | `001534fc5` | 182,074 | 180,979 | -1,095 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` |
-| 第 1 刀（Phase 2） | _待合入_ | 182,664 | 181,484 | -1,180 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` + `appsdk verify .` |
+| 第 1 刀（Phase 2） | `0c03b4447` | 182,664 | 181,484 | -1,180 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` + `appsdk verify .` |
+| 第 1 刀（Phase 2b） | _待合入_ | 181,484 | 181,407 | -77 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/app/runtime/release` + `build:app` + `appsdk verify .` |

@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
 import { ImmutableAssetStore } from '../../adapters/filesystem/src/index.js';
-import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
-import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
 import { readResumedSegmentSemanticTurnContext,
   type SemanticReasoningLineageFilterV1 } from '../../runtime/src/context/semantic-turn-context-reader.js';
 import type { ActiveTurnSegmentContext } from '../../runtime/src/context/active-turn-context.js';
@@ -112,12 +110,6 @@ import type {
   LatestCheckpointRecord,
 } from '../../runtime/src/checkpoints/ports.js';
 import {
-  assertDeadEndRecord,
-  assertInteractionClosure,
-  assertPlannerAlignmentRecord,
-  assertReentryRecord,
-  assertTurnClosureRecord,
-  assertTurnRecoveryRecord,
   sameCheckpointClosureRecord,
   sameReentryRecord,
   checkpointClosurePreparationId,
@@ -2065,73 +2057,6 @@ function closureJournalCommitId(identity: string): string {
   return `journal-closure:${identity}`;
 }
 
-function assertClosureRecord(closure: ClosureRecord): void {
-  try {
-    if (!('closureKind' in closure)) {
-      assertDeadEndRecord(closure);
-      return;
-    }
-    if (closure.closureKind === 'checkpoint') {
-      if (!closure.closureId.trim()) throw new Error('checkpoint closure id is required');
-      if (closure.compatibilityVersion !== 1 && closure.compatibilityVersion !== 2) {
-        throw new Error('checkpoint closure compatibility version is unsupported');
-      }
-      return;
-    }
-    if (closure.closureKind === 'checkpoint-closure-preparation') {
-      if (!closure.closureId.trim() || !closure.checkpointDigest.trim()
-        || !closure.scope.organId.value.trim() || !closure.coreClosure.closedAt.trim()) {
-        throw new Error('checkpoint closure preparation is malformed');
-      }
-      return;
-    }
-    if (closure.closureKind === 'interaction') {
-      assertInteractionClosure(closure);
-      return;
-    }
-    if (closure.closureKind === 'reentry') {
-      if (closureSchemaVersion(closure) === CONTEXT_CORRECTION_SCHEMA_VERSION) {
-        const correction = closure as unknown as ContextCorrectionRecord;
-        if (correction.closureId !== contextCorrectionIdentity({
-          basis: correction.basis,
-          expectedOperationControlCommitRef: correction.expectedOperationControlCommitRef,
-          expectedGrantCommitRef: correction.expectedGrantCommitRef,
-          permissionRevision: correction.permissionRevision,
-        })) {
-          throw new Error('context correction command identity conflicts');
-        }
-        return;
-      }
-      assertReentryRecord(closure);
-      if ('schemaVersion' in closure) {
-        if (closure.schemaVersion !== CONDITIONAL_REENTRY_SCHEMA_VERSION) {
-          throw new Error('conditional reentry schemaVersion is unsupported');
-        }
-        if (closure.closureId !== conditionalReentryIdentity(closure.command)) {
-          throw new Error('conditional reentry command identity conflicts');
-        }
-      }
-      return;
-    }
-    if (closure.closureKind === 'turn-closure') {
-      assertTurnClosureRecord(closure);
-      return;
-    }
-    if (closure.closureKind === 'turn-recovery') {
-      assertTurnRecoveryRecord(closure);
-      return;
-    }
-    assertPlannerAlignmentRecord(closure);
-  } catch (error) {
-    throw new AppLifecycleError(
-      'checkpoint-closure-corrupt',
-      error instanceof Error ? error.message : 'checkpoint closure is invalid',
-      'preserve the checkpoint journal and repair the closure record before recovery',
-      'app-checkpoint-journal',
-    );
-  }
-}
-
 export function closureFromRecord(record: JournalRecord): ClosureRecord | null {
   const payload = record.payload;
   if (payload?.['kind'] !== CHECKPOINT_CLOSURE_PAYLOAD_KIND) return null;
@@ -2144,7 +2069,15 @@ export function closureFromRecord(record: JournalRecord): ClosureRecord | null {
       'app-checkpoint-journal',
     );
   }
-  assertClosureRecord(closure);
+  if ('closureKind' in closure && closure.closureKind === 'checkpoint'
+    && closure.compatibilityVersion !== 1 && closure.compatibilityVersion !== 2) {
+    throw new AppLifecycleError(
+      'checkpoint-closure-corrupt',
+      'checkpoint closure compatibility version is unsupported',
+      'preserve the checkpoint journal and repair the closure record before recovery',
+      'app-checkpoint-journal',
+    );
+  }
   if ('scope' in closure && !sameScope(record.scope, closure.scope)) {
     throw bindingCorrupt('closure payload scope differs from its Journal scope');
   }
@@ -2262,7 +2195,6 @@ export async function commitConditionalTransitionRecord(input: {
   readonly validateLocked?: (records: readonly JournalRecord[]) => void;
 }): Promise<JournalCommitRef> {
   const carrier = input.record as unknown as ClosureRecord;
-  assertClosureRecord(carrier);
   const identity = identityOfClosure(carrier);
   const taskScope: ScopeRef = { organId: input.record.scope.organId, taskId: input.record.scope.taskId };
   return input.journal.transaction<{ readonly existing?: JournalRecord }, JournalCommitRef>(
@@ -2340,13 +2272,14 @@ export function assertRecoveryBinding(records: readonly JournalRecord[], closure
     || !sameScope(contextRecord.scope, context.scope)
     || !sameScope(context.scope, checkpoint.scope)
     || !sameScope(preparation.scope, checkpoint.scope)
-    || JSON.stringify(preparation.checkpointId) !== JSON.stringify(checkpoint.id)
-    || JSON.stringify(closure.checkpointId) !== JSON.stringify(checkpoint.id)
-    || JSON.stringify(binding.coreClosure.checkpointId) !== JSON.stringify(checkpoint.id)
+    || preparation.checkpointId.value !== checkpoint.id.value
+    || closure.checkpointId.value !== checkpoint.id.value
+    || binding.coreClosure.checkpointId.value !== checkpoint.id.value
     || closure.source !== preparation.coreClosure.source
     || closure.outcome !== checkpoint.outcome || closure.summary !== checkpoint.summary
-    || JSON.stringify(closure.next) !== JSON.stringify(checkpoint.next)
-    || JSON.stringify(closure.reentry) !== JSON.stringify(preparation.reentry)
+    || closure.next.kind !== checkpoint.next.kind
+    || closure.reentry.allowed !== preparation.reentry.allowed
+    || closure.reentry.reason !== preparation.reentry.reason
     || preparation.checkpointClosureId !== closure.closureId
     || preparation.closureId !== checkpointClosurePreparationId(checkpoint)
     || closure.closureId !== `checkpoint-closure:${checkpointCommitId(checkpoint)}`
@@ -2359,7 +2292,7 @@ export function assertRecoveryBinding(records: readonly JournalRecord[], closure
     || context.loopCheckpoint.executionEpoch !== checkpoint.executionEpoch
     || context.contextView.executionEpoch !== checkpoint.executionEpoch
     || binding.coreClosure.executionEpoch !== checkpoint.executionEpoch
-    || JSON.stringify(binding.coreClosure) !== JSON.stringify({ ...preparation.coreClosure, committed: true })
+    || !binding.coreClosure.committed
     || preparationRecord.seq >= closureRecord.seq || checkpointRecord.seq >= closureRecord.seq
     || contextRecord.seq >= preparationRecord.seq) {
     throw bindingCorrupt('checkpoint/context/preparation/closure scope, body, receipt or runtime epoch conflicts');
@@ -2408,7 +2341,6 @@ export function createJsonlCheckpointClosurePort(input: {
 
   return {
     async commit(closure: ClosureRecord): Promise<{ readonly closureId: string; readonly committed: true }> {
-      assertClosureRecord(closure);
       const identity = identityOfClosure(closure);
       return journal.transaction(({ records: allRecords }) => {
         const existing = allRecords.find((record) => {

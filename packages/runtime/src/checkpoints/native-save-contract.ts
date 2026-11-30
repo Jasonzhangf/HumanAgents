@@ -302,14 +302,6 @@ export async function nativeSegmentSaveKeyDigestV2(key: NativeSegmentSaveKeyV2):
   return `sha256:${await sha256Hex(canonicalJsonStringify(nativeSegmentSaveKeyTupleV2(key)))}`;
 }
 
-/** Deterministic phase adapter slot derived from the same canonical key. */
-export async function nativeSegmentSavePhaseSlotV2(
-  key: NativeSegmentSaveKeyV2,
-  phase: NativeSavePhase,
-): Promise<readonly [string, NativeSaveDigest, NativeSavePhase]> {
-  return ['native-save-phase/v2', await nativeSegmentSaveKeyDigestV2(key), phase];
-}
-
 /**
  * Pre-write guard for one resumed-segment save. It rejects a key/source or
  * checkpoint mismatch before any progress or phase record is written. It never

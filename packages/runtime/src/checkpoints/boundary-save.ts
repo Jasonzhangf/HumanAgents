@@ -1,5 +1,4 @@
 import {
-  canonicalJsonStringify,
   validateCheckpointBoundaryOutcome,
   type CheckpointBoundaryOutcome,
   type DurableCheckpointReceipt,
@@ -313,5 +312,5 @@ function markPhase(progress: NativeSaveProgress, record: DurablePhaseOutcome): N
 
 function errorRef(error: unknown, phase: string): string {
   const message = error instanceof Error ? error.message : String(error);
-  return `native-save:${phase}:${canonicalJsonStringify(message)}`;
+  return `native-save:${phase}:${message}`;
 }
