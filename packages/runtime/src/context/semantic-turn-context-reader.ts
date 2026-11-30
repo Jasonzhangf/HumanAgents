@@ -192,30 +192,6 @@ export interface ResolvedSemanticTurnContext {
   readonly verifiedDeadEnds?: readonly DeadEndRecord[];
 }
 
-function cloneScope(scope: ScopeRef): ScopeRef { return scope; }
-function cloneEvidenceRef(ref: EvidenceRef): EvidenceRef { return ref; }
-function cloneRawAsset(asset: RawAsset): RawAsset { return asset; }
-
-function cloneRequest(
-  request: ActiveTurnProviderRequestIdentityRef,
-): ActiveTurnProviderRequestIdentityRef {
-  return {
-    turnId: request.turnId,
-    requestId: request.requestId,
-    ...(request.parentRequestId === undefined ? {} : { parentRequestId: request.parentRequestId }),
-  };
-}
-
-function cloneObligation(
-  obligation: ActiveTurnProductionObligationRef,
-): ActiveTurnProductionObligationRef {
-  return obligation.kind === 'request'
-    ? { kind: 'request', requestId: obligation.requestId, phase: obligation.phase,
-        ...(obligation.segmentId === undefined ? {} : { segmentId: obligation.segmentId }) }
-    : { kind: 'child-invocation', invocationId: obligation.invocationId, phase: obligation.phase,
-        ...(obligation.segmentId === undefined ? {} : { segmentId: obligation.segmentId }) };
-}
-
 function sameCanonical(left: unknown, right: unknown): boolean {
   return canonicalJsonStringify(left) === canonicalJsonStringify(right);
 }
@@ -257,14 +233,14 @@ async function projectCommittedCheckpoint(
     const bytes = await rawContent.read({ scope: adopted.refinedDelivery.ref.scope, content: adopted.refinedDelivery });
     adoptedChildren.push({
       childTurnId: adopted.childTurnId,
-      scope: cloneScope(adopted.refinedDelivery.ref.scope),
-      content: cloneRawAsset(adopted.refinedDelivery),
+      scope: adopted.refinedDelivery.ref.scope,
+      content: adopted.refinedDelivery,
       bytes: new Uint8Array(bytes),
     });
   }
   return {
     checkpointId: { scope: checkpointId.scope, value: checkpointId.value },
-    scope: cloneScope(committed.scope),
+    scope: committed.scope,
     executionEpoch: committed.turn.executionEpoch,
     description: committed.description,
     committedAt: committed.time,
@@ -274,7 +250,7 @@ async function projectCommittedCheckpoint(
     next: committed.semantics.nextStep,
     claims: [],
     constraints: [],
-    evidenceRefs: committed.evidenceRefs.map(cloneEvidenceRef),
+    evidenceRefs: [...committed.evidenceRefs],
     adoptedChildren,
   };
 }
@@ -283,11 +259,11 @@ function mapAdoptedDelivery(entry: ResolvedAdoptedChildDelivery): RefinedChildSe
   const accepted = entry.accepted;
   return {
     childTurnId: entry.invocation.childTurnId,
-    scope: cloneScope(accepted.refinedDelivery.ref.scope),
+    scope: accepted.refinedDelivery.ref.scope,
     assignmentId: accepted.assignment.assignmentId,
     executionEpoch: accepted.assignment.executionEpoch,
-    evidenceRefs: accepted.result.evidenceRefs.map(cloneEvidenceRef),
-    content: cloneRawAsset(accepted.refinedDelivery),
+    evidenceRefs: [...accepted.result.evidenceRefs],
+    content: accepted.refinedDelivery,
     bytes: new Uint8Array(entry.bytes),
   };
 }
@@ -311,7 +287,7 @@ function mapActiveTurnCore(
         kind: 'message',
         message: {
           kind: 'initial-input',
-          content: cloneRawAsset(resolved.initialInput.content),
+          content: resolved.initialInput.content,
           bytes: new Uint8Array(resolved.initialInput.bytes),
         },
       },
@@ -328,7 +304,7 @@ function mapActiveTurnCore(
         kind: 'message',
         message: {
           kind: 'content',
-          request: cloneRequest(unit.request),
+          request: unit.request,
           contentUnitId: unit.contentUnitId,
           channel: unit.channel,
           bytes: new Uint8Array(unit.bytes),
@@ -346,7 +322,7 @@ function mapActiveTurnCore(
           kind: 'message',
           message: {
             kind: 'tool-call',
-            request: cloneRequest(entry.accepted.envelope.request),
+            request: entry.accepted.envelope.request,
             callId: fact.call.callId,
             toolId: fact.call.toolId,
             continuationRef: fact.call.continuationRef,
@@ -363,14 +339,14 @@ function mapActiveTurnCore(
           kind: 'message',
           message: {
             kind: 'tool-result',
-            request: cloneRequest(entry.accepted.envelope.request),
+            request: entry.accepted.envelope.request,
             callId: fact.callId,
             toolId: fact.result.toolId,
             continuationRef: fact.continuationRef,
             status: fact.result.status,
-            evidenceRefs: fact.result.evidenceRefs.map(cloneEvidenceRef),
+            evidenceRefs: [...fact.result.evidenceRefs],
             rawOutput: new Uint8Array(entry.rawOutput),
-            rawOutputRef: cloneEvidenceRef(fact.rawOutput.ref),
+            rawOutputRef: fact.rawOutput.ref,
           },
         },
       });
@@ -503,12 +479,11 @@ function retainedDeadEnds(
   for (const deadEnd of filter.verifiedDeadEnds) {
     if (omitted.has(deadEnd.deadEndRef)) continue;
     const evidenceRefs = deadEnd.evidenceRefs
-      .filter((ref) => !omitted.has(ref.evidenceId.value) && !omitted.has(ref.locator))
-      .map(cloneEvidenceRef);
+      .filter((ref) => !omitted.has(ref.evidenceId.value) && !omitted.has(ref.locator));
     if (evidenceRefs.length === 0) continue;
     retained.push({
       deadEndRef: deadEnd.deadEndRef,
-      scope: cloneScope(deadEnd.scope),
+      scope: deadEnd.scope,
       failedPathRefs: [...deadEnd.failedPathRefs],
       conclusion: deadEnd.conclusion,
       invalidatedAssumptions: [...deadEnd.invalidatedAssumptions],
@@ -574,7 +549,7 @@ function buildResolvedSemanticTurnContext(input: {
       lastAcceptedSeq: contextInput.watermark.lastAcceptedSeq,
       controlRecordCount: contextInput.watermark.controlRecordCount,
     },
-    obligations: contextInput.obligations.map(cloneObligation),
+    obligations: [...contextInput.obligations],
     ...(input.orientation === undefined ? {} : { instructions: { text: input.orientation } }),
     ...(contextInput.verifiedDeadEnds.length === 0 ? {} : { verifiedDeadEnds: contextInput.verifiedDeadEnds }),
   };

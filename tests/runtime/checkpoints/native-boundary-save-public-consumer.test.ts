@@ -255,7 +255,7 @@ test('S2: a lost progress acknowledgement cold-reenters through the exact owner 
   const first = await createNativeBoundarySaveController(interrupted, store.ports()).run(saveIntent);
   assert.equal(first.state, 'persistence-unconfirmed');
   if (first.state !== 'persistence-unconfirmed') return;
-  assert.equal(first.unconfirmedReceipt.phase, 'checkpoint');
+  assert.equal(first.unconfirmedReceipt.phase, 'history-publication');
   assert.equal(store.records.get('boundary-a:checkpoint')?.length, 1);
 
   const recovered = await createNativeBoundarySaveController(new MemoryProgressPort(), store.ports()).run(saveIntent);

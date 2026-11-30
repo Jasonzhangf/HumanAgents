@@ -102,52 +102,58 @@ async function runNativeBoundarySave(
     throw new Error(`native save intent conflict for boundary ${intent.key.boundaryId}`);
   }
 
-  let progress = readback.state === 'found'
-    ? { ...readback.progress, phases: normalizePhases(readback.progress.phases) }
-    : freshProgress(begin, intent);
-  let progressCommit = begin;
+  const phases: DurablePhaseOutcome[] = readback.state === 'found'
+    ? PHASES.map((phase) => readback.progress.phases.find((p) => p.phase === phase) ?? { phase, state: 'not-executed' as const })
+    : PHASES.map((phase) => ({ phase, state: 'not-executed' as const }));
+  let progress: NativeSaveProgress = readback.state === 'found'
+    ? { ...readback.progress, phases }
+    : freshProgress(begin, intent, phases);
+  const receipts = {} as Record<NativeSavePhase, NativeSavePhaseReceipt>;
+  let lastCommittedPhase: NativeSavePhase = 'recovery-assets';
 
-  for (const phase of PHASES) {
+  for (let i = 0; i < PHASES.length; i++) {
+    const phase = PHASES[i]!;
     const port = ports[phase];
-    let observed: NativeSavePhaseReceipt | null;
+    let receipt: NativeSavePhaseReceipt | null;
     try {
-      observed = await exactRead(port, phase, intent);
+      receipt = await exactRead(port, phase, intent);
     } catch (error) {
-      return failPhase(progressPort, progress, progressCommit, intent, phase, errorRef(error, phase), 'unknown');
+      return failPhase(progressPort, progress, intent, phase, errorRef(error, phase), 'unknown');
     }
-    if (observed) {
-      progress = markPhase(progress, committed(phase, observed.journalReceiptRef));
-      continue;
+    if (!receipt) {
+      try {
+        receipt = await port.commit(intent);
+        assertReceiptForPhase(receipt, phase, intent);
+        lastCommittedPhase = phase;
+      } catch (error) {
+        return failPhase(progressPort, progress, intent, phase, errorRef(error, phase), 'failed');
+      }
     }
-
-    let committedReceipt: NativeSavePhaseReceipt;
-    try {
-      committedReceipt = await port.commit(intent);
-      assertReceiptForPhase(committedReceipt, phase, intent);
-    } catch (error) {
-      return failPhase(progressPort, progress, progressCommit, intent, phase, errorRef(error, phase), 'failed');
-    }
-
-    const next = markPhase(progress, committed(phase, committedReceipt.journalReceiptRef));
-    try {
-      progressCommit = await progressPort.recordProgress(next);
-      progress = next;
-    } catch (error) {
-      return {
-        state: 'persistence-unconfirmed',
-        key: intent.key,
-        persistenceErrorRef: errorRef(error, `progress-${phase}`),
-        recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
-        durablePhases: progress.phases,
-        unconfirmedReceipt: { phase, receiptRef: committedReceipt.journalReceiptRef },
-        progress,
-      };
-    }
+    receipts[phase] = receipt;
+    progress = {
+      ...progress,
+      phases: progress.phases.map((existing) => existing.phase === phase
+        ? { phase, state: 'committed' as const, receiptRef: receipt.journalReceiptRef }
+        : existing),
+    };
   }
 
-  const receipts = await exactReceipts(ports, intent);
   if (receipts['context-view'].journalReceiptRef === receipts['history-publication'].journalReceiptRef) {
     throw new Error('native save cannot alias context-view and history-publication receipts');
+  }
+  let progressCommit: JournalCommitRef;
+  try {
+    progressCommit = await progressPort.recordProgress(progress);
+  } catch (error) {
+    return {
+      state: 'persistence-unconfirmed',
+      key: intent.key,
+      persistenceErrorRef: errorRef(error, `progress-${lastCommittedPhase}`),
+      recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
+      durablePhases: progress.phases,
+      unconfirmedReceipt: { phase: lastCommittedPhase, receiptRef: receipts[lastCommittedPhase].journalReceiptRef },
+      progress,
+    };
   }
   const outcome = buildOutcome(intent, progress, receipts);
   validateCheckpointBoundaryOutcome(outcome);
@@ -174,7 +180,6 @@ async function runNativeBoundarySave(
 async function failPhase(
   progressPort: NativeSaveProgressPort,
   progress: NativeSaveProgress,
-  progressCommit: JournalCommitRef,
   intent: NativeSaveIntent,
   phase: NativeSavePhase,
   phaseErrorRef: string,
@@ -184,7 +189,7 @@ async function failPhase(
   const laterErrorRefs = progress.firstErrorRef ? [...progress.laterErrorRefs, phaseErrorRef] : progress.laterErrorRefs;
   const failed: NativeSaveProgress = {
     ...progress,
-    phases: markPhase(progress, { phase, state }).phases,
+    phases: progress.phases.map((existing) => existing.phase === phase ? { phase, state } : existing),
     firstErrorRef,
     laterErrorRefs,
   };
@@ -213,16 +218,24 @@ async function failPhase(
   }
 }
 
-function freshProgress(begin: JournalCommitRef, intent: NativeSaveIntent): NativeSaveProgress {
+function freshProgress(
+  begin: JournalCommitRef,
+  intent: NativeSaveIntent,
+  phases: readonly DurablePhaseOutcome[] = PHASES.map((phase) => ({ phase, state: 'not-executed' as const })),
+): NativeSaveProgress {
   return {
     intentCommitRef: begin,
     key: intent.key,
     intentDigest: intent.inputIntentDigest,
-    phases: notExecuted(),
+    phases,
     ...(intent.firstErrorRef === undefined ? {} : { firstErrorRef: intent.firstErrorRef }),
     laterErrorRefs: intent.laterErrorRefs,
     unresolvedOperationRefs: intent.unresolvedOperationRefs,
   };
+}
+
+function notExecuted(): readonly DurablePhaseOutcome[] {
+  return PHASES.map((phase) => ({ phase, state: 'not-executed' as const }));
 }
 
 async function exactRead(
@@ -234,19 +247,6 @@ async function exactRead(
   if (!receipt) return null;
   assertReceiptForPhase(receipt, phase, intent);
   return receipt;
-}
-
-async function exactReceipts(
-  ports: NativeSavePorts,
-  intent: NativeSaveIntent,
-): Promise<Record<NativeSavePhase, NativeSavePhaseReceipt>> {
-  const receipts = {} as Record<NativeSavePhase, NativeSavePhaseReceipt>;
-  for (const phase of PHASES) {
-    const receipt = await exactRead(ports[phase], phase, intent);
-    if (!receipt) throw new Error(`native save ${phase} receipt is absent after completion`);
-    receipts[phase] = receipt;
-  }
-  return receipts;
 }
 
 function assertReceiptForPhase(receipt: NativeSavePhaseReceipt, phase: NativeSavePhase, intent: NativeSaveIntent): void {
@@ -287,26 +287,6 @@ function buildOutcome(
     laterErrorRefs: progress.laterErrorRefs,
     unresolvedOperationRefs: progress.unresolvedOperationRefs,
     rawTurnRefs: intent.rawTurnRefs,
-  };
-}
-
-function notExecuted(): readonly DurablePhaseOutcome[] {
-  return PHASES.map((phase) => ({ phase, state: 'not-executed' as const }));
-}
-
-function normalizePhases(phases: readonly DurablePhaseOutcome[]): readonly DurablePhaseOutcome[] {
-  const byPhase = new Map(phases.map((phase) => [phase.phase, phase]));
-  return PHASES.map((phase) => byPhase.get(phase) ?? { phase, state: 'not-executed' as const });
-}
-
-function committed(phase: NativeSavePhase, receiptRef: string): DurablePhaseOutcome {
-  return { phase, state: 'committed', receiptRef };
-}
-
-function markPhase(progress: NativeSaveProgress, record: DurablePhaseOutcome): NativeSaveProgress {
-  return {
-    ...progress,
-    phases: progress.phases.map((existing) => existing.phase === record.phase ? record : existing),
   };
 }
 

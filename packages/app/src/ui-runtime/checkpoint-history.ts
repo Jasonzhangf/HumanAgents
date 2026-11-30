@@ -242,28 +242,8 @@ function mapSemantic(committed: CommittedSemanticCheckpoint): RuntimeCheckpointS
   return { ...base, version: 1 };
 }
 
-function mapCaptureV1(
-  readback: NativeRecoveryAssetsReadback,
-  turnRecoveryRef: string,
-): RuntimeCheckpointCaptureProjection {
-  return {
-    state: 'known',
-    turnRecoveryRef,
-    capture: readback.receipt.capture,
-    controlRecordCount: readback.prepared.controlRecordCount,
-    recovery: {
-      recoveryResponsibilityRef: readback.prepared.recovery.recoveryResponsibilityRef,
-      unresolvedOperationRefs: [...readback.prepared.recovery.unresolvedOperationRefs],
-      ...(readback.prepared.recovery.firstErrorRef === undefined
-        ? {}
-        : { firstErrorRef: readback.prepared.recovery.firstErrorRef }),
-      laterErrorRefs: [...readback.prepared.recovery.laterErrorRefs],
-    },
-  };
-}
-
-function mapCaptureV2(
-  readback: NativeActiveTurnSegmentCaptureReadback,
+function mapCapture(
+  readback: NativeRecoveryAssetsReadback | NativeActiveTurnSegmentCaptureReadback,
   turnRecoveryRef: string,
 ): RuntimeCheckpointCaptureProjection {
   return {
@@ -392,10 +372,10 @@ async function readCapture(
     return { state: 'unavailable', reason: 'recovery capture reader is not bound' };
   }
   try {
-    if (version === 2) {
-      return mapCaptureV2(await capture.readSegmentRecoveryAssetsExact(turnRecoveryRef), turnRecoveryRef);
-    }
-    return mapCaptureV1(await capture.readRecoveryAssetsExact(turnRecoveryRef), turnRecoveryRef);
+    const readback = version === 2
+      ? await capture.readSegmentRecoveryAssetsExact(turnRecoveryRef)
+      : await capture.readRecoveryAssetsExact(turnRecoveryRef);
+    return mapCapture(readback, turnRecoveryRef);
   } catch (error) {
     return { state: 'unavailable', reason: errorMessage(error) };
   }

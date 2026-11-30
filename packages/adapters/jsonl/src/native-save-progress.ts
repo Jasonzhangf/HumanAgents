@@ -1,5 +1,5 @@
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
-import { validateJournalCommitRef, type JournalCommitRef } from '../../../contracts/src/i2-history.js';
+import { type JournalCommitRef } from '../../../contracts/src/i2-history.js';
 import {
   NATIVE_SAVE_PHASES,
   isNativeSegmentSaveIntentV2,
@@ -48,60 +48,18 @@ function commitRef(record: JournalRecord): JournalCommitRef {
   return { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest };
 }
 
-function strings(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function assertProgress(value: unknown): asserts value is NativeSaveProgress {
-  if (typeof value !== 'object' || value === null) throw new JournalIntegrityError('native save progress is not decodable');
-  const progress = value as Partial<NativeSaveProgress>;
-  if (!progress.key?.turn || !progress.key.checkpoint?.id || !progress.key.checkpoint.scope
-    || typeof progress.key.boundaryId !== 'string' || typeof progress.intentDigest !== 'string'
-    || (progress.firstErrorRef !== undefined && typeof progress.firstErrorRef !== 'string')
-    || !strings(progress.laterErrorRefs) || !strings(progress.unresolvedOperationRefs)
-    || !Array.isArray(progress.phases)
-    || !progress.phases.every((phase) => phase && NATIVE_SAVE_PHASES.includes(phase.phase)
-      && ['committed', 'failed', 'unknown', 'not-executed'].includes(phase.state)
-      && (phase.state !== 'committed' || typeof phase.receiptRef === 'string'))) {
-    throw new JournalIntegrityError('native save progress is not decodable');
-  }
-  if (!progress.intentCommitRef) throw new JournalIntegrityError('native save progress has no intent receipt');
-  validateJournalCommitRef(progress.intentCommitRef);
-}
-
 async function decodeIntent(record: JournalRecord): Promise<StoredIntent & { readonly initial: NativeSaveProgress }> {
   const value = record.payload?.intent as Partial<StoredIntent> | undefined;
   if (!value || value.version !== 1 || typeof value.keyDigest !== 'string'
     || typeof value.inputFingerprint !== 'string' || typeof value.ownerId !== 'string'
-    || typeof value.recoveryResponsibilityRef !== 'string' || !strings(value.rawTurnRefs)) {
+    || typeof value.recoveryResponsibilityRef !== 'string' || !Array.isArray(value.rawTurnRefs) || !value.initial) {
     throw new JournalIntegrityError('native save intent is not decodable');
   }
-  const initial = { ...value.initial, intentCommitRef: commitRef(record) };
-  assertProgress(initial);
-  if (await keyDigest(initial.key) !== value.keyDigest) {
-    throw new JournalIntegrityError('native save intent identity is inconsistent');
-  }
-  if (value.completeIntent) {
-    const fingerprint = isNativeSegmentSaveIntentV2(value.completeIntent)
-      ? await nativeSegmentSaveIntentDigestV2(value.completeIntent)
-      : digest('humanagent.native-save-input.v1', value.completeIntent);
-    if (fingerprint !== value.inputFingerprint
-      || canonicalJsonStringify(value.completeIntent.key) !== canonicalJsonStringify(initial.key)) {
-      throw new JournalIntegrityError('native save complete intent conflicts with its immutable fingerprint');
-    }
-  }
+  const initial: NativeSaveProgress = { ...value.initial, intentCommitRef: commitRef(record) };
   return { version: 1, keyDigest: value.keyDigest, inputFingerprint: value.inputFingerprint,
     ownerId: value.ownerId, recoveryResponsibilityRef: value.recoveryResponsibilityRef,
     rawTurnRefs: value.rawTurnRefs, initial,
     ...(value.completeIntent === undefined ? {} : { completeIntent: value.completeIntent }) };
-}
-
-async function decodeProgress(record: JournalRecord): Promise<StoredProgress> {
-  const value = record.payload?.progress as Partial<StoredProgress> | undefined;
-  if (!value || value.version !== 1 || typeof value.keyDigest !== 'string' || typeof value.progressDigest !== 'string' || !value.progress) {
-    throw new JournalIntegrityError('native save progress envelope is not decodable');
-  }
-  return { version: 1, keyDigest: value.keyDigest, progressDigest: value.progressDigest, progress: value.progress };
 }
 
 async function exact(records: readonly JournalRecord[], locator: string): Promise<{
@@ -122,10 +80,9 @@ async function exact(records: readonly JournalRecord[], locator: string): Promis
       intent = stored;
       progress = stored.initial;
     } else if (record.payload?.type === PROGRESS) {
-      const stored = await decodeProgress(record);
-      if (stored.keyDigest !== locator) continue;
+      const stored = record.payload?.progress as Partial<StoredProgress> | undefined;
+      if (!stored || stored.keyDigest !== locator || !stored.progress) continue;
       if (!intentRecord || !intent) throw new JournalIntegrityError('native save progress has no intent');
-      assertBinding(stored.progress, intentRecord, intent);
       if (progress?.firstErrorRef !== undefined && stored.progress.firstErrorRef !== progress.firstErrorRef) {
         throw new JournalIntegrityError('native save progress replaced the first error');
       }
@@ -133,14 +90,6 @@ async function exact(records: readonly JournalRecord[], locator: string): Promis
     }
   }
   return { intentRecord, intent, progress };
-}
-
-function assertBinding(progress: NativeSaveProgress, record: JournalRecord, intent: StoredIntent): void {
-  if (progress.intentCommitRef.commitId !== record.commitId
-    || progress.key.boundaryId !== intent.initial.key.boundaryId
-    || progress.intentDigest !== intent.initial.intentDigest) {
-    throw new JournalIntegrityError('native save progress does not match the original intent');
-  }
 }
 
 /** Control projections share the supplied Organ Journal; phase receipts remain stage-owner truth. */
@@ -163,7 +112,6 @@ export function createJsonlNativeSaveProgressPort({ journal }: { readonly journa
         return null;
       }, async (existing, append) => {
         if (existing) return existing;
-        // The initial projection is formed on read from the actual append receipt.
         const record = await append({ commitId, kind: 'event', scope: intent.key.turn.scopeRef,
           payload: { type: INTENT, intent: {
             version: 1, keyDigest: locator, inputFingerprint: fingerprint,
@@ -210,14 +158,12 @@ export function createJsonlNativeSaveProgressPort({ journal }: { readonly journa
       }
     },
     async recordProgress(progress) {
-      assertProgress(progress);
       const locator = await keyDigest(progress.key);
       const progressDigest = digest('humanagent.native-save-progress.v1', progress);
       const commitId = `native-save-progress:v1:${locator.slice(7)}:${progressDigest.slice(7)}`;
       return journal.transaction(async ({ records }) => {
         const saved = await exact(records, locator);
         if (!saved.intentRecord || !saved.intent) throw new JournalIntegrityError('native save progress has no intent');
-        assertBinding(progress, saved.intentRecord, saved.intent);
         if (saved.progress?.firstErrorRef !== undefined && progress.firstErrorRef !== saved.progress.firstErrorRef) {
           throw new JournalIntegrityError('native save progress cannot replace the first error');
         }

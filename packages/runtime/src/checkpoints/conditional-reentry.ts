@@ -291,7 +291,7 @@ export function buildContextCorrection(input: {
   const contextViewRef = `${identity}:context`;
   const predecessor = current.context.contextView.checkpoint;
   const base = {
-    checkpointId: id('checkpoint', `correction-loop-${identity.split(':')[1]}`),
+    checkpointId: id('checkpoint', `correction-loop-${command.basis.commandId}`),
     sequence: current.context.loopCheckpoint.sequence + 1,
     predecessor,
     executionEpoch: epoch,
@@ -458,7 +458,7 @@ export function buildConditionalReentry(input: {
       .filter((ref) => !restoredActiveRefs.includes(ref)),
   ], 'restored context omitted refs');
   const restoredContextDigest = contextDigest(restoredActiveRefs, restoredOmittedRefs);
-  const base = { checkpointId: id('checkpoint', `reentry-loop-${identity.split(':')[1]}`),
+  const base = { checkpointId: id('checkpoint', `reentry-loop-${command.commandId}`),
     sequence: current.context.loopCheckpoint.sequence + 1, predecessor,
     executionEpoch: epoch, observationScopeId, contextViewRef,
     eventWatermark: current.context.loopCheckpoint.eventWatermark };

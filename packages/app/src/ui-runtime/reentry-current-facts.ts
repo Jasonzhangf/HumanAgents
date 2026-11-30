@@ -1233,43 +1233,79 @@ function sameReentryCallerFacts(
       || sameCommit(command.expectedCurrentControlCommitRef, input.expectedCurrentControlCommitRef));
 }
 
-/**
- * Public App control facade for a confirmed Context correction.
- *
- * The caller supplies only the confirmed business intent. The facade resolves
- * the authoritative current position, grant and physical operation control from
- * the verified Journal, delegates the append-only commit and exact readback to
- * the existing `commitContextCorrection` owner, then initializes the successor
- * operation-control coverage at the committed `newExecutionEpoch`. A retry of an
- * already-committed command reuses the committed confirmed facts and only
- * re-initializes coverage, so an advanced current epoch is never mistaken for a
- * new command and no effect is duplicated.
- */
-export async function executeConfirmedTaskContextCorrection(
-  input: ExecuteConfirmedTaskContextCorrectionInput,
-): Promise<CommittedTaskContextCorrectionReceipt> {
-  if (!input.filePath.trim()) throw new Error('context correction journal path is required');
+async function runConfirmedTransition<
+  TExisting extends { readonly record: unknown },
+  TCommand,
+  TCommitted extends { readonly record: { readonly newExecutionEpoch: number }; readonly commitRef: JournalCommitRef },
+>(input: {
+  readonly filePath: string;
+  readonly emptyPathError: string;
+  readonly journal?: JsonlOrganJournal;
+  readonly taskScope: ScopeRef;
+  readonly principalOwner: string;
+  readonly readExisting: (records: readonly JournalRecord[]) => TExisting | null;
+  readonly onExisting: (existing: TExisting) => {
+    readonly command: TCommand;
+    readonly coverageScope: ScopeRef;
+    readonly coverageAgentRuntimeId: string;
+  };
+  readonly onNew: (ctx: {
+    readonly current: ReentryCurrentFacts;
+    readonly grant: TaskGrantRecordRead;
+    readonly operationControlCommitRef: JournalCommitRef;
+  }) => TCommand;
+  readonly commit: (command: TCommand, journal: JsonlOrganJournal) => Promise<TCommitted>;
+}): Promise<TCommitted & { readonly coverageCommitRef: JournalCommitRef }> {
+  if (!input.filePath.trim()) throw new Error(input.emptyPathError);
   const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
-  const port = createJsonlContextCorrectionSubmissionPort({ filePath: input.filePath, journal });
-
   const records = await verifiedJournalRecords(journal);
-  const existing = readContextCorrectionFromRecords(records, input.taskScope, input.commandId);
-  let command: ConfirmedContextCorrectionCommand;
+  const existing = input.readExisting(records);
+  let command: TCommand;
   let coverageScope: ScopeRef;
   let coverageAgentRuntimeId: string;
   if (existing !== null) {
-    if (!sameCorrectionCallerFacts(existing.record, input)) {
-      throw new ConfirmedControlExpectedConflict('command-facts-conflict',
-        'context correction command id is already committed with different confirmed facts');
-    }
-    command = confirmedCommandOfCorrectionRecord(existing.record);
-    coverageScope = existing.record.correctedContext.scope;
-    coverageAgentRuntimeId = existing.record.correctedContext.agentRuntimeId;
+    ({ command, coverageScope, coverageAgentRuntimeId } = input.onExisting(existing));
   } else {
     const current = requireSettledCurrentFacts(records, input.taskScope);
     const grant = requireGrantedTaskGrant(records, input.taskScope, input.principalOwner);
     const operationControlCommitRef = requireOperationControlCommitRef(records, current);
-    command = {
+    command = input.onNew({ current, grant, operationControlCommitRef });
+    coverageScope = current.context.scope;
+    coverageAgentRuntimeId = current.context.agentRuntimeId;
+  }
+  const committed = await input.commit(command, journal);
+  const coverageCommitRef = await createJsonlOperationControlJournal({ journal }).initializeCoverage({
+    scope: coverageScope,
+    agentRuntimeId: coverageAgentRuntimeId,
+    harnessExecutionEpoch: committed.record.newExecutionEpoch,
+    admissionCommitRef: committed.commitRef,
+  });
+  return { ...committed, coverageCommitRef };
+}
+
+/** Public App control facade for a confirmed Context correction. */
+export async function executeConfirmedTaskContextCorrection(
+  input: ExecuteConfirmedTaskContextCorrectionInput,
+): Promise<CommittedTaskContextCorrectionReceipt> {
+  return runConfirmedTransition({
+    filePath: input.filePath,
+    emptyPathError: 'context correction journal path is required',
+    journal: input.journal,
+    taskScope: input.taskScope,
+    principalOwner: input.principalOwner,
+    readExisting: (records) => readContextCorrectionFromRecords(records, input.taskScope, input.commandId),
+    onExisting: (existing) => {
+      if (!sameCorrectionCallerFacts(existing.record, input)) {
+        throw new ConfirmedControlExpectedConflict('command-facts-conflict',
+          'context correction command id is already committed with different confirmed facts');
+      }
+      return {
+        command: confirmedCommandOfCorrectionRecord(existing.record),
+        coverageScope: existing.record.correctedContext.scope,
+        coverageAgentRuntimeId: existing.record.correctedContext.agentRuntimeId,
+      };
+    },
+    onNew: ({ current, grant, operationControlCommitRef }) => ({
       basis: {
         commandId: input.commandId,
         taskScope: correctionTaskScopeOf(input.taskScope),
@@ -1285,58 +1321,37 @@ export async function executeConfirmedTaskContextCorrection(
       expectedOperationControlCommitRef: operationControlCommitRef,
       expectedGrantCommitRef: grant.commitRef,
       permissionRevision: String(grant.grant.revision),
-    };
-    coverageScope = current.context.scope;
-    coverageAgentRuntimeId = current.context.agentRuntimeId;
-  }
-
-  const committed = await commitContextCorrection({
-    ownerId: input.principalOwner,
-    correction: { port, command },
+    }),
+    commit: (command, journal) => commitContextCorrection({
+      ownerId: input.principalOwner,
+      correction: { port: createJsonlContextCorrectionSubmissionPort({ filePath: input.filePath, journal }), command },
+    }),
   });
-  const coverageCommitRef = await createJsonlOperationControlJournal({ journal }).initializeCoverage({
-    scope: coverageScope,
-    agentRuntimeId: coverageAgentRuntimeId,
-    harnessExecutionEpoch: committed.record.newExecutionEpoch,
-    admissionCommitRef: committed.commitRef,
-  });
-  return { ...committed, coverageCommitRef };
 }
 
-/**
- * Public App control facade for a confirmed checkpoint reentry (rewind or
- * forward). It mirrors `executeConfirmedTaskContextCorrection`: authoritative
- * current facts, grant and operation control come from the verified Journal,
- * `commitReentry` owns the append-only conditional transition and exact
- * readback, and the successor coverage is initialized at the committed
- * `newExecutionEpoch`. Retrying an already-committed command reuses the
- * committed confirmed facts and only tops up coverage.
- */
+/** Public App control facade for a confirmed checkpoint reentry (rewind or forward). */
 export async function executeConfirmedTaskCheckpointReentry(
   input: ExecuteConfirmedTaskCheckpointReentryInput,
 ): Promise<CommittedTaskCheckpointReentryReceipt> {
-  if (!input.filePath.trim()) throw new Error('conditional reentry journal path is required');
-  const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
-  const port = createJsonlConditionalReentrySubmissionPort({ filePath: input.filePath, journal });
-
-  const records = await verifiedJournalRecords(journal);
-  const existing = readReentryFromRecords(records, input.taskScope, input.commandId);
-  let command: ConfirmedReentryCommand;
-  let coverageScope: ScopeRef;
-  let coverageAgentRuntimeId: string;
-  if (existing !== null) {
-    if (!sameReentryCallerFacts(existing.record, input)) {
-      throw new ConfirmedControlExpectedConflict('command-facts-conflict',
-        'conditional reentry command id is already committed with different confirmed facts');
-    }
-    command = existing.record.command;
-    coverageScope = existing.record.restoredContext.scope;
-    coverageAgentRuntimeId = existing.record.restoredContext.agentRuntimeId;
-  } else {
-    const current = requireSettledCurrentFacts(records, input.taskScope);
-    const grant = requireGrantedTaskGrant(records, input.taskScope, input.principalOwner);
-    const operationControlCommitRef = requireOperationControlCommitRef(records, current);
-    command = {
+  return runConfirmedTransition({
+    filePath: input.filePath,
+    emptyPathError: 'conditional reentry journal path is required',
+    journal: input.journal,
+    taskScope: input.taskScope,
+    principalOwner: input.principalOwner,
+    readExisting: (records) => readReentryFromRecords(records, input.taskScope, input.commandId),
+    onExisting: (existing) => {
+      if (!sameReentryCallerFacts(existing.record, input)) {
+        throw new ConfirmedControlExpectedConflict('command-facts-conflict',
+          'conditional reentry command id is already committed with different confirmed facts');
+      }
+      return {
+        command: existing.record.command,
+        coverageScope: existing.record.restoredContext.scope,
+        coverageAgentRuntimeId: existing.record.restoredContext.agentRuntimeId,
+      };
+    },
+    onNew: ({ current, grant, operationControlCommitRef }) => ({
       commandId: input.commandId,
       taskScope: { organId: input.taskScope.organId, taskId: input.taskScope.taskId },
       targetCheckpointCommitRef: input.targetCheckpointCommitRef,
@@ -1347,20 +1362,10 @@ export async function executeConfirmedTaskCheckpointReentry(
       permissionRevision: String(grant.grant.revision),
       confirmationRef: input.confirmationRef,
       principalOwner: input.principalOwner,
-    };
-    coverageScope = current.context.scope;
-    coverageAgentRuntimeId = current.context.agentRuntimeId;
-  }
-
-  const committed = await commitReentry({
-    ownerId: input.principalOwner,
-    conditional: { port, command },
+    }),
+    commit: (command, journal) => commitReentry({
+      ownerId: input.principalOwner,
+      conditional: { port: createJsonlConditionalReentrySubmissionPort({ filePath: input.filePath, journal }), command },
+    }),
   });
-  const coverageCommitRef = await createJsonlOperationControlJournal({ journal }).initializeCoverage({
-    scope: coverageScope,
-    agentRuntimeId: coverageAgentRuntimeId,
-    harnessExecutionEpoch: committed.record.newExecutionEpoch,
-    admissionCommitRef: committed.commitRef,
-  });
-  return { ...committed, coverageCommitRef };
 }

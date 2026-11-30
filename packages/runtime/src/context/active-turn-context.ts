@@ -425,6 +425,149 @@ async function recordReviewCheckpointRecord(
   await state.append(state.commitId(`review-checkpoint:${invocationId}`), { kind: 'child-invocation', record });
 }
 
+abstract class BaseActiveTurnContext {
+  protected readonly records: ActiveTurnJournalRecord[];
+  protected readonly producers = new ActiveTurnProducerBarrier();
+  protected mutations: Promise<void> = Promise.resolve();
+  protected mutationFailure: { readonly cause: unknown } | undefined;
+  protected frozen = false;
+  protected drained = false;
+  protected drainPromise: Promise<void> | undefined;
+
+  protected constructor(records: readonly ActiveTurnJournalRecord[]) {
+    this.records = [...records];
+  }
+
+  protected abstract state(): ActiveTurnRecordState;
+  protected abstract readonly frozenErrorCode: string;
+  protected abstract readonly frozenErrorMessage: string;
+  protected abstract executionBinding(): ActiveTurnProviderExecutionIdentityRef;
+  protected abstract scopeBinding(): ScopeRef;
+
+  executionIdentity(): ActiveTurnProviderExecutionIdentityRef {
+    return this.executionBinding();
+  }
+
+  scope(): ScopeRef {
+    return this.scopeBinding();
+  }
+
+  async registerRequest(record: RuntimeRequestRecord): Promise<RuntimeRequestRecord> {
+    return this.mutate(() => registerRequestRecord(this.state(), record));
+  }
+
+  async acceptRawFact(envelope: RawFactEnvelope): Promise<AcceptedRawFact> {
+    return this.mutate(() => acceptRawFactRecord(this.state(), envelope));
+  }
+
+  async openChildInvocation(input: {
+    readonly invocationId: string;
+    readonly childTurnId: string;
+    readonly checkpointReceiptRef: string;
+    readonly binding: ChildCallBinding;
+    readonly incarnation?: TaskRuntimeIncarnation;
+  }): Promise<ChildInvocationRecord> {
+    return this.mutate(() => openChildInvocationRecord(this.state(), input));
+  }
+
+  async recordChildReturn(input: RecordChildReturnInput): Promise<AcceptedChildDelivery> {
+    return this.mutate(() => recordChildReturnRecord(this.state(), input));
+  }
+
+  async recordChildAdoption(invocationId: string, delivery: AcceptedChildDelivery): Promise<void> {
+    return this.mutate(() => recordChildAdoptionRecord(this.state(), invocationId, delivery));
+  }
+
+  async recordChildNonSelection(invocationId: string): Promise<void> {
+    rejectUnreturnedChild(await this.mutate(() => recordChildNonSelectionRecord(this.state(), invocationId)));
+  }
+
+  async recordReviewCheckpoint(invocationId: string, checkpointReceiptRef: string): Promise<void> {
+    return this.mutate(() => recordReviewCheckpointRecord(this.state(), invocationId, checkpointReceiptRef));
+  }
+
+  entries(): readonly (AcceptedRawFact | AcceptedChildDelivery)[] {
+    return projectEntries(this.records);
+  }
+
+  requests(): readonly RuntimeRequestRecord[] {
+    return projectRequests(this.records);
+  }
+
+  childInvocations(): readonly ChildInvocationRecord[] {
+    return projectChildInvocations(this.records);
+  }
+
+  protected async awaitLivePrefix(errorCode: string) {
+    await this.mutations;
+    if (this.mutationFailure) {
+      const cause = this.mutationFailure.cause;
+      throw new RuntimeActiveTurnError(
+        errorCode,
+        cause instanceof Error ? cause.message : 'a prior required mutation failed',
+      );
+    }
+    const entries = this.entries();
+    const requests = this.requests();
+    const childInvocations = this.childInvocations();
+    return {
+      entries,
+      requests,
+      childInvocations,
+      watermark: {
+        lastAcceptedSeq: entries.length === 0 ? 0 : entries[entries.length - 1]!.seq,
+        controlRecordCount: this.records.length,
+      },
+      obligations: [
+        ...projectRequestObligations(requests),
+        ...projectChildObligations(childInvocations, entries),
+      ] as ActiveTurnProductionObligationRef[],
+    };
+  }
+
+  protected buildCaptureCut(
+    pauseId: string,
+    frozenAt: string,
+    entries: readonly (AcceptedRawFact | AcceptedChildDelivery)[],
+  ): TurnCaptureCut {
+    return {
+      pauseId,
+      lastSeq: entries.length === 0 ? 0 : entries[entries.length - 1]!.seq,
+      producersDrained: true,
+      frozenAt,
+    };
+  }
+
+  runProducer<T>(produce: () => T | Promise<T>): Promise<T> {
+    return this.producers.run(produce);
+  }
+
+  assertProductionOpen(): void { this.producers.assertOpen(); }
+
+  closeAndDrainProducers(): Promise<void> {
+    this.drainPromise ??= (async () => {
+      await this.producers.closeAndDrain();
+      this.frozen = true;
+      await this.mutations;
+      if (this.mutationFailure) throw this.mutationFailure.cause;
+      this.drained = true;
+    })();
+    return this.drainPromise;
+  }
+
+  controlRecordCount(): number { return this.records.length; }
+
+  protected mutate<T>(mutation: () => Promise<T>): Promise<T> {
+    if (this.frozen) return Promise.reject(new RuntimeActiveTurnError(this.frozenErrorCode, this.frozenErrorMessage));
+    const result = this.mutations.then(mutation);
+    this.mutations = result.then(
+      () => undefined,
+      (cause: unknown) => { this.mutationFailure ??= { cause }; },
+    );
+    return result.then((value) => value);
+  }
+}
+
 /**
  * Runtime-owned active turn. It owns the binding, the unified acceptance
  * sequence, the request chain and the child linkage. The durable facts live in
@@ -432,18 +575,13 @@ async function recordReviewCheckpointRecord(
  * and projects them back on read. It holds no external side effects, so a
  * reconstructed instance can read the same facts without dispatching anything.
  */
-export class ActiveTurnContext {
-  private readonly records: ActiveTurnJournalRecord[];
+export class ActiveTurnContext extends BaseActiveTurnContext {
+  protected readonly frozenErrorCode = 'active-turn.frozen';
+  protected readonly frozenErrorMessage = 'cannot mutate a frozen active turn';
   private binding: ActiveTurnBinding;
   private readonly currentTurnRef: string;
-  private readonly producers = new ActiveTurnProducerBarrier();
-  private mutations: Promise<void> = Promise.resolve();
-  private mutationFailure: { readonly cause: unknown } | undefined;
-  private frozen = false;
-  private drained = false;
   private captured: ActiveTurnCaptureBody | undefined;
   private capturePromise: Promise<ActiveTurnCaptureBody> | undefined;
-  private drainPromise: Promise<void> | undefined;
 
   private constructor(
     private readonly journal: ActiveTurnJournalPort,
@@ -451,9 +589,9 @@ export class ActiveTurnContext {
     currentTurnRef: string,
     records: readonly ActiveTurnJournalRecord[],
   ) {
+    super(records);
     this.binding = binding;
     this.currentTurnRef = currentTurnRef;
-    this.records = [...records];
   }
 
   /**
@@ -507,11 +645,11 @@ export class ActiveTurnContext {
     return this.currentTurnRef;
   }
 
-  executionIdentity(): ActiveTurnProviderExecutionIdentityRef {
+  protected executionBinding(): ActiveTurnProviderExecutionIdentityRef {
     return this.binding.execution;
   }
 
-  scope(): ScopeRef {
+  protected scopeBinding(): ScopeRef {
     return this.binding.scope;
   }
 
@@ -549,139 +687,6 @@ export class ActiveTurnContext {
   }
 
   /**
-   * Registers or confirms a real Provider request identity and its lifecycle
-   * phase. The Provider owns the request identity; the Runtime only checks it
-   * against the open binding and persists it.
-   */
-  async registerRequest(record: RuntimeRequestRecord): Promise<RuntimeRequestRecord> {
-    const owned = record;
-    return this.mutate(() => this.registerRequestRecord(owned));
-  }
-
-  private async registerRequestRecord(record: RuntimeRequestRecord): Promise<RuntimeRequestRecord> {
-    return registerRequestRecord(this.state(), record);
-  }
-
-  /**
-   * Accepts one Provider raw fact. It verifies the runtime/epoch and exact scope
-   * against the open binding, requires causal request registration, dedupes by
-   * producer sequence and durably commits before projecting.
-   */
-  async acceptRawFact(envelope: RawFactEnvelope): Promise<AcceptedRawFact> {
-    const owned = envelope;
-    return this.mutate(() => this.acceptRawFactRecord(owned));
-  }
-
-  private async acceptRawFactRecord(envelope: RawFactEnvelope): Promise<AcceptedRawFact> {
-    return acceptRawFactRecord(this.state(), envelope);
-  }
-
-  /**
-   * Records the durable call checkpoint association for one real child call.
-   * The checkpoint receipt must already be committed by the Runtime checkpoint
-   * owner; this only links it to the invocation intent.
-   */
-  async openChildInvocation(input: {
-    readonly invocationId: string;
-    readonly childTurnId: string;
-    readonly checkpointReceiptRef: string;
-    readonly binding: ChildCallBinding;
-    readonly incarnation?: TaskRuntimeIncarnation;
-  }): Promise<ChildInvocationRecord> {
-    const owned = input;
-    return this.mutate(() => this.openChildInvocationRecord(owned));
-  }
-
-  private async openChildInvocationRecord(input: {
-    readonly invocationId: string;
-    readonly childTurnId: string;
-    readonly checkpointReceiptRef: string;
-    readonly binding: ChildCallBinding;
-    readonly incarnation?: TaskRuntimeIncarnation;
-  }): Promise<ChildInvocationRecord> {
-    return openChildInvocationRecord(this.state(), input);
-  }
-
-  /**
-   * Records the refined delivery a real child call returned. It reuses the real
-   * child `WorkAssignment`/`WorkResult` identity and never copies the child raw
-   * transcript. A mismatched assignment, attempt or execution epoch is rejected
-   * before it can enter the parent turn.
-   */
-  async recordChildReturn(input: {
-    readonly invocationId: string;
-    readonly refinedDelivery: RawAsset;
-  } & (
-    | {
-        readonly kind: 'execution';
-        readonly assignment: WorkAssignment;
-        readonly result: WorkResult;
-        readonly inspectionDelivery?: InspectionItemDelivery;
-      }
-    | {
-        readonly kind: 'review';
-        readonly assignment: ReviewAssignment;
-        readonly result: ReviewResult;
-      }
-  )): Promise<AcceptedChildDelivery> {
-    const owned = input;
-    return this.mutate(() => this.recordChildReturnRecord(owned));
-  }
-
-  private async recordChildReturnRecord(input: RecordChildReturnInput): Promise<AcceptedChildDelivery> {
-    return recordChildReturnRecord(this.state(), input);
-  }
-
-  /**
-   * Records owner adoption separately from the returned delivery. Only a real
-   * parent acceptance may set `adoptedResultSeq`.
-   */
-  async recordChildAdoption(invocationId: string, delivery: AcceptedChildDelivery): Promise<void> {
-    const owned = delivery;
-    return this.mutate(() => this.recordChildAdoptionRecord(invocationId, owned));
-  }
-
-  private async recordChildAdoptionRecord(invocationId: string, delivery: AcceptedChildDelivery): Promise<void> {
-    return recordChildAdoptionRecord(this.state(), invocationId, delivery);
-  }
-
-  /**
-   * Records the parent's terminal decision not to select this exact retained
-   * delivery. The delivery is resolved from the owner's retained entries; the
-   * caller supplies no result bytes or sequence. A missing return or a prior
-   * adoption rejects, and a repeated identical decision is idempotent.
-   */
-  async recordChildNonSelection(invocationId: string): Promise<void> {
-    rejectUnreturnedChild(await this.mutate(() => recordChildNonSelectionRecord(this.state(), invocationId)));
-  }
-
-  /**
-   * Associates a review invocation with its committed review-result checkpoint.
-   * The pre-call dispatch checkpoint never stands in for the persisted review
-   * result. The checkpoint requires the durable review return, not adoption: a
-   * completed review is checkpointed before the parent decides selection.
-   */
-  async recordReviewCheckpoint(invocationId: string, checkpointReceiptRef: string): Promise<void> {
-    return this.mutate(() => this.recordReviewCheckpointRecord(invocationId, checkpointReceiptRef));
-  }
-
-  private async recordReviewCheckpointRecord(invocationId: string, checkpointReceiptRef: string): Promise<void> {
-    return recordReviewCheckpointRecord(this.state(), invocationId, checkpointReceiptRef);
-  }
-
-  entries(): readonly (AcceptedRawFact | AcceptedChildDelivery)[] {
-    return projectEntries(this.records);
-  }
-
-  requests(): readonly RuntimeRequestRecord[] {
-    return projectRequests(this.records);
-  }
-
-  childInvocations(): readonly ChildInvocationRecord[] {
-    return projectChildInvocations(this.records);
-  }
-
-  /**
    * A live read over the committed projection. It waits for accepted mutations
    * already in the serial queue, but never closes admission, never drains
    * producers and never calls `prepareCapture`. A returned prefix is a detached
@@ -693,35 +698,14 @@ export class ActiveTurnContext {
     if (!source.trim()) {
       fail('active-turn.live-prefix.source-missing', 'live prefix requires a segment identity source');
     }
-    await this.mutations;
-    if (this.mutationFailure) {
-      const cause = this.mutationFailure.cause;
-      throw new RuntimeActiveTurnError(
-        'active-turn.live-prefix.mutation-failed',
-        cause instanceof Error ? cause.message : 'a prior required mutation failed',
-      );
-    }
-    const entries = this.entries();
-    const requests = this.requests();
-    const childInvocations = this.childInvocations();
-    const obligations: ActiveTurnProductionObligationRef[] = [
-      ...projectRequestObligations(requests),
-      ...projectChildObligations(childInvocations, entries),
-    ];
+    const base = await this.awaitLivePrefix('active-turn.live-prefix.mutation-failed');
     const initialInput = this.initialInput();
     return {
       kind: 'live-accepted-prefix',
       source,
       binding: this.binding,
       ...(initialInput === undefined ? {} : { initialInput }),
-      entries,
-      requests,
-      childInvocations,
-      watermark: {
-        lastAcceptedSeq: entries.length === 0 ? 0 : entries[entries.length - 1]!.seq,
-        controlRecordCount: this.records.length,
-      },
-      obligations,
+      ...base,
     };
   }
 
@@ -744,12 +728,6 @@ export class ActiveTurnContext {
       return this.captured;
     }
     const entries = this.entries();
-    const cut: TurnCaptureCut = {
-      pauseId: input.pauseId,
-      lastSeq: entries.length === 0 ? 0 : entries[entries.length - 1]!.seq,
-      producersDrained: true,
-      frozenAt: input.frozenAt,
-    };
     const body: ActiveTurnCaptureBody = {
       version: 1,
       binding: this.binding,
@@ -758,29 +736,11 @@ export class ActiveTurnContext {
       requests: this.requests(),
       childInvocations: this.childInvocations(),
       checkpointPath: [...input.checkpointPath],
-      cut,
+      cut: this.buildCaptureCut(input.pauseId, input.frozenAt, entries),
       completionRefs: [...input.completionRefs],
     };
     this.captured = body;
     return this.captured;
-  }
-
-  /** Register the entire producer, including its final durable acknowledgement. */
-  runProducer<T>(produce: () => T | Promise<T>): Promise<T> {
-    return this.producers.run(produce);
-  }
-
-  assertProductionOpen(): void { this.producers.assertOpen(); }
-
-  closeAndDrainProducers(): Promise<void> {
-    this.drainPromise ??= (async () => {
-      await this.producers.closeAndDrain();
-      this.frozen = true;
-      await this.mutations;
-      if (this.mutationFailure) throw this.mutationFailure.cause;
-      this.drained = true;
-    })();
-    return this.drainPromise;
   }
 
   /** Close admission, await admitted producers and writes, then freeze once. */
@@ -799,9 +759,7 @@ export class ActiveTurnContext {
     return body;
   }
 
-  controlRecordCount(): number { return this.records.length; }
-
-  private state(): ActiveTurnRecordState {
+  protected state(): ActiveTurnRecordState {
     return {
       records: this.records,
       execution: this.binding.execution,
@@ -812,20 +770,6 @@ export class ActiveTurnContext {
         this.records.push(record);
       },
     };
-  }
-
-  private mutate<T>(mutation: () => Promise<T>): Promise<T> {
-    if (this.frozen) return Promise.reject(new RuntimeActiveTurnError('active-turn.frozen', 'cannot mutate a frozen active turn'));
-    const result = this.mutations.then(mutation);
-    this.mutations = result.then(
-      () => undefined,
-      (cause: unknown) => { this.mutationFailure ??= { cause }; },
-    );
-    return result.then((value) => value);
-  }
-
-  private nextSeq(): number {
-    return nextEntrySeq(this.records);
   }
 }
 
@@ -876,17 +820,12 @@ export interface OpenActiveTurnSegmentInput {
  * new `AdmittedTurn` and never copies the old epoch's raw. Records it appends
  * stay in the current epoch with the real business turn id.
  */
-export class ActiveTurnSegmentContext {
-  private readonly records: ActiveTurnJournalRecord[];
+export class ActiveTurnSegmentContext extends BaseActiveTurnContext {
+  protected readonly frozenErrorCode = 'active-turn.segment.frozen';
+  protected readonly frozenErrorMessage = 'cannot mutate a frozen segment';
   private readonly segment: ResumedTurnSegmentOpened;
   private readonly initialInputAsset: RawAsset;
-  private readonly producers = new ActiveTurnProducerBarrier();
-  private mutations: Promise<void> = Promise.resolve();
-  private mutationFailure: { readonly cause: unknown } | undefined;
-  private frozen = false;
-  private drained = false;
   private captured: ActiveTurnSegmentCaptureV2 | undefined;
-  private drainPromise: Promise<void> | undefined;
 
   private constructor(
     private readonly port: ActiveTurnSegmentRecordPort,
@@ -894,9 +833,9 @@ export class ActiveTurnSegmentContext {
     initialInput: RawAsset,
     records: readonly ActiveTurnSegmentRecord[],
   ) {
+    super(records);
     this.segment = segment;
     this.initialInputAsset = initialInput;
-    this.records = [...records];
   }
 
   static async open(input: OpenActiveTurnSegmentInput): Promise<ActiveTurnSegmentContext> {
@@ -918,21 +857,16 @@ export class ActiveTurnSegmentContext {
     return this.segment.binding;
   }
 
-  executionIdentity(): ActiveTurnProviderExecutionIdentityRef {
+  protected executionBinding(): ActiveTurnProviderExecutionIdentityRef {
     return this.segment.binding.execution;
   }
 
-  scope(): ScopeRef {
+  protected scopeBinding(): ScopeRef {
     return this.segment.binding.scope;
   }
 
   originalInput(): RawAsset {
     return this.initialInputAsset;
-  }
-
-  async registerRequest(record: RuntimeRequestRecord): Promise<RuntimeRequestRecord> {
-    const owned = record;
-    return this.mutate(() => registerRequestRecord(this.state(), owned));
   }
 
   async registerProviderRequest(input: {
@@ -945,52 +879,6 @@ export class ActiveTurnSegmentContext {
     return this.registerRequest(input.record);
   }
 
-  async acceptRawFact(envelope: RawFactEnvelope): Promise<AcceptedRawFact> {
-    const owned = envelope;
-    return this.mutate(() => acceptRawFactRecord(this.state(), owned));
-  }
-
-  async openChildInvocation(input: {
-    readonly invocationId: string;
-    readonly childTurnId: string;
-    readonly checkpointReceiptRef: string;
-    readonly binding: ChildCallBinding;
-    readonly incarnation?: TaskRuntimeIncarnation;
-  }): Promise<ChildInvocationRecord> {
-    const owned = input;
-    return this.mutate(() => openChildInvocationRecord(this.state(), owned));
-  }
-
-  async recordChildReturn(input: RecordChildReturnInput): Promise<AcceptedChildDelivery> {
-    const owned = input;
-    return this.mutate(() => recordChildReturnRecord(this.state(), owned));
-  }
-
-  async recordChildAdoption(invocationId: string, delivery: AcceptedChildDelivery): Promise<void> {
-    const owned = delivery;
-    return this.mutate(() => recordChildAdoptionRecord(this.state(), invocationId, owned));
-  }
-
-  async recordChildNonSelection(invocationId: string): Promise<void> {
-    rejectUnreturnedChild(await this.mutate(() => recordChildNonSelectionRecord(this.state(), invocationId)));
-  }
-
-  async recordReviewCheckpoint(invocationId: string, checkpointReceiptRef: string): Promise<void> {
-    return this.mutate(() => recordReviewCheckpointRecord(this.state(), invocationId, checkpointReceiptRef));
-  }
-
-  entries(): readonly (AcceptedRawFact | AcceptedChildDelivery)[] {
-    return projectEntries(this.records);
-  }
-
-  requests(): readonly RuntimeRequestRecord[] {
-    return projectRequests(this.records);
-  }
-
-  childInvocations(): readonly ChildInvocationRecord[] {
-    return projectChildInvocations(this.records);
-  }
-
   /**
    * A live read over this segment's committed projection. It waits for accepted
    * mutations already in the queue but never closes admission, never drains
@@ -998,34 +886,13 @@ export class ActiveTurnSegmentContext {
    * is retained and keeps surfacing instead of reading a successful tail.
    */
   async readLivePrefix(): Promise<ActiveTurnSegmentLivePrefix> {
-    await this.mutations;
-    if (this.mutationFailure) {
-      const cause = this.mutationFailure.cause;
-      throw new RuntimeActiveTurnError(
-        'active-turn.segment-live-prefix.mutation-failed',
-        cause instanceof Error ? cause.message : 'a prior required mutation failed',
-      );
-    }
-    const entries = this.entries();
-    const requests = this.requests();
-    const childInvocations = this.childInvocations();
-    const obligations: ActiveTurnProductionObligationRef[] = [
-      ...projectRequestObligations(requests),
-      ...projectChildObligations(childInvocations, entries),
-    ];
+    const base = await this.awaitLivePrefix('active-turn.segment-live-prefix.mutation-failed');
     return {
       kind: 'segment-live-accepted-prefix',
       segment: this.segment,
       binding: this.segment.binding,
       initialInput: this.initialInputAsset,
-      entries,
-      requests,
-      childInvocations,
-      watermark: {
-        lastAcceptedSeq: entries.length === 0 ? 0 : entries[entries.length - 1]!.seq,
-        controlRecordCount: this.records.length,
-      },
-      obligations,
+      ...base,
     };
   }
 
@@ -1043,12 +910,6 @@ export class ActiveTurnSegmentContext {
       return this.captured;
     }
     const entries = this.entries();
-    const cut: TurnCaptureCut = {
-      pauseId: input.boundaryId,
-      lastSeq: entries.length === 0 ? 0 : entries[entries.length - 1]!.seq,
-      producersDrained: true,
-      frozenAt: input.frozenAt,
-    };
     const body: ActiveTurnSegmentCaptureV2 = {
       version: 2,
       segmentId: this.segment.segmentId,
@@ -1058,33 +919,14 @@ export class ActiveTurnSegmentContext {
       entries,
       requests: this.requests(),
       childInvocations: this.childInvocations(),
-      cut,
+      cut: this.buildCaptureCut(input.boundaryId, input.frozenAt, entries),
       predecessor: this.segment.predecessor,
     };
     this.captured = body;
     return this.captured;
   }
 
-  runProducer<T>(produce: () => T | Promise<T>): Promise<T> {
-    return this.producers.run(produce);
-  }
-
-  assertProductionOpen(): void { this.producers.assertOpen(); }
-
-  closeAndDrainProducers(): Promise<void> {
-    this.drainPromise ??= (async () => {
-      await this.producers.closeAndDrain();
-      this.frozen = true;
-      await this.mutations;
-      if (this.mutationFailure) throw this.mutationFailure.cause;
-      this.drained = true;
-    })();
-    return this.drainPromise;
-  }
-
-  controlRecordCount(): number { return this.records.length; }
-
-  private state(): ActiveTurnRecordState {
+  protected state(): ActiveTurnRecordState {
     return {
       records: this.records,
       execution: this.segment.binding.execution,
@@ -1103,15 +945,5 @@ export class ActiveTurnSegmentContext {
         this.records.push(record);
       },
     };
-  }
-
-  private mutate<T>(mutation: () => Promise<T>): Promise<T> {
-    if (this.frozen) return Promise.reject(new RuntimeActiveTurnError('active-turn.segment.frozen', 'cannot mutate a frozen segment'));
-    const result = this.mutations.then(mutation);
-    this.mutations = result.then(
-      () => undefined,
-      (cause: unknown) => { this.mutationFailure ??= { cause }; },
-    );
-    return result.then((value) => value);
   }
 }
