@@ -190,9 +190,6 @@ export {
   CordisHost,
   CordisHostError,
   FIXED_HARNESS_KERNEL_PLUGIN_ID,
-  HarnessPluginRegistry,
-  assertHarnessPluginManifest,
-  assertPluginManifestMatches,
   createCordisHost,
   fixedHarnessKernelPlugin,
 } from './cordis-host.js';

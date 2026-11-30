@@ -745,6 +745,7 @@ export type {
   ExplicitBrainStateTailRead,
 } from './explicit-brain-state-journal.js';
 export { createJsonlToolEffectLedgerJournal } from './effect-ledger-recovery.js';
+export { OrganJournalTable, type OrganJournalTableOptions } from './table.js';
 export type {
   PersistedToolEffectCachedOutput,
   PersistedToolEffectLedgerRecord,
