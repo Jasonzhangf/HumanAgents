@@ -3734,7 +3734,7 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   const pendingFiles = async (): Promise<readonly string[]> => {
     const bindingRoot = join(
       pendingRoot,
-      encodeURIComponent('memory-binding:explicit-recovery'),
+      createHash('sha256').update('memory-binding:explicit-recovery').digest('hex'),
     );
     try {
       return (await readdir(bindingRoot)).filter((entry) => entry.endsWith('.json'));
@@ -7462,7 +7462,7 @@ test('task-bound memory evidence stays bound to its own execution across delayed
     // delayed consumption and recovery cannot re-anchor it to later state.
     const reread = await taskEvidence.readTask({ taskId: task.taskId, scope: evidenceRef.scope });
     const rereadText = JSON.stringify({ directive: reread.directive, input: reread.input, output: reread.output });
-    assert.equal(`sha256:${rereadText}`, evidenceRef.digest);
+    assert.equal(`sha256:${createHash('sha256').update(rereadText).digest('hex')}`, evidenceRef.digest);
     assert.equal(reread.directive, originalDirective);
     assert.equal(reread.input, originalInput);
     assert.equal(rereadText.includes(editedDirective), false);
