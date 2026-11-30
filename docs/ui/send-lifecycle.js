@@ -327,14 +327,23 @@ function reconcileStatusFacts(statusFacts, snapshot, mergedSteps, {
     : snapshotState && canAdvanceState
       ? false
       : statusFacts.waitingForUser
+  const nonErrorOutcomes = new Set([
+    'answered', 'status-only', 'awaiting-clarification',
+    'awaiting-intent', 'awaiting-confirmation', 'confirmed', 'dispatched', 'partial',
+  ])
+  const settledNonFailed = nonErrorOutcomes.has(nextState)
+  const { error: existingError, ...cleanStatusFacts } = statusFacts
+  const resolvedError = settledNonFailed
+    ? undefined
+    : existingError ?? snapshot?.error
   return {
-    ...statusFacts,
+    ...cleanStatusFacts,
     state: nextState,
     ...(statusFacts.waitingForUser !== undefined || nextWaiting ? { waitingForUser: nextWaiting } : {}),
     ...(statusFacts.steps !== undefined || mergedSteps.length > 0
       ? { steps: mergeIntakeSteps(statusFacts.steps ?? [], mergedSteps) }
       : {}),
-    ...(statusFacts.error === undefined && snapshot?.error ? { error: snapshot.error } : {}),
+    ...(resolvedError === undefined ? {} : { error: resolvedError }),
   }
 }
 
@@ -352,17 +361,35 @@ export function submissionView(projection, attempts) {
     const steps = mergeIntakeSteps(snapshot?.steps, attempt.steps)
     const localSteps = steps
     const initialRelated = turns.filter(belongs)
-    const durableClarificationCount = initialRelated.filter(turn => turn.kind === 'clarification').length
+    const durableClarifications = initialRelated.filter(turn => turn.kind === 'clarification')
+    const durableClarificationCount = durableClarifications.length
+    const latestDurableClarification = durableClarifications.at(-1)
     const snapshotClarificationCount = snapshot?.clarifications?.length ?? 0
+    const latestSnapshotClarification = snapshot?.clarifications?.at(-1)
+    const snapshotClarificationMismatched = Boolean(
+      latestDurableClarification
+      && snapshotClarificationCount === durableClarificationCount
+      && latestSnapshotClarification?.question
+      && latestDurableClarification.text
+      && latestDurableClarification.text !== latestSnapshotClarification.question,
+    )
     const staleClarificationSnapshot = snapshot?.state === 'awaiting-clarification'
       && durableClarificationCount > 0
-      && snapshotClarificationCount <= durableClarificationCount
-      && initialRelated.some(turn =>
-        (turn.statusFacts?.state === 'matching' && !turn.statusFacts.waitingForUser)
-        || (turn.statusFacts?.state && turn.statusFacts.state !== 'awaiting-clarification' && intakeFinished.has(turn.statusFacts.state)))
+      && (
+        snapshotClarificationCount < durableClarificationCount
+        || snapshotClarificationMismatched
+        || (
+          snapshotClarificationCount <= durableClarificationCount
+          && initialRelated.some(turn =>
+            (turn.statusFacts?.state === 'matching' && !turn.statusFacts.waitingForUser)
+            || (turn.statusFacts?.state && turn.statusFacts.state !== 'awaiting-clarification' && intakeFinished.has(turn.statusFacts.state)))
+        )
+      )
     for (const [index, turn] of turns.entries()) {
       if (!belongs(turn) || !turn.statusFacts) continue
-      if (!attempt.error) {
+      const snapshotAdvanced = Boolean(snapshot?.state) && !['received', 'matching'].includes(snapshot.state) && !snapshot?.error
+      const busyDuplicateError = attempt.error?.code === 'explicit-brain.interaction-scope-busy'
+      if (!attempt.error || snapshotAdvanced || busyDuplicateError) {
         turns[index] = {
           ...turn,
           statusFacts: reconcileStatusFacts(turn.statusFacts, snapshot, localSteps, {
@@ -395,14 +422,20 @@ export function submissionView(projection, attempts) {
       ['draft', 'result', 'error'].includes(turn.kind)
       || (turn.role !== 'user' && turn.kind === 'message')
       || (turn.kind === 'clarification' && !activeMatching && !activeTurnStatus))
-    if (attempt.error || finished) {
+    const snapshotSettledClean = Boolean(snapshot?.state)
+      && !['received', 'matching', 'failed', 'blocked', 'awaiting-clarification', 'partial'].includes(snapshot.state)
+      && !snapshot?.error
+    const effectiveAttemptError = attempt.error && attempt.error.code !== 'explicit-brain.interaction-scope-busy' && !snapshotSettledClean
+      ? attempt.error
+      : undefined
+    if (effectiveAttemptError || finished) {
       for (let i = 0; i < turns.length; i++) {
         const turn = turns[i]
-        if (belongs(turn) && turn.statusFacts && (attempt.error || turn.statusFacts.steps !== undefined)) {
+        if (belongs(turn) && turn.statusFacts && (effectiveAttemptError || turn.statusFacts.steps !== undefined)) {
           const localStatus = conversationStatus(turn.statusFacts).map(row => ({
             ...row,
             running: false,
-            ...(attempt.error && attempt.processError && row.running && ['model-wait', 'streaming'].includes(row.phase)
+            ...(effectiveAttemptError && attempt.processError && row.running && ['model-wait', 'streaming'].includes(row.phase)
               ? { label: '模型响应中断，结果待核实' } : {}),
           }))
           turns[i] = { ...turn, localStatus }
@@ -427,7 +460,14 @@ export function submissionView(projection, attempts) {
     const buildClarificationControl = () => ({
       question: latestClarification?.question || snapshot.reply || '需要澄清',
       options: latestClarification?.options ?? [],
-      submit: attempt.onAnswer,
+      submit: (answer) => attempt.onAnswer(answer, {
+        ...(latestClarification?.question || snapshot.reply
+          ? { expectedQuestion: latestClarification?.question || snapshot.reply }
+          : {}),
+        ...((snapshot?.clarifications?.length ?? 0) > 0
+          ? { expectedClarificationIndex: snapshot.clarifications.length - 1 }
+          : {}),
+      }),
     })
     const officialTaskValue = officialIndex !== -1 ? turns[officialIndex]?.taskId?.value : undefined
     const landingTaskValue = typeof attempt.landing?.taskId === 'string'
@@ -638,14 +678,15 @@ export function submissionView(projection, attempts) {
       && !executionTerminal
       && latestClarification?.answer === undefined
       && !related.some(turn => turn.statusFacts && turn.statusFacts.state !== 'awaiting-clarification')
-    const isBlockedTerminal = durableTask?.state === 'blocked'
-      || (executionTerminal?.terminalPhase === 'final' && executionTerminal?.state === 'blocked')
-    const isExecutionTerminallySettled = settledStates.has(durableTask?.state)
-      || (executionTerminal?.terminalPhase === 'final' && settledStates.has(executionTerminal.state))
+    const explicitActiveIntake = !attemptTaskValue && (!snapshot?.state || !intakeFinished.has(snapshot.state))
+    const isBlockedTerminal = !explicitActiveIntake && (durableTask?.state === 'blocked'
+      || (executionTerminal?.terminalPhase === 'final' && executionTerminal?.state === 'blocked'))
+    const isExecutionTerminallySettled = !explicitActiveIntake && (settledStates.has(durableTask?.state)
+      || (executionTerminal?.terminalPhase === 'final' && settledStates.has(executionTerminal.state)))
     const hasDurableTurn = officialIndex !== -1
       || taskExecutionIndex !== -1
       || related.some(turn => turn.role !== 'user')
-    const suppressDuplicateDurablePayloads = Boolean(attempt.error) && hasDurableTurn
+    const suppressDuplicateDurablePayloads = Boolean(effectiveAttemptError) && hasDurableTurn
     const blockedFailedKeys = isBlockedTerminal
       ? new Set(liveTools.filter(e => e?.kind === 'provider.tool-result'
         && (e.status === 'failed' || e.status === 'blocked' || e.error !== undefined))
@@ -688,8 +729,8 @@ export function submissionView(projection, attempts) {
       ...((localOutputEvents.length || durableTask || executionTerminal?.terminalPhase === 'final')
         ? { statusFacts: { state: localState, ...(localOutputEvents.length ? { events: localOutputEvents } : {}) } } : {}),
       ...(showLocalClarification ? { clarification: buildClarificationControl() } : {}),
-      localStatus: attempt.error ? [{ key: 'read-error', phase: 'error', running: false,
-          label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: attempt.error,
+      localStatus: effectiveAttemptError ? [{ key: 'read-error', phase: 'error', running: false,
+          label: id ? '状态读取或处理已中断' : '尚未确认接收，请先核对状态', tone: 'danger', error: effectiveAttemptError,
           ...(canContinue ? { statusLabel: '可按原回执继续本次处理' } : {}) }]
           : settledLocalExecRow
             ? [settledLocalExecRow]

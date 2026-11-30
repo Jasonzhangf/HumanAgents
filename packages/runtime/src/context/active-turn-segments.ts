@@ -55,6 +55,7 @@ export interface ActiveTurnSegmentAppendPort {
   appendSegmentOpened(input: {
     readonly commitId: string;
     readonly record: ResumedTurnSegmentOpened;
+    readonly assertBeforeWrite?: () => void;
   }): Promise<JournalCommitRef>;
 }
 

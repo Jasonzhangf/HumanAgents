@@ -3636,6 +3636,10 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   const contentRef = 'humanagent://checkpoint/explicit-recovery';
   const organId = id('organ', `agent-${configuration.effective.project?.defaultAgent ?? configuration.agentRoster[0]!.agentId}`);
   let reads = 0;
+  let concurrentBarrierReads = 0;
+  let releaseConcurrentA: (() => void) | undefined;
+  let releaseConcurrentB: (() => void) | undefined;
+  let concurrentRaceActive = false;
   const compose = () => composeMemoryRuntime({
     paths,
     configuration,
@@ -3653,6 +3657,21 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
       read: async ({ evidence: requested }) => {
         reads += 1;
         if (reads === 2) throw new Error('injected analysis publication failure');
+        if (concurrentRaceActive) {
+          concurrentBarrierReads += 1;
+          if (concurrentBarrierReads === 1) {
+            // A reads before either persists; wait until B also passed readPendingExplicitSubmissionByIdentity!
+            await new Promise<void>((resolve) => { releaseConcurrentA = resolve; });
+          } else if (concurrentBarrierReads === 2) {
+            // B passed readPendingExplicitSubmissionByIdentity while pending file was absent; release A first so A wins link!
+            releaseConcurrentA?.();
+            await new Promise<void>((resolve) => { releaseConcurrentB = resolve; });
+          } else if (concurrentBarrierReads === 3) {
+            // A reached explicitSubmissionPublisher AFTER winning link; now release B so B hits EEXIST while A's pending file is alive!
+            releaseConcurrentB?.();
+            await new Promise((resolve) => setTimeout(resolve, 40));
+          }
+        }
         return {
           sourceRef: requested.locator,
           sourceDigest: requested.digest!,
@@ -3731,6 +3750,17 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
     limit: 10,
   })).length, 0);
 
+  // Conflicting submission with same submissionId must be rejected WITHOUT deleting A's durable recovery file
+  await assert.rejects(
+    () => first.composition.submissions.submitCandidate({
+      ...submission,
+      inputDigest: `sha256:${createHash('sha256').update('conflicting-submission-b').digest('hex')}`,
+      observation: 'conflicting retry observation',
+    }),
+    (error: unknown) => error instanceof AppLifecycleError && error.code === 'memory-explicit-submission-conflict',
+  );
+  assert.equal((await pendingFiles()).length, 1, 'conflicting retry must preserve original pending recovery record');
+
   const restarted = await compose();
   assert.equal((await restarted.journal.readEvents({
     streamId: `memory-boundaries:${taskId.value}`,
@@ -3740,7 +3770,354 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   assert.equal((await pendingFiles()).length, 0);
   assert.equal((await restarted.consume()).committed.length, 1);
 
+  // Concurrent conflicting submissions racing on absent pending record must also reject loser on EEXIST
+  const racedSubmissionA = {
+    ...submission,
+    submissionId: 'submission-concurrent-conflict-1',
+    requestId: 'request:concurrent-1',
+    operationId: id('operation', 'concurrent-conflict-op-1'),
+  };
+  const racedSubmissionB = {
+    ...racedSubmissionA,
+    inputDigest: `sha256:${createHash('sha256').update('concurrent-conflicting-b').digest('hex')}`,
+    observation: 'concurrent conflicting B',
+  };
+  concurrentRaceActive = true;
+  const racedResults = await Promise.allSettled([
+    restarted.composition.submissions.submitCandidate(racedSubmissionA),
+    restarted.composition.submissions.submitCandidate(racedSubmissionB),
+  ]);
+  concurrentRaceActive = false;
+  assert.equal(racedResults.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(racedResults.filter((r) => r.status === 'rejected').length, 1);
+  assert.ok(
+    racedResults.some(
+      (r) => r.status === 'rejected'
+        && r.reason instanceof AppLifecycleError
+        && (r.reason.code === 'memory-explicit-submission-recovery-conflict' || r.reason.code === 'memory-explicit-submission-conflict'),
+    ),
+    'concurrent conflicting submit must fail with conflict rather than overwriting or publishing mismatched intent',
+  );
+
   await runtime.lock.release();
+  await rm(root, { recursive: true, force: true });
+});
+
+test('runtime memory preserves legacy pending submission timestamp and skips duplicate publish when legacy event committed', async () => {
+  const { root, controlRoot, workspace } = await createConfiguredWorkspace('humanagent-app-memory-legacy-pending-');
+  await writeFile(join(workspace, 'AGENTS.md'), '# Legacy pending recovery\n', 'utf8');
+  const runtime = await openRuntime({
+    controlRoot,
+    workspace,
+    plan: 'default',
+    sessionId: 'session-memory-legacy-pending',
+  });
+  const { paths, configuration } = runtime;
+  const taskId = id('task', 'session-memory-legacy-pending');
+  const contentText = 'legacy explicit submission recovery evidence';
+  const contentDigest = `sha256:${createHash('sha256').update(contentText).digest('hex')}`;
+  const contentRef = 'humanagent://checkpoint/legacy-pending';
+  const organId = id('organ', `agent-${configuration.effective.project?.defaultAgent ?? configuration.agentRoster[0]!.agentId}`);
+  const bindingRef = 'memory-binding:legacy-pending';
+  const submissionId = 'submission-legacy-pending-1';
+  const originalOccurredAt = '2026-01-15T08:09:10.000Z';
+  const evidenceId = id(
+    'evidence',
+    `memory-submission-${createHash('sha256').update(submissionId).digest('hex')}`,
+  );
+  const scope = {
+    namespace: 'project' as const,
+    projectKey: paths.projectKey,
+    organId,
+    taskId,
+  };
+  const submission = {
+    submissionId,
+    requestId: 'request:legacy-pending-1',
+    operationId: id('operation', 'legacy-pending-op'),
+    bindingRef,
+    actor: {
+      actorId: 'main-agent',
+      roleId: 'interaction' as const,
+      permissions: ['memory.read', 'memory.propose'] as const,
+      projectKey: paths.projectKey,
+    },
+    projectKey: paths.projectKey,
+    taskId,
+    requestedKind: 'semantic' as const,
+    candidateCategory: 'project-fact' as const,
+    contentRef,
+    contentDigest,
+    evidenceRefs: [contentRef],
+    observation: 'legacy explicit submission recovery',
+    desiredScope: 'project' as const,
+    reason: 'preserve legacy occurredAt and skip duplicate legacy journal event',
+    inputDigest: `sha256:${createHash('sha256').update('legacy-pending-input').digest('hex')}`,
+  };
+
+  // Seed legacy URL-encoded pending directory + file AND pre-seed the legacy unhashed messageId journal event
+  const streamId = `memory-boundaries:${taskId.value}`;
+  const legacyDir = join(paths.locksRoot, 'memory-explicit-submissions', encodeURIComponent(bindingRef));
+  const hashedDir = join(paths.locksRoot, 'memory-explicit-submissions', createHash('sha256').update(bindingRef).digest('hex'));
+  await mkdir(legacyDir, { recursive: true });
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(submissionId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission,
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  // Also pre-seed the legacy unhashed messageId journal event to confirm replay skips duplicate event
+  const eventJournal = createJsonlEventJournal({ filePath: join(paths.journalRoot, 'events.jsonl') });
+  const legacyEvent = createMemoryAnalysisRequestedEvent({
+    messageId: `memory-submission-${submissionId}`,
+    streamId,
+    scope,
+    occurredAt: originalOccurredAt,
+    summary: submission.observation,
+    evidenceRefs: [{
+      evidenceId,
+      kind: 'operation',
+      source: 'memory-explicit-submission',
+      locator: contentRef,
+      digest: contentDigest,
+      scope,
+    }],
+    executionEpoch: 1,
+    trigger: 'explicit-submission',
+    requestedKind: submission.requestedKind,
+    candidateCategory: submission.candidateCategory,
+  });
+  await eventJournal.appendEvent({
+    publisherId: 'memory-agent:legacy-seed',
+    event: legacyEvent,
+  });
+
+  // Also seed a second legacy pending file without a journal event so recovery publishes with preserved occurredAt
+  const preserveSubmissionId = 'submission-legacy-preserve-ts-2';
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(preserveSubmissionId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId: preserveSubmissionId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission: {
+        ...submission,
+        submissionId: preserveSubmissionId,
+        requestId: 'request:legacy-pending-2',
+        operationId: id('operation', 'legacy-pending-op-2'),
+        observation: 'legacy explicit submission preserve timestamp',
+      },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const recovered = await composeMemoryRuntime({
+    paths,
+    configuration,
+    workspaceCwd: paths.workspaceCwd,
+    sessionsRoot: paths.sessionsRoot,
+    runNotesRoot: paths.runNotesRoot,
+    auditPromptRoot: join(paths.controlRoot, 'memory-audit'),
+    auditPromptRef: 'project-memory-audit',
+    autoUpdate: false,
+    assignmentId: 'legacy-pending-assignment',
+    agentRuntimeId: 'legacy-pending-runtime',
+    roleId: 'interaction',
+    driverFor: () => new MemoryAnalysisDriver(),
+    evidenceSource: {
+      read: async ({ evidence: requested }) => ({
+        sourceRef: requested.locator,
+        sourceDigest: requested.digest!,
+        text: contentText,
+      }),
+    },
+    binding: {
+      bindingRef,
+      projectKey: paths.projectKey,
+      executionEpoch: 1,
+      scope,
+      taskId,
+      mainAgentId: 'legacy-pending-main',
+      actor: {
+        actorId: 'memory-agent',
+        roleId: 'memory',
+        permissions: ['memory.read', 'memory.propose'],
+        projectKey: paths.projectKey,
+      },
+    },
+  });
+
+  const events = await recovered.journal.readEvents({
+    streamId,
+    afterSequence: 0,
+    limit: 10,
+  });
+  assert.equal(events.length, 2, 'legacy committed event skips duplicate while recovered un-published legacy pending preserves occurredAt');
+  assert.equal(events[0]?.messageId, `memory-submission-${submissionId}`);
+  assert.equal(events[0]?.occurredAt, originalOccurredAt);
+  assert.equal(
+    events[1]?.messageId,
+    `memory-submission-${createHash('sha256').update(preserveSubmissionId).digest('hex')}`,
+  );
+  assert.equal(events[1]?.occurredAt, originalOccurredAt);
+  const hashedFiles = await readdir(hashedDir).catch(() => []);
+  const legacyFiles = await readdir(legacyDir).catch(() => []);
+  assert.equal(hashedFiles.length, 0);
+  assert.equal(legacyFiles.length, 0);
+
+  await runtime.lock.release();
+
+  // Upgrade case: legacy pending submission carrying pre-upgrade unhashed `checkpoint:<id>` digest
+  // must recover cleanly when read by the real sha256 checkpoint evidence reader.
+  const legacyCheckpointScope = {
+    organId,
+    taskId,
+    cycleId: id('cycle', 'legacy-pending-ckpt-cycle-1'),
+    operationId: id('operation', 'legacy-pending-ckpt-op-1'),
+  };
+  const legacyRecRef: EvidenceRef = {
+    evidenceId: id('evidence', 'legacy-pending-ckpt-rec-1'),
+    kind: 'operation',
+    source: 'test',
+    locator: 'op/legacy-ckpt-1',
+    scope: legacyCheckpointScope,
+  };
+  const legacyCheckpoint: Checkpoint = {
+    id: id('checkpoint', 'legacy-pending-ckpt-1'),
+    scope: legacyCheckpointScope,
+    cycleId: legacyCheckpointScope.cycleId!,
+    seq: 1,
+    previousCheckpointId: null,
+    directiveRevision: 1,
+    executionEpoch: 1,
+    outcome: 'succeeded',
+    summary: 'legacy checkpoint evidence summary',
+    recoveryStateRef: legacyRecRef,
+    evidenceRefs: [legacyRecRef],
+    next: { kind: 'continue', ref: 'done' },
+  };
+  const ckptJournal = new JsonlOrganJournal(join(paths.journalRoot, 'checkpoints.jsonl'));
+  const committedLegacyCkpt = await ckptJournal.append({
+    commitId: `legacy-pending-ckpt-commit-1`,
+    kind: 'checkpoint',
+    scope: legacyCheckpointScope,
+    checkpoint: legacyCheckpoint,
+  });
+  const legacyDigestSubId = 'submission-legacy-ckpt-digest-3';
+  const legacyDigestRef = `humanagent://checkpoint/${legacyCheckpoint.id.value}`;
+  const legacyReceiptSubId = 'submission-legacy-receipt-ckpt-digest-4';
+  const legacyReceiptRef = `humanagent://checkpoint-receipt/${committedLegacyCkpt.seq}/${legacyCheckpoint.id.value}`;
+  await mkdir(legacyDir, { recursive: true });
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(legacyDigestSubId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId: legacyDigestSubId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission: {
+        ...submission,
+        submissionId: legacyDigestSubId,
+        requestId: 'request:legacy-pending-3',
+        operationId: id('operation', 'legacy-pending-op-3'),
+        contentRef: legacyDigestRef,
+        contentDigest: `checkpoint:${legacyCheckpoint.id.value}`,
+        evidenceRefs: [legacyDigestRef],
+        observation: 'legacy unhashed checkpoint digest recovery',
+      },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(legacyReceiptSubId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId: legacyReceiptSubId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission: {
+        ...submission,
+        submissionId: legacyReceiptSubId,
+        requestId: 'request:legacy-pending-4',
+        operationId: id('operation', 'legacy-pending-op-4'),
+        contentRef: legacyReceiptRef,
+        contentDigest: `checkpoint:${legacyCheckpoint.id.value}`,
+        evidenceRefs: [legacyReceiptRef],
+        observation: 'legacy receipt-qualified checkpoint digest recovery',
+      },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  const recoveredRealCkpt = await composeMemoryRuntime({
+    paths,
+    configuration,
+    workspaceCwd: paths.workspaceCwd,
+    sessionsRoot: paths.sessionsRoot,
+    runNotesRoot: paths.runNotesRoot,
+    auditPromptRoot: join(paths.controlRoot, 'memory-audit'),
+    auditPromptRef: 'project-memory-audit',
+    autoUpdate: false,
+    assignmentId: 'legacy-pending-ckpt-assignment',
+    agentRuntimeId: 'legacy-pending-ckpt-runtime',
+    roleId: 'interaction',
+    driverFor: () => new MemoryAnalysisDriver(),
+    binding: {
+      bindingRef,
+      projectKey: paths.projectKey,
+      executionEpoch: 1,
+      scope,
+      taskId,
+      mainAgentId: 'legacy-pending-main',
+      actor: {
+        actorId: 'memory-agent',
+        roleId: 'memory',
+        permissions: ['memory.read', 'memory.propose'],
+        projectKey: paths.projectKey,
+      },
+    },
+  });
+  const eventsAfterRealCkpt = await recoveredRealCkpt.journal.readEvents({
+    streamId,
+    afterSequence: 0,
+    limit: 10,
+  });
+  const ckptRecoveredEvent = eventsAfterRealCkpt.find(
+    (event) => event.messageId === `memory-submission-${createHash('sha256').update(legacyDigestSubId).digest('hex')}`,
+  );
+  assert.ok(ckptRecoveredEvent, 'legacy pending submission with pre-upgrade checkpoint:<id> digest recovers cleanly');
+  if (!ckptRecoveredEvent) throw new Error('missing recovered checkpoint event');
+  assert.equal(ckptRecoveredEvent.evidenceRefs[0]?.digest, checkpointEvidenceDigest(legacyCheckpoint));
+  const receiptRecoveredEvent = eventsAfterRealCkpt.find(
+    (event) => event.messageId === `memory-submission-${createHash('sha256').update(legacyReceiptSubId).digest('hex')}`,
+  );
+  assert.ok(receiptRecoveredEvent, 'receipt-qualified legacy pending submission with checkpoint:<id> digest recovers cleanly');
+  if (!receiptRecoveredEvent) throw new Error('missing recovered receipt-qualified checkpoint event');
+  assert.equal(receiptRecoveredEvent.evidenceRefs[0]?.digest, checkpointEvidenceDigest(legacyCheckpoint));
+  assert.deepEqual(await readdir(legacyDir).catch(() => []), []);
+
   await rm(root, { recursive: true, force: true });
 });
 
@@ -7995,6 +8372,40 @@ test('an old lock handle cannot remove a replacement owner lock', async () => {
   await second.release();
 });
 
+test('ACP opencode driver fails closed outside MVP scope at the real stop entry', async () => {
+  const { root, controlRoot, workspace } = await createConfiguredWorkspace('humanagent-app-acp-stop-');
+  const configPath = join(controlRoot, 'config.toml');
+  const stub = join(process.cwd(), 'tests', 'app', 'acp-stub-server.mjs');
+
+  let config = await readFile(configPath, 'utf8');
+  config = config.replace('agentId = "interaction-default"', 'agentId = "interaction-acp-stop"');
+  config = config.replace('driverRef = "fake"', 'driverRef = "opencode"');
+  config = config.replace('defaultAgent = "interaction-default"', 'defaultAgent = "interaction-acp-stop"');
+  config = config.replace('reviewRequired = true', 'reviewRequired = false');
+  config = config.replace(
+    'stopTimeoutMs = 30000',
+    ['stopTimeoutMs = 20000', '', '[execution.opencode]', `command = "${process.execPath}"`, `args = ${JSON.stringify([stub, 'POGS'])}`, 'timeoutMs = 20000', ''].join('\n'),
+  );
+  await writeFile(configPath, config, 'utf8');
+  const paths = await resolveRuntimePaths({ controlRoot, workspace });
+  const configuration = await loadConfiguration(paths);
+  try {
+    await assert.rejects(
+      () => openAgentOperation({
+        paths,
+        configuration,
+        workspace,
+        sessionId: 'session-acp-stop',
+        plan: 'default',
+        prompt: 'reply with exactly POGS',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'acp-disabled-in-mvp',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('ACP configuration fails closed for a missing command and an unknown driver', async () => {
   // The host never guesses a runtime path and never falls back to another
   // driver, so both a missing ACP command and an unknown driverRef must be
@@ -8017,6 +8428,69 @@ test('ACP configuration fails closed for a missing command and an unknown driver
     await assert.rejects(
       () => loadConfiguration(paths),
       (error: unknown) => (error as { code?: string }).code === 'config-capability',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('ACP composition refuses an ACP agent outside MVP scope even without an execution section', async () => {
+  // Composition has no fallback: an opencode agent fails closed with acp-disabled-in-mvp
+  // instead of falling back to another driver.
+  const { root, controlRoot, workspace } = await createConfiguredWorkspace('humanagent-app-acp-missing-');
+  const paths = await resolveRuntimePaths({ controlRoot, workspace });
+  const agent = {
+    agentId: 'interaction-acp-missing',
+    roleId: 'interaction' as const,
+    templateRef: 'builtin/interaction@1.0.0',
+    skills: ['input-normalization'],
+    tools: ['input.receive'],
+    permissions: ['task.read'],
+    memoryScopes: ['task'] as const,
+    resourceClass: 'foreground' as const,
+  };
+  try {
+    assert.throws(
+      () => composeAgentDriver({
+        agent: { ...agent, driverRef: 'opencode' },
+        paths,
+        workspace,
+        runtimeId: 'runtime-acp-missing',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'acp-disabled-in-mvp',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('ACP opencode driver fails closed outside MVP scope through the real run entry', async () => {
+  const { root, controlRoot, workspace } = await createConfiguredWorkspace('humanagent-app-acp-entry-');
+  const configPath = join(controlRoot, 'config.toml');
+  const stub = join(process.cwd(), 'tests', 'app', 'acp-stub-server.mjs');
+  let config = await readFile(configPath, 'utf8');
+  config = config.replace('agentId = "interaction-default"', 'agentId = "interaction-acp"');
+  config = config.replace('driverRef = "fake"', 'driverRef = "opencode"');
+  config = config.replace('defaultAgent = "interaction-default"', 'defaultAgent = "interaction-acp"');
+  config = config.replace('reviewRequired = true', 'reviewRequired = false');
+  config = config.replace(
+    'stopTimeoutMs = 30000',
+    ['stopTimeoutMs = 20000', '', '[execution.opencode]', `command = "${process.execPath}"`, `args = ${JSON.stringify([stub, 'POGS'])}`, 'timeoutMs = 20000', ''].join('\n'),
+  );
+  await writeFile(configPath, config, 'utf8');
+  const paths = await resolveRuntimePaths({ controlRoot, workspace });
+  const configuration = await loadConfiguration(paths);
+  try {
+    await assert.rejects(
+      () => runAgentOperation({
+        paths,
+        configuration,
+        workspace,
+        sessionId: 'session-acp-entry',
+        plan: 'default',
+        prompt: 'reply with exactly POGS',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'acp-disabled-in-mvp',
     );
   } finally {
     await rm(root, { recursive: true, force: true });

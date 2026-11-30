@@ -250,6 +250,69 @@ test('official status turn absorbs newer snapshot request steps, finished error 
   assert.equal(resumedRows.find(row => row.phase === 'total')?.running, true)
   assert.equal(explicitToolActivityFinished(resumedTurn), false)
 
+  // Case 2b: duplicate busy error does not override newer clarification snapshot
+  const busySuperseded = submissionView({
+    turns: [user, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+      statusFacts: { state: 'matching', steps: [dispatchedStep], error: { code: 'explicit-brain.interaction-scope-busy', message: 'busy' } } }],
+  }, {
+    ...attempt,
+    error: Object.assign(new Error('busy'), { code: 'explicit-brain.interaction-scope-busy' }),
+    snapshot: { state: 'awaiting-clarification', clarifications: [{ question: '哪个目录？' }], steps: [dispatchedStep] },
+  })
+  const clarifyTurn = busySuperseded.turns[1]
+  assert.equal(clarifyTurn.statusFacts.state, 'awaiting-clarification')
+  assert.equal(clarifyTurn.statusFacts.error, undefined)
+
+  // Case 2c: stale awaiting-clarification snapshot cannot attach an older question form onto a newer clarification round
+  const staleDoubleClarification = submissionView({
+    turns: [
+      user,
+      { turnId: 'clarification:interaction-2:0', interactionId: 'interaction-2', role: 'jenny', kind: 'clarification', text: 'Which directory?' },
+      { turnId: 'clarification-answer:interaction-2:0', interactionId: 'interaction-2', role: 'user', kind: 'message', text: 'packages/app' },
+      { turnId: 'clarification:interaction-2:1', interactionId: 'interaction-2', role: 'jenny', kind: 'clarification', text: 'Which extension?' },
+      { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status', statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [] } },
+    ],
+  }, {
+    ...attempt,
+    snapshot: { state: 'awaiting-clarification', clarifications: [{ question: 'Which directory?' }] },
+  })
+  const newerStatusTurn = staleDoubleClarification.turns.find(t => t.turnId === 'status:interaction-2')
+  assert.equal(newerStatusTurn?.clarification, undefined, 'older clarification snapshot must not attach stale form to newer question')
+
+  // Case 2d: equal-count clarification mismatch (same length 1, different question text) must not attach mismatched form.
+  const equalCountMismatchedClarification = submissionView({
+    turns: [
+      user,
+      { turnId: 'clarification:interaction-2:0', interactionId: 'interaction-2', role: 'jenny', kind: 'clarification', text: 'Which directory?' },
+      { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status', statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [] } },
+    ],
+  }, {
+    ...attempt,
+    snapshot: {
+      state: 'awaiting-clarification',
+      clarifications: [
+        { question: 'Which extension?', options: ['.ts', '.js'] },
+      ],
+    },
+  })
+  const mismatchedStatusTurn = equalCountMismatchedClarification.turns.find(t => t.turnId === 'status:interaction-2')
+  assert.equal(mismatchedStatusTurn?.clarification, undefined, 'equal-count mismatched clarification snapshot must not bind onto durable question')
+
+  // Case 2e: transient explicit-brain.interaction-scope-busy attempt error must not render danger localStatus when clean durable steps exist.
+  const busyErrorAttempt = submissionView({
+    turns: [
+      user,
+      { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+        statusFacts: { state: 'matching', waitingForUser: false, steps: [dispatchedStep] } },
+    ],
+  }, {
+    ...attempt,
+    error: Object.assign(new Error('Explicit Brain scope busy'), { code: 'explicit-brain.interaction-scope-busy' }),
+    snapshot: { state: 'matching', steps: [dispatchedStep] },
+  })
+  const busyTurn = busyErrorAttempt.turns.find(t => t.turnId === 'status:interaction-2')
+  assert.equal(Boolean(busyTurn?.localStatus?.some(row => row.tone === 'danger')), false, 'interaction-scope-busy must not surface a danger read-error card')
+
   // Case 3: cached stale awaiting-clarification snapshot cannot roll back resumed durable matching turn.
   const staleCacheProjection = submissionView({
     turns: [user, clarificationTurn, { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
@@ -644,4 +707,20 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
   const lateExecRow = lateToolResultWhileTaskOpA.turns[0].localStatus?.find(r => r.phase === 'execution')
   assert.equal(lateExecRow?.running, false)
   assert.equal(lateExecRow?.startedAt, '2026-11-28T22:05:00Z')
+
+  // Clarification submission error must remain visible while snapshot stays awaiting-clarification
+  const clarifyFailureView = submissionView({
+    turns: [
+      user,
+      { turnId: 'clarification:interaction-2:0', interactionId: 'interaction-2', role: 'jenny', kind: 'clarification', text: '请补充说明' },
+      { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+        statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [{ kind: 'request.dispatched', requestId: 'req-2', turnId: 'turn-2', occurredAt: '2026-11-28T22:01:00Z' }] } },
+    ],
+  }, {
+    ...attempt,
+    error: Object.assign(new Error('澄清提交失败'), { code: 'clarification.submit-failed' }),
+    snapshot: { state: 'awaiting-clarification', clarifications: [{ question: '请补充说明' }] },
+  })
+  const localErrTurn = clarifyFailureView.turns.find(t => t.turnId === `local-status:${attempt.key}`)
+  assert.equal(localErrTurn?.localStatus?.[0]?.error?.message, '澄清提交失败')
 })

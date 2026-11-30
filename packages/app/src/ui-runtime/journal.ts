@@ -808,6 +808,7 @@ export class UiRuntimeJournal implements RuntimeTaskJournalPort, CheckpointClosu
   // only the new record and the replay returns the cached records. A different
   // content identity (external write, truncation, or rotation) invalidates the
   // cache and forces a full read/validate.
+  private lastCommitRefValue?: string;
   private cached?: {
     readonly identity: ReturnType<UiRuntimeJournal['statIdentity']>;
     readonly records: readonly UiRuntimeJournalRecord[] | null;
@@ -815,6 +816,10 @@ export class UiRuntimeJournal implements RuntimeTaskJournalPort, CheckpointClosu
     readonly nextLine: number;
     readonly explicitBrainBaseline?: ExplicitBrainStateBaseline;
   };
+
+  lastCommitRef(): string | undefined {
+    return this.lastCommitRefValue;
+  }
 
   private statIdentity(): { readonly dev: number; readonly ino: number; readonly size: number; readonly mtimeMs: number } | undefined {
     try {
@@ -913,7 +918,9 @@ export class UiRuntimeJournal implements RuntimeTaskJournalPort, CheckpointClosu
           baseline: cached.explicitBrainBaseline ?? readLatestExplicitBrainStateFromFile(this.filePath),
         })
         : undefined;
-      appendFileSync(this.filePath, `${encoded?.line ?? JSON.stringify(record)}\n`, 'utf8');
+      const lineText = encoded?.line ?? JSON.stringify(record);
+      appendFileSync(this.filePath, `${lineText}\n`, 'utf8');
+      this.lastCommitRefValue = `explicit-journal:seq:${nextLine}:${createHash('sha256').update(lineText).digest('hex').slice(0, 12)}`;
       this.cached = {
         identity: this.statIdentity(),
         records: cached.records === null ? null : [...cached.records, validated.record],
@@ -933,7 +940,9 @@ export class UiRuntimeJournal implements RuntimeTaskJournalPort, CheckpointClosu
         baseline: readLatestExplicitBrainStateFromFile(this.filePath),
       })
       : undefined;
-    appendFileSync(this.filePath, `${encoded?.line ?? JSON.stringify(record)}\n`, 'utf8');
+    const lineText = encoded?.line ?? JSON.stringify(record);
+    appendFileSync(this.filePath, `${lineText}\n`, 'utf8');
+    this.lastCommitRefValue = `explicit-journal:seq:${nextLine}:${createHash('sha256').update(lineText).digest('hex').slice(0, 12)}`;
     this.cached = {
       identity: this.statIdentity(),
       records: null,

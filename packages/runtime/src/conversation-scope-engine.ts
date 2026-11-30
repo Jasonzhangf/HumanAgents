@@ -131,6 +131,20 @@ export class ScopedConversationEngine {
     });
   }
 
+  /** Record committed round/turn checkpoint references on this conversation scope without overwriting history. */
+  async appendCheckpoints(scope: ConversationScope, refs: readonly string[]): Promise<ScopedConversationState> {
+    const clean = refs.map((ref) => ref.trim()).filter(Boolean);
+    if (clean.length === 0) return this.open(scope);
+    return this.serialized(conversationScopeKey(scope), async () => {
+      const state = await this.openUnlocked(scope);
+      const merged = [...new Set([...state.checkpointRefs, ...clean])];
+      if (merged.length === state.checkpointRefs.length) return state;
+      const next = { ...state, checkpointRefs: merged };
+      await this.options.store.write(next);
+      return next;
+    });
+  }
+
   private async resolveDescriptor(scope: ConversationScope): Promise<ConversationScopeDescriptor> {
     const descriptor = await this.options.resolve(scope);
     if (descriptor.scopeKey !== conversationScopeKey(descriptor.scope)) {

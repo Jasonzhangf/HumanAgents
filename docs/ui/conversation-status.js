@@ -1,8 +1,8 @@
 // Public read facts in, presentation out. The clock never creates a phase.
 const terminalStates = new Set(['succeeded', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
 const successStates = new Set(['succeeded', 'completed', 'answered', 'status-only'])
-const activeProgressModelStates = new Set(['dispatching', 'dispatched', 'waiting', 'settled'])
-const explicitFinished = new Set(['answered', 'status-only', 'confirmed', 'dispatched', 'rejected'])
+const activeProgressModelStates = new Set(['dispatched', 'waiting', 'settled'])
+const explicitFinished = new Set(['answered', 'status-only', 'confirmed', 'dispatched', 'rejected', 'partial'])
 
 function isHealthyProgressionEvent(event, taskState) {
   if (!event) return false
@@ -113,9 +113,15 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
   const endedExecutions = new Set()
   const finishing = new Map()
   const retries = new Map()
-  const finished = terminalStates.has(facts.state) || (facts.steps !== undefined && explicitFinished.has(facts.state))
-  const add = (key, phase, label, at, tone = 'warning') => {
-    const row = { key, phase, label, tone, startedAt: at, running: !finished }
+  const taskDomainFinished = terminalStates.has(facts.state)
+    || (facts.steps === undefined && Boolean(facts.error))
+  const explicitDomainFinished = (facts.steps !== undefined && explicitFinished.has(facts.state))
+    || (facts.steps !== undefined && Boolean(facts.error))
+  const explicitRows = new Set()
+  const add = (key, phase, label, at, tone = 'warning', explicit = false) => {
+    const domainFinished = explicit ? explicitDomainFinished : taskDomainFinished
+    const row = { key, phase, label, tone, startedAt: at, running: !domainFinished }
+    if (explicit) explicitRows.add(row)
     rows.push(row)
     return row
   }
@@ -124,25 +130,25 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
     row.endedAt = at
     row.running = false
   }
-  const model = (key, at, sending = false) => {
+  const model = (key, at, sending = false, explicit = false) => {
     const previous = models.get(key)
     if (sending && previous?.sending && !previous.wait) return previous
-    const group = { sending: sending ? add(`${key}:send:${rows.length}`, 'sending', '正在发出请求', at) : undefined }
+    const group = { sending: sending ? add(`${key}:send:${rows.length}`, 'sending', '正在发出请求', at, 'warning', explicit) : undefined }
     models.set(key, group)
-    if (!sending) group.wait = add(`${key}:wait:${rows.length}`, 'model-wait', '等待模型响应', at)
+    if (!sending) group.wait = add(`${key}:wait:${rows.length}`, 'model-wait', '等待模型响应', at, 'warning', explicit)
     return group
   }
-  const respond = (group, at, output = true) => {
+  const respond = (group, at, output = true, explicit = false) => {
     if (!group || group.settled || group.returnedTool) return
     close(group.wait, at)
     if (group.wait) group.wait.label = '等待模型响应（已收到）'
-    if (!group.response) group.response = add(`response:${rows.length}`, 'streaming', '模型正在处理', at, 'active')
+    if (!group.response) group.response = add(`response:${rows.length}`, 'streaming', '模型正在处理', at, 'active', explicit)
     if (output) group.response.label = '正在接收模型响应'
   }
-  const respondWithTool = (group, at, action) => {
+  const respondWithTool = (group, at, action, explicit = false) => {
     if (!group || group.settled) return
     if (!group.returnedTool) {
-      respond(group, at, false)
+      respond(group, at, false, explicit)
       group.returnedTool = true
       close(group.response, at)
       group.response.label = '模型已返回工具调用'
@@ -154,12 +160,12 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
       group.response.statusLabel = [...group.actions].join('、')
     }
   }
-  const dispatch = (key, at) => {
+  const dispatch = (key, at, explicit = false) => {
     const group = models.get(key)
     close(group?.sending, at)
     if (group?.sending) { group.sending.label = '请求已发出'; group.sending.tone = 'success' }
-    if (group && !group.wait) group.wait = add(`${key}:wait`, 'model-wait', '等待模型响应', at)
-    else if (!group) model(key, at)
+    if (group && !group.wait) group.wait = add(`${key}:wait`, 'model-wait', '等待模型响应', at, 'warning', explicit)
+    else if (!group) model(key, at, false, explicit)
   }
   const settle = (group, at) => {
     if (group) group.settled = true
@@ -246,7 +252,7 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
         const timed = validTime(e.retryDeadlineAt) && validTime(e.occurredAt)
         const attempt = Number.isSafeInteger(e.attemptNumber) ? `第 ${e.attemptNumber} 次尝试` : undefined
         const row = add(`${key}:retry:${e.seq}`, 'retry', attempt || e.summary || '正在重试当前任务', timed ? e.occurredAt : undefined)
-        row.running = timed && !finished
+        row.running = timed && !taskDomainFinished
         if (timed) row.retryDeadlineAt = e.retryDeadlineAt
         row.error = e.error
         retries.set(executionKey(e), row)
@@ -261,26 +267,79 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
       }
     }
   }
+  let lastExplicitTurnTotalKey
+  let lastExplicitTotalKey
+  const completedTurnTotalKeys = new Set()
+  const explicitTotalKeys = new Set()
+  const explicitTotalKeyForStep = (step) => {
+    if (allRequests && step.requestId && step.turnId) return JSON.stringify([step.turnId, step.requestId])
+    if (step.turnId) {
+      lastExplicitTurnTotalKey = `explicit-turn:${step.turnId}:total`
+      return lastExplicitTurnTotalKey
+    }
+    return lastExplicitTurnTotalKey ?? 'explicit-turn:total'
+  }
+  const ensureTotal = (totalKey, at) => {
+    explicitTotalKeys.add(totalKey)
+    lastExplicitTotalKey = totalKey
+    const existing = executions.get(totalKey)
+    if (existing) return existing
+    const created = add(`${totalKey}:total`, 'total', '本次请求总耗时', at, 'active', true)
+    executions.set(totalKey, created)
+    return created
+  }
+  const finishTotal = (totalKey, at) => {
+    const row = executions.get(totalKey)
+    if (!row || !validTime(at)) return
+    row.endedAt = at
+    row.running = false
+  }
   for (const step of facts.steps ?? []) {
     // Unidentified steps can describe a phase, but cannot close another request.
     const key = step.requestId && step.turnId ? JSON.stringify([step.turnId, step.requestId]) : undefined
     const group = key === undefined ? undefined : models.get(key)
+    const totalKey = explicitTotalKeyForStep(step)
+    if (allRequests && lastExplicitTotalKey !== undefined && totalKey !== lastExplicitTotalKey) {
+      lastExplicitTotalKey = undefined
+    }
     if (step.kind === 'request.dispatching') {
-      if (!group) model(key ?? `unpaired:${step.seq}`, step.occurredAt, true)
-      if (key && !executions.has(key)) executions.set(key, add(`${key}:total`, 'total', '本次请求总耗时', step.occurredAt, 'active'))
+      if (!group) model(key ?? `unpaired:${step.seq}`, step.occurredAt, true, true)
+      ensureTotal(totalKey, step.occurredAt)
     }
     if (step.kind === 'request.dispatched') {
-      dispatch(key ?? `unpaired:${step.seq}`, step.occurredAt)
-      if (key && !executions.has(key)) executions.set(key, add(`${key}:total`, 'total', '本次请求总耗时', step.occurredAt, 'active'))
+      dispatch(key ?? `unpaired:${step.seq}`, step.occurredAt, true)
+      ensureTotal(totalKey, step.occurredAt)
     }
     if (step.kind === 'response.reasoning' || step.kind === 'response.streaming') {
-      respond(group, step.occurredAt, step.kind === 'response.streaming')
+      respond(group, step.occurredAt, step.kind === 'response.streaming', true)
     }
-    if (step.kind === 'tool.started' && step.tool) respondWithTool(group, step.occurredAt, explicitToolLabel(step.tool.kind))
+    if (step.kind === 'tool.started' && step.tool) respondWithTool(group, step.occurredAt, explicitToolLabel(step.tool.kind), true)
     if (step.kind === 'request.settled') {
       settle(group, step.occurredAt)
-      if (key) close(executions.get(key), step.occurredAt)
+      if (allRequests && key) close(executions.get(key), step.occurredAt)
     }
+    if (step.kind === 'turn.completed') {
+      const completedKey = step.turnId ? `explicit-turn:${step.turnId}:total` : (lastExplicitTurnTotalKey ?? 'explicit-turn:total')
+      completedTurnTotalKeys.add(completedKey)
+      finishTotal(completedKey, step.occurredAt)
+      if (allRequests) lastExplicitTotalKey = undefined
+    }
+  }
+  const errorEnd = validTime(facts.error?.occurredAt) ? facts.error.occurredAt : undefined
+  const activeTotalKey = lastExplicitTurnTotalKey ?? 'explicit-turn:total'
+  const fallbackEnd = errorEnd
+    ?? [...(facts.steps ?? [])].reverse().find(step => validTime(step.occurredAt))?.occurredAt
+  if (explicitDomainFinished && allRequests) {
+    for (const [totalKey, row] of executions.entries()) {
+      if (!explicitTotalKeys.has(totalKey) || !row) continue
+      row.running = false
+      if (row.endedAt === undefined && totalKey === lastExplicitTotalKey && errorEnd !== undefined) {
+        row.endedAt = errorEnd
+      }
+    }
+  }
+  if (!allRequests && (explicitDomainFinished || facts.waitingForUser) && !completedTurnTotalKeys.has(activeTotalKey)) {
+    if (fallbackEnd !== undefined) finishTotal(activeTotalKey, fallbackEnd)
   }
   // Keep the latest model request visible with its independent wait/response
   // rows. Tool facts stay visible after the next request starts: each call has
@@ -303,31 +362,46 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
     return true
   })
   if (facts.waitingForUser) {
-    for (const row of visible) if (row.phase !== 'total') row.running = false
+    for (const row of visible) if (row.phase !== 'total' || explicitRows.has(row)) row.running = false
     visible.push({ key: 'user-wait', phase: 'user-wait', label: '等待你的回答', tone: 'warning', running: true })
-  } else if (terminalStates.has(facts.state)) {
+  } else if (terminalStates.has(facts.state) || Boolean(facts.error)) {
     const subject = facts.steps === undefined ? '任务' : '请求'
-    visible.push({ key: 'terminal', phase: 'terminal', label: facts.state === 'succeeded' ? `${subject}已完成` : facts.state === 'failed' ? `${subject}失败` : `${subject}已停止或受阻`, tone: facts.state === 'succeeded' ? 'success' : 'danger', running: false, error: facts.error })
+    const label = facts.state === 'succeeded' ? `${subject}已完成`
+      : facts.state === 'failed' || Boolean(facts.error) ? `${subject}失败`
+      : `${subject}已停止或受阻`
+    visible.push({ key: 'terminal', phase: 'terminal', label, tone: facts.state === 'succeeded' ? 'success' : 'danger', running: false, error: facts.error })
   } else if (visible.length === 0) {
     const label = { received: '已接收，准备发送请求', matching: '正在整理你的请求', created: '准备执行', admitted: '排队等待执行', settling: '正在核对执行结果', 'awaiting-clarification': '等待你的补充', answered: '已回答', 'status-only': '已回答' }[facts.state] ?? '等待执行回执'
     visible.push({ key: 'state', phase: 'state', label, tone: 'warning', running: false })
   }
-  if (finished) for (const row of visible) {
+  for (const row of visible) {
+    const rowIsExplicit = explicitRows.has(row)
+    const domainFinished = rowIsExplicit ? explicitDomainFinished : taskDomainFinished
+    if (!domainFinished) continue
     row.running = false
     if (row.phase === 'total' && row.endedAt === undefined) {
-      row.label = facts.steps === undefined ? '本次执行结束时间未记录' : '本次请求结束时间未记录'
+      row.label = rowIsExplicit ? '本次请求结束时间未记录' : '本次执行结束时间未记录'
       row.tone = 'warning'
     }
   }
   return visible
 }
 
-// One controller per conversation host. Re-rendering never owns a new timer.
+// One controller per conversation host. Re-rendering keeps the running tick intact.
 export function createConversationStatusClock(host, { now = Date.now, schedule = setInterval, cancel = clearInterval } = {}) {
   let timer
   let bindings = []
+  const wallAnchor = now()
+  const useMonotonic = now === Date.now && typeof performance === 'object' && typeof performance?.now === 'function'
+  const monoAnchor = useMonotonic ? performance.now() : 0
+  let lastTick = wallAnchor
+  const currentTime = () => {
+    const sample = useMonotonic ? wallAnchor + Math.max(0, performance.now() - monoAnchor) : now()
+    if (sample > lastTick) lastTick = sample
+    return lastTick
+  }
   const paint = () => {
-    const time = now()
+    const time = currentTime()
     for (const { row, node } of bindings) {
       const text = conversationStatusTime(row, time)
       node.textContent = text
@@ -337,13 +411,17 @@ export function createConversationStatusClock(host, { now = Date.now, schedule =
   const dispose = () => { if (timer !== undefined) cancel(timer); timer = undefined; bindings = [] }
   return {
     update(next) {
-      dispose()
       bindings = next
       paint()
-      if (bindings.some(({ row }) => row.running && validTime(row.startedAt))) timer = schedule(() => {
-        if (!host.isConnected) { dispose(); return }
-        paint()
-      }, 1000)
+      const needsTick = bindings.some(({ row }) => row.running && validTime(row.startedAt))
+      if (!needsTick) {
+        if (timer !== undefined) { cancel(timer); timer = undefined }
+      } else if (timer === undefined) {
+        timer = schedule(() => {
+          if (!host.isConnected) { dispose(); return }
+          paint()
+        }, 1000)
+      }
     },
     dispose,
   }

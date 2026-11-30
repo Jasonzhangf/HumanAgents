@@ -314,6 +314,8 @@ import {
   projectRuntimeTaskWaitingStatus,
   projectRuntimeTaskList,
   runtimeTaskStateLabel,
+  sanitizeSummaryOutput,
+  sanitizeUserVisibleOutput,
 } from '../../../ui/projection/runtime.js';
 import {
   projectMainTopic,
@@ -3782,7 +3784,21 @@ export class UiRuntimeService {
   private readonly requirementInbox = new RequirementInbox();
   private readonly explicitIntake = new ExplicitIntake();
   private readonly explicitStepListeners = new Map<string, Set<(step: ExplicitInteractionStep) => void>>();
+  private readonly explicitInterpretations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly explicitPartialContinuations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
+  private readonly inFlightTaskContinuations = new Map<string, Promise<unknown>>();
+  private readonly activeContinuationParentGuards = new Map<string, () => void>();
+  private readonly taskContinuationReceipts = new Map<string, {
+    readonly expectedOperationId?: string;
+    readonly expectedExecutionEpoch?: number;
+    readonly result: {
+      readonly snapshot: RuntimeTaskSnapshotInput;
+      readonly continuation: 'released' | 'in-progress' | 'complete' | 'blocked';
+      readonly action?: 'recover' | 'resume' | 'start';
+      readonly operationId?: string;
+      readonly executionEpoch?: number;
+    };
+  }>();
   private readonly confirmationLedger = new ConfirmationLedger();
   private readonly requirementSubmissions: RequirementSubmissionOwner;
   private readonly subscriptionControl?: SubscriptionControlPort;
@@ -5606,11 +5622,21 @@ export class UiRuntimeService {
     }
   }
 
+  private hasStartedOrQueuedTaskExecution(task: RuntimeTaskSnapshot): boolean {
+    if (!hasOwnExecutionOrFailure(task)) return false;
+    try {
+      this.coordinator.taskSnapshot(task.taskId);
+      return this.coordinator.hasStartedTaskExecution(task.taskId);
+    } catch {
+      return true;
+    }
+  }
+
   private async taskSnapshotWithParentExecutionTarget(
     taskId: TaskId,
   ): Promise<{ readonly task: RuntimeTaskSnapshot; readonly executionTaskId?: TaskId }> {
     const parent = this.coordinatorOrQueuedTaskSnapshot(taskId);
-    if (hasOwnExecutionOrFailure(parent)) return { task: parent, executionTaskId: parent.taskId };
+    if (this.hasStartedOrQueuedTaskExecution(parent)) return { task: parent, executionTaskId: parent.taskId };
     const taskIdentity = this.options.taskIdentity;
     if (taskIdentity === undefined || this.subscriptionControl === undefined) {
       return { task: parent, executionTaskId: parent.taskId };
@@ -5821,6 +5847,14 @@ export class UiRuntimeService {
   async readMainTopic(): Promise<MainTopicProjection> {
     const snapshots = await this.snapshotsWithIdentitySource();
     const coordinatorSnapshots = new Map(this.coordinator.taskSnapshots().map((snapshot) => [snapshot.taskId.value, snapshot]));
+    const createdAtByTaskId = new Map<string, string>();
+    for (const record of (this.options.journal?.replay() ?? [])) {
+      if (record.kind === 'task.created'
+        && typeof record.createdAt === 'string'
+        && record.createdAt !== '1970-01-01T00:00:00.000Z') {
+        createdAtByTaskId.set(record.taskId.value, record.createdAt);
+      }
+    }
     const interactions = this.explicitIntake.exportState().interactions;
     const taskRefs = this.explicitInteractionTaskRefs(interactions, snapshots);
     const interactionFacts = interactions.map((interaction) => {
@@ -5835,6 +5869,16 @@ export class UiRuntimeService {
         ...(interaction.occurredAt === undefined ? {} : { occurredAt: interaction.occurredAt }),
         ...(interaction.reply === undefined ? {} : { reply: interaction.reply }),
         ...(interaction.partial === undefined ? {} : { partial: interaction.partial }),
+        ...(interaction.failure === undefined ? {} : {
+          failureSummary: interaction.failure.summary,
+          failure: {
+            code: interaction.failure.code,
+            message: interaction.failure.message,
+            ...(interaction.failure.occurredAt === undefined ? {} : { occurredAt: interaction.failure.occurredAt }),
+            ...(interaction.failure.checkpointRef === undefined ? {} : { checkpointRef: interaction.failure.checkpointRef }),
+          },
+        }),
+        ...(interaction.roundCheckpointRef === undefined ? {} : { roundCheckpointRef: interaction.roundCheckpointRef }),
         ...(interaction.clarifications === undefined ? {} : { clarifications: interaction.clarifications }),
         ...(interaction.draft?.proposal === undefined ? {} : { draftProposal: interaction.draft.proposal }),
         ...(interaction.state === 'awaiting-confirmation' && draft !== undefined ? { draftReview: {
@@ -5866,10 +5910,25 @@ export class UiRuntimeService {
       const operationId = controlTaskId !== undefined && typeof rawOperationId === 'string' && rawOperationId.length > 0
         ? id('operation', rawOperationId)
         : undefined;
+      const executionEpoch = controlTaskId !== undefined
+        ? (execution?.executionEpoch ?? snapshot.executionEpoch)
+        : undefined;
+      const durableCreatedAt = durable?.createdAt && durable.createdAt !== '1970-01-01T00:00:00.000Z'
+        ? durable.createdAt
+        : undefined;
+      const startedAt = createdAtByTaskId.get(snapshot.taskId.value)
+        ?? durableCreatedAt
+        ?? durable?.events[0]?.occurredAt
+        ?? execution?.events[0]?.occurredAt;
+      const checkpoint = dashboard.checkpoint ?? execution?.checkpoint;
+      const latestSummary = checkpoint?.summary?.trim()
+        || (dashboard.output.trim() ? dashboard.output.trim() : undefined)
+        || (dashboard.error?.message ? `${dashboard.stateLabel}：${dashboard.error.message}` : undefined);
       return {
         taskId: snapshot.taskId,
         ...(controlTaskId === undefined ? {} : { controlTaskId }),
         ...(operationId === undefined ? {} : { operationId }),
+        ...(executionEpoch === undefined ? {} : { executionEpoch }),
         allowedActions: controlTaskId === undefined ? [] : dashboard.allowedActions,
         ...(snapshot.executionLineage === undefined ? {} : { parentTaskId: snapshot.executionLineage.parentTaskId }),
         title: dashboard.taskTitle,
@@ -5879,6 +5938,13 @@ export class UiRuntimeService {
         nextStep: dashboard.nextStep,
         output: dashboard.output,
         updatedAt: snapshot.updatedAt,
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(latestSummary === undefined ? {} : { latestSummary }),
+        ...(checkpoint === undefined ? {} : { checkpoint: {
+          checkpointId: checkpoint.checkpointId,
+          outcome: checkpoint.outcome,
+          summary: checkpoint.summary,
+        } }),
         events,
         ...(detailReadError === undefined ? {} : { detailReadError }),
         ...(dashboard.error === undefined ? {} : { error: dashboard.error }),
@@ -6728,7 +6794,7 @@ export class UiRuntimeService {
     };
     if (!taskBelongsToBoundProject(task)) rejectOutOfScopeTask();
     let execution = task;
-    if (!hasOwnExecutionOrFailure(task) && this.options.taskIdentity !== undefined && this.subscriptionControl !== undefined) {
+    if (!this.hasStartedOrQueuedTaskExecution(task) && this.options.taskIdentity !== undefined && this.subscriptionControl !== undefined) {
       const snapshots = this.coordinator.taskSnapshots();
       const identities = new Map<string, TaskIdentityRecord>();
       await Promise.all(snapshots.map(async (snapshot) => {
@@ -6758,15 +6824,338 @@ export class UiRuntimeService {
     return undefined;
   }
 
-  private explicitTaskResultReader(interaction: ExplicitInteractionSnapshot): (taskId: string) => Promise<unknown> {
+  private explicitTaskResultReader(
+    interaction: ExplicitInteractionSnapshot,
+    readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+  ): (taskId: string) => Promise<unknown> {
     return async (rawTaskId) => {
       const { task, execution, ambiguous } = await this.explicitTaskTarget(interaction, rawTaskId);
       if (execution === undefined) return { taskId: rawTaskId, title: task.title, status: task.state,
         publicationState: 'ambiguous', executionTaskIds: ambiguous, commits: [], resultAvailable: false };
+      const selector = {
+        executionTaskId: execution.taskId.value,
+        ...(execution.operationId === undefined ? {} : { expectedOperationId: execution.operationId }),
+        ...(execution.executionEpoch === undefined ? {} : { expectedExecutionEpoch: execution.executionEpoch }),
+      };
+      readSelectors?.set(rawTaskId, selector);
+      readSelectors?.set(execution.taskId.value, selector);
       const binding = publicOutputBindingFor(execution, this.options.organId);
       const result = selectProductOutput(await this.authoritativePublicOutputForTask(execution.taskId), binding);
       return { taskId: rawTaskId, title: task.title, executionTaskId: execution.taskId.value, status: execution.state,
         publicationState: result.publication?.state ?? 'unavailable', ...result, blocker: this.explicitTaskBlocker(execution) };
+    };
+  }
+
+  private isExplicitTaskContinuationAuthorized(
+    interaction: ExplicitInteractionSnapshot,
+    resolvedTask?: RuntimeTaskSnapshot,
+    resolvedExecution?: RuntimeTaskSnapshot,
+    allTasks: readonly RuntimeTaskSnapshot[] = this.coordinator.taskSnapshots(),
+  ): boolean {
+    const utterances = [
+      interaction.rawInput.trim(),
+      ...(interaction.clarifications ?? []).map((entry) => entry.answer?.trim() ?? ''),
+    ].filter(Boolean);
+    if (utterances.length === 0) return false;
+    const latestUtterance = utterances.at(-1)!;
+    const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
+    if (negativeOrMeta.test(latestUtterance)) return false;
+    const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
+    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|must\s+(?:approve|sign|review|confirm)|sign[\s-]+off|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|afterwards|after\s+(?!all\b(?:\s*[,.;!?。！？]|$))\S+|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
+    if (conditionalOrDeferred.test(unquotedLatest)) return false;
+    const unparsedAfterQuote = /(?:["”」]|['’](?!(?:[stmd]|ll|re|ve)\b))[\s,;:.!?，。；：、]+(?!(?:please|pls|now|immediately|today|asap)(?:[\s,.!?。！？]*$))[A-Za-z\u4e00-\u9fff]/i;
+    if (unparsedAfterQuote.test(latestUtterance)) return false;
+    const explicitQuestion = /[?？]\s*$/.test(latestUtterance)
+      || /^(?:what|why|how|when|where|who|which|should|could|would|can|do|does|did|is|are|may|might)\b/i.test(latestUtterance)
+      || /^(?:什么是|什么叫|怎么理解|如何理解|为什么|是否|能否|可否)|吗[？?]?\s*$/.test(latestUtterance);
+    if (explicitQuestion) return false;
+    const boundaryChar = (ch: string | undefined): boolean => ch === undefined || !/[A-Za-z0-9_\-\u4e00-\u9fff]/.test(ch);
+    const hasExactTitleMention = (utteranceLower: string, titleLower: string): boolean => {
+      if (titleLower.length < 4) return false;
+      let from = 0;
+      while (true) {
+        const idx = utteranceLower.indexOf(titleLower, from);
+        if (idx < 0) return false;
+        const prev = idx > 0 ? utteranceLower[idx - 1] : undefined;
+        const next = utteranceLower[idx + titleLower.length];
+        if (boundaryChar(prev) && boundaryChar(next)) return true;
+        from = idx + 1;
+      }
+    };
+    const genericEnTargets = new Set(['it', 'this', 'that', 'now', 'please']);
+    const genericZhTargets = new Set(['吧', '吗', '了', '呢', '一下', '它', '这个', '那个', '该任务', '原任务', '旧任务']);
+    const resolvedIds = resolvedTask === undefined
+      ? undefined
+      : new Set([resolvedTask.taskId.value, ...(resolvedExecution ? [resolvedExecution.taskId.value] : [])]);
+    const resolvedTitles = resolvedTask === undefined
+      ? []
+      : [resolvedTask.title.trim().toLowerCase(), ...(resolvedExecution ? [resolvedExecution.title.trim().toLowerCase()] : [])];
+    const resolvedTargetValues = resolvedTask === undefined
+      ? []
+      : [resolvedTask.taskId.value, resolvedTask.title, resolvedExecution?.taskId.value, resolvedExecution?.title]
+          .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+          .map((value) => value.trim().toLowerCase());
+
+    let sawExplicitTarget = false;
+    let sawExplicitTaskIdMention = false;
+    for (let index = utterances.length - 1; index >= 0; index -= 1) {
+      const utterance = utterances[index]!;
+      if (negativeOrMeta.test(utterance)) continue;
+      const explicitTaskIdMatches = [
+        ...utterance.matchAll(/\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/g),
+      ].map((match) => match[0]);
+      const lowerUtterance = utterance.toLowerCase();
+      const matchedKnownTitles = allTasks
+        .map((candidate) => candidate.title.trim())
+        .filter((title) => hasExactTitleMention(lowerUtterance, title.toLowerCase()));
+      const commandUtterance = utterance.replace(/^(?:after\s+all,\s+|anyway,\s+)/i, '');
+      const rawEnTarget = commandUtterance.match(/^(?:please\s+)?(?:continue|resume)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\s+["'“「]?([^"'”」.?？!\n]+)/i)?.[1]?.trim();
+      const namedEnTarget = rawEnTarget && rawEnTarget.length >= 2 && !genericEnTargets.has(rawEnTarget.toLowerCase())
+        ? rawEnTarget
+        : undefined;
+      const rawZhTarget = utterance.match(/^(?:请|麻烦|帮我)?(?:继续|恢复|接续|重跑)(?:执行)?(?:之前|刚才|上次|该|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:任务|工作|流程)(?:[：:\s"'“「]+|(?:为|是)[：:\s"'“「]*|(?=["'“「A-Za-z0-9\u4e00-\u9fff]))([^\n"'”」。！？?!]+)/)?.[1]?.trim();
+      const namedZhTarget = rawZhTarget && rawZhTarget.length >= 2 && !genericZhTargets.has(rawZhTarget)
+        ? rawZhTarget
+        : undefined;
+
+      if (explicitTaskIdMatches.length === 0 && matchedKnownTitles.length === 0
+        && namedEnTarget === undefined && namedZhTarget === undefined) {
+        continue;
+      }
+      sawExplicitTarget = true;
+      if (explicitTaskIdMatches.length > 0) {
+        sawExplicitTaskIdMention = true;
+        if (resolvedIds !== undefined && !explicitTaskIdMatches.some((taskId) => resolvedIds.has(taskId))) return false;
+      }
+      const continuableTasks = allTasks.filter((candidate) =>
+        ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
+      if (resolvedTask !== undefined && matchedKnownTitles.length > 0) {
+        const longestMatchLength = Math.max(...matchedKnownTitles.map((title) => title.length));
+        const dominantTitles = new Set(matchedKnownTitles.filter((title) => title.length === longestMatchLength).map((title) => title.toLowerCase()));
+        if (!resolvedTitles.some((title) => dominantTitles.has(title))) return false;
+        if (explicitTaskIdMatches.length === 0) {
+          const matchingContinuable = continuableTasks.filter((candidate) =>
+            dominantTitles.has(candidate.title.trim().toLowerCase()));
+          const matchingPool = matchingContinuable.length > 0
+            ? matchingContinuable
+            : allTasks.filter((candidate) => dominantTitles.has(candidate.title.trim().toLowerCase()));
+          if (resolvedIds !== undefined
+            ? matchingPool.some((candidate) => !resolvedIds.has(candidate.taskId.value))
+            : matchingPool.length > 1) {
+            return false;
+          }
+        }
+      }
+      if (resolvedTask !== undefined && namedEnTarget !== undefined) {
+        if (!resolvedTargetValues.includes(namedEnTarget.toLowerCase())) return false;
+        if (explicitTaskIdMatches.length === 0 && !resolvedIds?.has(namedEnTarget)) {
+          const namedLower = namedEnTarget.toLowerCase();
+          const matchingContinuable = continuableTasks.filter((candidate) =>
+            candidate.title.trim().toLowerCase() === namedLower);
+          const matchingPool = matchingContinuable.length > 0
+            ? matchingContinuable
+            : allTasks.filter((candidate) => candidate.title.trim().toLowerCase() === namedLower);
+          if (matchingPool.some((candidate) => !resolvedIds!.has(candidate.taskId.value))) return false;
+        }
+      }
+      if (resolvedTask !== undefined && namedZhTarget !== undefined) {
+        if (!resolvedTargetValues.includes(namedZhTarget.toLowerCase())) return false;
+        if (explicitTaskIdMatches.length === 0 && !resolvedIds?.has(namedZhTarget)) {
+          const namedLower = namedZhTarget.toLowerCase();
+          const matchingContinuable = continuableTasks.filter((candidate) =>
+            candidate.title.trim().toLowerCase() === namedLower);
+          const matchingPool = matchingContinuable.length > 0
+            ? matchingContinuable
+            : allTasks.filter((candidate) => candidate.title.trim().toLowerCase() === namedLower);
+          if (matchingPool.some((candidate) => !resolvedIds!.has(candidate.taskId.value))) return false;
+        }
+      }
+      if (resolvedTask === undefined && explicitTaskIdMatches.length === 0) {
+        const titleKeys = new Set<string>([
+          ...matchedKnownTitles.map((title) => title.toLowerCase()),
+          ...(namedEnTarget === undefined ? [] : [namedEnTarget.toLowerCase()]),
+          ...(namedZhTarget === undefined ? [] : [namedZhTarget.toLowerCase()]),
+        ]);
+        const matchingContinuable = continuableTasks.filter((candidate) =>
+          titleKeys.has(candidate.title.trim().toLowerCase()));
+        const matchingPool = matchingContinuable.length > 0
+          ? matchingContinuable
+          : allTasks.filter((candidate) => titleKeys.has(candidate.title.trim().toLowerCase()));
+        if (new Set(matchingPool.map((candidate) => candidate.taskId.value)).size > 1) return false;
+      }
+      break;
+    }
+
+    if (!sawExplicitTarget) {
+      const continuableTasks = allTasks.filter((candidate) =>
+        ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
+      if (resolvedIds !== undefined) {
+        if (continuableTasks.some((candidate) => !resolvedIds.has(candidate.taskId.value))) return false;
+      } else if (new Set(continuableTasks.map((candidate) => candidate.taskId.value)).size > 1) {
+        return false;
+      }
+    }
+    const latestCommand = latestUtterance.replace(/^(?:after\s+all,\s+|anyway,\s+)/i, '');
+    const bareCommand = /^(?:请|麻烦|帮我)?(?:继续|恢复|接续|重跑|继续执行)(?:吧|一下|它|原(?:来|先)?的?任务|旧(?:的)?任务|之前(?:的)?任务|刚才(?:的)?任务)?[。！!.\s]*$/i;
+    const directedZh = /^(?:我(?:现在)?|请|麻烦|帮我)?(?:继续|恢复|接续|重跑)(?:执行|处理)?(?:之前|刚才|上次|该|这(?:个|条)|那(?:个|条)|原|旧|未完成|阻塞|失败|停止|中断)?(?:的)?(?:任务|执行|评估|工作|流程)|^(?:请|麻烦|帮我)?(?:让|把)(?:它|旧(?:的)?任务|之前(?:的)?任务|这(?:个|条)任务)(?:继续|恢复)(?:执行|跑)?/;
+    const bareEn = /^(?:please\s+)?(?:continue|resume)(?:\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped)\s+)*(?:task|job|run|execution|it))?[!.\s]*$/i;
+    const directedEn = /^(?:please\s+)?(?:continue|resume)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\b/i;
+    if (bareCommand.test(latestUtterance) || bareEn.test(latestCommand)) return true;
+    if (directedZh.test(latestUtterance) || directedEn.test(latestCommand)) return true;
+    if ((sawExplicitTaskIdMention || /\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/.test(utterances.join(' ')))
+      && (/^(?:请|麻烦|帮我)?(?:继续|恢复|接续|重跑)/i.test(latestUtterance) || /^(?:please\s+)?(?:continue|resume)\b/i.test(latestCommand))) {
+      return true;
+    }
+    return false;
+  }
+
+  private explicitTaskResumer(
+    interaction: ExplicitInteractionSnapshot,
+    readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+  ): (taskId: string) => Promise<unknown> {
+    return async (rawTaskId) => {
+      const { task, execution, ambiguous } = await this.explicitTaskTarget(interaction, rawTaskId);
+      if (execution === undefined) {
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          status: task.state,
+          continuation: 'blocked',
+          publicationState: 'ambiguous',
+          executionTaskIds: ambiguous,
+          resultAvailable: false,
+          blocker: {
+            code: 'task.continue.ambiguous',
+            reason: '存在多个关联执行记录，需明确指定执行任务标识',
+            nextStep: '指定 exact taskId 或停止多余执行',
+          },
+        };
+      }
+      if (!this.isExplicitTaskContinuationAuthorized(interaction, task, execution, this.coordinator.taskSnapshots())) {
+        throw new UiRuntimeApiError(
+          'task.continue.unauthorized',
+          RUNTIME_OWNER,
+          '当前请求未授权恢复或继续执行该任务。',
+          '请先明确确认继续目标任务后重试',
+          403,
+        );
+      }
+      const selector = readSelectors?.get(rawTaskId) ?? readSelectors?.get(execution.taskId.value);
+      if (selector !== undefined && (
+        selector.executionTaskId !== execution.taskId.value
+        || selector.expectedOperationId !== execution.operationId
+        || selector.expectedExecutionEpoch !== execution.executionEpoch
+      )) {
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: execution.taskId.value,
+          status: execution.state,
+          continuation: 'blocked',
+          blocker: {
+            code: 'task.continue.stale-source',
+            reason: '该任务的执行轮次在读取结果后已发生变化，当前操作已过期，请刷新后查看最新状态。',
+            nextStep: execution.nextStep || '重新读取任务结果后再试',
+          },
+        };
+      }
+      if (['running', 'settling', 'admitted'].includes(execution.state)) {
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: execution.taskId.value,
+          status: execution.state,
+          continuation: 'in-progress',
+          publicationState: 'pending',
+        };
+      }
+      if (execution.state === 'waiting' && execution.inputRequest !== undefined) {
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: execution.taskId.value,
+          status: execution.state,
+          continuation: 'blocked',
+          blocker: this.explicitTaskBlocker(execution) ?? {
+            code: 'task.input-request.pending',
+            reason: execution.currentState || '任务正在等待用户补充输入',
+            nextStep: execution.nextStep || '先回答原问题或处理等待条件后再继续',
+          },
+        };
+      }
+      if (execution.state === 'succeeded') {
+        const binding = publicOutputBindingFor(execution, this.options.organId);
+        const result = selectProductOutput(await this.authoritativePublicOutputForTask(execution.taskId), binding);
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: execution.taskId.value,
+          status: execution.state,
+          continuation: 'complete',
+          publicationState: result.publication?.state ?? 'unavailable',
+          resultAvailable: result.resultAvailable,
+        };
+      }
+      try {
+        const outcome = await this.continueTaskWithReceipt(execution.taskId, {
+          ...(selector === undefined
+            ? {}
+            : selector.expectedOperationId === undefined
+              ? { requireNoOperation: true }
+              : { expectedOperationId: selector.expectedOperationId }),
+          ...(selector?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: selector.expectedExecutionEpoch }),
+          idempotencyKey: `explicit:${interaction.interactionId}:${interaction.inputRevision ?? 1}:${execution.taskId.value}`,
+        });
+        const updated = outcome.snapshot;
+        if (outcome.continuation === 'complete' || updated.state === 'succeeded') {
+          const binding = publicOutputBindingFor(this.coordinator.taskSnapshot(updated.taskId), this.options.organId);
+          const result = selectProductOutput(await this.authoritativePublicOutputForTask(updated.taskId), binding);
+          return {
+            taskId: rawTaskId,
+            title: task.title,
+            executionTaskId: updated.taskId.value,
+            status: updated.state,
+            continuation: 'complete',
+            publicationState: result.publication?.state ?? 'unavailable',
+            resultAvailable: result.resultAvailable,
+          };
+        }
+        if (outcome.continuation === 'blocked') {
+          return {
+            taskId: rawTaskId,
+            title: task.title,
+            executionTaskId: updated.taskId.value,
+            status: updated.state,
+            continuation: 'blocked',
+            blocker: this.explicitTaskBlocker(this.coordinator.taskSnapshot(updated.taskId)) ?? {
+              code: 'task.continue.not-released',
+              reason: `继续执行未释放新轮次（当前状态：${updated.state}）`,
+              nextStep: updated.nextStep || '查看任务详情后再试',
+            },
+          };
+        }
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: updated.taskId.value,
+          status: updated.state,
+          continuation: outcome.continuation,
+        };
+      } catch (error) {
+        const latest = this.coordinator.taskSnapshot(execution.taskId);
+        return {
+          taskId: rawTaskId,
+          title: task.title,
+          executionTaskId: execution.taskId.value,
+          status: latest.state,
+          continuation: 'blocked',
+          blocker: this.explicitTaskBlocker(latest) ?? {
+            code: error instanceof UiRuntimeApiError ? error.code : 'task.continue.rejected',
+            reason: error instanceof Error ? error.message : String(error),
+            nextStep: latest.nextStep || '查看原任务受阻原因并处理后再继续',
+          },
+        };
+      }
     };
   }
 
@@ -6918,7 +7307,7 @@ export class UiRuntimeService {
   ): Promise<Pick<RuntimeTaskDashboardView, 'resumeTarget' | 'resumeIssue'>> {
     const source = this.boundProjectSource();
     const resolveRequest = this.resolveColdExecutionResumeRequest;
-    if (source === undefined || resolveRequest === undefined || task.operationId === undefined) return {};
+    if (resolveRequest === undefined || task.operationId === undefined) return {};
     if ((task.state !== 'waiting' && task.state !== 'blocked') || task.inputRequest !== undefined
       || task.executionRelease === 'released'
       || task.checkpoint?.recoveryOutcome === 'recovery-hold-effect-unknown') return {};
@@ -6928,7 +7317,9 @@ export class UiRuntimeService {
       nextAction: '在任务列表中展开这项任务，选择要继续的执行。',
     } };
     try {
-      await this.verifyControllableTaskTarget(executionTaskId, source.projectKey, this.mode);
+      if (source !== undefined) {
+        await this.verifyControllableTaskTarget(executionTaskId, source.projectKey, this.mode);
+      }
       await resolveRequest({ taskId: executionTaskId, operationId: id('operation', task.operationId) });
       return { resumeTarget: { taskId: executionTaskId.value, operationId: task.operationId } };
     } catch {
@@ -8518,7 +8909,16 @@ export class UiRuntimeService {
     return { state, selector, current: view(after), ...(failure === undefined ? {} : { apiError: failure }) };
   }
 
-  async startExecution(taskId: TaskId, input: { readonly prompt: string; readonly orchestrate?: boolean }): Promise<{ readonly operationId: OperationId; readonly executionEpoch: number }> {
+  async startExecution(
+    taskId: TaskId,
+    input: {
+      readonly prompt: string;
+      readonly orchestrate?: boolean;
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
+    },
+  ): Promise<{ readonly operationId: OperationId; readonly executionEpoch: number }> {
     try {
       const status = this.status();
       if (!this.canStartProviderExecution(status)) {
@@ -8531,6 +8931,8 @@ export class UiRuntimeService {
           409,
         );
       }
+      this.activeContinuationParentGuards.get(taskId.value)?.();
+      this.assertExpectedContinuationSource(taskId, input);
       const allocation = this.coordinator.prepareExecution(taskId, input);
       if (this.mode === 'fake') {
         const owner = this.options.principalOwner;
@@ -8538,6 +8940,7 @@ export class UiRuntimeService {
           await this.grantTaskExecutionIfMissing(taskId, `fake-execution:${taskId.value}`, owner);
         }
       }
+      this.activeContinuationParentGuards.get(taskId.value)?.();
       // Wait for the real admission/release edge before reporting the start, so
       // a denied start returns its typed error instead of a false 202. The
       // driver/Provider factory is created only after admission authorizes.
@@ -8698,7 +9101,12 @@ export class UiRuntimeService {
    */
   async resumeExecution(
     taskId: TaskId,
-    input: { readonly operationId: OperationId },
+    input: {
+      readonly operationId: OperationId;
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
+    },
   ): Promise<UiRuntimeExecutionResumeReceipt> {
     try {
       const status = this.status();
@@ -8714,7 +9122,8 @@ export class UiRuntimeService {
       }
       // The retained task must exist before any selector runs; a missing task is
       // an explicit refusal, not a new allocation.
-      this.coordinator.taskSnapshot(taskId);
+      this.activeContinuationParentGuards.get(taskId.value)?.();
+      this.assertExpectedContinuationSource(taskId, input);
       const resolveRequest = this.resolveColdExecutionResumeRequest;
       if (resolveRequest === undefined) {
         throw new RuntimeTaskControlError(
@@ -8725,6 +9134,8 @@ export class UiRuntimeService {
         );
       }
       const request = await resolveRequest({ taskId, operationId: input.operationId });
+      this.activeContinuationParentGuards.get(taskId.value)?.();
+      this.assertExpectedContinuationSource(taskId, input);
       this.watchExecutionForImplicitWakeup(input.operationId);
       const release = await this.coordinator.resumeExecution(taskId, input.operationId, request);
       if (release.state !== 'released') {
@@ -9036,13 +9447,413 @@ export class UiRuntimeService {
     }
   }
 
+  private assertExpectedContinuationSource(
+    taskId: TaskId,
+    options?: {
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
+    },
+  ): RuntimeTaskSnapshot {
+    const executionSnapshot = this.coordinator.taskSnapshot(taskId);
+    if (options?.requireNoOperation === true
+      && (executionSnapshot.operationId !== undefined || executionSnapshot.executionEpoch !== undefined)) {
+      throw new UiRuntimeApiError(
+        'task.continue.stale-source',
+        RUNTIME_OWNER,
+        '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+        '刷新任务状态后再试',
+        409,
+      );
+    }
+    if (options?.expectedOperationId !== undefined
+      && executionSnapshot.operationId !== options.expectedOperationId) {
+      throw new UiRuntimeApiError(
+        'task.continue.stale-source',
+        RUNTIME_OWNER,
+        '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+        '刷新任务状态后再试',
+        409,
+      );
+    }
+    if (options?.expectedExecutionEpoch !== undefined
+      && executionSnapshot.executionEpoch !== options.expectedExecutionEpoch) {
+      throw new UiRuntimeApiError(
+        'task.continue.stale-source',
+        RUNTIME_OWNER,
+        '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+        '刷新任务状态后再试',
+        409,
+      );
+    }
+    return executionSnapshot;
+  }
+
+  private async resolveContinuationParentTaskId(
+    taskId: TaskId,
+    executionId: TaskId,
+    explicitParentTaskId?: string,
+  ): Promise<TaskId> {
+    let authoritativeParentId: TaskId | undefined = taskId.value !== executionId.value ? taskId : undefined;
+    if (authoritativeParentId === undefined) {
+      const taskIdentity = this.options.taskIdentity;
+      if (taskIdentity !== undefined && this.subscriptionControl !== undefined) {
+        const snapshots = this.coordinator.taskSnapshots();
+        const identities = new Map<string, TaskIdentityRecord>();
+        await Promise.all(snapshots.map(async (snapshot) => {
+          const identity = await taskIdentity.read({ organId: this.options.organId, taskId: snapshot.taskId });
+          if (identity !== undefined) identities.set(snapshot.taskId.value, identity);
+        }));
+        const lineage = executionLineageByChildId(
+          snapshots.map((snapshot) => toRuntimeTaskSnapshotInput(snapshot)),
+          identities,
+          await this.subscriptionControl.list(),
+        );
+        authoritativeParentId = lineage.get(executionId.value)?.parentTaskId;
+      }
+    }
+    if (explicitParentTaskId !== undefined && explicitParentTaskId !== executionId.value) {
+      if (authoritativeParentId === undefined || explicitParentTaskId !== authoritativeParentId.value) {
+        throw new UiRuntimeApiError(
+          'task.continue.parent-mismatch',
+          RUNTIME_OWNER,
+          '指定的父任务与该执行记录的归属不一致。',
+          '请从原任务或刷新后的执行卡片重试',
+          409,
+        );
+      }
+    }
+    return authoritativeParentId ?? executionId;
+  }
+
   async recoverTask(
     taskId: TaskId,
-    options?: { readonly operatorNote?: string },
+    options?: {
+      readonly operatorNote?: string;
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
+    },
   ): Promise<RuntimeTaskSnapshotInput> {
     try {
-      const recovered = await this.coordinator.recoverTask(taskId, options);
+      this.activeContinuationParentGuards.get(taskId.value)?.();
+      this.assertExpectedContinuationSource(taskId, options);
+      const recovered = await this.coordinator.recoverTask(taskId, {
+        ...options,
+        assertBeforeRecoveryCommit: () => this.activeContinuationParentGuards.get(taskId.value)?.(),
+      });
       return toRuntimeTaskSnapshotInput(recovered);
+    } catch (error) {
+      throw apiError(error);
+    }
+  }
+
+  /**
+   * Continue an existing task using whichever host-sanctioned control action
+   * matches its current durable state (`recover`, `resume`, or `start`).
+   */
+  async continueTask(
+    taskId: TaskId,
+    options?: {
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+      readonly idempotencyKey?: string;
+      readonly parentTaskId?: string;
+    },
+  ): Promise<RuntimeTaskSnapshotInput> {
+    return (await this.continueTaskWithReceipt(taskId, options)).snapshot;
+  }
+
+  private async continueTaskWithReceipt(
+    taskId: TaskId,
+    options?: {
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
+      readonly idempotencyKey?: string;
+      readonly parentTaskId?: string;
+    },
+  ): Promise<{
+    readonly snapshot: RuntimeTaskSnapshotInput;
+    readonly continuation: 'released' | 'in-progress' | 'complete' | 'blocked';
+    readonly action?: 'recover' | 'resume' | 'start';
+    readonly operationId?: string;
+    readonly executionEpoch?: number;
+  }> {
+    try {
+      const preAsyncSnapshots = new Map(
+        this.coordinator.taskSnapshots().map((snapshot) => [
+          snapshot.taskId.value,
+          {
+            state: snapshot.state,
+            ...(snapshot.operationId === undefined ? {} : { operationId: snapshot.operationId }),
+            ...(snapshot.executionEpoch === undefined ? {} : { executionEpoch: snapshot.executionEpoch }),
+          },
+        ]),
+      );
+      const resolved = await this.taskSnapshotWithParentExecutionTarget(taskId);
+      if (resolved.executionTaskId === undefined) {
+        throw new UiRuntimeApiError(
+          'task.execution.ambiguous',
+          RUNTIME_OWNER,
+          '同一项目的这项任务有多条执行记录，无法确定要继续哪一条。',
+          '在任务列表中展开这项任务，选择要继续的执行。',
+          409,
+        );
+      }
+      const executionId = resolved.executionTaskId;
+      let resolvedParentIdForGuard: TaskId | undefined = options?.parentTaskId?.trim()
+        ? id('task', options.parentTaskId.trim())
+        : undefined;
+      const assertPreAsyncParentUnchanged = (): void => {
+        const watchedParents = new Map<string, TaskId>();
+        if (executionId.value !== taskId.value) watchedParents.set(taskId.value, taskId);
+        if (resolvedParentIdForGuard !== undefined && resolvedParentIdForGuard.value !== executionId.value) {
+          watchedParents.set(resolvedParentIdForGuard.value, resolvedParentIdForGuard);
+        }
+        for (const [parentKey, parentTaskId] of watchedParents) {
+          const preTarget = preAsyncSnapshots.get(parentKey);
+          if (preTarget === undefined) continue;
+          const currentTarget = this.coordinatorOrQueuedTaskSnapshot(parentTaskId);
+          if (currentTarget.operationId !== preTarget.operationId
+            || currentTarget.executionEpoch !== preTarget.executionEpoch
+            || currentTarget.state !== preTarget.state) {
+            throw new UiRuntimeApiError(
+              'task.continue.stale-source',
+              RUNTIME_OWNER,
+              '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+              '刷新任务状态后再试',
+              409,
+            );
+          }
+        }
+      };
+      assertPreAsyncParentUnchanged();
+      const source = this.boundProjectSource();
+      if (source !== undefined) {
+        await this.verifyControllableTaskTarget(executionId, source.projectKey, this.mode);
+      }
+      const resolvedParentId = await this.resolveContinuationParentTaskId(taskId, executionId, options?.parentTaskId);
+      resolvedParentIdForGuard = resolvedParentId;
+      assertPreAsyncParentUnchanged();
+      while (true) {
+        const pending = this.inFlightTaskContinuations.get(executionId.value);
+        if (pending === undefined) break;
+        await pending.catch(() => {});
+      }
+      const idempotencyKey = options?.idempotencyKey?.trim();
+      const cacheKey = idempotencyKey ? `${executionId.value}:${idempotencyKey}` : undefined;
+      if (cacheKey !== undefined) {
+        const cached = this.taskContinuationReceipts.get(cacheKey);
+        if (cached !== undefined) {
+          if (cached.expectedOperationId !== options?.expectedOperationId
+            || cached.expectedExecutionEpoch !== options?.expectedExecutionEpoch) {
+            throw new UiRuntimeApiError(
+              'task.continue.stale-source',
+              RUNTIME_OWNER,
+              '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+              '刷新任务状态后再试',
+              409,
+            );
+          }
+          return cached.result;
+        }
+      }
+      const run = (async () => {
+        this.activeContinuationParentGuards.set(executionId.value, assertPreAsyncParentUnchanged);
+        try {
+          const checkReadyToContinue = (expected?: {
+          readonly expectedOperationId?: string;
+          readonly expectedExecutionEpoch?: number;
+          readonly requireNoOperation?: boolean;
+        }): {
+          readonly dashboard: ReturnType<UiRuntimeService['taskDashboard']>;
+          readonly executionSnapshot: RuntimeTaskSnapshot;
+        } => {
+          assertPreAsyncParentUnchanged();
+          const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
+          const dashboard = this.taskDashboard(executionId);
+          if (dashboard.state === 'succeeded') {
+            throw new UiRuntimeApiError(
+              'task.already.succeeded',
+              RUNTIME_OWNER,
+              '已完成的任务不能从恢复继续入口重复发起；如需再次执行，请提交新请求。',
+              '发起新请求以重新执行该任务',
+              409,
+            );
+          }
+          return { dashboard, executionSnapshot };
+        };
+        const preSync = preAsyncSnapshots.get(executionId.value);
+        const preRequireNoOperation = options?.requireNoOperation === true
+          || (options?.expectedOperationId === undefined
+            && options?.expectedExecutionEpoch === undefined
+            && preSync !== undefined
+            && preSync.operationId === undefined
+            && preSync.executionEpoch === undefined);
+        const initialExpected = options?.expectedOperationId === undefined
+          && options?.expectedExecutionEpoch === undefined
+          && options?.requireNoOperation !== true
+          && preSync !== undefined
+          ? (preRequireNoOperation
+            ? { requireNoOperation: true }
+            : {
+                ...(preSync.operationId === undefined ? {} : { expectedOperationId: preSync.operationId }),
+                ...(preSync.executionEpoch === undefined ? {} : { expectedExecutionEpoch: preSync.executionEpoch }),
+              })
+          : options;
+        const initial = checkReadyToContinue(initialExpected);
+        const noOperationYet = (options?.expectedOperationId === undefined
+          && options?.expectedExecutionEpoch === undefined
+          && initial.executionSnapshot.operationId === undefined
+          && initial.executionSnapshot.executionEpoch === undefined)
+          || preRequireNoOperation;
+        const effectiveExpected = {
+          ...(noOperationYet ? { requireNoOperation: true } : {}),
+          ...(options?.expectedOperationId === undefined
+            ? (initial.executionSnapshot.operationId === undefined ? {} : { expectedOperationId: initial.executionSnapshot.operationId })
+            : { expectedOperationId: options.expectedOperationId }),
+          ...(options?.expectedExecutionEpoch === undefined && initial.executionSnapshot.executionEpoch === undefined
+            ? {}
+            : { expectedExecutionEpoch: options?.expectedExecutionEpoch ?? initial.executionSnapshot.executionEpoch }),
+        };
+        if (['running', 'settling', 'admitted'].includes(initial.dashboard.state)) {
+          return {
+            snapshot: toRuntimeTaskSnapshotInput(initial.executionSnapshot),
+            continuation: 'in-progress' as const,
+          };
+        }
+        if (initial.executionSnapshot.state === 'waiting' && initial.executionSnapshot.inputRequest !== undefined) {
+          throw new UiRuntimeApiError(
+            'task.input-request.pending',
+            RUNTIME_OWNER,
+            initial.executionSnapshot.currentState || '任务正在等待用户补充输入',
+            initial.executionSnapshot.nextStep || '先回答原问题或处理等待条件后再继续',
+            409,
+          );
+        }
+        if (initial.dashboard.allowedActions.includes('recover')) {
+          const recovered = await this.recoverTask(executionId, effectiveExpected);
+          assertPreAsyncParentUnchanged();
+          const recoveryOutcome = this.coordinator.taskSnapshot(executionId).checkpoint?.recoveryOutcome;
+          const continuation = recovered.state === 'succeeded'
+            ? ('complete' as const)
+            : ['running', 'settling', 'admitted', 'waiting'].includes(recovered.state)
+              && recoveryOutcome !== 'recovery-hold-effect-unknown'
+              ? ('released' as const)
+              : ('blocked' as const);
+          return {
+            snapshot: recovered,
+            continuation,
+            action: 'recover' as const,
+            ...(recovered.operationId === undefined ? {} : { operationId: recovered.operationId }),
+            ...(recovered.executionEpoch === undefined ? {} : { executionEpoch: recovered.executionEpoch }),
+          };
+        }
+        const resumeAction = await this.taskDashboardResumeAction(initial.executionSnapshot, executionId);
+        const refreshed = checkReadyToContinue(effectiveExpected);
+        if (['running', 'settling', 'admitted'].includes(refreshed.dashboard.state)) {
+          return {
+            snapshot: toRuntimeTaskSnapshotInput(refreshed.executionSnapshot),
+            continuation: 'in-progress' as const,
+          };
+        }
+        if (resumeAction.resumeIssue !== undefined) {
+          throw new UiRuntimeApiError(
+            resumeAction.resumeIssue.code,
+            RUNTIME_OWNER,
+            resumeAction.resumeIssue.message,
+            resumeAction.resumeIssue.nextAction,
+            409,
+          );
+        }
+        if (resumeAction.resumeTarget !== undefined) {
+          const receipt = await this.resumeExecution(
+            id('task', resumeAction.resumeTarget.taskId),
+            {
+              operationId: id('operation', resumeAction.resumeTarget.operationId),
+              ...effectiveExpected,
+            },
+          );
+          return {
+            snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
+            continuation: 'released' as const,
+            action: 'resume' as const,
+            operationId: receipt.operationId,
+            ...(receipt.executionEpoch === undefined ? {} : { executionEpoch: receipt.executionEpoch }),
+          };
+        }
+        if (refreshed.dashboard.allowedActions.includes('start')) {
+          checkReadyToContinue(effectiveExpected);
+          const snap = this.coordinator.taskSnapshot(executionId);
+          const parent = snap.taskId.value === resolvedParentId.value
+            ? snap
+            : this.coordinator.taskSnapshot(resolvedParentId);
+          const baselineSeq = snap.lastExecutionSeq ?? snap.directiveSeq ?? 0;
+          const parentChanged = parent.taskId.value !== snap.taskId.value
+            && parent.directiveSeq !== undefined
+            && parent.directiveSeq > baselineSeq;
+          const childChangedBySeq = snap.lastExecutionSeq !== undefined
+            && snap.directiveSeq !== undefined
+            && snap.directiveSeq > snap.lastExecutionSeq;
+          const childChanged = childChangedBySeq
+            || (snap.executedDirectiveRevision !== undefined
+              && snap.directiveRevision > snap.executedDirectiveRevision);
+          const directiveChanged = parentChanged || childChanged;
+          const useParentDirective = parentChanged
+            && (!childChanged || (parent.directiveSeq ?? 0) >= (snap.directiveSeq ?? 0));
+          const currentDirective = useParentDirective
+            ? ((parent.directive && parent.directive.trim()) || (snap.directive && snap.directive.trim()))
+            : ((snap.directive && snap.directive.trim()) || (parent.directive && parent.directive.trim()));
+          const prompt = directiveChanged
+            ? (currentDirective || (snap.input && snap.input.trim()) || parent.input)
+            : ((snap.input && snap.input.trim()) || currentDirective || parent.input);
+          const receipt = await this.startExecution(executionId, {
+            prompt,
+            ...(snap.orchestrated === undefined ? {} : { orchestrate: snap.orchestrated }),
+            ...effectiveExpected,
+          });
+          return {
+            snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
+            continuation: 'released' as const,
+            action: 'start' as const,
+            operationId: receipt.operationId.value,
+            executionEpoch: receipt.executionEpoch,
+          };
+        }
+        throw new UiRuntimeApiError(
+          'task.not.continuable',
+          RUNTIME_OWNER,
+          `任务当前状态（${refreshed.dashboard.stateLabel}）不允许继续执行。`,
+          refreshed.dashboard.nextStep || '查看任务详情',
+          409,
+        );
+        } finally {
+          if (this.activeContinuationParentGuards.get(executionId.value) === assertPreAsyncParentUnchanged) {
+            this.activeContinuationParentGuards.delete(executionId.value);
+          }
+        }
+      })();
+      this.inFlightTaskContinuations.set(executionId.value, run);
+      try {
+        const result = await run;
+        if (cacheKey !== undefined) {
+          this.taskContinuationReceipts.set(cacheKey, {
+            expectedOperationId: options?.expectedOperationId,
+            expectedExecutionEpoch: options?.expectedExecutionEpoch,
+            result,
+          });
+          if (this.taskContinuationReceipts.size > 256) {
+            const oldestKey = this.taskContinuationReceipts.keys().next().value;
+            if (oldestKey !== undefined) this.taskContinuationReceipts.delete(oldestKey);
+          }
+        }
+        return result;
+      } finally {
+        if (this.inFlightTaskContinuations.get(executionId.value) === run) {
+          this.inFlightTaskContinuations.delete(executionId.value);
+        }
+      }
     } catch (error) {
       throw apiError(error);
     }
@@ -9371,25 +10182,42 @@ export class UiRuntimeService {
 
   async interpretExplicitInput(input: { readonly interactionId: string }): Promise<ExplicitInteractionSnapshot> {
     try {
-      let snapshot = await this.explicitIntake.inspect(input.interactionId);
-      if (snapshot.state === 'matching' && snapshot.partial?.resumed) {
-        return await this.continueExplicitPartial({ ...input, partialRef: snapshot.partial.partialRef });
-      }
-      if (snapshot.state === 'received') {
-        await this.explicitIntake.beginMatching(input.interactionId);
-        this.persistExplicitBrainState();
-        snapshot = await this.explicitIntake.inspect(input.interactionId);
-      }
-      if (snapshot.state !== 'matching') {
-        throw new UiRuntimeApiError(
-          'explicit-brain.interpretation-state-invalid',
-          'humanagent.runtime.explicit-brain',
-          `explicit input cannot be interpreted from ${snapshot.state}`,
-          'inspect the current interaction state before retrying interpretation',
-          409,
-        );
-      }
-      return await this.settleExplicitInterpretation(snapshot);
+      const existing = this.explicitInterpretations.get(input.interactionId);
+      if (existing !== undefined) return await existing;
+      let inFlight!: Promise<ExplicitInteractionSnapshot>;
+      inFlight = (async () => {
+        let snapshot = await this.explicitIntake.inspect(input.interactionId);
+        if (snapshot.state === 'matching' && snapshot.partial?.resumed) {
+          return await this.continueExplicitPartial({ ...input, partialRef: snapshot.partial.partialRef });
+        }
+        if (snapshot.state === 'received') {
+          const beforeBegin = this.explicitIntake.snapshotInteractionRecord(input.interactionId);
+          this.explicitIntake.beginMatchingSync(input.interactionId);
+          try {
+            this.persistExplicitBrainState();
+          } catch (persistError) {
+            this.explicitIntake.restoreInteractionRecord(input.interactionId, beforeBegin);
+            throw persistError;
+          }
+          snapshot = await this.explicitIntake.inspect(input.interactionId);
+        }
+        if (snapshot.state !== 'matching') {
+          throw new UiRuntimeApiError(
+            'explicit-brain.interpretation-state-invalid',
+            'humanagent.runtime.explicit-brain',
+            `explicit input cannot be interpreted from ${snapshot.state}`,
+            'inspect the current interaction state before retrying interpretation',
+            409,
+          );
+        }
+        return await this.settleExplicitInterpretation(snapshot);
+      })().finally(() => {
+        if (this.explicitInterpretations.get(input.interactionId) === inFlight) {
+          this.explicitInterpretations.delete(input.interactionId);
+        }
+      });
+      this.explicitInterpretations.set(input.interactionId, inFlight);
+      return await inFlight;
     } catch (error) {
       throw apiError(error);
     }
@@ -9413,12 +10241,25 @@ export class UiRuntimeService {
       const existing = this.explicitPartialContinuations.get(input.interactionId);
       if (existing !== undefined) return await existing;
       if (snapshot.partial.resumed && snapshot.state !== 'matching' && snapshot.state !== 'partial') return snapshot;
-      if (this.explicitIntake.resumePartial(input.interactionId, input.partialRef)) this.persistExplicitBrainState();
+      const beforeResume = this.explicitIntake.snapshotInteractionRecord(input.interactionId);
+      if (this.explicitIntake.resumePartial(input.interactionId, input.partialRef)) {
+        try {
+          this.persistExplicitBrainState();
+        } catch (persistError) {
+          this.explicitIntake.restoreInteractionRecord(input.interactionId, beforeResume);
+          throw persistError;
+        }
+      }
       const execution = (async () => {
         try {
           return await this.settleExplicitInterpretation(await this.explicitIntake.inspect(input.interactionId));
         } catch (error) {
-          if (this.explicitIntake.abortPartialResume(input.interactionId)) this.persistExplicitBrainState();
+          const beforeAbort = this.explicitIntake.exportState();
+          try {
+            if (this.explicitIntake.abortPartialResume(input.interactionId)) this.persistExplicitBrainState();
+          } catch {
+            this.explicitIntake.restoreState(beforeAbort);
+          }
           throw error;
         }
       })();
@@ -9441,6 +10282,20 @@ export class UiRuntimeService {
       currentInput: task.input || task.directive,
     }));
     const requestCandidateContext = await this.explicitRequestCandidateContext(snapshot, taskSnapshots);
+    const hasContinuableCandidate = taskCandidates.some((c) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(c.status))
+      || requestCandidateContext.candidates.some((c) => c.taskId !== undefined);
+    const allowsContinuation = hasContinuableCandidate
+      && this.isExplicitTaskContinuationAuthorized(snapshot, undefined, undefined, taskSnapshots);
+    const readSelectors = new Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>();
+    if (snapshot.failure !== undefined && this.explicitIntake.clearActiveFailure(snapshot.interactionId)) {
+      const beforeClear = snapshot.failure;
+      try {
+        this.persistExplicitBrainState();
+      } catch {
+        // Keep best-effort state consistent if retry clearing cannot append before interpret.
+        void beforeClear;
+      }
+    }
     const interpreterInput = {
       interactionId: snapshot.interactionId,
       inputRevision: this.explicitIntake.inputRevision(snapshot.interactionId),
@@ -9449,7 +10304,8 @@ export class UiRuntimeService {
       clarifications: snapshot.clarifications ?? [],
       taskCandidates,
       requestCandidates: requestCandidateContext.candidates,
-      readTaskResult: this.explicitTaskResultReader(snapshot),
+      readTaskResult: this.explicitTaskResultReader(snapshot, readSelectors),
+      ...(allowsContinuation ? { resumeTask: this.explicitTaskResumer(snapshot, readSelectors) } : {}),
       readProjectSnapshot: this.explicitProjectSnapshotReader(snapshot),
       onStep: (step: ExplicitInteractionStepInput) => this.recordExplicitStep(snapshot.interactionId, step),
       ...(snapshot.workspace === undefined ? {} : {
@@ -9458,10 +10314,62 @@ export class UiRuntimeService {
       }),
       ...(snapshot.partial === undefined ? {} : { resumePartialRef: snapshot.partial.partialRef }),
     };
-    const interpreted = await this.explicitBrainInterpreter.interpret(interpreterInput);
+    let interpreted: Awaited<ReturnType<ExplicitBrainInputInterpreter['interpret']>>;
+    try {
+      interpreted = await this.explicitBrainInterpreter.interpret(interpreterInput);
+    } catch (error) {
+      const code = (error as { readonly code?: string } | undefined)?.code ?? 'explicit-brain.interpret-failed';
+      if (code === 'explicit-brain.interaction-scope-busy') {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      const cleanSummary = sanitizeSummaryOutput(message).trim();
+      const current = await this.explicitIntake.inspect(snapshot.interactionId).catch(() => snapshot);
+      if (current.state === 'matching') {
+        const beforeFailure = this.explicitIntake.exportState();
+        try {
+          this.explicitIntake.recordFailure(snapshot.interactionId, {
+            code,
+            message: cleanSummary || '请求执行出现异常',
+            summary: cleanSummary ? `处理未完成：${cleanSummary}` : '处理未完成',
+          });
+          const commitRef = this.persistExplicitBrainState();
+          if (commitRef !== undefined) {
+            const committedFailure = this.explicitIntake.exportState();
+            try {
+              this.explicitIntake.recordRoundCheckpoint(snapshot.interactionId, commitRef);
+              this.persistExplicitBrainState();
+            } catch {
+              this.explicitIntake.restoreState(committedFailure);
+            }
+          }
+        } catch {
+          this.explicitIntake.restoreState(beforeFailure);
+        }
+      }
+      if (cleanSummary !== message.trim()) {
+        const visibleMessage = cleanSummary || '请求执行出现异常';
+        if (error instanceof UiRuntimeApiError) {
+          throw error.withMessage(visibleMessage);
+        }
+        if (error instanceof AppLifecycleError) {
+          throw new AppLifecycleError(error.code, visibleMessage, error.nextAction, error.ownerId, error.cause);
+        }
+        const cause = error instanceof Error ? error.cause : undefined;
+        const sanitized = new Error(visibleMessage, cause === undefined ? undefined : { cause });
+        if (error instanceof Error && typeof (error as { code?: unknown }).code === 'string') {
+          Object.assign(sanitized, { code: (error as { code?: string }).code });
+        }
+        throw sanitized;
+      }
+      throw error;
+    }
     if (interpreted.kind === 'partial') {
-      this.explicitIntake.recordPartial(snapshot.interactionId, interpreted);
-      this.persistExplicitBrainState();
+      this.commitExplicitIntakeSuccess(
+        () => this.explicitIntake.recordPartial(snapshot.interactionId, interpreted),
+        undefined,
+        { requireDurableCommit: true },
+      );
       return await this.explicitIntake.inspect(snapshot.interactionId);
     }
     if (interpreted.requestRelation?.kind === 'continue' && interpreted.requestRelation.action === 'resume-dispatch') {
@@ -9483,7 +10391,7 @@ export class UiRuntimeService {
     // A general answer ends before task matching or requirement recording.
     if (interpreted.kind === 'answer') {
       this.recordExplicitRequestRelation(snapshot.interactionId, interpreted.requestRelation, relationTarget);
-      this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(snapshot.interactionId, interpreted.answer));
+      this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(snapshot.interactionId, interpreted.answer), snapshot.interactionId);
       return await this.explicitIntake.inspect(snapshot.interactionId);
     }
     const matched = interpreted.matchedTaskId === undefined
@@ -9554,7 +10462,7 @@ export class UiRuntimeService {
       this.commitExplicitIntakeSuccess(() => {
         this.explicitIntake.beginStatusCheck(snapshot.interactionId);
         return this.explicitIntake.completeStatusOnly(snapshot.interactionId, interpreted.answer);
-      });
+      }, snapshot.interactionId);
     } else {
       this.explicitIntake.recordMatch(snapshot.interactionId, matchResult);
       await this.explicitIntake.propose(snapshot.interactionId, {
@@ -9722,7 +10630,7 @@ export class UiRuntimeService {
         : runtimeTaskStateLabel(target.task.state);
       this.recordExplicitRequestRelation(current.interactionId, interpreted.requestRelation, target);
       this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(current.interactionId,
-        `“${target.task?.title ?? revision?.title ?? '原任务'}”${status}。`));
+        `“${target.task?.title ?? revision?.title ?? '原任务'}”${status}。`), current.interactionId);
       return await this.explicitIntake.inspect(current.interactionId);
     }
     const exactUnchangedDraft = original !== undefined
@@ -9780,8 +10688,7 @@ export class UiRuntimeService {
       : target.task?.state === 'running' || target.task?.state === 'settling' ? '正在执行'
       : receipt.status === 'duplicate' ? '已提交' : '已续接提交';
     this.commitExplicitIntakeSuccess(() => this.explicitIntake.completeAnswer(current.interactionId,
-      `“${target.task?.title ?? revision!.title}”${status}。`));
-    this.persistExplicitBrainState();
+      `“${target.task?.title ?? revision!.title}”${status}。`), current.interactionId);
     return await this.explicitIntake.inspect(current.interactionId);
   }
 
@@ -9808,9 +10715,14 @@ export class UiRuntimeService {
   async answerExplicitClarification(input: {
     readonly interactionId: string;
     readonly answer: string;
+    readonly expectedQuestion?: string;
+    readonly expectedClarificationIndex?: number;
   }): Promise<ExplicitInteractionSnapshot> {
     try {
-      await this.explicitIntake.answerClarification(input.interactionId, input.answer);
+      await this.explicitIntake.answerClarification(input.interactionId, input.answer, {
+        ...(input.expectedQuestion === undefined ? {} : { expectedQuestion: input.expectedQuestion }),
+        ...(input.expectedClarificationIndex === undefined ? {} : { expectedClarificationIndex: input.expectedClarificationIndex }),
+      });
       this.persistExplicitBrainState();
       return await this.explicitIntake.inspect(input.interactionId);
     } catch (error) {
@@ -10922,7 +11834,11 @@ export class UiRuntimeService {
       this.dispatchLedger.set(consumed.draftId, started);
       this.persistExplicitBrainState();
     } else if (executionEpoch === undefined) {
-      if (task.operationId === operationId.value && task.executionEpoch !== undefined) {
+      if (
+        task.operationId === operationId.value
+        && task.executionEpoch !== undefined
+        && this.coordinator.hasOperationStarted(operationId)
+      ) {
         executionEpoch = task.executionEpoch;
       } else {
         const execution = this.coordinator.prepareExecution(task.taskId, {
@@ -11314,16 +12230,42 @@ export class UiRuntimeService {
    * uncommitted transition: a success another interaction committed earlier is
    * already inside the captured state and is not reverted.
    */
-  private commitExplicitIntakeSuccess<T>(mutate: () => T): T {
+  private commitExplicitIntakeSuccess<T>(
+    mutate: () => T,
+    roundCheckpointInteractionId?: string,
+    options?: { readonly requireDurableCommit?: boolean },
+  ): T {
     const previous = this.explicitIntake.exportState();
+    let result: T;
+    let commitRef: string | undefined;
     try {
-      const result = mutate();
-      this.persistExplicitBrainState();
-      return result;
+      result = mutate();
+      commitRef = this.persistExplicitBrainState();
+      if (options?.requireDurableCommit === true && commitRef === undefined) {
+        throw new UiRuntimeApiError(
+          'explicit-brain.journal-required',
+          RUNTIME_OWNER,
+          '当前服务未绑定持久化日志，无法保存部分轮次状态。',
+          '请为服务配置持久化日志后重试',
+          503,
+        );
+      }
     } catch (error) {
       this.explicitIntake.restoreState(previous);
       throw error;
     }
+    if (commitRef !== undefined && roundCheckpointInteractionId !== undefined) {
+      const committed = this.explicitIntake.exportState();
+      try {
+        this.explicitIntake.recordRoundCheckpoint(roundCheckpointInteractionId, commitRef);
+        this.persistExplicitBrainState();
+      } catch {
+        // The primary outcome append succeeded; keep committed live state and return
+        // the committed result rather than failing the caller after commit.
+        this.explicitIntake.restoreState(committed);
+      }
+    }
+    return result;
   }
 
   /**
@@ -11344,7 +12286,7 @@ export class UiRuntimeService {
     }
   }
 
-  private persistExplicitBrainState(): void {
+  private persistExplicitBrainState(): string | undefined {
     const controlSnapshot = !this.hasFileControlRosterStore
       ? this.controlRosterStore.readSnapshot()
       : undefined;
@@ -11371,10 +12313,12 @@ export class UiRuntimeService {
       decisionTraces: this.explicitBrainTraceRecords.map((record) => record),
       taskInputRevisions: this.coordinator.exportTaskInputRevisions().map((entry) => entry),
     };
-    (this.options.interactionJournal ?? this.options.journal)?.append({
+    const targetJournal = this.options.interactionJournal ?? this.options.journal;
+    targetJournal?.append({
       kind: 'explicit-brain.state',
       state,
     });
+    return targetJournal?.lastCommitRef?.();
   }
 }
 

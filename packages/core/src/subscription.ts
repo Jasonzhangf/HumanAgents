@@ -31,6 +31,7 @@ import {
   type TaskVerificationResult,
   type TaskId,
 } from '../../contracts/src/index.js';
+import { createHash } from 'node:crypto';
 import { CoreError } from './errors.js';
 
 export type SubscriptionControlFailureCode =
@@ -159,7 +160,7 @@ function fail(code: SubscriptionControlFailureCode, message: string): never {
 }
 
 function policyHash(policy: ExecutionPolicyDefinition): string {
-  return canonicalJsonStringify(policy);
+  return `sha256:${createHash('sha256').update(canonicalJsonStringify(policy)).digest('hex')}`;
 }
 
 function receiptIdentity(receipt: SubscriptionControlReceipt): string {

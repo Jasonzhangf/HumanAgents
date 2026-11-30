@@ -15,7 +15,12 @@ const server = createServer(async (req, res) => {
   if (!file.startsWith(`${root}/`)) { res.writeHead(403).end(); return }
   try {
     const body = await readFile(file)
-    res.setHeader('content-type', extname(file) === '.js' ? 'text/javascript' : 'text/css')
+    const contentType = extname(file) === '.js'
+      ? 'text/javascript'
+      : extname(file) === '.html'
+        ? 'text/html; charset=utf-8'
+        : 'text/css'
+    res.setHeader('content-type', contentType)
     res.end(body)
   } catch { res.writeHead(404).end() }
 })
@@ -270,6 +275,89 @@ try {
           : t),
     }, { onOpenDetail: () => {} })
     const stoppedCardsOnMain = host.querySelectorAll('.mt-stream .tool-card').length
+
+    const continueActionCalls = []
+    renderMainTopic(host, {
+      ...blockedProjection,
+      tasks: [{ ...blockedTask, state: 'blocked', stateLabel: '已阻塞', allowedActions: ['start'] }],
+      turns: [
+        {
+          turnId: 'round-blocked-user',
+          roundKey: 'task:t-blocked',
+          taskId,
+          role: 'user',
+          kind: 'request',
+          text: '继续完成任务',
+          occurredAt: '2026-11-27T00:00:01.000Z',
+          lane: 'active',
+        },
+        {
+          turnId: 'round-blocked-status',
+          roundKey: 'task:t-blocked',
+          taskId,
+          role: 'task',
+          kind: 'status',
+          text: '',
+          occurredAt: '2026-11-27T00:00:02.000Z',
+          statusFacts: { state: 'blocked', summary: 'review gate is waiting', steps: [] },
+          lane: 'active',
+        },
+      ],
+      rounds: [
+        {
+          roundKey: 'task:t-blocked',
+          taskId,
+          lane: 'active',
+          messageRefs: ['round-blocked-user', 'round-blocked-status'],
+          summary: { source: 'failure-excerpt', text: 'review gate is waiting', sourceRef: 'ckpt:t-blocked:1' },
+          checkpoint: { outcome: 'blocked', summary: 'review gate is waiting', ref: 'ckpt:t-blocked:1' },
+        },
+      ],
+    }, {
+      onTaskAction: async (action, targetTask) => {
+        continueActionCalls.push({ action, controlTaskId: targetTask?.controlTaskId?.value })
+      },
+      onOpenDetail: () => {},
+    })
+    const continueBtn = host.querySelector('.mt-task-action[data-task-action="start"]')
+    const hasContinueBtn = continueBtn?.textContent?.trim() === '继续执行'
+    if (continueBtn) {
+      continueBtn.click()
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    const checkpointText = host.querySelector('.mt-round-checkpoint')?.textContent?.trim() || ''
+    const hasRoundCheckpoint = checkpointText.includes('本轮总结：review gate is waiting') && checkpointText.includes('已受阻 · 已做 checkpoint')
+
+    renderMainTopic(host, {
+      ...blockedProjection,
+      tasks: [],
+      turns: [
+        { turnId: 'u-old', roundKey: 'interaction:r-old', interactionId: 'r-old', role: 'user', kind: 'message', text: '旧已完成输入' },
+        { turnId: 'a-old', roundKey: 'interaction:r-old', interactionId: 'r-old', role: 'jenny', kind: 'message', text: '旧回复' },
+        { turnId: 'u-mid', roundKey: 'interaction:r-mid', interactionId: 'r-mid', role: 'user', kind: 'message', text: '阻塞中任务' },
+        { turnId: 'a-mid', roundKey: 'interaction:r-mid', interactionId: 'r-mid', role: 'jenny', kind: 'error', text: '等待放行' },
+        { turnId: 'u-new', roundKey: 'interaction:r-new', interactionId: 'r-new', role: 'user', kind: 'message', text: '最新继续问题' },
+        { turnId: 'a-new', roundKey: 'interaction:r-new', interactionId: 'r-new', role: 'jenny', kind: 'message', text: '已确认最新状态' },
+      ],
+      rounds: [
+        { roundKey: 'interaction:r-old', interactionId: 'r-old', lane: 'history', removable: true, userText: '旧已完成输入', summary: { text: '旧回复' }, messageRefs: ['u-old', 'a-old'] },
+        { roundKey: 'interaction:r-mid', interactionId: 'r-mid', lane: 'active', removable: false, userText: '阻塞中任务', summary: { text: '等待放行' }, messageRefs: ['u-mid', 'a-mid'] },
+        { roundKey: 'interaction:r-new', interactionId: 'r-new', lane: 'history', removable: true, userText: '最新继续问题', summary: { text: '已确认最新状态' }, messageRefs: ['u-new', 'a-new'] },
+      ],
+    }, { onOpenDetail: () => {}, onOpenHistoryDetail: () => {}, onRemoveHistory: async () => {} })
+    const chronologicalStreamOrder = [...host.querySelector('.mt-stream').children].map((node) =>
+      node.classList.contains('mt-history-round')
+        ? `history:${node.dataset.historyRoundKey}`
+        : node.tagName === 'HR'
+          ? 'divider'
+          : `turn:${node.dataset.turnId}`,
+    )
+    const trailingHistoryHasRemove = Boolean(
+      host.querySelector('.mt-history-round[data-history-round-key="interaction:r-new"] .mt-history-remove'),
+    )
+    const uncheckpointedLegacyHasBadge = Boolean(
+      host.querySelector('.mt-history-round[data-history-round-key="interaction:r-old"] .mt-round-checkpoint-badge'),
+    )
     disposeMainTopic(host)
 
     return {
@@ -295,6 +383,13 @@ try {
       detailErrorVisible,
       detailErrorStepCount,
       detailText,
+      hasContinueBtn,
+      continueActionCalls,
+      hasRoundCheckpoint,
+      checkpointText,
+      chronologicalStreamOrder,
+      trailingHistoryHasRemove,
+      uncheckpointedLegacyHasBadge,
     }
   })
 
@@ -319,6 +414,316 @@ try {
   assert.equal(result.staleEmptyStreamRecoverHidden, true, 'late pending recover feedback invalidated by empty stream (turns: []) must stay hidden')
   assert.equal(result.stoppedCardsOnMain, 0, 'settled stopped rounds must not render persistent tool cards on main conversation')
   assert.equal(result.detailErrorVisible, true, 'detail drawer preserves historical errors and failed tools')
+  assert.equal(result.hasContinueBtn, true, 'blocked task with start action renders 继续执行 button')
+  assert.deepEqual(result.continueActionCalls, [{ action: 'start', controlTaskId: 'child-blocked' }])
+  assert.equal(result.hasRoundCheckpoint, true, 'active blocked round renders summary and checkpoint badge')
+  assert.deepEqual(result.chronologicalStreamOrder, [
+    'history:interaction:r-old',
+    'divider',
+    'turn:u-mid',
+    'turn:a-mid',
+    'history:interaction:r-new',
+  ])
+  assert.equal(result.trailingHistoryHasRemove, true)
+  assert.equal(result.uncheckpointedLegacyHasBadge, false)
+
+  // Real entry.js two-tab localStorage isolation test:
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  try {
+    let tabATargetIdem
+    let tabARetryIdem
+    const installApiMock = async (targetPage, mode) => {
+      await targetPage.route('**/api/**', async (route) => {
+        const url = new URL(route.request().url())
+        const path = url.pathname
+        if (path === '/api/status') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providerState: 'ready', mode: 'rcc' }) })
+          return
+        }
+        if (path === '/api/tasks') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ surface: 'task-list', mode: 'rcc', running: [], waiting: [], completed: [], stopped: [], draft: [], failed: [], counts: {} }) })
+          return
+        }
+        if (path === '/api/system') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ scope: { kind: 'system' }, alex: { scope: { kind: 'alex' }, label: 'Alex · CEO' }, projects: [] }) })
+          return
+        }
+        if (path === '/api/projects') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projects: [] }) })
+          return
+        }
+        if (path === '/api/main-topic') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              surface: 'main-topic',
+              scope: { kind: 'alex' },
+              agentId: 'alex',
+              canonicalAddress: 'agent://alex',
+              role: 'ceo',
+              agentName: 'Alex',
+              mode: 'rcc',
+              turns: [],
+              rounds: [],
+              tasks: [],
+            }),
+          })
+          return
+        }
+        if (path === '/api/explicit/inputs' && route.request().method() === 'POST') {
+          const payload = JSON.parse(route.request().postData() || '{}')
+          if (mode.kind === 'hang-first' && (payload.rawInput === 'tabA unconfirmed msg' || payload.rawInput === 'tabC ephemeral pending')) {
+            if (!tabATargetIdem) tabATargetIdem = payload.idempotencyKey
+            else tabARetryIdem = payload.idempotencyKey
+            if (mode.abortNow) {
+              await route.abort('failed')
+            } else {
+              await new Promise(() => {})
+            }
+            return
+          }
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ interactionId: `int-${payload.rawInput}` }) })
+          return
+        }
+        if (path.endsWith('/interpret') && route.request().method() === 'POST') {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'answered', reply: 'ok' }) })
+          return
+        }
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) })
+      })
+    }
+    const modeA = { kind: 'hang-first', abortNow: false }
+    const pageA = await ctx.newPage()
+    const pageB = await ctx.newPage()
+    await installApiMock(pageA, modeA)
+    await installApiMock(pageB, { kind: 'ack' })
+    await pageA.goto(`http://127.0.0.1:${port}/index.html?scope=alex`)
+    await pageB.goto(`http://127.0.0.1:${port}/index.html?scope=alex`)
+    await pageA.waitForSelector('#entry-form textarea')
+    await pageB.waitForSelector('#entry-form textarea')
+
+    await pageA.fill('#entry-form textarea', 'tabA unconfirmed msg')
+    await pageA.click('#entry-form button[type="submit"]')
+    await pageA.waitForTimeout(80)
+
+    await pageB.fill('#entry-form textarea', 'tabB confirmed msg')
+    await pageB.click('#entry-form button[type="submit"]')
+    await pageB.waitForTimeout(120)
+
+    modeA.abortNow = true
+    await pageA.reload()
+    const retryBtn = pageA.locator('button:has-text("重新读取本轮状态")')
+    await retryBtn.waitFor({ state: 'visible' })
+    const persistedText = await pageA.textContent('.mt-stream')
+    assert.ok(persistedText?.includes('tabA unconfirmed msg'), 'Tab B ack must not erase Tab A pending submission')
+    await retryBtn.click()
+    await pageA.waitForTimeout(80)
+    assert.ok(tabATargetIdem && tabARetryIdem === tabATargetIdem, 'Tab A reload retry must reuse original idempotencyKey')
+
+    // Second-tab resurrection regression:
+    // Tab C creates pending msg-C, Tab D opens and restores msg-C in memory,
+    // Tab C acknowledges msg-C (deleting key-C), Tab D submits & acknowledges msg-D ->
+    // reloading Tab D must NOT resurrect msg-C.
+    let resolveHoldEntered
+    const pageCPosted = {
+      hold: true,
+      fulfillHold: null,
+      entered: new Promise((resolve) => { resolveHoldEntered = resolve }),
+    }
+    const pageDPosts = []
+    const pageC = await ctx.newPage()
+    await installApiMock(pageC, { kind: 'ack' })
+    await pageC.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/api/explicit/inputs' && route.request().method() === 'POST') {
+        const payload = JSON.parse(route.request().postData() || '{}')
+        if (pageCPosted.hold && payload.rawInput === 'tabC ephemeral pending') {
+          resolveHoldEntered?.()
+          await new Promise((resolve) => {
+            pageCPosted.fulfillHold = () => resolve()
+          })
+          await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ interactionId: 'int-tabC' }) })
+          return
+        }
+        await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ interactionId: `int-${payload.rawInput}` }) })
+        return
+      }
+      await route.fallback()
+    })
+    await pageC.goto(`http://127.0.0.1:${port}/index.html?scope=alex`)
+    await pageC.waitForSelector('#entry-form textarea')
+    await pageC.fill('#entry-form textarea', 'tabC ephemeral pending')
+    await pageC.click('#entry-form button[type="submit"]')
+    await pageCPosted.entered
+
+    const pageD = await ctx.newPage()
+    await installApiMock(pageD, { kind: 'ack' })
+    await pageD.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/api/explicit/inputs' && route.request().method() === 'POST') {
+        pageDPosts.push(JSON.parse(route.request().postData() || '{}').rawInput)
+      }
+      await route.fallback()
+    })
+    await pageD.goto(`http://127.0.0.1:${port}/index.html?scope=alex`)
+    await pageD.waitForSelector('#entry-form textarea')
+    const retryOnD = pageD.locator('button:has-text("重新读取本轮状态")').last()
+    await retryOnD.waitFor({ state: 'visible' })
+
+    // Even while Tab C still holds the unacknowledged first submission, another tab clicking retry after ACK removes key-C
+    // AND Tab C submitting a second message must NOT resurrect key-C via initialPendingSaved.
+    await pageD.evaluate(() => {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const k = localStorage.key(i)
+        if (k?.startsWith('humanagent.pending-input:scope:alex:') && localStorage.getItem(k)?.includes('tabC ephemeral pending')) {
+          localStorage.removeItem(k)
+        }
+      }
+    })
+    await pageC.fill('#entry-form textarea', 'tabC during-hold second')
+    await pageC.click('#entry-form button[type="submit"]')
+    await pageC.waitForTimeout(80)
+    const afterMidHoldSubmit = await pageD.evaluate(() => {
+      const keys = []
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i)
+        if (k?.startsWith('humanagent.pending-input:scope:alex:')) keys.push(localStorage.getItem(k))
+      }
+      return keys.join('\n')
+    })
+    assert.equal(afterMidHoldSubmit.includes('tabC ephemeral pending'), false, 'second submit while held must not resurrect removed initial key')
+
+    // Complete pageC's held POST naturally -> acceptSubmission in Tab C acknowledges and deletes key-C.
+    pageCPosted.hold = false
+    pageCPosted.fulfillHold?.()
+    await pageC.waitForTimeout(120)
+
+    // Clicking retry on Tab D after Tab C completed must drop the stale card cleanly and send ZERO duplicate POST.
+    await retryOnD.click()
+    await pageD.waitForTimeout(80)
+    assert.equal(pageDPosts.includes('tabC ephemeral pending'), false, 'tab D retry after tab C ack must send zero duplicate POST')
+    assert.equal((await pageD.textContent('.mt-stream'))?.includes('tabC ephemeral pending'), false, 'stale tab C card must vanish from tab D')
+
+    // Submitting new messages in BOTH Tab C and Tab D must never resurrect the acknowledged key-C.
+    await pageC.fill('#entry-form textarea', 'tabC second msg')
+    await pageC.click('#entry-form button[type="submit"]')
+    await pageD.fill('#entry-form textarea', 'tabD own msg')
+    await pageD.click('#entry-form button[type="submit"]')
+    await pageD.waitForTimeout(120)
+    await pageD.reload()
+    await pageD.waitForSelector('#entry-form textarea')
+    const afterResurrectCheck = await pageD.evaluate(() => {
+      const keys = []
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i)
+        if (k?.startsWith('humanagent.pending-input:scope:alex:')) keys.push(localStorage.getItem(k))
+      }
+      return keys.join('\n')
+    })
+    assert.equal(afterResurrectCheck.includes('tabC ephemeral pending'), false, 'neither tab may resurrect an acknowledged submission')
+
+  } finally {
+    await ctx.close()
+  }
+
+  // Legacy pending-inputs array recovery in an isolated context: retry must still dispatch POST with preserved idempotencyKey and clear legacy entry.
+  const ctxE = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  try {
+    const pageE = await ctxE.newPage()
+    const legacyPosts = []
+    await pageE.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url())
+      const path = url.pathname
+      if (path === '/api/status') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providerState: 'ready', mode: 'rcc' }) })
+        return
+      }
+      if (path === '/api/tasks') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ surface: 'task-list', mode: 'rcc', running: [], waiting: [], completed: [], stopped: [], draft: [], failed: [], counts: {} }) })
+        return
+      }
+      if (path === '/api/system') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ scope: { kind: 'system' }, alex: { scope: { kind: 'alex' }, label: 'Alex · CEO' }, projects: [] }) })
+        return
+      }
+      if (path === '/api/projects') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projects: [] }) })
+        return
+      }
+      if (path === '/api/main-topic') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            surface: 'main-topic',
+            scope: { kind: 'alex' },
+            agentId: 'alex',
+            canonicalAddress: 'agent://alex',
+            role: 'ceo',
+            agentName: 'Alex',
+            mode: 'rcc',
+            turns: [],
+            rounds: [],
+            tasks: [],
+          }),
+        })
+        return
+      }
+      if (path === '/api/explicit/inputs' && route.request().method() === 'POST') {
+        const payload = JSON.parse(route.request().postData() || '{}')
+        legacyPosts.push(payload)
+        await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ interactionId: `int-${payload.rawInput}` }) })
+        return
+      }
+      if (path.endsWith('/interpret') && route.request().method() === 'POST') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'answered', reply: 'ok' }) })
+        return
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) })
+    })
+    await pageE.addInitScript(() => {
+      if (window.sessionStorage.getItem('legacySeeded')) return
+      window.sessionStorage.setItem('legacySeeded', '1')
+      window.localStorage.setItem('humanagent.pending-inputs:scope:alex', JSON.stringify([
+        {
+          rawInput: 'legacy raw-only item',
+          startedAt: '2026-11-28T00:00:00.000Z',
+        },
+        {
+          rawInput: 'legacy raw-only item',
+          startedAt: '2026-11-28T00:00:05.000Z',
+        },
+      ]))
+    })
+    await pageE.goto(`http://127.0.0.1:${port}/index.html?scope=alex`)
+    await pageE.waitForSelector('#entry-form textarea')
+    const legacyRetry = pageE.locator('button:has-text("重新读取本轮状态")')
+    assert.equal(await legacyRetry.count(), 2, 'both duplicate-text unkeyed legacy items must render')
+    const persistedKeysFirstLoad = await pageE.evaluate(() =>
+      JSON.parse(window.localStorage.getItem('humanagent.pending-inputs:scope:alex') || '[]').map(item => ({
+        key: item.key,
+        idempotencyKey: item.submission?.idempotencyKey,
+      })))
+    assert.equal(persistedKeysFirstLoad.length, 2)
+    assert.ok(persistedKeysFirstLoad[0].key && persistedKeysFirstLoad[1].key && persistedKeysFirstLoad[0].key !== persistedKeysFirstLoad[1].key, 'unkeyed legacy items must persist distinct stable keys')
+    await pageE.reload()
+    await pageE.waitForSelector('#entry-form textarea')
+    const persistedKeysAfterReload = await pageE.evaluate(() =>
+      JSON.parse(window.localStorage.getItem('humanagent.pending-inputs:scope:alex') || '[]').map(item => item.key))
+    assert.deepEqual(persistedKeysAfterReload, persistedKeysFirstLoad.map(x => x.key), 'persisted keys must survive reload unchanged')
+    await pageE.locator('button:has-text("重新读取本轮状态")').first().click()
+    await pageE.waitForTimeout(120)
+    assert.ok(
+      legacyPosts.some(p => p.rawInput === 'legacy raw-only item' && typeof p.idempotencyKey === 'string' && p.idempotencyKey.length > 0),
+      `legacy pending-inputs raw-only item must synthesize submission and dispatch POST on retry (got ${JSON.stringify(legacyPosts)})`,
+    )
+    const remainingLegacy = await pageE.evaluate(() => JSON.parse(window.localStorage.getItem('humanagent.pending-inputs:scope:alex') || '[]'))
+    assert.equal(remainingLegacy.length, 1, 'accepting first legacy item must remove only that item and keep identical-text sibling')
+    assert.equal(remainingLegacy[0].key, persistedKeysFirstLoad[1].key, 'remaining sibling must preserve its exact persisted key')
+  } finally {
+    await ctxE.close()
+  }
   console.log(JSON.stringify(result, null, 2))
 } finally {
   if (browser) await browser.close()

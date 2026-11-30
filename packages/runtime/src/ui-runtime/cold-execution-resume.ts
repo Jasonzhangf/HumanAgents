@@ -73,7 +73,10 @@ export interface RuntimeColdExecutionProducer {
     readonly allocation: RuntimeExecutionAllocation;
     readonly request: RuntimeColdExecutionResumeRequest;
   }): Promise<RuntimeColdExecutionFacts>;
-  readonly admitSegment: ResumeActiveTurnSegmentInput['admit'];
+  admitSegment(
+    intent: Parameters<ResumeActiveTurnSegmentInput['admit']>[0],
+    assertBeforeWrite?: () => void,
+  ): ReturnType<ResumeActiveTurnSegmentInput['admit']>;
   readIncarnationBinding(source: RuntimeColdExecutionFacts): Promise<{
     readonly request: Parameters<typeof AgentLoopRuntime.resumeIncarnation>[0];
     readonly contextHistory: ContextHistoryPort;
@@ -195,6 +198,7 @@ export async function resumeColdExecution(
   request: RuntimeColdExecutionResumeRequest,
   operatorRecovery?: {
     readonly settlements: readonly ProviderSettleReceipt[];
+    readonly assertBeforeAdmit?: () => void;
   },
 ): Promise<RuntimeExecutionRelease> {
   const record = owner.tasks.get(taskId.value);
@@ -295,6 +299,9 @@ export async function resumeColdExecution(
       ...(owner.nativeProviderSettlement === undefined ? {} : {
         providerSettlements: resolvedProviderSettlements,
       }),
+      ...(operatorRecovery?.assertBeforeAdmit === undefined ? {} : {
+        assertBeforeWrite: operatorRecovery.assertBeforeAdmit,
+      }),
     });
     if (recoveryDecision.checkpoint) {
       record.checkpoint = recoveryDecision.checkpoint.checkpoint;
@@ -329,6 +336,7 @@ export async function resumeColdExecution(
     return lifecycle.releaseToLifecycle(record, operation, { source, ...preparation });
   }
   const binding = await producer.readIncarnationBinding(source);
+  operatorRecovery?.assertBeforeAdmit?.();
   const executionEpoch = successorEpoch(source);
   const acquired = await assembly.orchestration.acquireExecutionInstance({
     assignment: source.assignment, scope: source.scope,
@@ -341,16 +349,29 @@ export async function resumeColdExecution(
   let transferred = false;
   let preparationError: unknown;
   try {
+    const guardedSegmentPorts = {
+      read: source.segmentJournal,
+      append: operatorRecovery?.assertBeforeAdmit
+        ? {
+            appendSegmentOpened: (appendInput: Parameters<typeof source.segmentJournal.appendSegmentOpened>[0]) =>
+              source.segmentJournal.appendSegmentOpened({
+                ...appendInput,
+                assertBeforeWrite: operatorRecovery.assertBeforeAdmit,
+              }),
+          }
+        : source.segmentJournal,
+    };
     const resumed = await resumeActiveTurnSegment({
       businessTurnId: request.businessTurnId,
       segmentId: `${request.businessTurnId}:instance:${acquired.incarnation.agentInstanceId}`,
       assignment: source.assignment, scope: source.scope, incarnation: acquired.incarnation,
-      ports: { read: source.segmentJournal, append: source.segmentJournal },
+      ports: guardedSegmentPorts,
       admit: (intent) => {
         if (!same(intent.predecessor, request.predecessor)) {
           hold('cold-execution.predecessor-changed', 'segment intent no longer names the selected exact predecessor');
         }
-        return producer.admitSegment(intent);
+        operatorRecovery?.assertBeforeAdmit?.();
+        return producer.admitSegment(intent, operatorRecovery?.assertBeforeAdmit);
       },
     });
     if (resumed.status !== 'resumed') {
@@ -370,6 +391,7 @@ export async function resumeColdExecution(
     const prepared: PreparedColdExecution = {
       kind: 'generation-ready', source, assembly, acquired, segment: resumed.segment, loop, driver,
     };
+    operatorRecovery?.assertBeforeAdmit?.();
     const release = lifecycle.releaseToLifecycle(record, operation, prepared);
     transferred = true;
     return await release;

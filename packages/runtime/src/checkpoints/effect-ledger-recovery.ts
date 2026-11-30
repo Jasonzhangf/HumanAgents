@@ -104,6 +104,7 @@ export interface EvaluateAndPersistTurnRecoveryInput {
   readonly recoveryStateRef: EvidenceRef;
   readonly providerSettlements?: readonly ProviderSettleReceipt[];
   readonly stopped?: boolean;
+  readonly assertBeforeWrite?: () => void;
 }
 
 export interface EvaluatedTurnRecoveryDecision {
@@ -126,6 +127,15 @@ export interface ReconcileHeldTurnEffectsInput {
   readonly recoveryStateRef: EvidenceRef;
   readonly providerSettlements?: readonly ProviderSettleReceipt[];
   readonly operatorNote?: string;
+  readonly assertBeforeWrite?: () => void;
+}
+
+class PreRecoveryWriteAbortedError extends Error {
+  readonly original: unknown;
+  constructor(original: unknown) {
+    super(original instanceof Error ? original.message : String(original));
+    this.original = original;
+  }
 }
 
 const DEFAULT_EFFECT_RECOVERY_OWNER = 'humanagent.runtime.effect-ledger-recovery';
@@ -591,15 +601,48 @@ export async function evaluateAndPersistTurnRecovery(
       outcome: recoveryOutcome,
       recoveryCheckpointRef,
     };
+    const assertBeforeWriteSafe = (): void => {
+      if (!input.assertBeforeWrite) return;
+      try {
+        input.assertBeforeWrite();
+      } catch (guardError) {
+        throw new PreRecoveryWriteAbortedError(guardError);
+      }
+    };
+    const guardCheckpointStore = (
+      store: CheckpointJournalPort,
+      onBeforeAppend?: () => void,
+    ): CheckpointJournalPort => {
+      if (!onBeforeAppend) return store;
+      return {
+        verify: (scope) => store.verify(scope),
+        readLatest: (scope) => store.readLatest(scope),
+        readCommitted: (scope, checkpointId) => store.readCommitted(scope, checkpointId),
+        listCommitted: (query) => store.listCommitted(query),
+        readExecutionPosition: (taskScope) => store.readExecutionPosition(taskScope),
+        readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
+          store.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
+        append: async (appendInput) => {
+          onBeforeAppend();
+          return store.append(appendInput);
+        },
+      };
+    };
+    const guardedCheckpointStore = guardCheckpointStore(
+      input.checkpointStore,
+      input.assertBeforeWrite ? assertBeforeWriteSafe : undefined,
+    );
     validateTurnSegmentRecoveryFact(fact);
+    assertBeforeWriteSafe();
     await input.ledger.appendTurnSegmentRecoveryFact({
       scope: input.scope,
       fact,
     });
 
+    assertBeforeWriteSafe();
     const isAutoResume = recoveryOutcome === 'recovery-auto-resumed';
     const committed = await commitIdempotentCheckpoint({
-      checkpointStore: input.checkpointStore,
+      checkpointStore: guardedCheckpointStore,
       ownerId,
       scope: input.scope,
       checkpointIdValue,
@@ -627,13 +670,30 @@ export async function evaluateAndPersistTurnRecovery(
       ownerId,
     };
   } catch (error) {
+    if (error instanceof PreRecoveryWriteAbortedError) throw error.original;
     const message = error instanceof Error ? error.message : String(error);
     let blockedCheckpoint: CommittedCheckpointRecord | undefined;
     if (input.scope.cycleId) {
       try {
         const corruptToken = sha256Hex(`${input.turnId}:corrupt:${message}`).slice(0, 24);
+        const rawCorruptStore = input.checkpointStore;
+        const guardedCorruptStore: CheckpointJournalPort = input.assertBeforeWrite
+          ? {
+              verify: (scope) => rawCorruptStore.verify(scope),
+              readLatest: (scope) => rawCorruptStore.readLatest(scope),
+              readCommitted: (scope, checkpointId) => rawCorruptStore.readCommitted(scope, checkpointId),
+              listCommitted: (query) => rawCorruptStore.listCommitted(query),
+              readExecutionPosition: (taskScope) => rawCorruptStore.readExecutionPosition(taskScope),
+              readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
+                rawCorruptStore.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
+              append: async (appendInput) => {
+                input.assertBeforeWrite?.();
+                return rawCorruptStore.append(appendInput);
+              },
+            }
+          : rawCorruptStore;
         blockedCheckpoint = await commitIdempotentCheckpoint({
-          checkpointStore: input.checkpointStore,
+          checkpointStore: guardedCorruptStore,
           ownerId,
           scope: input.scope,
           checkpointIdValue: `recovery-corrupt-${corruptToken}`,
@@ -678,5 +738,6 @@ export async function reconcileHeldTurnEffectsForRecover(
     recoveryStateRef: input.recoveryStateRef,
     providerSettlements: input.providerSettlements,
     stopped: false,
+    ...(input.assertBeforeWrite === undefined ? {} : { assertBeforeWrite: input.assertBeforeWrite }),
   });
 }

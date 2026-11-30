@@ -274,11 +274,15 @@ export interface RuntimeTaskSnapshot {
   readonly title: string;
   readonly directive: string;
   readonly directiveRevision: number;
+  readonly executedDirectiveRevision?: number;
+  readonly directiveSeq?: number;
+  readonly lastExecutionSeq?: number;
   readonly boardOwner?: RuntimeTaskBoardOwner;
   readonly taskKind: 'work' | 'inspection';
   readonly state: LifecycleState;
   readonly currentState: string;
   readonly nextStep: string;
+  readonly createdAt?: string;
   readonly updatedAt: string;
   readonly input: string;
   readonly output: string;
@@ -1081,6 +1085,8 @@ export interface TaskRecord {
   title: string;
   directive: string;
   directiveRevision: number;
+  directiveSeq?: number;
+  lastExecutionSeq?: number;
   boardOwner?: RuntimeTaskBoardOwner;
   taskKind: 'work' | 'inspection';
   deletedAt?: string;
@@ -1125,6 +1131,21 @@ export interface TaskRecord {
    */
   allocation?: RuntimeExecutionAllocation;
   release?: RuntimeExecutionRelease;
+  unstartedPreparedRestore?: {
+    readonly allocation?: RuntimeExecutionAllocation;
+    readonly operationId?: OperationId;
+    readonly executionEpoch?: number;
+    readonly lastExecutionSeq?: number;
+    readonly cycleId?: CycleId;
+    readonly input: string;
+    readonly originalInput?: string;
+    readonly orchestrated: boolean;
+    readonly release?: RuntimeExecutionRelease;
+    readonly state: LifecycleState;
+    readonly currentState: string;
+    readonly nextStep: string;
+    readonly allowedActions: readonly string[];
+  };
   releasePending?: Promise<RuntimeExecutionRelease>;
   coldBoundaryPending?: boolean;
   advancingTurn?: boolean;
@@ -1238,6 +1259,9 @@ export interface OperationRecord {
    * instead of minting a second scope, runtime id or Harness epoch.
    */
   allocation?: RuntimeExecutionAllocation;
+  operationCounter?: number;
+  cycleCounter?: number;
+  startedRecorded?: boolean;
   executionCompletion?: Promise<void>;
   readonly events: RuntimeTaskEvent[];
   seq: number;
@@ -1354,8 +1378,37 @@ function pendingTaskNextStepText(next: NextAction): string {
  * is not a human decision: the row keeps a concrete error/checkpoint action, or
  * points at task detail. Actual stop and retry-stop duties survive this rule.
  */
+function settledBlockedAllowedActions(
+  record: Pick<TaskRecord, 'allowedActions' | 'error' | 'postCommitRecoveryPending' | 'checkpoint' | 'operationId' | 'executionEpoch' | 'events'>,
+): string[] {
+  const retainedStopActions = record.allowedActions.filter((action) => action === 'stop' || action === 'retry-stop');
+  if (retainedStopActions.length > 0) return retainedStopActions;
+  if (record.checkpoint?.recoveryOutcome === 'recovery-hold-effect-unknown') return ['recover', 'stop'];
+  const recoveryHeld = record.postCommitRecoveryPending === true
+    || record.error?.code === 'execution.context-commit-hook.blocked'
+    || record.error?.code?.startsWith('inspection.stop-settlement') === true
+    || record.error?.code === 'recovery.facts.corrupt';
+  if (recoveryHeld || record.checkpoint === undefined) return [];
+  const opId = record.operationId?.value;
+  if (opId === undefined) return [];
+  const latestFinal = [...record.events].reverse().find((event) =>
+    event.kind === 'execution.terminal'
+    && event.terminalPhase === 'final'
+    && event.operationId === opId);
+  if (latestFinal === undefined) return [];
+  if (record.executionEpoch !== undefined && latestFinal.executionEpoch !== record.executionEpoch) {
+    return [];
+  }
+  const latestStartedEpoch = [...record.events].reverse().find((event) =>
+    event.kind === 'execution.started' && event.operationId === opId)?.executionEpoch;
+  if (latestStartedEpoch !== undefined && latestFinal.executionEpoch !== latestStartedEpoch) {
+    return [];
+  }
+  return ['start'];
+}
+
 function applySettledTaskProjection(
-  record: Pick<TaskRecord, 'state' | 'currentState' | 'nextStep' | 'allowedActions' | 'error' | 'publicOutput'>,
+  record: Pick<TaskRecord, 'state' | 'currentState' | 'nextStep' | 'allowedActions' | 'error' | 'publicOutput' | 'postCommitRecoveryPending' | 'checkpoint' | 'operationId' | 'executionEpoch' | 'events'>,
   fallbackNextStep: string,
 ): void {
   record.currentState = record.state === 'waiting' ? '等待中' : lifecycleStateLabel(record.state);
@@ -1371,7 +1424,10 @@ function applySettledTaskProjection(
   } else if (record.state === 'failed' || record.state === 'cancelled') {
     record.allowedActions = retainedStopActions.length > 0 ? retainedStopActions : ['start'];
     record.nextStep = record.error?.nextAction ?? '检查错误 owner 与 next action';
-  } else if (record.state === 'waiting' || record.state === 'blocked') {
+  } else if (record.state === 'blocked') {
+    record.allowedActions = settledBlockedAllowedActions(record);
+    record.nextStep = record.error?.nextAction ?? fallbackNextStep;
+  } else if (record.state === 'waiting') {
     record.allowedActions = retainedStopActions;
     record.nextStep = record.error?.nextAction ?? fallbackNextStep;
   } else {
@@ -1389,6 +1445,7 @@ export interface TaskJournalReplayState {
   taskCounter: number;
   operationCounter: number;
   cycleCounter: number;
+  mutationSeq?: number;
   tasks: Map<string, TaskRecord>;
   operations: Map<string, OperationRecord>;
   scopes: Map<string, ScopeRef>;
@@ -1469,6 +1526,10 @@ export function replayTaskJournalRecords(
   state: TaskJournalReplayState,
   records: readonly RuntimeTaskJournalRecord[],
 ): void {
+  const nextSeq = (): number => {
+    state.mutationSeq = (state.mutationSeq ?? 0) + 1;
+    return state.mutationSeq;
+  };
   for (const record of records) {
     switch (record.kind) {
       case 'task.created': {
@@ -1479,6 +1540,7 @@ export function replayTaskJournalRecords(
           title: record.title,
           directive: record.directive,
           directiveRevision: record.directiveRevision,
+          directiveSeq: nextSeq(),
           boardOwner: record.boardOwner,
           taskKind: record.taskKind ?? 'work',
           state: 'created',
@@ -1501,6 +1563,9 @@ export function replayTaskJournalRecords(
       case 'task.updated': {
         const task = state.tasks.get(record.taskId.value);
         if (task) {
+          if (record.directive !== task.directive || record.directiveRevision > task.directiveRevision) {
+            task.directiveSeq = nextSeq();
+          }
           task.title = record.title;
           task.directive = record.directive;
           task.directiveRevision = record.directiveRevision;
@@ -1565,18 +1630,38 @@ export function replayTaskJournalRecords(
           executionEpoch: record.allocation.executionEpoch,
           input: record.input,
           orchestrated: record.allocation.orchestrated,
+          startedRecorded: false,
           events: [],
           seq: 0,
           allocation: record.allocation,
         };
         operation.allocation = record.allocation;
+        if (operation.startedRecorded === undefined) operation.startedRecorded = false;
         state.operations.set(operation.operationId.value, operation);
         state.scopes.set(operation.operationId.value, record.allocation.scope);
         const task = state.tasks.get(record.allocation.taskId.value);
         if (task) {
+          if (task.unstartedPreparedRestore === undefined) {
+            task.unstartedPreparedRestore = {
+              allocation: task.allocation,
+              operationId: task.operationId,
+              executionEpoch: task.executionEpoch,
+              lastExecutionSeq: task.lastExecutionSeq,
+              cycleId: task.cycleId,
+              input: task.input,
+              originalInput: task.originalInput,
+              orchestrated: task.orchestrated,
+              release: task.release,
+              state: task.state,
+              currentState: task.currentState,
+              nextStep: task.nextStep,
+              allowedActions: [...task.allowedActions],
+            };
+          }
           task.allocation = record.allocation;
           task.operationId = operation.operationId;
           task.executionEpoch = operation.executionEpoch;
+          task.lastExecutionSeq = nextSeq();
           task.input = operation.input;
           task.orchestrated = operation.orchestrated;
           task.release = { state: 'prepared' };
@@ -1607,15 +1692,19 @@ export function replayTaskJournalRecords(
           executionEpoch: record.executionEpoch,
           input: record.input,
           orchestrated: record.orchestrated === true,
+          startedRecorded: true,
           events: [],
           seq: 0,
         };
+        operation.startedRecorded = true;
         state.operations.set(record.operationId.value, operation);
         state.scopes.set(record.operationId.value, record.scope);
         const startedTask = state.tasks.get(record.taskId.value);
         if (startedTask) {
           startedTask.cycleId = record.scope.cycleId;
+          if (!existing?.allocation) startedTask.lastExecutionSeq = nextSeq();
           attachReplayedOperationIdentity(startedTask, operation);
+          delete startedTask.unstartedPreparedRestore;
         }
         break;
       }
@@ -1628,6 +1717,11 @@ export function replayTaskJournalRecords(
             `journal event ${record.event.eventId} references unknown operation ${record.operationId.value}`,
             'repair or discard the UI runtime journal before restarting',
           );
+        }
+        operation.startedRecorded = true;
+        const eventTask = state.tasks.get(operation.taskId.value);
+        if (eventTask?.operationId?.value === operation.operationId.value) {
+          delete eventTask.unstartedPreparedRestore;
         }
         if (
           record.event.operationId !== record.operationId.value
@@ -1697,6 +1791,32 @@ export function replayTaskJournalRecords(
       }
     }
   }
+  for (const task of state.tasks.values()) {
+    const currentOp = task.operationId ? state.operations.get(task.operationId.value) : undefined;
+    if (
+      task.unstartedPreparedRestore !== undefined
+      && task.unstartedPreparedRestore.operationId !== undefined
+      && currentOp
+      && currentOp.startedRecorded === false
+      && currentOp.events.length === 0
+    ) {
+      const restore = task.unstartedPreparedRestore;
+      task.allocation = restore.allocation;
+      task.operationId = restore.operationId;
+      task.executionEpoch = restore.executionEpoch;
+      task.lastExecutionSeq = restore.lastExecutionSeq;
+      task.cycleId = restore.cycleId;
+      task.input = restore.input;
+      task.originalInput = restore.originalInput;
+      task.orchestrated = restore.orchestrated;
+      task.release = restore.release;
+      task.state = restore.state;
+      task.currentState = restore.currentState;
+      task.nextStep = restore.nextStep;
+      task.allowedActions = [...restore.allowedActions];
+      delete task.unstartedPreparedRestore;
+    }
+  }
 }
 
 /** Durable task projection built only from persisted task Journal records. */
@@ -1706,11 +1826,17 @@ function taskSnapshotFromRecord(record: TaskRecord, scopes: ReadonlyMap<string, 
     title: record.title,
     directive: record.directive,
     directiveRevision: record.directiveRevision,
+    ...(record.allocation?.directiveRevision === undefined
+      ? {}
+      : { executedDirectiveRevision: record.allocation.directiveRevision }),
+    ...(record.directiveSeq === undefined ? {} : { directiveSeq: record.directiveSeq }),
+    ...(record.lastExecutionSeq === undefined ? {} : { lastExecutionSeq: record.lastExecutionSeq }),
     boardOwner: record.boardOwner,
     taskKind: record.taskKind,
     state: record.state,
     currentState: record.currentState,
     nextStep: record.nextStep,
+    createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     input: record.input,
     output: record.output,
@@ -1969,7 +2095,9 @@ export async function projectDurableTaskInventory(input: {
             || record.state === 'failed'
             || record.state === 'cancelled'
             ? ['start']
-            : [];
+            : record.state === 'blocked'
+              ? settledBlockedAllowedActions(record)
+              : [];
         }
         record.currentNode = record.state === 'stopped'
           ? RUNTIME_NODE_MARKERS.checkpointCommit
@@ -2662,6 +2790,7 @@ export class RuntimeTaskCoordinator {
   private readonly taskIdPrefix: string;
   private operationCounter = 0;
   private cycleCounter = 0;
+  private mutationSeq = 0;
   private readonly activeExecutions = new Set<string>();
 
   constructor(private readonly options: RuntimeTaskCoordinatorOptions) {
@@ -2701,6 +2830,7 @@ export class RuntimeTaskCoordinator {
       title,
       directive,
       directiveRevision: 1,
+      directiveSeq: ++this.mutationSeq,
       boardOwner: input.boardOwner ?? this.options.defaultBoardOwner,
       taskKind: input.taskKind ?? 'work',
       state: 'created',
@@ -2724,6 +2854,9 @@ export class RuntimeTaskCoordinator {
       title: record.title,
       directive: record.directive,
       directiveRevision: record.directiveRevision,
+      ...(record.allocation?.directiveRevision === undefined
+        ? {}
+        : { executedDirectiveRevision: record.allocation.directiveRevision }),
       createdAt: record.createdAt,
       taskCounter,
       boardOwner: record.boardOwner,
@@ -2784,6 +2917,9 @@ export class RuntimeTaskCoordinator {
       directiveRevision,
       updatedAt,
     });
+    if (directive !== record.directive) {
+      record.directiveSeq = ++this.mutationSeq;
+    }
     record.title = title;
     record.directive = directive;
     record.directiveRevision = directiveRevision;
@@ -2811,6 +2947,9 @@ export class RuntimeTaskCoordinator {
       title,
       directive: record.directive,
       directiveRevision: record.directiveRevision,
+      ...(record.allocation?.directiveRevision === undefined
+        ? {}
+        : { executedDirectiveRevision: record.allocation.directiveRevision }),
       updatedAt,
     });
     record.title = title;
@@ -3257,7 +3396,6 @@ export class RuntimeTaskCoordinator {
     const record = this.requireTask(taskId);
     const prompt = input.prompt.trim();
     if (!prompt) throw new RuntimeTaskControlError('execution.input.required', RUNTIME_OWNER, 'execution input is required', 'provide a non-empty prompt');
-    record.originalInput = input.prompt;
     if (input.orchestrate === true && !this.options.createTaskAssembly) {
       throw new RuntimeTaskControlError(
         'orchestration.unavailable',
@@ -3311,7 +3449,46 @@ export class RuntimeTaskCoordinator {
         );
       }
       allocation = persisted;
-      return allocation;
+      if (operation.startedRecorded !== false) {
+        return allocation;
+      }
+      if (
+        (record.operationId !== undefined
+          && record.operationId.value !== operation.operationId.value
+          && (record.executionEpoch ?? 0) >= operation.executionEpoch)
+        || (record.executionEpoch !== undefined && record.executionEpoch > operation.executionEpoch)
+      ) {
+        throw new RuntimeTaskControlError(
+          'operation.identity.conflict',
+          RUNTIME_OWNER,
+          'requested operation allocation has been superseded by a newer execution',
+          'inspect the current task execution state',
+        );
+      }
+      if (record.running || record.stopping || (record.release?.state === 'prepared' && record.operationId?.value !== operation.operationId.value)) {
+        throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
+      }
+      const retryCycleId = scope.cycleId ?? id('cycle', `ui-cycle-${operation.cycleCounter ?? this.cycleCounter}`);
+      const retryOperationCounter = operation.operationCounter ?? this.operationCounter;
+      const retryCycleCounter = operation.cycleCounter ?? this.cycleCounter;
+      this.journal?.append({
+        kind: 'operation.started',
+        operationId: operation.operationId,
+        taskId,
+        cycleId: retryCycleId,
+        scope,
+        executionEpoch: operation.executionEpoch,
+        operationCounter: retryOperationCounter,
+        cycleCounter: retryCycleCounter,
+        startedAt: this.now().toISOString(),
+        input: prompt,
+        ...(operation.orchestrated ? { orchestrated: true } : {}),
+      });
+      operation.startedRecorded = true;
+      record.allocation = allocation;
+      record.operationId = operation.operationId;
+      record.executionEpoch = operation.executionEpoch;
+      record.lastExecutionSeq = ++this.mutationSeq;
     } else {
       if (record.running || record.release?.state === 'prepared') {
         throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
@@ -3336,6 +3513,9 @@ export class RuntimeTaskCoordinator {
         ...(input.planStepBinding === undefined ? {} : { planStepBinding: input.planStepBinding }),
         ...(input.orchestratorPrivateContext === undefined ? {} : { orchestratorPrivateContext: input.orchestratorPrivateContext }),
         ...(input.dynamicStepSequence === undefined ? {} : { dynamicStepSequence: input.dynamicStepSequence }),
+        operationCounter,
+        cycleCounter,
+        startedRecorded: false,
         events: [],
         seq: 0,
       };
@@ -3354,8 +3534,7 @@ export class RuntimeTaskCoordinator {
         ...(input.role === undefined ? {} : { role: input.role }),
         ...(input.configuredAgentId === undefined ? {} : { configuredAgentId: input.configuredAgentId }),
       });
-      operation.allocation = allocation;
-      record.allocation = allocation;
+      const nextMutationSeq = this.mutationSeq + 1;
       this.journal?.append({
         kind: 'operation.prepared',
         allocation,
@@ -3363,6 +3542,12 @@ export class RuntimeTaskCoordinator {
         operationCounter,
         cycleCounter,
       });
+      this.mutationSeq = nextMutationSeq;
+      this.operationCounter = operationCounter;
+      this.cycleCounter = cycleCounter;
+      operation.allocation = allocation;
+      this.operations.set(operationId.value, operation);
+      this.scopes.set(operationId.value, scope);
       this.journal?.append({
         kind: 'operation.started',
         operationId,
@@ -3376,12 +3561,16 @@ export class RuntimeTaskCoordinator {
         input: prompt,
         ...(operation.orchestrated ? { orchestrated: true } : {}),
       });
-      this.operationCounter = operationCounter;
-      this.cycleCounter = cycleCounter;
-      this.operations.set(operationId.value, operation);
-      this.scopes.set(operationId.value, scope);
+      operation.startedRecorded = true;
+      record.allocation = allocation;
+      record.operationId = operationId;
+      record.executionEpoch = executionEpoch;
+      record.lastExecutionSeq = nextMutationSeq;
+      record.input = prompt;
+      record.orchestrated = operation.orchestrated;
     }
 
+    record.originalInput = input.prompt;
     record.release = { state: 'prepared' };
     record.releasePending = undefined;
     record.runtime = undefined;
@@ -3481,12 +3670,31 @@ export class RuntimeTaskCoordinator {
     return this.resumeColdExecutionInternal(taskId, operationId, request);
   }
 
+  hasOperationStarted(operationId: OperationId): boolean {
+    return this.operations.get(operationId.value)?.startedRecorded !== false;
+  }
+
+  hasStartedTaskExecution(taskId: TaskId): boolean {
+    const record = this.tasks.get(taskId.value);
+    if (!record) return true;
+    if (record.error !== undefined || record.checkpoint !== undefined || record.running || record.stopping || record.events.length > 0) {
+      return true;
+    }
+    if (record.operationId !== undefined) {
+      const op = this.operations.get(record.operationId.value);
+      if (op && op.startedRecorded === false && op.events.length === 0) return false;
+      return true;
+    }
+    return false;
+  }
+
   private resumeColdExecutionInternal(
     taskId: RuntimeExecutionAllocation['taskId'],
     operationId: RuntimeExecutionAllocation['operationId'],
     request: RuntimeColdExecutionResumeRequest,
     operatorRecovery?: {
       readonly settlements: readonly ProviderSettleReceipt[];
+      readonly assertBeforeAdmit?: () => void;
     },
   ): Promise<RuntimeExecutionRelease> {
     return resumeColdExecution({
@@ -3515,6 +3723,7 @@ export class RuntimeTaskCoordinator {
     options?: {
       readonly operatorNote?: string;
       readonly providerSettlements?: readonly ProviderSettleReceipt[];
+      readonly assertBeforeRecoveryCommit?: () => void;
     },
   ): Promise<RuntimeTaskSnapshot> {
     const record = this.requireTask(taskId);
@@ -3618,6 +3827,7 @@ export class RuntimeTaskCoordinator {
           : nativeSettlement?.state === 'verified'
             ? nativeSettlement.receipts
             : operatorInterruptedSettlements ?? [];
+        options?.assertBeforeRecoveryCommit?.();
         const decision = await reconcileHeldTurnEffectsForRecover({
           ledger,
           checkpointStore,
@@ -3629,6 +3839,9 @@ export class RuntimeTaskCoordinator {
           recoveryStateRef,
           providerSettlements,
           operatorNote: options?.operatorNote,
+          ...(options?.assertBeforeRecoveryCommit === undefined
+            ? {}
+            : { assertBeforeWrite: options.assertBeforeRecoveryCommit }),
         });
         if (decision.checkpoint) {
           record.checkpoint = decision.checkpoint.checkpoint;
@@ -3639,10 +3852,17 @@ export class RuntimeTaskCoordinator {
           }
         }
         if (decision.outcome === 'recovery-auto-resumed') {
+          options?.assertBeforeRecoveryCommit?.();
           record.state = 'waiting';
           record.currentState = '已对账安全副作用，自动恢复中';
           record.nextStep = '在同一业务 Turn 继续执行';
-          await this.resumeInterruptedTaskTurn(record, operation, scope, operatorInterruptedSettlements);
+          await this.resumeInterruptedTaskTurn(
+            record,
+            operation,
+            scope,
+            operatorInterruptedSettlements,
+            options?.assertBeforeRecoveryCommit,
+          );
         } else if (decision.outcome === 'recovery-hold-effect-unknown') {
           record.state = 'blocked';
           record.running = false;
@@ -3666,16 +3886,23 @@ export class RuntimeTaskCoordinator {
     operation: OperationRecord,
     scope: ScopeRef,
     operatorInterruptedSettlements?: readonly ProviderSettleReceipt[],
+    assertBeforeResume?: () => void,
   ): Promise<void> {
     if (record.running || record.releasePending) return;
     const cold = this.options.coldExecution;
     if (cold?.resolveColdExecutionResumeRequest) {
       const request = await cold.resolveColdExecutionResumeRequest({ taskId: record.taskId, operationId: operation.operationId });
+      assertBeforeResume?.();
       await this.resumeColdExecutionInternal(
         record.taskId,
         operation.operationId,
         request,
-        operatorInterruptedSettlements === undefined ? undefined : { settlements: operatorInterruptedSettlements },
+        operatorInterruptedSettlements === undefined && assertBeforeResume === undefined
+          ? undefined
+          : {
+              settlements: operatorInterruptedSettlements ?? [],
+              ...(assertBeforeResume === undefined ? {} : { assertBeforeAdmit: assertBeforeResume }),
+            },
       );
       return;
     }
@@ -8791,6 +9018,7 @@ export class RuntimeTaskCoordinator {
             title: record.title,
             directive: record.directive,
             directiveRevision: record.directiveRevision,
+            directiveSeq: ++this.mutationSeq,
             boardOwner: record.boardOwner,
             taskKind: record.taskKind ?? 'work',
             state: 'created',
@@ -8813,6 +9041,9 @@ export class RuntimeTaskCoordinator {
         case 'task.updated': {
           const task = this.tasks.get(record.taskId.value);
           if (task) {
+            if (record.directive !== task.directive || record.directiveRevision > task.directiveRevision) {
+              task.directiveSeq = ++this.mutationSeq;
+            }
             task.title = record.title;
             task.directive = record.directive;
             task.directiveRevision = record.directiveRevision;
@@ -8877,18 +9108,38 @@ export class RuntimeTaskCoordinator {
             executionEpoch: record.allocation.executionEpoch,
             input: record.input,
             orchestrated: record.allocation.orchestrated,
+            startedRecorded: false,
             events: [],
             seq: 0,
             allocation: record.allocation,
           };
           operation.allocation = record.allocation;
+          if (operation.startedRecorded === undefined) operation.startedRecorded = false;
           this.operations.set(operation.operationId.value, operation);
           this.scopes.set(operation.operationId.value, record.allocation.scope);
           const task = this.tasks.get(record.allocation.taskId.value);
           if (task) {
+            if (task.unstartedPreparedRestore === undefined) {
+              task.unstartedPreparedRestore = {
+                allocation: task.allocation,
+                operationId: task.operationId,
+                executionEpoch: task.executionEpoch,
+                lastExecutionSeq: task.lastExecutionSeq,
+                cycleId: task.cycleId,
+                input: task.input,
+                originalInput: task.originalInput,
+                orchestrated: task.orchestrated,
+                release: task.release,
+                state: task.state,
+                currentState: task.currentState,
+                nextStep: task.nextStep,
+                allowedActions: [...task.allowedActions],
+              };
+            }
             task.allocation = record.allocation;
             task.operationId = operation.operationId;
             task.executionEpoch = operation.executionEpoch;
+            task.lastExecutionSeq = ++this.mutationSeq;
             task.cycleId = record.allocation.scope.cycleId;
             task.input = operation.input;
             task.originalInput = operation.input;
@@ -8921,15 +9172,19 @@ export class RuntimeTaskCoordinator {
             executionEpoch: record.executionEpoch,
             input: record.input,
             orchestrated: record.orchestrated === true,
+            startedRecorded: true,
             events: [],
             seq: 0,
           };
+          operation.startedRecorded = true;
           this.operations.set(record.operationId.value, operation);
           this.scopes.set(record.operationId.value, record.scope);
           const task = this.tasks.get(record.taskId.value);
           if (task) {
             task.cycleId = record.scope.cycleId;
+            if (!existing?.allocation) task.lastExecutionSeq = ++this.mutationSeq;
             attachReplayedOperationIdentity(task, operation);
+            delete task.unstartedPreparedRestore;
           }
           break;
         }
@@ -8943,6 +9198,7 @@ export class RuntimeTaskCoordinator {
               'repair or discard the UI runtime journal before restarting',
             );
           }
+          operation.startedRecorded = true;
           if (
             record.event.operationId !== record.operationId.value
             || record.event.taskId.value !== operation.taskId.value
@@ -8968,6 +9224,9 @@ export class RuntimeTaskCoordinator {
           operation.events.push(record.event);
           operation.seq = Math.max(operation.seq, record.event.seq);
           task.events.push(record.event);
+          if (task.operationId?.value === operation.operationId.value) {
+            delete task.unstartedPreparedRestore;
+          }
           task.updatedAt = record.event.occurredAt;
           if (record.event.kind === 'execution.started') {
             attachReplayedOperationIdentity(task, operation, { state: 'released' });
@@ -9033,8 +9292,55 @@ export class RuntimeTaskCoordinator {
   async hydrate(): Promise<void> {
     for (const task of this.tasks.values()) {
       if (!task.operationId) continue;
-      const operation = this.operations.get(task.operationId.value);
-      const scope = this.scopes.get(task.operationId.value);
+      let operation = this.operations.get(task.operationId.value);
+      let scope = this.scopes.get(task.operationId.value);
+      let prefetchedSource: RuntimeTaskHydrateReadSource | undefined;
+      let hasPrefetchedSource = false;
+      if (
+        task.unstartedPreparedRestore !== undefined
+        && operation
+        && operation.startedRecorded === false
+        && operation.events.length === 0
+      ) {
+        const preparedStop = this.options.preparedExecutionStop;
+        const alloc = operation.allocation;
+        const hasPreparedStop = preparedStop && alloc && scope?.cycleId
+          ? (await preparedStop.hasPreparedExecutionHistory(alloc))
+            || (await preparedStop.read({
+              taskId: task.taskId,
+              operationId: alloc.operationId,
+              executionEpoch: alloc.executionEpoch,
+            })).state !== 'absent'
+          : false;
+        let unreleasedPrepared = false;
+        if (!hasPreparedStop && preparedStop && scope?.cycleId && this.options.hydrateReadFor) {
+          prefetchedSource = await this.options.hydrateReadFor(scope);
+          hasPrefetchedSource = true;
+          unreleasedPrepared = await this.isUnreleasedPreparedExecution(task, operation, scope, prefetchedSource);
+        }
+        if (!hasPreparedStop && !unreleasedPrepared && task.unstartedPreparedRestore.operationId !== undefined) {
+          const restore = task.unstartedPreparedRestore;
+          task.allocation = restore.allocation;
+          task.operationId = restore.operationId;
+          task.executionEpoch = restore.executionEpoch;
+          task.lastExecutionSeq = restore.lastExecutionSeq;
+          task.cycleId = restore.cycleId;
+          task.input = restore.input;
+          task.originalInput = restore.originalInput;
+          task.orchestrated = restore.orchestrated;
+          task.release = restore.release;
+          task.state = restore.state;
+          task.currentState = restore.currentState;
+          task.nextStep = restore.nextStep;
+          task.allowedActions = [...restore.allowedActions];
+          delete task.unstartedPreparedRestore;
+          if (!task.operationId) continue;
+          operation = this.operations.get(task.operationId.value);
+          scope = this.scopes.get(task.operationId.value);
+          prefetchedSource = undefined;
+          hasPrefetchedSource = false;
+        }
+      }
       if (operation?.zeroEffectAdmissionDenial === true && task.executionEpoch === operation.executionEpoch) {
         applyZeroEffectAdmissionDenial(task);
         continue;
@@ -9048,7 +9354,7 @@ export class RuntimeTaskCoordinator {
         continue;
       }
       try {
-        const source = await this.options.hydrateReadFor?.(scope);
+        const source = hasPrefetchedSource ? prefetchedSource : await this.options.hydrateReadFor?.(scope);
         const store = source ? source.checkpoint : this.options.checkpointStoreFor(task.taskId, scope.cycleId);
         const businessScope: ScopeRef = {
           organId: this.options.organId,
@@ -9239,6 +9545,10 @@ export class RuntimeTaskCoordinator {
           await this.hydratePublicOutput(task, scope);
           if (await this.isUnreleasedPreparedExecution(task, operation, scope, source)) {
             this.markPreparedExecutionWaiting(task, operation);
+          } else if (operation.startedRecorded === false && operation.events.length === 0) {
+            this.markRecoveryRequired(task);
+            task.release = undefined;
+            task.allowedActions = ['start'];
           } else {
             this.markRecoveryRequired(task);
           }
@@ -9363,7 +9673,9 @@ export class RuntimeTaskCoordinator {
             || task.state === 'failed'
             || task.state === 'cancelled'
             ? ['start']
-            : [];
+            : task.state === 'blocked'
+              ? settledBlockedAllowedActions(task)
+              : [];
         }
         task.currentNode = task.state === 'stopped' ? RUNTIME_NODE_MARKERS.checkpointCommit : task.currentNode;
         task.updatedAt = task.events.at(-1)?.occurredAt ?? task.updatedAt;
@@ -9454,6 +9766,11 @@ export class RuntimeTaskCoordinator {
       title: record.title,
       directive: record.directive,
       directiveRevision: record.directiveRevision,
+      ...(record.allocation?.directiveRevision === undefined
+        ? {}
+        : { executedDirectiveRevision: record.allocation.directiveRevision }),
+      ...(record.directiveSeq === undefined ? {} : { directiveSeq: record.directiveSeq }),
+      ...(record.lastExecutionSeq === undefined ? {} : { lastExecutionSeq: record.lastExecutionSeq }),
       boardOwner: record.boardOwner,
       taskKind: record.taskKind,
       state: record.state,

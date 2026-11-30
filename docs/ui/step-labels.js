@@ -65,10 +65,35 @@ const EVENT_STATE_LABELS = new Map([
   ['unknown', '未知'],
 ])
 
-const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?:\s[^>]*)?>/giu
+const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?=(?:\s|\/|>))(?:\s[^>]*)?\/?>/giu
 const TOOL_RESULT_ID_PATTERN = /\bprovider-[a-z0-9]+-tool-result-output-provider-tool-result-call-[a-z0-9-]+\b/giu
 const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s·]*)?/giu
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu
+
+function stripThinkingBlocks(value) {
+  const tagPattern = /<(\/)?think(?:ing)?(?=(?:\s|\/|>))(?:\s[^>]*)?\/?>/giu
+  let result = ''
+  let lastIndex = 0
+  let depth = 0
+  for (const match of value.matchAll(tagPattern)) {
+    const index = match.index ?? 0
+    const isClose = match[1] === '/'
+    const isSelfClosing = !isClose && match[0].endsWith('/>')
+    if (depth === 0) {
+      result += value.slice(lastIndex, index)
+    }
+    if (!isClose) {
+      if (!isSelfClosing) depth += 1
+    } else if (depth > 0) {
+      depth -= 1
+    }
+    lastIndex = index + match[0].length
+  }
+  if (depth === 0) {
+    result += value.slice(lastIndex)
+  }
+  return result
+}
 
 export function localizedEventKind(kind) {
   const text = typeof kind === 'string' ? kind.trim() : ''
@@ -87,7 +112,7 @@ export function localizedEventState(state) {
 export function sanitizeUserVisibleText(value) {
   const text = typeof value === 'string' ? value : ''
   if (text === '') return ''
-  const cleaned = text
+  const cleaned = stripThinkingBlocks(text)
     .replace(THINKING_TAG_PATTERN, '')
     .replace(TOOL_RESULT_ID_PATTERN, '')
     .replace(MECHANICAL_STEP_PATTERN, '')

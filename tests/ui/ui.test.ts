@@ -2234,7 +2234,7 @@ test('task dashboard execution trace localizes event identity and summary', asyn
 });
 
 type EntrySubmissionHarness = {
-  readonly run: (submission: unknown, api: unknown, receipt?: unknown) => Promise<unknown>;
+  readonly run: (submission: unknown, api: unknown, receipt?: unknown, clarificationAnswer?: string) => Promise<unknown>;
   readonly calls: readonly string[];
   readonly taskIdentities: readonly Record<string, unknown>[];
   readonly paintedStates: readonly string[];
@@ -2302,7 +2302,7 @@ function compileEntrySubmissionHarness(source: string): () => EntrySubmissionHar
     '  taskIdentities.push(rest);',
     '}',
     'return {',
-    '  async run(submission, nextApi, receipt) {',
+    '  async run(submission, nextApi, receipt, clarificationAnswer) {',
     '    api = Object.assign({}, nextApi, {',
     '      async receiveExplicitInput(...args) { calls.push("receive"); return receipt === undefined ? nextApi.receiveExplicitInput(...args) : receipt; },',
     '      async confirmExplicitRequirement(...args) { calls.push("confirm"); return nextApi.confirmExplicitRequirement(...args); },',
@@ -2320,7 +2320,7 @@ function compileEntrySubmissionHarness(source: string): () => EntrySubmissionHar
     '    taskIdentities.length = 0;',
     '    paintedStates.length = 0;',
     '    directAnswers.length = 0;',
-    '    return await executeSubmission(activeAttempt);',
+    '    return await executeSubmission(activeAttempt, clarificationAnswer);',
     '  },',
     '  paintedStates,',
     '  calls, taskIdentities,',
@@ -2534,6 +2534,41 @@ test('entry page presents an answered snapshot as a success result instead of fa
   assert.deepEqual(harness.paintedStates, ['answered']);
   assert.equal(harness.directAnswers.length, 1);
   assert.equal(harness.directAnswers[0]?.text, '13 加 14 等于 27。');
+});
+
+test('entry page rejects stale clarification on a partial snapshot without calling continueExplicitPartial', async () => {
+  const source = await readFile('docs/ui/entry.js', 'utf8');
+  const buildHarness = compileEntrySubmissionHarness(source);
+  const harness = buildHarness();
+  const partialSnapshot = {
+    state: 'partial',
+    partial: { partialRef: 'partial-ref-1', recoverable: true, userMessage: 'partial' },
+  };
+  let continueCalls = 0;
+  const api = {
+    async inspectExplicitInteraction() {
+      return partialSnapshot;
+    },
+    async continueExplicitPartial() {
+      continueCalls += 1;
+      return { state: 'answered', reply: 'unexpected continue' };
+    },
+  };
+
+  let caughtError: unknown;
+  try {
+    await harness.run(
+      { rawInput: '补充回答', executionPolicy: { executionMode: 'once' } },
+      api,
+      undefined,
+      '过时的澄清回答',
+    );
+  } catch (err) {
+    caughtError = err;
+  }
+  assert.ok(caughtError instanceof Error && /澄清问题已处理或状态已更新/.test(caughtError.message));
+  assert.equal(continueCalls, 0);
+  assert.deepEqual(harness.paintedStates, ['partial']);
 });
 
 /*

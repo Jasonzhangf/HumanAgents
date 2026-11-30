@@ -30,7 +30,11 @@ export interface ScopedConversationSession {
   readonly inspectInteraction?: (interactionId: string) => Promise<unknown>;
   readonly interpretInteraction?: (interactionId: string) => Promise<unknown>;
   readonly continueInteraction?: (interactionId: string, partialRef: string) => Promise<unknown>;
-  readonly answerClarification?: (interactionId: string, answer: string) => Promise<unknown>;
+  readonly answerClarification?: (
+    interactionId: string,
+    answer: string,
+    expected?: { readonly expectedQuestion?: string; readonly expectedClarificationIndex?: number },
+  ) => Promise<unknown>;
   readonly beginMatching?: (interactionId: string) => Promise<unknown>;
   readonly recordMatch?: (interactionId: string, result: unknown) => Promise<unknown>;
   readonly proposeRequirement?: (interactionId: string, proposal: unknown) => Promise<unknown>;
@@ -46,6 +50,7 @@ export interface ScopedConversationSession {
   readonly listTasks?: () => ReturnType<UiRuntimeService['listTasks']>;
   readonly resumeExecution?: UiRuntimeService['resumeExecution'];
   readonly recoverTask?: UiRuntimeService['recoverTask'];
+  readonly continueTask?: UiRuntimeService['continueTask'];
   readonly stop?: UiRuntimeService['stop'];
   readonly removeMainTopicHistory?: UiRuntimeService['removeMainTopicHistory'];
   readonly operationTask?: (operationId: import('../../contracts/src/index.js').OperationId) => import('../../contracts/src/index.js').TaskId;
@@ -182,12 +187,10 @@ export class ScopedConversationBackend {
     return pending;
   }
 
-  private async session(scope: ConversationScope): Promise<{ readonly descriptor: ConversationScopeDescriptor; readonly session: ScopedConversationSession; readonly state: Awaited<ReturnType<ScopedConversationEngine['open']>> }> {
-    if (scope.kind === 'project') {
-      await this.ensureProjectDescriptor(scope.projectKey);
-    }
-    const state = await this.engine.open(scope);
-    const descriptor = state.scope;
+  private async cachedOrCreateSession(
+    descriptor: ConversationScopeDescriptor,
+    state: Awaited<ReturnType<ScopedConversationEngine['open']>>,
+  ): Promise<ScopedConversationSession> {
     let session = this.sessionCache.get(descriptor.scopeKey);
     if (session === undefined && this.createSession !== undefined) {
       let creation = this.sessionCreations.get(descriptor.scopeKey);
@@ -206,6 +209,16 @@ export class ScopedConversationBackend {
       this.sessionKeys.set(session, descriptor.scopeKey);
     }
     if (session === undefined) throw new ScopedConversationBackendError('scope.engine-unavailable', `conversation engine is not registered for ${descriptor.canonicalAddress}`);
+    return session;
+  }
+
+  private async session(scope: ConversationScope): Promise<{ readonly descriptor: ConversationScopeDescriptor; readonly session: ScopedConversationSession; readonly state: Awaited<ReturnType<ScopedConversationEngine['open']>> }> {
+    if (scope.kind === 'project') {
+      await this.ensureProjectDescriptor(scope.projectKey);
+    }
+    const state = await this.engine.open(scope);
+    const descriptor = state.scope;
+    const session = await this.cachedOrCreateSession(descriptor, state);
     return { descriptor, session, state };
   }
 
@@ -277,7 +290,26 @@ export class ScopedConversationBackend {
     const { session } = await this.session(scope);
     await this.requireTaskOwnership(scope, taskId);
     if (session.recoverTask === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'task recovery is not available for this scope');
-    return session.recoverTask(taskId, options);
+    const result = await session.recoverTask(taskId, options);
+    if (result.checkpoint?.checkpointId) {
+      await this.engine.appendCheckpoints(scope, [result.checkpoint.checkpointId]);
+    }
+    return result;
+  }
+
+  async continueTask(
+    scope: ConversationScope,
+    taskId: Parameters<UiRuntimeService['continueTask']>[0],
+    options?: Parameters<UiRuntimeService['continueTask']>[1],
+  ): ReturnType<UiRuntimeService['continueTask']> {
+    const { session } = await this.session(scope);
+    await this.requireTaskOwnership(scope, taskId);
+    if (session.continueTask === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'task continuation is not available for this scope');
+    const result = await session.continueTask(taskId, options);
+    if (result.checkpoint?.checkpointId) {
+      await this.engine.appendCheckpoints(scope, [result.checkpoint.checkpointId]);
+    }
+    return result;
   }
 
   async stopTask(
@@ -387,11 +419,15 @@ export class ScopedConversationBackend {
     const state = await this.engine.read(scope);
     const legacy = this.legacyMetadata(scope, state);
     const cached = this.sessionCache.get(descriptor.scopeKey);
-    if (cached === undefined && state.interactionIds.length === 0 && state.preservedInteractionRefs.length === 0) {
+    if (cached !== undefined) {
+      const projection = await cached.readMainTopic();
+      return { ...descriptorFields(descriptor), value: scopeMainTopic(projection, descriptor), ...legacy };
+    }
+    if (state.interactionIds.length === 0 && state.preservedInteractionRefs.length === 0) {
       return { ...descriptorFields(descriptor), value: emptyScopedMainTopic(descriptor, this.defaultMode), ...legacy };
     }
-    const { session } = await this.session(scope);
-    const projection = await session.readMainTopic();
+    const readOnlySession = await this.cachedOrCreateSession(descriptor, { ...state, ...legacy });
+    const projection = await readOnlySession.readMainTopic();
     const value = scopeMainTopic(projection, descriptor);
     return { ...descriptorFields(descriptor), value, ...legacy };
   }
@@ -480,25 +516,82 @@ export class ScopedConversationBackend {
     return { ...descriptorFields(descriptor), value: await session.inspectInteraction(interactionId), ...legacyFields(state, this.legacyBinding) };
   }
 
+  private async registerInteractionCheckpoint(
+    scope: ConversationScope,
+    session: ScopedConversationSession,
+    interactionId: string,
+    failed = false,
+  ): Promise<void> {
+    if (session.inspectInteraction === undefined) return;
+    const latest = await session.inspectInteraction(interactionId) as {
+      readonly roundCheckpointRef?: unknown;
+      readonly failure?: { readonly checkpointRef?: unknown };
+    } | undefined;
+    const ref = failed ? latest?.failure?.checkpointRef : latest?.roundCheckpointRef;
+    if (typeof ref === 'string' && ref.length > 0) {
+      await this.engine.appendCheckpoints(scope, [ref]);
+    }
+  }
+
+  private async runWithCheckpointRegistration<T>(
+    scope: ConversationScope,
+    descriptor: ConversationScopeDescriptor,
+    session: ScopedConversationSession,
+    interactionId: string,
+    run: () => Promise<T>,
+  ): Promise<ScopedConversationResponse<T>> {
+    let result: T;
+    let runError: unknown;
+    let threw = false;
+    try {
+      result = await run();
+    } catch (error) {
+      threw = true;
+      runError = error;
+    }
+    if (threw) {
+      try {
+        await this.registerInteractionCheckpoint(scope, session, interactionId, true);
+      } catch {
+        // Keep the primary failure as the thrown error.
+      }
+      throw runError;
+    }
+    await this.registerInteractionCheckpoint(scope, session, interactionId, false);
+    const latestState = await this.engine.read(scope);
+    return { ...descriptorFields(descriptor), value: result!, ...this.legacyMetadata(scope, latestState) };
+  }
+
   async interpretInteraction(scope: ConversationScope, interactionId: string): Promise<ScopedConversationResponse<unknown>> {
     const { descriptor, session, state } = await this.session(scope);
     this.assertInteractionOwned(state, interactionId);
     if (session.interpretInteraction === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'interaction interpretation is not available for this scope');
-    return { ...descriptorFields(descriptor), value: await session.interpretInteraction(interactionId), ...legacyFields(state, this.legacyBinding) };
+    return this.runWithCheckpointRegistration(scope, descriptor, session, interactionId, () => session.interpretInteraction!(interactionId));
   }
 
   async continueInteraction(scope: ConversationScope, interactionId: string, partialRef: string): Promise<ScopedConversationResponse<unknown>> {
     const { descriptor, session, state } = await this.session(scope);
     this.assertInteractionOwned(state, interactionId);
     if (session.continueInteraction === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'interaction continuation is not available for this scope');
-    return { ...descriptorFields(descriptor), value: await session.continueInteraction(interactionId, partialRef), ...legacyFields(state, this.legacyBinding) };
+    return this.runWithCheckpointRegistration(scope, descriptor, session, interactionId, () => session.continueInteraction!(interactionId, partialRef));
   }
 
-  async answerClarification(scope: ConversationScope, interactionId: string, answer: string): Promise<ScopedConversationResponse<unknown>> {
+  async answerClarification(
+    scope: ConversationScope,
+    interactionId: string,
+    answer: string,
+    expected?: { readonly expectedQuestion?: string; readonly expectedClarificationIndex?: number },
+  ): Promise<ScopedConversationResponse<unknown>> {
     const { descriptor, session, state } = await this.session(scope);
     this.assertInteractionOwned(state, interactionId);
     if (session.answerClarification === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'clarification is not available for this scope');
-    return { ...descriptorFields(descriptor), value: await session.answerClarification(interactionId, answer), ...legacyFields(state, this.legacyBinding) };
+    return this.runWithCheckpointRegistration(
+      scope,
+      descriptor,
+      session,
+      interactionId,
+      () => session.answerClarification!(interactionId, answer, expected),
+    );
   }
 
   async confirmRequirement(
@@ -661,12 +754,18 @@ export function scopedSessionFromUiRuntime(service: UiRuntimeService): ScopedCon
     inspectInteraction: (interactionId) => service.inspectExplicitInteraction(interactionId),
     interpretInteraction: (interactionId) => service.interpretExplicitInput({ interactionId }),
     continueInteraction: (interactionId, partialRef) => service.continueExplicitPartial({ interactionId, partialRef }),
-    answerClarification: (interactionId, answer) => service.answerExplicitClarification({ interactionId, answer }),
+    answerClarification: (interactionId, answer, expected) => service.answerExplicitClarification({
+      interactionId,
+      answer,
+      ...(expected?.expectedQuestion === undefined ? {} : { expectedQuestion: expected.expectedQuestion }),
+      ...(expected?.expectedClarificationIndex === undefined ? {} : { expectedClarificationIndex: expected.expectedClarificationIndex }),
+    }),
     confirmRequirement: (interactionId, confirmation) => service.confirmExplicitRequirement({ ...confirmation, interactionId }),
     subscribeExplicitSteps: (interactionId, onStep) => service.subscribeExplicitSteps(interactionId, onStep),
     listTasks: () => service.listTasks(),
     resumeExecution: (taskId, input) => service.resumeExecution(taskId, input),
     recoverTask: (taskId, options) => service.recoverTask(taskId, options),
+    continueTask: (taskId, options) => service.continueTask(taskId, options),
     stop: (taskId) => service.stop(taskId),
     operationTask: (operationId) => service.operationTask(operationId),
     subscribeExecution: (operationId, lastEventId, listener) => service.subscribeReplay(operationId, lastEventId, listener),

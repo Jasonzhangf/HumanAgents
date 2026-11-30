@@ -648,3 +648,8 @@
 .mt-explicit-tool:is([data-status="failed"], [data-status="blocked"]) { border-color: var(--danger, #a52b27); }
 .mt-explicit-explanation { color: var(--muted); overflow-wrap: anywhere; }
 .mt-explicit-time { margin-inline-start: auto; white-space: nowrap; }
+.mt-round-checkpoint { display: grid; gap: 4px; margin-block-start: 10px; padding-block-start: 8px; border-top: 1px dashed var(--line); font-size: 12px; }
+.mt-round-checkpoint-badge { justify-self: start; padding: 2px 8px; border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-weight: 650; }
+.mt-round-checkpoint-badge:is([data-outcome="failed"], [data-outcome="blocked"]) { background: var(--danger-soft, #fdf0ef); color: var(--danger, #a52b27); }
+.mt-round-checkpoint-badge:is([data-outcome="succeeded"], [data-outcome="answered"], [data-outcome="status-only"]) { color: var(--success, #28623f); }
+.mt-round-checkpoint-summary { margin: 0; color: var(--muted); overflow-wrap: anywhere; }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   assertOccurrenceClaimFence,
   assertOccurrenceClaimable,
@@ -145,22 +146,74 @@ function stateFromJournal(records: readonly { readonly payload?: Record<string, 
       if (state.version !== 1 || !state.subscriptions || typeof state.subscriptions !== 'object') {
         throw new SubscriptionSchedulerError('invalid-transition', 'subscription journal state is invalid');
       }
-      return cloneState(state);
+      const rawSubscriptions = Object.fromEntries(
+        Object.entries(state.subscriptions).map(([subId, snapshot]) => [subId, normalizeSnapshot(snapshot)]),
+      );
+      return cloneState({ version: 1, subscriptions: rawSubscriptions });
     }
   }
   return cloneState(EMPTY);
 }
 
+const SCOPED_CLAIM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function normalizedClaimIds(
+  occurrenceId: string,
+  taskId: TaskId,
+  operationId: OperationId,
+): { readonly taskId: TaskId; readonly operationId: OperationId } {
+  const validTask = SCOPED_CLAIM_ID_PATTERN.test(taskId.value);
+  const validOperation = SCOPED_CLAIM_ID_PATTERN.test(operationId.value);
+  if (validTask && validOperation) return { taskId, operationId };
+  const legacyToken = createHash('sha256').update(occurrenceId).digest('hex').slice(0, 20);
+  const normalizedTaskValue = validTask
+    ? taskId.value
+    : taskId.value === `scheduled-task-${occurrenceId}`
+      ? `scheduled-task-${legacyToken}`
+      : `scheduled-task-${createHash('sha256').update(taskId.value).digest('hex').slice(0, 20)}`;
+  const normalizedOpValue = validOperation
+    ? operationId.value
+    : operationId.value === `scheduled-operation-${occurrenceId}`
+      ? `scheduled-operation-${legacyToken}`
+      : `scheduled-operation-${createHash('sha256').update(operationId.value).digest('hex').slice(0, 20)}`;
+  return {
+    taskId: validTask ? taskId : { scope: 'task' as const, value: normalizedTaskValue },
+    operationId: validOperation ? operationId : { scope: 'operation' as const, value: normalizedOpValue },
+  };
+}
+
 function normalizeSnapshot(input: SubscriptionSnapshot): SubscriptionSnapshot {
-  const normalized = { ...input, settlements: input.settlements ?? [] as readonly OccurrenceSettlementRecord[] };
-  validateSubscription(normalized.subscription);
-  validateExecutionPolicyDefinition(normalized.policy);
-  if (normalized.policyHash !== executionPolicyHash(normalized.policy)) {
+  validateSubscription(input.subscription);
+  validateExecutionPolicyDefinition(input.policy);
+  const expectedPolicyHash = executionPolicyHash(input.policy);
+  const canonicalPolicyHash = canonicalJsonStringify(input.policy);
+  if (input.policyHash !== expectedPolicyHash && input.policyHash !== canonicalPolicyHash) {
     throw new SubscriptionSchedulerError('invalid-transition', 'subscription policy hash does not match the persisted policy');
   }
+  const normalized: SubscriptionSnapshot = {
+    ...input,
+    policyHash: expectedPolicyHash,
+    claims: input.claims.map((claim) => {
+      validateOccurrenceClaim(claim);
+      const claimHash = executionPolicyHash(claim.policy);
+      const normalizedHash = claim.policyHash === canonicalJsonStringify(claim.policy)
+        ? claimHash
+        : claim.policyHash;
+      const { taskId, operationId } = normalizedClaimIds(claim.occurrenceId, claim.taskId, claim.operationId);
+      if (normalizedHash === claim.policyHash && taskId === claim.taskId && operationId === claim.operationId) {
+        return claim;
+      }
+      return {
+        ...claim,
+        policyHash: normalizedHash,
+        taskId,
+        operationId,
+      };
+    }),
+    settlements: input.settlements ?? [] as readonly OccurrenceSettlementRecord[],
+  };
   for (const receipt of normalized.receipts) validateSubscriptionControlReceipt(receipt);
   for (const occurrence of normalized.occurrences) validateOccurrence(occurrence);
-  for (const claim of normalized.claims) validateOccurrenceClaim(claim);
   for (const settlement of normalized.settlements) {
     validateOccurrence(settlement.occurrence);
     validateServeTaskTerminalReceipt(settlement.terminal);
@@ -512,10 +565,13 @@ export class SubscriptionControlPort {
         if (current.leaseId !== input.leaseId || current.schedulerInstanceId !== input.schedulerInstanceId) {
           throw new SubscriptionSchedulerError('lease-generation', 'claim lease identity is stale');
         }
-        if (current.taskId.scope !== input.taskId.scope
-          || current.taskId.value !== input.taskId.value
-          || current.operationId.scope !== input.operationId.scope
-          || current.operationId.value !== input.operationId.value
+        const expectedIds = current.taskId.value === input.taskId.value && current.operationId.value === input.operationId.value
+          ? { taskId: input.taskId, operationId: input.operationId }
+          : normalizedClaimIds(occurrenceId, input.taskId, input.operationId);
+        if (current.taskId.scope !== expectedIds.taskId.scope
+          || current.taskId.value !== expectedIds.taskId.value
+          || current.operationId.scope !== expectedIds.operationId.scope
+          || current.operationId.value !== expectedIds.operationId.value
           || current.inputArtifactDigest !== input.inputArtifactDigest) {
           throw new SubscriptionSchedulerError('invalid-occurrence', 'claim execution identity is stale');
         }
@@ -565,7 +621,8 @@ export class SubscriptionControlPort {
       });
       state.subscriptions[key(input.subscriptionId)] = next;
       await append(this.record(state));
-      return claim;
+      const persisted = next.claims.find((item) => item.occurrenceId === occurrenceId) ?? claim;
+      return cloneState(persisted);
     });
   }
 

@@ -391,9 +391,9 @@ export function createSubmitStatusBanner(target, { onOpenDetail, clock = true } 
     const seq = event?.seq
     const summary = typeof event?.summary === 'string' ? event.summary.trim() : ''
     // Token deltas are model output content, not user-facing steps. Counting
-    // them inflated one real task from 2 steps to 515 (bug 486ddd4).
+    // them inflated one real task from 2 steps to 515 (bug 486ddd4) and reset
+    // the step clock on every token chunk.
     if (kind === 'provider.output') {
-      stepStartedAt = elapsedNow()
       paintTimers()
       return
     }
@@ -414,7 +414,7 @@ export function createSubmitStatusBanner(target, { onOpenDetail, clock = true } 
     if (event && (Number.isFinite(seq) || summary !== '')) {
       const entry = {
         ordinal,
-        seq: Number.isFinite(seq) ? seq : null,
+        seq: Number.isSafeInteger(seq) ? seq : (Number.isFinite(seq) ? seq : null),
         summary: sanitizeUserVisibleText(humanSummary),
         kind,
         state: typeof event.state === 'string' ? event.state : undefined,
@@ -426,7 +426,7 @@ export function createSubmitStatusBanner(target, { onOpenDetail, clock = true } 
         steps.push(entry)
       }
     }
-    stepStartedAt = elapsedNow()
+    if (!repeatsPrevious) stepStartedAt = elapsedNow()
     paintTimers()
   }
   const clear = () => {
@@ -509,6 +509,156 @@ let mainTopicRefreshing = null
 let mainTopicRefreshQueued = false
 let mainTopicUsageForce = false
 const submissionAttempts = []
+const pendingInputsStorageKey = () => {
+  if (conversationScope?.kind === 'alex') return 'humanagent.pending-inputs:scope:alex'
+  if (conversationScope?.kind === 'project' && conversationScope.projectKey) {
+    return `humanagent.pending-inputs:scope:project:${encodeURIComponent(conversationScope.projectKey)}`
+  }
+  return undefined
+}
+const pendingInputStoragePrefix = () => {
+  if (conversationScope?.kind === 'alex') return 'humanagent.pending-input:scope:alex:'
+  if (conversationScope?.kind === 'project' && conversationScope.projectKey) {
+    return `humanagent.pending-input:scope:project:${encodeURIComponent(conversationScope.projectKey)}:`
+  }
+  return undefined
+}
+const pendingInputItemKey = (attemptKey) => {
+  const prefix = pendingInputStoragePrefix()
+  return prefix && attemptKey ? `${prefix}${encodeURIComponent(String(attemptKey))}` : undefined
+}
+function savePendingInputs() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    const prefix = pendingInputStoragePrefix()
+    if (!prefix) return
+    for (const attempt of submissionAttempts) {
+      if (!attempt?.key) continue
+      const itemKey = pendingInputItemKey(attempt.key)
+      if (!itemKey) continue
+      const isPendingUnconfirmed = !attempt.syntheticRecovery
+        && !attempt.interactionId
+        && typeof attempt.rawInput === 'string'
+        && attempt.rawInput.trim() !== ''
+      if (attempt.ownedByCurrentTab === true) {
+        if (isPendingUnconfirmed) {
+          if (!attempt.initialPendingSaved) {
+            window.localStorage.setItem(itemKey, JSON.stringify({
+              key: attempt.key,
+              rawInput: attempt.rawInput,
+              rawDraft: attempt.rawDraft,
+              startedAt: attempt.startedAt,
+              ...(attempt.submission === undefined ? {} : { submission: attempt.submission }),
+            }))
+            attempt.initialPendingSaved = true
+          }
+        } else {
+          window.localStorage.removeItem(itemKey)
+        }
+      } else if (attempt.removeKeyOnAccept === true && attempt.interactionId) {
+        if (attempt.fromLegacyStorage === true) {
+          const legacyKey = pendingInputsStorageKey()
+          if (legacyKey) {
+            const legacyRaw = window.localStorage.getItem(legacyKey)
+            if (legacyRaw) {
+              try {
+                const parsed = JSON.parse(legacyRaw)
+                if (Array.isArray(parsed)) {
+                  const remaining = parsed.filter(entry => entry?.key !== attempt.key)
+                  if (remaining.length > 0) window.localStorage.setItem(legacyKey, JSON.stringify(remaining))
+                  else window.localStorage.removeItem(legacyKey)
+                }
+              } catch {}
+            }
+          }
+        } else {
+          window.localStorage.removeItem(itemKey)
+        }
+      }
+    }
+  } catch {}
+}
+function restorePendingInputs() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    const prefix = pendingInputStoragePrefix()
+    const items = []
+    if (prefix) {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const storageKey = window.localStorage.key(i)
+        if (!storageKey || !storageKey.startsWith(prefix)) continue
+        const raw = window.localStorage.getItem(storageKey)
+        if (!raw) continue
+        try {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object') items.push({ ...parsed, fromLegacyStorage: false })
+        } catch {}
+      }
+    }
+    const legacyKey = pendingInputsStorageKey()
+    if (legacyKey) {
+      const legacyRaw = window.localStorage.getItem(legacyKey)
+      if (legacyRaw) {
+        try {
+          const legacyItems = JSON.parse(legacyRaw)
+          if (Array.isArray(legacyItems)) {
+            let legacyUpdated = false
+            const normalizedLegacy = legacyItems.map((entry) => {
+              if (!entry || typeof entry !== 'object') return entry
+              const existingKey = typeof entry.key === 'string' && entry.key.trim() ? entry.key : undefined
+              const stableKey = existingKey
+                ?? `legacy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+              const existingIdempotencyKey = typeof entry.submission?.idempotencyKey === 'string'
+                && entry.submission.idempotencyKey.trim()
+                ? entry.submission.idempotencyKey
+                : undefined
+              const nextSubmission = entry.submission && typeof entry.submission.rawInput === 'string'
+                ? (existingIdempotencyKey ? entry.submission : { ...entry.submission, idempotencyKey: `legacy-${stableKey}` })
+                : (typeof entry.rawInput === 'string' && entry.rawInput.trim()
+                  ? { rawInput: entry.rawInput, idempotencyKey: `legacy-${stableKey}` }
+                  : entry.submission)
+              if (existingKey === undefined || nextSubmission !== entry.submission) legacyUpdated = true
+              return { ...entry, key: stableKey, ...(nextSubmission === undefined ? {} : { submission: nextSubmission }) }
+            })
+            if (legacyUpdated) {
+              try { window.localStorage.setItem(legacyKey, JSON.stringify(normalizedLegacy)) } catch {}
+            }
+            for (const entry of normalizedLegacy) {
+              if (entry && typeof entry === 'object') items.push({ ...entry, fromLegacyStorage: true })
+            }
+          }
+        } catch {}
+      }
+    }
+    items.sort((left, right) => String(left?.startedAt ?? '').localeCompare(String(right?.startedAt ?? '')))
+    for (const item of items) {
+      if (!item || typeof item.rawInput !== 'string' || !item.rawInput.trim()) continue
+      const itemKey = item.key
+      if (itemKey && submissionAttempts.some(existing => existing?.key === itemKey)) continue
+      const restoredSubmission = item.submission && typeof item.submission.rawInput === 'string'
+        ? item.submission
+        : {
+          rawInput: item.rawInput,
+          idempotencyKey: itemKey
+            ? `legacy-${itemKey}`
+            : `legacy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        }
+      const restored = attemptRecord(item.rawInput, restoredSubmission, itemKey)
+      restored.ownedByCurrentTab = false
+      restored.restoredFromOtherTab = true
+      restored.removeKeyOnAccept = true
+      restored.fromLegacyStorage = item.fromLegacyStorage === true
+      restored.hasExplicitLegacyKey = item.key !== undefined
+      restored.rawDraft = item.rawDraft ?? item.rawInput
+      if (typeof item.startedAt === 'string') restored.startedAt = item.startedAt
+      restored.running = false
+      restored.error = Object.assign(new Error('输入尚未确认送达服务端，点击重试以重新发送。'), {
+        code: 'entry.pending-unconfirmed',
+        ownerId: 'humanagent.app.ui',
+      })
+    }
+  } catch {}
+}
 let mainTopicReadFailures = 0
 const pendingDrafts = new Map()
 const liveExplicitToolEvents = new Map()
@@ -604,7 +754,7 @@ function paintSubmission() {
       if (!targetId) return
       let trackingAttempt
       let recoveryToken
-      if (action === 'recover' || action === 'resume') {
+      if (action === 'recover' || action === 'resume' || action === 'start') {
         const parentTaskId = taskIdValue(task.taskId)
         const linkedInteractionId = task.sourceInteractionId
           ?? latestMainTopic?.turns?.find(t => (taskIdValue(t?.taskId) === targetId || taskIdValue(t?.taskId) === parentTaskId) && t?.interactionId)?.interactionId
@@ -639,6 +789,14 @@ function paintSubmission() {
           }
         } else if (action === 'resume') {
           result = await api.resumeConversationTask(targetId, task.operationId?.value)
+        } else if (action === 'start') {
+          const parentTaskId = taskIdValue(task.taskId)
+          result = await api.continueConversationTask(targetId, {
+            ...(parentTaskId && parentTaskId !== targetId ? { parentTaskId } : {}),
+            ...(task.operationId?.value ? { expectedOperationId: task.operationId.value } : {}),
+            ...(Number.isSafeInteger(task.executionEpoch) ? { expectedExecutionEpoch: task.executionEpoch } : {}),
+            idempotencyKey: `continue-${targetId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          })
         } else if (action === 'stop') {
           result = await api.stopConversationTask(targetId)
         }
@@ -682,6 +840,7 @@ function acceptSubmission(id, attempt) {
   if (!attempt || !id) return
   attempt.interactionId = id
   attempt.error = undefined
+  if (typeof savePendingInputs === 'function') savePendingInputs()
   const form = document.querySelector('#entry-form')
   const submitButton = form?.querySelector('button[type="submit"]')
   if (submitButton) submitButton.disabled = false
@@ -720,7 +879,40 @@ async function recoverSubmission(attempt) {
   // Recovery belongs to the failed item. Restore its text only when the user
   // has not already started a newer draft, then unlock the ordinary form.
   const recoveredAttempt = attempt
-  if (input && input.value.trim() === '') {
+  if (recoveredAttempt.restoredFromOtherTab === true) {
+    let stillStored = true
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (recoveredAttempt.fromLegacyStorage === true) {
+        const legacyKey = pendingInputsStorageKey()
+        const legacyRaw = legacyKey ? window.localStorage.getItem(legacyKey) : null
+        try {
+          const parsed = legacyRaw ? JSON.parse(legacyRaw) : null
+          stillStored = Array.isArray(parsed) && parsed.some(entry =>
+            recoveredAttempt.hasExplicitLegacyKey
+              ? entry?.key === recoveredAttempt.key
+              : entry?.key === recoveredAttempt.key || entry?.rawInput === recoveredAttempt.rawInput)
+        } catch {
+          stillStored = false
+        }
+      } else {
+        const itemKey = pendingInputItemKey(recoveredAttempt.key)
+        stillStored = !itemKey || window.localStorage.getItem(itemKey) !== null
+      }
+    }
+    if (!stillStored) {
+      const idx = submissionAttempts.indexOf(recoveredAttempt)
+      if (idx >= 0) submissionAttempts.splice(idx, 1)
+      paintSubmission()
+      await refreshMainTopic()
+      return
+    }
+    recoveredAttempt.removeKeyOnAccept = true
+  } else {
+    recoveredAttempt.ownedByCurrentTab = true
+  }
+  // Preserve and reuse the original stored submission + idempotencyKey directly
+  // so retrying a lost-receipt POST never creates a duplicate interaction.
+  if (input && !recoveredAttempt.submission?.idempotencyKey && input.value.trim() === '') {
     input.value = attempt.rawDraft || attempt.rawInput
     retainEntryDraft()
   }
@@ -736,7 +928,7 @@ async function recoverSubmission(attempt) {
     button.setAttribute('aria-label', form.elements.namedItem('executionMode').value === 'once'
       ? `发送给 ${latestMainTopic?.agentName || '助手'}` : '保存执行计划')
   }
-  input?.focus()
+  if (!recoveredAttempt.submission?.idempotencyKey) input?.focus()
   void runAttempt(recoveredAttempt)
 }
 
@@ -1188,6 +1380,7 @@ function attemptRecord(rawInput, submission, key = `${Date.now()}-${Math.random(
     rawInput,
     rawDraft: rawInput,
     startedAt: new Date().toISOString(),
+    ownedByCurrentTab: true,
     submission,
     steps: [],
     running: true,
@@ -1195,7 +1388,8 @@ function attemptRecord(rawInput, submission, key = `${Date.now()}-${Math.random(
   }
   attempt.onRecover = () => recoverSubmission(attempt)
   attempt.onContinue = () => continueSubmission(attempt)
-  attempt.onAnswer = (answer) => runAttempt(attempt, answer)
+  attempt.onAnswer = (answer, expectedClarification) =>
+    runAttempt(attempt, answer, expectedClarification, { rethrow: true })
   submissionAttempts.push(attempt)
   return attempt
 }
@@ -1235,17 +1429,21 @@ function completeSubmission(snapshot, attempt) {
   retainEntryDraft()
 }
 
-async function runAttempt(attempt, clarificationAnswer) {
+async function runAttempt(attempt, clarificationAnswer, expectedClarification, { rethrow = false } = {}) {
   if (!attempt || attempt.submitting || pageLeaving) return
+  attempt.error = undefined
+  attempt.processError = undefined
   setAttemptSubmitting(attempt, true)
   clearEntryError()
   const form = document.querySelector('#entry-form')
   if (form) form.querySelector('button[type="submit"]').disabled = false
   paintSubmission()
+  let caughtError
   try {
-    const snapshot = await executeSubmission(attempt, clarificationAnswer)
+    const snapshot = await executeSubmission(attempt, clarificationAnswer, expectedClarification)
     completeSubmission(snapshot, attempt)
   } catch (error) {
+    caughtError = error
     handleSubmissionError(error, undefined, attempt)
   } finally {
     setAttemptSubmitting(attempt, false)
@@ -1257,6 +1455,7 @@ async function runAttempt(attempt, clarificationAnswer) {
     void refreshMainTopic()
     paintSubmission()
   }
+  if (rethrow && caughtError !== undefined) throw caughtError
 }
 
 function liveArea() {
@@ -1376,7 +1575,13 @@ function renderDraft(snapshot, attempt) {
       if (!attempt || attempt.submitting) return
       setClarificationControlsDisabled(true)
       clearEntryError()
-      void runAttempt(attempt, answer)
+      const expectedClarification = {
+        ...(question ? { expectedQuestion: question } : {}),
+        ...((snapshot.clarifications?.length ?? 0) > 0
+          ? { expectedClarificationIndex: snapshot.clarifications.length - 1 }
+          : {}),
+      }
+      void runAttempt(attempt, answer, expectedClarification)
         .finally(() => {
           setClarificationControlsDisabled(false)
         })
@@ -2335,8 +2540,13 @@ async function postConfirmationState(interactionId) {
   return POST_CONFIRMATION_STATES.has(current?.state) ? current.state : 'confirmed'
 }
 
-async function executeSubmission(attempt, clarificationAnswer) {
-  const submission = attempt.submission
+async function executeSubmission(attempt, clarificationAnswer, expectedClarification) {
+  const submission = attempt.submission && typeof attempt.submission.rawInput === 'string'
+    ? attempt.submission
+    : {
+      rawInput: attempt.rawInput,
+      ...(attempt.submission?.idempotencyKey ? { idempotencyKey: attempt.submission.idempotencyKey } : {}),
+    }
   if (!attempt.interactionId) {
     const received = await api.receiveExplicitInput({
       sourceRef: 'ui:entry',
@@ -2353,14 +2563,34 @@ async function executeSubmission(attempt, clarificationAnswer) {
   const interactionId = attempt.interactionId
 
   let snapshot = await api.inspectExplicitInteraction(interactionId)
+  if (clarificationAnswer && snapshot.state !== 'awaiting-clarification') {
+    attempt.snapshot = snapshot
+    paintSubmission()
+    throw new Error('澄清问题已处理或状态已更新，请刷新查看最新结果')
+  }
   if (snapshot.state === 'partial' && snapshot.partial?.partialRef) {
     snapshot = await api.continueExplicitPartial(interactionId, snapshot.partial.partialRef)
   }
   attempt.snapshot = snapshot
   paintSubmission()
+  if (clarificationAnswer && snapshot.state !== 'awaiting-clarification') {
+    throw new Error('澄清问题已处理或状态已更新，请刷新查看最新结果')
+  }
   if (snapshot.state === 'awaiting-clarification') {
     if (!clarificationAnswer) return snapshot
-    await api.answerExplicitClarification(interactionId, clarificationAnswer)
+    const currentClarificationIndex = (snapshot.clarifications?.length ?? 0) > 0
+      ? snapshot.clarifications.length - 1
+      : undefined
+    const currentQuestion = snapshot.clarifications?.at(-1)?.question || snapshot.reply || undefined
+    if (expectedClarification
+      && ((expectedClarification.expectedClarificationIndex !== undefined
+        && currentClarificationIndex !== expectedClarification.expectedClarificationIndex)
+      || (expectedClarification.expectedQuestion
+        && currentQuestion
+        && expectedClarification.expectedQuestion !== currentQuestion))) {
+      throw new Error('澄清问题已更新，请查看最新问题后再回答')
+    }
+    await api.answerExplicitClarification(interactionId, clarificationAnswer, expectedClarification)
     snapshot = await api.inspectExplicitInteraction(interactionId)
     attempt.snapshot = snapshot
     paintSubmission()
@@ -2667,6 +2897,7 @@ function renderForm() {
     catch (error) { setEntryError(error); return }
     const attempt = attemptRecord(rawInput, submission)
     attempt.rawDraft = rawDraft
+    savePendingInputs()
     paintSubmission()
     scheduleMainTopicPoll(latestMainTopic)
     textarea.value = ''
@@ -2695,6 +2926,7 @@ async function load() {
   template.hosts.primary.append(decisionNotice, mainTopicHost, interactionCardHost, liveArea())
   template.hosts.composer.append(renderForm())
   template.hosts.composer.hidden = true
+  restorePendingInputs()
   await refreshMainTopic()
   await refreshQueue()
   if (window.history.state?.entryDrawer === 'tasks') pageRoot.querySelector('[data-entry-board-trigger]')?.click()

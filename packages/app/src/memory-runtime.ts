@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import type { RuntimePaths, LoadedConfiguration } from '../../config/src/index.js';
 import type {
@@ -8,6 +9,7 @@ import type {
 } from '../../runtime/src/events/index.js';
 import { consumeEvents, publishEvent } from '../../runtime/src/events/index.js';
 import {
+  canonicalJsonStringify,
   id,
   validateMemorySubmission,
   type Checkpoint,
@@ -259,6 +261,7 @@ export interface MemoryRuntimeCheckpointEvidencePort {
   }): Promise<{ readonly checkpoint: Checkpoint; readonly recordDigest: string }>;
   readEvidence(input: {
     readonly evidence: EvidenceRef;
+    readonly allowLegacyCheckpointDigest?: boolean;
   }): Promise<{ readonly sourceRef: string; readonly sourceDigest: string; readonly text: string }>;
 }
 
@@ -313,7 +316,7 @@ export function createJournalCheckpointEvidencePort(input: {
       }
       return { checkpoint: record.checkpoint, recordDigest: record.recordDigest };
     },
-    async readEvidence({ evidence }) {
+    async readEvidence({ evidence, allowLegacyCheckpointDigest }) {
       const isReceiptQualified = evidence.locator.startsWith(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX);
       const isCanonical = isReceiptQualified
         || evidence.locator.startsWith(closurePrefix)
@@ -334,13 +337,17 @@ export function createJournalCheckpointEvidencePort(input: {
         const digest = record?.checkpoint === undefined
           ? undefined
           : checkpointEvidenceDigest(record.checkpoint);
+        const legacyReceiptMatch = allowLegacyCheckpointDigest === true
+          && checkpointId !== undefined
+          && record?.checkpoint?.id.value === checkpointId
+          && evidence.digest === `checkpoint:${checkpointId}`;
         if (
           record === undefined
           || record.kind !== 'checkpoint'
           || record.checkpoint === undefined
           || checkpointId === undefined
           || record.checkpoint.id.value !== checkpointId
-          || digest !== evidence.digest
+          || (digest !== evidence.digest && !legacyReceiptMatch)
           || !sameOrganTaskScope(evidence.scope, record.checkpoint.scope)
         ) {
           throw new AppLifecycleError(
@@ -352,7 +359,7 @@ export function createJournalCheckpointEvidencePort(input: {
         }
         return {
           sourceRef: evidence.locator,
-          sourceDigest: evidence.digest!,
+          sourceDigest: digest!,
           text: checkpointEvidenceText(record.checkpoint),
         };
       }
@@ -554,6 +561,14 @@ function explicitSubmissionPendingRoot(locksRoot: string, bindingRef: string): s
   return join(
     locksRoot,
     EXPLICIT_SUBMISSION_PENDING_ROOT,
+    createHash('sha256').update(bindingRef).digest('hex'),
+  );
+}
+
+function legacyExplicitSubmissionPendingRoot(locksRoot: string, bindingRef: string): string {
+  return join(
+    locksRoot,
+    EXPLICIT_SUBMISSION_PENDING_ROOT,
     encodeURIComponent(bindingRef),
   );
 }
@@ -565,6 +580,17 @@ function explicitSubmissionPendingPath(input: {
 }): string {
   return join(
     explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef),
+    `${createHash('sha256').update(input.submissionId).digest('hex')}.json`,
+  );
+}
+
+function legacyExplicitSubmissionPendingPath(input: {
+  readonly locksRoot: string;
+  readonly bindingRef: string;
+  readonly submissionId: string;
+}): string {
+  return join(
+    legacyExplicitSubmissionPendingRoot(input.locksRoot, input.bindingRef),
     `${encodeURIComponent(input.submissionId)}.json`,
   );
 }
@@ -610,6 +636,27 @@ async function syncDirectory(path: string): Promise<void> {
   }
 }
 
+function assertMatchingPendingExplicitSubmission(
+  existing: PendingExplicitSubmission,
+  incoming: PendingExplicitSubmission,
+): void {
+  const sameIntent = existing.schemaVersion === incoming.schemaVersion
+    && existing.bindingRef === incoming.bindingRef
+    && existing.consumerKey === incoming.consumerKey
+    && existing.streamId === incoming.streamId
+    && existing.executionEpoch === incoming.executionEpoch
+    && sameScope(existing.scope, incoming.scope)
+    && canonicalJsonStringify(existing.submission) === canonicalJsonStringify(incoming.submission);
+  if (!sameIntent) {
+    throw new AppLifecycleError(
+      'memory-explicit-submission-recovery-conflict',
+      `pending explicit memory submission identity conflicts with durable state: ${incoming.submission.submissionId}`,
+      'preserve the pending submission and inspect its durable record',
+      OWNER,
+    );
+  }
+}
+
 async function persistPendingExplicitSubmission(input: {
   readonly locksRoot: string;
   readonly pending: PendingExplicitSubmission;
@@ -623,24 +670,10 @@ async function persistPendingExplicitSubmission(input: {
   });
   const existing = await loadPendingExplicitSubmission(path);
   if (existing) {
-    const sameIntent = existing.schemaVersion === input.pending.schemaVersion
-      && existing.bindingRef === input.pending.bindingRef
-      && existing.consumerKey === input.pending.consumerKey
-      && existing.streamId === input.pending.streamId
-      && existing.executionEpoch === input.pending.executionEpoch
-      && sameScope(existing.scope, input.pending.scope)
-      && JSON.stringify(existing.submission) === JSON.stringify(input.pending.submission);
-    if (!sameIntent) {
-      throw new AppLifecycleError(
-        'memory-explicit-submission-recovery-conflict',
-        `pending explicit memory submission identity conflicts with durable state: ${input.pending.submission.submissionId}`,
-        'preserve the pending submission and inspect its durable record',
-        OWNER,
-      );
-    }
+    assertMatchingPendingExplicitSubmission(existing, input.pending);
     return existing;
   }
-  const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   const handle = await open(temp, 'wx');
   try {
     await handle.writeFile(`${JSON.stringify(input.pending)}\n`, 'utf8');
@@ -657,7 +690,10 @@ async function persistPendingExplicitSubmission(input: {
     await rm(temp, { force: true }).catch(() => undefined);
     if ((error as { readonly code?: string }).code === 'EEXIST') {
       const raced = await loadPendingExplicitSubmission(path);
-      if (raced) return raced;
+      if (raced) {
+        assertMatchingPendingExplicitSubmission(raced, input.pending);
+        return raced;
+      }
     }
     throw error;
   }
@@ -696,14 +732,17 @@ async function clearPendingExplicitSubmission(input: {
   readonly bindingRef: string;
   readonly submissionId: string;
 }): Promise<void> {
-  const root = explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef);
-  const path = explicitSubmissionPendingPath(input);
-  try {
-    await rm(path);
-    await syncDirectory(root);
-  } catch (error) {
-    if ((error as { readonly code?: string }).code === 'ENOENT') return;
-    throw error;
+  const candidates = [
+    { root: explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef), path: explicitSubmissionPendingPath(input) },
+    { root: legacyExplicitSubmissionPendingRoot(input.locksRoot, input.bindingRef), path: legacyExplicitSubmissionPendingPath(input) },
+  ];
+  for (const candidate of candidates) {
+    try {
+      await rm(candidate.path);
+      await syncDirectory(candidate.root);
+    } catch (error) {
+      if ((error as { readonly code?: string }).code !== 'ENOENT') throw error;
+    }
   }
 }
 
@@ -728,13 +767,53 @@ function assertPendingExplicitSubmissionBinding(input: {
   }
 }
 
-async function publishPendingExplicitSubmission(input: {
-  readonly pending: PendingExplicitSubmission;
+function legacyCheckpointIdForLocator(locator: string): string | undefined {
+  if (locator.startsWith('humanagent://checkpoint/')) {
+    return locator.slice('humanagent://checkpoint/'.length);
+  }
+  if (locator.startsWith(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX)) {
+    const match = /^([0-9]+)\/(.+)$/.exec(locator.slice(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX.length));
+    return match?.[2];
+  }
+  return undefined;
+}
+
+function matchesLegacyCheckpointDigest(
+  submission: MemorySubmission,
+  content: { readonly sourceRef: string; readonly sourceDigest: string; readonly text: string },
+  textDigest: string,
+): boolean {
+  if (content.sourceDigest !== textDigest) return false;
+  const checkpointId = legacyCheckpointIdForLocator(submission.contentRef);
+  if (checkpointId !== undefined) {
+    if (submission.contentDigest !== `checkpoint:${checkpointId}`) return false;
+    try {
+      const parsed = JSON.parse(content.text) as { readonly id?: { readonly value?: unknown } };
+      return parsed.id?.value === checkpointId;
+    } catch {
+      return false;
+    }
+  }
+  if (submission.contentRef.startsWith('humanagent://checkpoint-closure/')) {
+    const closureId = submission.contentRef.slice('humanagent://checkpoint-closure/'.length);
+    if (submission.contentDigest !== content.text) return false;
+    try {
+      const parsed = JSON.parse(content.text) as { readonly closureId?: unknown };
+      return parsed.closureId === closureId;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function verifyAndReadExplicitSubmissionEvidence(input: {
+  readonly submission: MemorySubmission;
+  readonly scope: ScopeRef;
   readonly evidenceSource: MemoryEvidenceSourcePort;
-  readonly ports: EventBusPorts;
-}): Promise<void> {
-  const { submission, scope, executionEpoch, occurredAt, streamId } = input.pending;
-  const unsupportedEvidence = submission.evidenceRefs.find((ref) => ref !== submission.contentRef);
+  readonly allowLegacyCheckpointDigest?: boolean;
+}): Promise<{ readonly evidence: EvidenceRef }> {
+  const unsupportedEvidence = input.submission.evidenceRefs.find((ref) => ref !== input.submission.contentRef);
   if (unsupportedEvidence !== undefined) {
     throw new AppLifecycleError(
       'memory-explicit-submission-evidence-unsupported',
@@ -744,34 +823,67 @@ async function publishPendingExplicitSubmission(input: {
     );
   }
   const contentEvidence: EvidenceRef = {
-    evidenceId: id('evidence', `memory-submission-${submission.submissionId}`),
+    evidenceId: id('evidence', `memory-submission-${createHash('sha256').update(input.submission.submissionId).digest('hex')}`),
     kind: 'operation',
     source: OWNER,
-    locator: submission.contentRef,
-    digest: submission.contentDigest,
-    scope,
+    locator: input.submission.contentRef,
+    digest: input.submission.contentDigest,
+    scope: input.scope,
   };
   const content = await input.evidenceSource.read({
-    projectKey: submission.projectKey,
-    scope: scope.taskId === undefined
-      ? { kind: 'organ', organId: scope.organId }
-      : { kind: 'task', organId: scope.organId, taskId: scope.taskId },
+    projectKey: input.submission.projectKey,
+    scope: input.scope.taskId === undefined
+      ? { kind: 'organ', organId: input.scope.organId }
+      : { kind: 'task', organId: input.scope.organId, taskId: input.scope.taskId },
     evidence: contentEvidence,
+    ...(input.allowLegacyCheckpointDigest === true ? { allowLegacyCheckpointDigest: true } : {}),
   });
+  const textDigest = `sha256:${createHash('sha256').update(content.text).digest('hex')}`;
+  const exactDigestMatch = content.sourceDigest === input.submission.contentDigest
+    && textDigest === input.submission.contentDigest;
+  const legacyDigestMatch = input.allowLegacyCheckpointDigest === true
+    && matchesLegacyCheckpointDigest(input.submission, content, textDigest);
   if (
-    content.sourceRef !== submission.contentRef
-    || content.sourceDigest !== submission.contentDigest
+    content.sourceRef !== input.submission.contentRef
     || !content.text.trim()
+    || (!exactDigestMatch && !legacyDigestMatch)
   ) {
     throw new AppLifecycleError(
       'memory-explicit-submission-evidence-invalid',
-      `explicit submission content digest or identity drifted: ${submission.contentRef}`,
+      `explicit submission content digest or identity drifted: ${input.submission.contentRef}`,
       'refresh the submitted content evidence before requesting memory analysis',
       OWNER,
     );
   }
+  return {
+    evidence: legacyDigestMatch
+      ? { ...contentEvidence, digest: content.sourceDigest }
+      : contentEvidence,
+  };
+}
+
+async function publishPendingExplicitSubmission(input: {
+  readonly pending: PendingExplicitSubmission;
+  readonly evidenceSource: MemoryEvidenceSourcePort;
+  readonly ports: EventBusPorts;
+}): Promise<void> {
+  const { submission, scope, executionEpoch, occurredAt, streamId } = input.pending;
+  const { evidence: contentEvidence } = await verifyAndReadExplicitSubmissionEvidence({
+    submission,
+    scope,
+    evidenceSource: input.evidenceSource,
+    allowLegacyCheckpointDigest: true,
+  });
+  const hashedMessageId = `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`;
+  const legacyMessageId = `memory-submission-${submission.submissionId}`;
+  const existingLegacy = legacyMessageId === hashedMessageId
+    ? null
+    : await input.ports.journal.readEvent({ streamId, messageId: legacyMessageId }).catch(() => null);
+  if (existingLegacy !== null) {
+    return;
+  }
   const event = createMemoryAnalysisRequestedEvent({
-    messageId: `memory-submission-${submission.submissionId}`,
+    messageId: hashedMessageId,
     streamId,
     scope,
     occurredAt,
@@ -789,43 +901,9 @@ async function validateExplicitSubmissionEvidence(input: {
   readonly submission: MemorySubmission;
   readonly scope: ScopeRef;
   readonly evidenceSource: MemoryEvidenceSourcePort;
+  readonly allowLegacyCheckpointDigest?: boolean;
 }): Promise<void> {
-  const unsupportedEvidence = input.submission.evidenceRefs.find((ref) => ref !== input.submission.contentRef);
-  if (unsupportedEvidence !== undefined) {
-    throw new AppLifecycleError(
-      'memory-explicit-submission-evidence-unsupported',
-      `explicit submission evidence cannot be verified without a digest: ${unsupportedEvidence}`,
-      'submit only the verified contentRef until the evidence source can provide a digest',
-      OWNER,
-    );
-  }
-  const contentEvidence: EvidenceRef = {
-    evidenceId: id('evidence', `memory-submission-${input.submission.submissionId}`),
-    kind: 'operation',
-    source: OWNER,
-    locator: input.submission.contentRef,
-    digest: input.submission.contentDigest,
-    scope: input.scope,
-  };
-  const content = await input.evidenceSource.read({
-    projectKey: input.submission.projectKey,
-    scope: input.scope.taskId === undefined
-      ? { kind: 'organ', organId: input.scope.organId }
-      : { kind: 'task', organId: input.scope.organId, taskId: input.scope.taskId },
-    evidence: contentEvidence,
-  });
-  if (
-    content.sourceRef !== input.submission.contentRef
-    || content.sourceDigest !== input.submission.contentDigest
-    || !content.text.trim()
-  ) {
-    throw new AppLifecycleError(
-      'memory-explicit-submission-evidence-invalid',
-      `explicit submission content digest or identity drifted: ${input.submission.contentRef}`,
-      'refresh the submitted content evidence before requesting memory analysis',
-      OWNER,
-    );
-  }
+  await verifyAndReadExplicitSubmissionEvidence(input);
 }
 
 function explicitSubmissionScope(input: {
@@ -869,29 +947,53 @@ function createPendingExplicitSubmission(input: {
   };
 }
 
+async function readPendingExplicitSubmissionByIdentity(input: {
+  readonly locksRoot: string;
+  readonly bindingRef: string;
+  readonly submissionId: string;
+}): Promise<PendingExplicitSubmission> {
+  const primary = explicitSubmissionPendingPath(input);
+  try {
+    return await readPendingExplicitSubmission(primary);
+  } catch (error) {
+    const code = (error as { readonly cause?: { readonly code?: string }; readonly code?: string }).cause?.code
+      ?? (error as { readonly code?: string }).code;
+    if (code !== 'ENOENT' && code !== 'memory-explicit-submission-recovery-missing') throw error;
+    return await readPendingExplicitSubmission(legacyExplicitSubmissionPendingPath(input));
+  }
+}
+
 async function recoverPendingExplicitSubmissions(input: {
   readonly locksRoot: string;
   readonly binding: MemoryRuntimeInput['binding'];
   readonly consumer: EventConsumerBinding;
   readonly submit: (pending: PendingExplicitSubmission) => Promise<unknown>;
 }): Promise<void> {
-  const root = explicitSubmissionPendingRoot(input.locksRoot, input.binding.bindingRef);
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if ((error as { readonly code?: string }).code === 'ENOENT') return;
-    throw error;
-  }
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-    const pending = await readPendingExplicitSubmission(join(root, entry.name));
-    assertPendingExplicitSubmissionBinding({
-      pending,
-      binding: input.binding,
-      consumer: input.consumer,
-    });
-    await input.submit(pending);
+  const roots = [
+    explicitSubmissionPendingRoot(input.locksRoot, input.binding.bindingRef),
+    legacyExplicitSubmissionPendingRoot(input.locksRoot, input.binding.bindingRef),
+  ];
+  const seenSubmissionIds = new Set<string>();
+  for (const root of new Set(roots)) {
+    let entries;
+    try {
+      entries = await readdir(root, { withFileTypes: true });
+    } catch (error) {
+      if ((error as { readonly code?: string }).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const pending = await readPendingExplicitSubmission(join(root, entry.name));
+      assertPendingExplicitSubmissionBinding({
+        pending,
+        binding: input.binding,
+        consumer: input.consumer,
+      });
+      if (seenSubmissionIds.has(pending.submission.submissionId)) continue;
+      seenSubmissionIds.add(pending.submission.submissionId);
+      await input.submit(pending);
+    }
   }
 }
 
@@ -946,7 +1048,7 @@ function taskEvidenceRef(input: {
     kind: 'operation',
     source: OWNER,
     locator: input.locator,
-    digest: `sha256:${input.text}`,
+    digest: `sha256:${createHash('sha256').update(input.text).digest('hex')}`,
     scope: input.scope,
   };
 }
@@ -975,7 +1077,7 @@ function runEvidenceText(evidence: EvidenceRef): string {
 }
 
 function runEvidenceDigest(evidence: EvidenceRef): string {
-  return runEvidenceText(evidence);
+  return `sha256:${createHash('sha256').update(runEvidenceText(evidence)).digest('hex')}`;
 }
 
 function runEvidenceScope(value: unknown): ScopeRef | undefined {
@@ -1071,7 +1173,7 @@ async function readTaskEvidenceText(input: {
 
 function closureEvidenceRef(closure: ClosureRecord, scope: ScopeRef): EvidenceRef {
   const closureId = 'closureId' in closure ? closure.closureId : closure.deadEndRef;
-  const evidenceId = `checkpoint-closure-${closureId}`;
+  const evidenceId = `checkpoint-closure-${createHash('sha256').update(closureId).digest('hex').slice(0, 24)}`;
   return {
     evidenceId: id('evidence', evidenceId),
     kind: 'operation',
@@ -1112,7 +1214,7 @@ export function rewindGroupMessageId(input: {
     input.recoveryCheckpointCommitRef.journalSeq,
     input.recoveryCheckpointCommitRef.commitId,
   ]);
-  return `rewind-group-${identity}`;
+  return `rewind-group-${createHash('sha256').update(identity).digest('hex')}`;
 }
 
 function memoryScopeForEvidence(evidence: EvidenceRef): MemoryScope {
@@ -1160,7 +1262,7 @@ async function resolvePublisherEvidence(input: {
       OWNER,
     );
   }
-  const textDigest = `sha256:${source.text}`;
+  const textDigest = `sha256:${createHash('sha256').update(source.text).digest('hex')}`;
   if (
     source.sourceRef !== input.evidence.locator
     || source.sourceDigest !== input.evidence.digest
@@ -2237,20 +2339,27 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
     barrierIntents: journal,
   };
   const explicitSubmissionEvidenceSource: MemoryEvidenceSourcePort = input.evidenceSource ?? {
-    read: async ({ evidence }) => {
+    read: async ({ evidence, allowLegacyCheckpointDigest }) => {
       if (evidence.locator.startsWith('humanagent://task/')) {
         return readTaskEvidenceText({ taskEvidence: input.taskEvidence, evidence });
       }
       if (
         evidence.locator.startsWith('humanagent://checkpoint/')
+        || evidence.locator.startsWith(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX)
         || evidence.locator.startsWith('humanagent://checkpoint-closure/')
       ) {
-        return checkpointEvidence.readEvidence({ evidence });
+        return checkpointEvidence.readEvidence({
+          evidence,
+          ...(allowLegacyCheckpointDigest === true ? { allowLegacyCheckpointDigest: true } : {}),
+        });
       }
       if (input.taskEvidence?.readEvidence !== undefined) {
         return input.taskEvidence.readEvidence({ evidence });
       }
-      return checkpointEvidence.readEvidence({ evidence });
+      return checkpointEvidence.readEvidence({
+        evidence,
+        ...(allowLegacyCheckpointDigest === true ? { allowLegacyCheckpointDigest: true } : {}),
+      });
     },
   };
   let recoverPendingSubmissions: (() => Promise<void>) | undefined;
@@ -2269,7 +2378,7 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
         patchRef: update.receipt.patchRef,
         patchDigest: update.receipt.patchDigest,
       });
-      const messageId = `memory-project-source-update-${identity}`;
+      const messageId = `memory-project-source-update-${createHash('sha256').update(identity).digest('hex')}`;
       const event = createMemoryProjectSourceUpdatedEvent({
         messageId,
         streamId: `memory-project-source-updates:${input.paths.projectKey}`,
@@ -2314,11 +2423,11 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
           OWNER,
         );
       }
-      const pending = await readPendingExplicitSubmission(explicitSubmissionPendingPath({
+      const pending = await readPendingExplicitSubmissionByIdentity({
         locksRoot: input.paths.locksRoot,
         bindingRef: input.binding.bindingRef,
         submissionId: submission.submissionId,
-      }));
+      });
       assertPendingExplicitSubmissionBinding({
         pending,
         binding: input.binding,
@@ -2345,6 +2454,33 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
       });
     },
     explicitSubmissionPreparer: async (submission) => {
+      const existingPending = await readPendingExplicitSubmissionByIdentity({
+        locksRoot: input.paths.locksRoot,
+        bindingRef: input.binding.bindingRef,
+        submissionId: submission.submissionId,
+      }).catch(() => undefined);
+      if (existingPending !== undefined) {
+        assertPendingExplicitSubmissionBinding({
+          pending: existingPending,
+          binding: input.binding,
+          consumer,
+        });
+        await validateExplicitSubmissionEvidence({
+          submission,
+          scope: existingPending.scope,
+          evidenceSource: explicitSubmissionEvidenceSource,
+          allowLegacyCheckpointDigest: true,
+        });
+        if (canonicalJsonStringify(existingPending.submission) !== canonicalJsonStringify(submission)) {
+          throw new AppLifecycleError(
+            'memory-explicit-submission-conflict',
+            `pending explicit memory submission already exists for submissionId ${submission.submissionId} with different content`,
+            'preserve the existing pending submission until recovery completes or submit with a new submissionId',
+            OWNER,
+          );
+        }
+        return;
+      }
       const pending = createPendingExplicitSubmission({
         binding: input.binding,
         submission,
@@ -2361,6 +2497,17 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
       });
     },
     explicitSubmissionAborter: async (submission) => {
+      const existingPending = await readPendingExplicitSubmissionByIdentity({
+        locksRoot: input.paths.locksRoot,
+        bindingRef: input.binding.bindingRef,
+        submissionId: submission.submissionId,
+      }).catch(() => undefined);
+      if (
+        existingPending !== undefined
+        && canonicalJsonStringify(existingPending.submission) !== canonicalJsonStringify(submission)
+      ) {
+        return;
+      }
       await clearPendingExplicitSubmission({
         locksRoot: input.paths.locksRoot,
         bindingRef: input.binding.bindingRef,

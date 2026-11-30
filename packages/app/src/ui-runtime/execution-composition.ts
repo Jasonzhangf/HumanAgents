@@ -473,19 +473,26 @@ export function createDefaultExecutionComposition(input: {
       principalOwner: input.principalOwner,
     }, inputArgs);
   }
-  const admitSegment: ResumeActiveTurnSegmentInput['admit'] = async (intent) => {
+  const admitSegment = async (
+    intent: Parameters<ResumeActiveTurnSegmentInput['admit']>[0],
+    assertBeforeWrite?: () => void,
+  ): ReturnType<ResumeActiveTurnSegmentInput['admit']> => {
     try {
       const admitted = await owner(intent.binding.assignment.taskId);
+      assertBeforeWrite?.();
       const requestRef = `segment-open:${intent.businessTurnRef.businessTurnId}:${intent.segmentId}`;
       const inputIdentity = { requestRef, digest: requestRef };
       const request = { requestRef, taskId: intent.binding.assignment.taskId,
         owner: input.principalOwner, capability: { actionId: TASK_EXECUTION_ACTION_ID,
           capabilities: [TASK_EXECUTION_CAPABILITY], scope: { organId: intent.binding.scope.organId, taskId: intent.binding.assignment.taskId } },
         inputIdentity };
-      return await admitted.admitNewBusiness({ request, register: async (authority, registration) => ({
-        authorized: true as const, authorityCommitRef: authority.commit,
-        businessRegistrationCommitRef: await registration.registerBusiness({ ...request, owner: authority.owner,
-          grantRevision: authority.grant.revision }), requestRef, inputIdentity }) });
+      return await admitted.admitNewBusiness({ request, register: async (authority, registration) => {
+        assertBeforeWrite?.();
+        return {
+          authorized: true as const, authorityCommitRef: authority.commit,
+          businessRegistrationCommitRef: await registration.registerBusiness({ ...request, owner: authority.owner,
+            grantRevision: authority.grant.revision }), requestRef, inputIdentity };
+      } });
     } catch (error) {
       if (error instanceof TaskGrantDeniedError) return { authorized: false, reason: error.message };
       throw error;

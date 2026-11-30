@@ -87,15 +87,32 @@ test('a later model request keeps each prior tool action with its own labels and
   assert.equal(rows.find((row) => row.phase === 'model-wait').startedAt, at(9))
 })
 test('explicit request has sourced wait before a task exists and settles without task completion', () => {
-  const rows = conversationStatus({ state: 'matching', steps: [
+  const perRequest = conversationStatus({ state: 'matching', steps: [
     { kind: 'request.dispatched', occurredAt: at(1), requestId: 'r', turnId: 't' },
     { kind: 'response.streaming', occurredAt: at(3), requestId: 'r', turnId: 't' },
     { kind: 'request.settled', occurredAt: at(7), requestId: 'r', turnId: 't' },
+  ] }, { allRequests: true })
+  assert.equal(elapsedSeconds(perRequest.find((r) => r.phase === 'model-wait')), 2)
+  assert.equal(elapsedSeconds(perRequest.find((r) => r.phase === 'streaming')), 4)
+  assert.equal(elapsedSeconds(perRequest.find((r) => r.phase === 'total')), 6)
+  assert.equal(perRequest.some((r) => r.label === '任务已完成'), false)
+
+  const liveRound = conversationStatus({ state: 'matching', steps: [
+    { kind: 'request.dispatched', occurredAt: at(1), requestId: 'r', turnId: 't' },
+    { kind: 'response.streaming', occurredAt: at(3), requestId: 'r', turnId: 't' },
+    { kind: 'request.settled', occurredAt: at(5), requestId: 'r', turnId: 't' },
   ] })
-  assert.equal(elapsedSeconds(rows.find((r) => r.phase === 'model-wait')), 2)
-  assert.equal(elapsedSeconds(rows.find((r) => r.phase === 'streaming')), 4)
-  assert.equal(elapsedSeconds(rows.find((r) => r.phase === 'total')), 6)
-  assert.equal(rows.some((r) => r.label === '任务已完成'), false)
+  const liveTotal = liveRound.find((r) => r.phase === 'total')
+  assert.equal(liveTotal.endedAt, undefined, 'round total stays live after request.settled until turn.completed')
+  assert.equal(liveTotal.running, true)
+
+  const finishedRound = conversationStatus({ state: 'answered', steps: [
+    { kind: 'request.dispatched', occurredAt: at(1), requestId: 'r', turnId: 't' },
+    { kind: 'response.streaming', occurredAt: at(3), requestId: 'r', turnId: 't' },
+    { kind: 'request.settled', occurredAt: at(5), requestId: 'r', turnId: 't' },
+    { kind: 'turn.completed', occurredAt: at(12), requestId: 'r', turnId: 't' },
+  ] })
+  assert.equal(elapsedSeconds(finishedRound.find((r) => r.phase === 'total')), 11)
 })
 // The RCC task journal reached planner.aligning and stayed there after the
 // provider response settled. The chat needs an active row during that wait.
@@ -245,4 +262,107 @@ test('supersededEventSet isolates transient failures by operationId even when se
   assert.equal(isSupersededEvent(superseded, op2Fail), false)
   assert.equal(isSupersededEvent(superseded, { ...op2Fail, eventId: 'copy' }), false)
   assert.equal(isSupersededEvent(superseded, { ...op1Fail, taskId: { scope: 'interaction', value: 'task' } }), false)
+})
+
+test('clarification follow-up starts a fresh live turn total timer and failed matching turns settle cleanly', () => {
+  const rows = conversationStatus({
+    state: 'matching',
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(1) },
+      { seq: 2, kind: 'turn.completed', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(6) },
+      { seq: 3, kind: 'request.dispatching', turnId: 'turn-2', requestId: 'req-2', occurredAt: at(12) },
+    ],
+  })
+  const latestTotal = rows.find((row) => row.phase === 'total')
+  assert.ok(latestTotal, 'follow-up turn must expose its own total row')
+  assert.equal(latestTotal.running, true)
+  assert.equal(latestTotal.startedAt, at(12))
+  assert.equal(latestTotal.endedAt, undefined)
+
+  const failedRows = conversationStatus({
+    state: 'matching',
+    error: { code: 'provider.timeout', message: 'timeout', occurredAt: at(31) },
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(1) },
+    ],
+  })
+  assert.equal(failedRows.some((row) => row.running), false, 'failed matching turn must stop active timers')
+  const failedTotal = failedRows.find((row) => row.phase === 'total')
+  assert.equal(failedTotal?.endedAt, at(31), 'failed total must close at recorded error occurredAt instead of dispatch time')
+  const multiDetailRows = conversationStatus({
+    state: 'matching',
+    error: { code: 'provider.timeout', message: 'timeout', occurredAt: at(12) },
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(1) },
+      { seq: 2, kind: 'request.settled', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(4) },
+      { seq: 3, kind: 'request.dispatching', turnId: 'turn-1', requestId: 'req-2', occurredAt: at(6) },
+    ],
+  }, { allRequests: true }).filter((row) => row.phase === 'total')
+  assert.equal(multiDetailRows[0]?.endedAt, at(4), 'settled request in allRequests must keep its original end time')
+  assert.equal(multiDetailRows[1]?.endedAt, at(12), 'only open failed request closes at error.occurredAt')
+  const mixedRows = conversationStatus({
+    state: 'matching',
+    error: { code: 'provider.timeout', message: 'timeout', occurredAt: at(12) },
+    events: [
+      { kind: 'execution.started', taskId: { value: 'task-1' }, operationId: 'op-1', executionEpoch: 1, occurredAt: at(1) },
+    ],
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(2) },
+      { seq: 2, kind: 'request.settled', turnId: 'turn-1', requestId: 'req-1', occurredAt: at(5) },
+      { seq: 3, kind: 'request.dispatching', turnId: 'turn-1', requestId: 'req-2', occurredAt: at(7) },
+    ],
+  }, { allRequests: true })
+  const mixedTaskRow = mixedRows.find((row) => String(row.key).includes('"op-1"') && row.phase === 'total')
+  const mixedTotals = mixedRows.filter((row) => row.label === '本次请求总耗时')
+  assert.ok(mixedTaskRow, 'open task execution total row must exist')
+  assert.equal(mixedTaskRow.endedAt, undefined, 'open task execution row must keep endedAt undefined when explicit request error occurs')
+  assert.equal(mixedTaskRow.running, true, 'open task execution row must stay running when explicit request error occurs')
+  assert.equal(mixedTaskRow.label, '本次执行耗时', 'open task execution row must retain task label instead of explicit missing-end relabel')
+  assert.equal(mixedTotals[0]?.endedAt, at(5), 'settled explicit request keeps original end time')
+  assert.equal(mixedTotals[1]?.endedAt, at(12), 'open failed explicit request closes at error occurredAt')
+
+  const partialRows = conversationStatus({
+    state: 'partial',
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-p1', requestId: 'req-p1', occurredAt: at(2) },
+      { seq: 2, kind: 'response.streaming', turnId: 'turn-p1', requestId: 'req-p1', occurredAt: at(8) },
+    ],
+  })
+  const partialTotal = partialRows.find((row) => row.phase === 'total')
+  assert.ok(partialTotal, 'settled C07 partial must expose request total row')
+  assert.equal(partialTotal.running, false, 'settled C07 partial must stop running timer without turn.completed')
+  assert.equal(partialTotal.endedAt, at(8), 'settled C07 partial must freeze at latest step occurredAt')
+  const failedTerminal = failedRows.find((row) => row.phase === 'terminal')
+  assert.equal(failedTerminal?.tone, 'danger')
+  assert.equal(failedTerminal?.error?.code, 'provider.timeout')
+
+  const multiRequestAll = conversationStatus({
+    state: 'answered',
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-m1', requestId: 'req-early', occurredAt: at(0) },
+      { seq: 2, kind: 'request.dispatched', turnId: 'turn-m1', requestId: 'req-early', occurredAt: at(2) },
+      { seq: 3, kind: 'request.dispatching', turnId: 'turn-m1', requestId: 'req-late', occurredAt: at(20) },
+      { seq: 4, kind: 'request.settled', turnId: 'turn-m1', requestId: 'req-late', occurredAt: at(25) },
+      { seq: 5, kind: 'turn.completed', turnId: 'turn-m1', occurredAt: at(26) },
+    ],
+  }, { allRequests: true })
+  const multiTotals = multiRequestAll.filter((row) => row.phase === 'total')
+  assert.equal(multiTotals.length, 2, 'allRequests mode renders both request total rows')
+  assert.equal(multiTotals[0]?.endedAt, undefined, 'earlier unsettled request must not borrow later request settlement timestamp')
+  assert.equal(multiTotals[0]?.running, false, 'earlier unsettled request stops running when turn completes')
+  assert.equal(multiTotals[0]?.label, '本次请求结束时间未记录')
+  assert.equal(multiTotals[1]?.endedAt, at(25), 'settled later request keeps its own settlement timestamp')
+
+  const waitingClarificationRows = conversationStatus({
+    state: 'awaiting-clarification',
+    waitingForUser: true,
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-clarify-1', requestId: 'req-clarify-1', occurredAt: at(1) },
+      { seq: 2, kind: 'request.settled', turnId: 'turn-clarify-1', requestId: 'req-clarify-1', occurredAt: at(5) },
+    ],
+  })
+  const clarifyTotal = waitingClarificationRows.find((row) => row.phase === 'total')
+  assert.ok(clarifyTotal, 'awaiting-clarification exposes settled explicit total row')
+  assert.equal(clarifyTotal.running, false, 'awaiting-clarification must freeze explicit request total timer')
+  assert.equal(clarifyTotal.endedAt, at(5), 'awaiting-clarification explicit total ends at request.settled')
 })

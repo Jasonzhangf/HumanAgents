@@ -84,6 +84,19 @@ export class UiRuntimeApiError extends Error {
     this.causeBody = boundedErrorCause(cause);
   }
 
+  withMessage(message: string): UiRuntimeApiError {
+    const copy = new UiRuntimeApiError(
+      this.code,
+      this.ownerId,
+      message,
+      this.nextAction,
+      this.httpStatus,
+      this.evidenceRefs,
+    );
+    (copy as { causeBody?: UiRuntimeErrorCauseBody }).causeBody = this.causeBody;
+    return copy;
+  }
+
   toBody(): UiRuntimeApiErrorBody {
     return {
       code: this.code,

@@ -123,6 +123,9 @@ function renderTaskActionControls(task, onTaskAction, feedbackState, host) {
   const actions = []
   if (allowed.includes('recover')) actions.push({ action: 'recover', label: '恢复继续', primary: true })
   else if (allowed.includes('resume') && task.operationId?.value) actions.push({ action: 'resume', label: '继续执行', primary: true })
+  else if (allowed.includes('start') && ['blocked', 'failed', 'stopped', 'cancelled'].includes(task.state)) {
+    actions.push({ action: 'start', label: '继续执行', primary: true })
+  }
   if (allowed.includes('stop') && ['running', 'waiting', 'settling', 'blocked', 'failed', 'admitted', 'created'].includes(task.state)) {
     actions.push({ action: 'stop', label: '停止任务', primary: false })
   }
@@ -357,7 +360,45 @@ export function hasObservedTurnExecution(turns = [], taskId) {
   })
 }
 
-function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, topicState, bindings, readToolOutput, actionTask, removableRound) {
+const CHECKPOINT_OUTCOMES = Object.freeze({
+  succeeded: '已完成 · 已做 checkpoint',
+  answered: '已回答 · 已做 checkpoint',
+  'status-only': '已核对 · 已做 checkpoint',
+  failed: '已失败 · 已做 checkpoint',
+  blocked: '已受阻 · 已做 checkpoint',
+  stopped: '已停止 · 已做 checkpoint',
+  cancelled: '已取消 · 已做 checkpoint',
+  partial: '部分完成 · 已保存进度（待继续）',
+})
+
+const JOURNAL_STATE_OUTCOMES = Object.freeze({
+  answered: '已回答 · 已保存记录',
+  'status-only': '已核对 · 已保存记录',
+  failed: '已失败 · 已记录失败状态',
+})
+
+function renderRoundCheckpoint(round) {
+  const checkpoint = round?.checkpoint
+  const summaryText = checkpoint?.summary || round?.summary?.text
+  const hasCommittedRef = typeof checkpoint?.ref === 'string' && checkpoint.ref.trim() !== ''
+  if (!hasCommittedRef && !summaryText) return undefined
+  const block = element('div', undefined, 'mt-round-checkpoint')
+  if (hasCommittedRef && checkpoint?.outcome) {
+    const isExplicitJournalRef = checkpoint.ref.startsWith('explicit-journal:')
+    const label = (isExplicitJournalRef ? JOURNAL_STATE_OUTCOMES[checkpoint.outcome] : undefined)
+      || CHECKPOINT_OUTCOMES[checkpoint.outcome]
+      || (isExplicitJournalRef ? '已保存本轮状态记录' : '本轮已做 checkpoint')
+    const badge = element('span', label, 'mt-round-checkpoint-badge')
+    badge.dataset.outcome = checkpoint.outcome
+    block.append(badge)
+  }
+  if (summaryText) {
+    block.append(element('p', `本轮总结：${summaryText}`, 'mt-round-checkpoint-summary'))
+  }
+  return block
+}
+
+function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, topicState, bindings, readToolOutput, actionTask, removableRound, roundInfo) {
   article.className = turnClass(turn)
   article.dataset.turnId = turn.turnId
   const answered = answeredRequestIds.has(requestKey(turn))
@@ -553,6 +594,9 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   topicState.taskActionFeedback ??= new Map()
   const actionControls = renderTaskActionControls(actionTask, topicState.onTaskAction, topicState.taskActionFeedback, host)
   if (actionControls) bubble.append(actionControls)
+  bubble.querySelector('.mt-round-checkpoint')?.remove()
+  const checkpointBlock = turn.role !== 'user' ? renderRoundCheckpoint(roundInfo) : undefined
+  if (checkpointBlock) bubble.append(checkpointBlock)
   renderClarification(article, bubble, turn.clarification)
   let control = answerControls.get(article)
   const key = requestKey(turn)
@@ -642,6 +686,13 @@ function renderHistoryRound(round, turns, topicState, scope, previous) {
     topicState.onOpenHistoryDetail?.(button, round, turns)
   }
   const previousActions = row.querySelector('.mt-history-round-actions')
+  const previousCheckpoint = row.querySelector('.mt-round-checkpoint')
+  previousCheckpoint?.remove()
+  const checkpointBlock = renderRoundCheckpoint(round)
+  if (checkpointBlock) {
+    if (typeof button.after === 'function') button.after(checkpointBlock)
+    else row.append(checkpointBlock)
+  }
   if (round.removable && typeof topicState.onRemoveHistory === 'function') {
     const actions = previousActions || element('div', undefined, 'mt-history-round-actions')
     let removeButton = actions.querySelector('.mt-history-remove')
@@ -690,17 +741,17 @@ export function updateMainTopicUsage(host, usage, options = {}) {
   if (footer) callUsageFooter.updateCallUsageFooter(footer, usage, options)
 }
 
-// Consume the server's lanes and references once for both chat and its footer.
-// Legacy read models may carry turns without any round metadata, including [].
+// Keep history and active lane classification intact while allowing stream
+// layout to preserve chronological round ordering.
 export function mainTopicTurnGroups(projection) {
   const turns = projection?.turns || []
-  if (!projection?.rounds?.length) return { history: [], activeTurns: turns }
+  const rounds = projection?.rounds || []
+  if (!rounds.length) return { history: [], activeTurns: turns }
   const turnsById = new Map(turns.map((turn) => [turn.turnId, turn]))
   const resolve = (round) => [...new Set(round.messageRefs)].map((ref) => turnsById.get(ref)).filter(Boolean)
   return {
-    history: projection.rounds.filter((round) => round.lane === 'history')
-      .map((round) => ({ round, turns: resolve(round) })),
-    activeTurns: [...projection.rounds.filter((round) => round.lane !== 'history').flatMap(resolve),
+    history: rounds.filter((round) => round.lane === 'history').map((round) => ({ round, turns: resolve(round) })),
+    activeTurns: [...rounds.filter((round) => round.lane !== 'history').flatMap(resolve),
       ...turns.filter(turn => projection.localTurnIds?.includes(turn.turnId))],
   }
 }
@@ -808,13 +859,8 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
   } else {
     const previousHistory = new Map([...stream.querySelectorAll('.mt-history-round')]
       .map(row => [row.dataset.historyRoundKey, row]))
-    const next = history.map(({ round, turns: roundTurns }) =>
-      renderHistoryRound(round, roundTurns, topicState, scope, previousHistory.get(round.roundKey)))
-    if (history.length && activeTurns.length) {
-      const divider = stream.querySelector('.mt-conversation-divider') ?? element('hr', undefined, 'mt-conversation-divider')
-      divider.setAttribute('aria-hidden', 'true')
-      next.push(divider)
-    }
+    const next = []
+    const rounds = projection.rounds || []
     const tasksById = new Map((projection.tasks || []).map((task) => [taskValue(task.taskId), task]))
     const lastActionTurnIdByTask = new Map()
     for (const turn of activeTurns) {
@@ -827,18 +873,63 @@ export function renderMainTopic(host, projection, { onAnswer, onOpenDecision, on
       }
     }
     const removableRoundByLastTurnId = new Map()
-    for (const round of projection.rounds || []) {
-      if (round.lane === 'history' || round.removable !== true) continue
+    const roundInfoByLastTurnId = new Map()
+    for (const round of rounds) {
       const visibleRefs = (round.messageRefs || []).filter((ref) => activeTurns.some((turn) => turn.turnId === ref))
       const lastRef = visibleRefs.at(-1)
-      if (lastRef) removableRoundByLastTurnId.set(lastRef, round)
+      if (!lastRef) continue
+      if (round.checkpoint || round.summary) roundInfoByLastTurnId.set(lastRef, round)
+      if (round.removable === true) removableRoundByLastTurnId.set(lastRef, round)
     }
-    for (const turn of activeTurns) {
-      const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
-      const actionTask = id && lastActionTurnIdByTask.get(id) === turn.turnId ? tasksById.get(id) : undefined
-      const removableRound = removableRoundByLastTurnId.get(turn.turnId)
-      next.push(updateTurn(previousTurns.get(turn.turnId) || element('article'),
-        turn, projection, onAnswer, host, answeredRequestIds, topicState, bindings, topicState.readToolOutput ?? api.readToolOutput, actionTask, removableRound))
+    if (rounds.length > 0) {
+      const turnsById = new Map(turns.map((turn) => [turn.turnId, turn]))
+      const renderedTurnIds = new Set()
+      let split = 0
+      while (split < rounds.length && rounds[split].lane === 'history') split += 1
+      let dividerInserted = false
+      for (let index = 0; index < rounds.length; index += 1) {
+        const round = rounds[index]
+        const roundTurns = [...new Set(round.messageRefs || [])].map((ref) => turnsById.get(ref)).filter(Boolean)
+        if (!dividerInserted && split > 0 && index === split && index < rounds.length) {
+          const divider = stream.querySelector('.mt-conversation-divider') ?? element('hr', undefined, 'mt-conversation-divider')
+          divider.setAttribute('aria-hidden', 'true')
+          next.push(divider)
+          dividerInserted = true
+        }
+        if (round.lane === 'history') {
+          next.push(renderHistoryRound(round, roundTurns, topicState, scope, previousHistory.get(round.roundKey)))
+          continue
+        }
+        for (const turn of roundTurns) {
+          if (renderedTurnIds.has(turn.turnId)) continue
+          renderedTurnIds.add(turn.turnId)
+          const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
+          const actionTask = id && lastActionTurnIdByTask.get(id) === turn.turnId ? tasksById.get(id) : undefined
+          const removableRound = removableRoundByLastTurnId.get(turn.turnId)
+          const roundInfo = roundInfoByLastTurnId.get(turn.turnId)
+          next.push(updateTurn(previousTurns.get(turn.turnId) || element('article'),
+            turn, projection, onAnswer, host, answeredRequestIds, topicState, bindings, topicState.readToolOutput ?? api.readToolOutput, actionTask, removableRound, roundInfo))
+        }
+      }
+      for (const turn of activeTurns) {
+        if (renderedTurnIds.has(turn.turnId) || !projection.localTurnIds?.includes(turn.turnId)) continue
+        renderedTurnIds.add(turn.turnId)
+        const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
+        const actionTask = id && lastActionTurnIdByTask.get(id) === turn.turnId ? tasksById.get(id) : undefined
+        const removableRound = removableRoundByLastTurnId.get(turn.turnId)
+        const roundInfo = roundInfoByLastTurnId.get(turn.turnId)
+        next.push(updateTurn(previousTurns.get(turn.turnId) || element('article'),
+          turn, projection, onAnswer, host, answeredRequestIds, topicState, bindings, topicState.readToolOutput ?? api.readToolOutput, actionTask, removableRound, roundInfo))
+      }
+    } else {
+      for (const turn of activeTurns) {
+        const id = taskValue(turn.dispatchTask?.taskId ?? turn.taskId)
+        const actionTask = id && lastActionTurnIdByTask.get(id) === turn.turnId ? tasksById.get(id) : undefined
+        const removableRound = removableRoundByLastTurnId.get(turn.turnId)
+        const roundInfo = roundInfoByLastTurnId.get(turn.turnId)
+        next.push(updateTurn(previousTurns.get(turn.turnId) || element('article'),
+          turn, projection, onAnswer, host, answeredRequestIds, topicState, bindings, topicState.readToolOutput ?? api.readToolOutput, actionTask, removableRound, roundInfo))
+      }
     }
     syncStreamChildren(stream, next)
   }

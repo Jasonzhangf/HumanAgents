@@ -309,7 +309,9 @@ test('typed draft revisions carry an execution policy into the immutable revisio
   await intake.createDraft(interaction, draftIntent({ executionPolicy }));
   const revision = intake.currentDraftRevision(interaction);
   assert.deepEqual(revision?.executionPolicy, executionPolicy);
-  assert.ok(revision?.revisionHash && revision.revisionHash.length > 0);
+  assert.equal(typeof revision?.revisionHash, 'string');
+  assert.equal((revision?.revisionHash ?? '').length > 0, true);
+  assert.equal(revision?.revisionHash.includes('policy-recurring'), true);
 });
 
 test('title and taskFlow intake fidelity survives restart through draft confirmation and submission', async () => {

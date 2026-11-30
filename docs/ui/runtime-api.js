@@ -396,6 +396,10 @@ export function createRuntimeApi(options = {}) {
       conversationPath(`/api/tasks/${encodeURIComponent(taskId)}/recover`),
       { method: 'POST', body: JSON.stringify(body) },
     ),
+    continueConversationTask: (taskId, body = {}) => request(
+      conversationPath(`/api/tasks/${encodeURIComponent(taskId)}/continue`),
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
     resumeConversationTask: (taskId, operationId) => request(
       conversationPath(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
       { method: 'POST', body: JSON.stringify({ operationId }) },
@@ -465,9 +469,15 @@ export function createRuntimeApi(options = {}) {
       method: 'POST',
       body: JSON.stringify({ partialRef }),
     }),
-    answerExplicitClarification: (interactionId, answer) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/clarification`, {
+    answerExplicitClarification: (interactionId, answer, expected) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/clarification`, {
       method: 'POST',
-      body: JSON.stringify({ answer }),
+      body: JSON.stringify({
+        answer,
+        ...(expected?.expectedQuestion ? { expectedQuestion: expected.expectedQuestion } : {}),
+        ...(expected?.expectedClarificationIndex !== undefined
+          ? { expectedClarificationIndex: expected.expectedClarificationIndex }
+          : {}),
+      }),
     }),
     beginExplicitMatching: (interactionId) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/matching`, { method: 'POST' }),
     recordExplicitMatch: (interactionId, result) => request(`/api/explicit/interactions/${encodeURIComponent(interactionId)}/match`, {

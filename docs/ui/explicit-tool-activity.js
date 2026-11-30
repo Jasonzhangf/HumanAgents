@@ -114,16 +114,27 @@ export function explicitToolRows(steps = [], finished = false) {
 // still live only while its own request is received or matching; once the turn
 // has advanced, a recorded call without a result is missing evidence.
 const EXECUTION_TERMINAL_STATES = new Set(['succeeded', 'completed', 'failed', 'blocked', 'stopped', 'cancelled', 'stale'])
+const EXPLICIT_ACTIVE_STATES = new Set(['received', 'matching', 'status-checking', 'awaiting-intent'])
 
 export function explicitToolActivityFinished(turn = {}) {
   const state = turn.statusFacts?.state
   return turn.kind === 'error' || turn.kind === 'result'
     || EXECUTION_TERMINAL_STATES.has(state)
-    || Boolean(turn.statusFacts?.steps && !['received', 'matching'].includes(state))
+    || Boolean(turn.statusFacts?.error)
+    || Boolean(turn.statusFacts?.steps && !EXPLICIT_ACTIVE_STATES.has(state))
     || Boolean(turn.localStatus?.some(row => row.error))
 }
 
 export function isTurnToolActivityFinished(turn = {}, task) {
+  if (turn.kind === 'error' || turn.kind === 'result'
+    || Boolean(turn.localStatus?.some(row => row.error))
+    || Boolean(turn.statusFacts?.error)) {
+    return true
+  }
+  if (turn.interactionId && turn.role === 'jenny'
+    && turn.statusFacts?.steps !== undefined && EXPLICIT_ACTIVE_STATES.has(turn.statusFacts?.state)) {
+    return false
+  }
   const authoritativeState = task?.state ?? turn.statusFacts?.state
   const executionRows = (turn.localStatus ?? []).filter((row) => row.phase === 'execution')
   const finalExecutionTerminal = executionRows.some((row) => row.terminalPhase === 'final' && !row.running)

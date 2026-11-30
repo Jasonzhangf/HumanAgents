@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { JsonlOrganJournal } from '../../../packages/adapters/jsonl/src/index.js';
 import {
@@ -18,7 +18,7 @@ import type {
   SubscriptionControlRequest,
   TaskId,
 } from '../../../packages/contracts/src/index.js';
-import { id, type EvidenceRef } from '../../../packages/contracts/src/index.js';
+import { canonicalJsonStringify, id, type EvidenceRef } from '../../../packages/contracts/src/index.js';
 
 const scope = { organId: id('organ', 'organ-a'), taskId: id('task', 'task-a') };
 
@@ -594,5 +594,144 @@ test('settlement persists the full terminal receipt atomically and replays uncha
       (error: unknown) => error instanceof SubscriptionSchedulerError && error.code === 'verification-rejected',
     );
     assert.deepEqual((await restarted.snapshot('subscription-a')).settlements, [committed]);
+  });
+});
+
+test('legacy canonical-JSON claim policyHash normalizes identically across list, claimRecord, and consumeExecution', async () => {
+  await withStore(async (port, file) => {
+    const legacyPolicy = policy({ executionMode: 'scheduled', startAt: '2026-10-03T00:00:00.000Z' });
+    await port.create(subscription(), legacyPolicy);
+    const claimed = await port.claim(claim());
+    const shaHash = executionPolicyHash(legacyPolicy);
+    const legacyCanonicalHash = canonicalJsonStringify(legacyPolicy);
+    assert.notEqual(shaHash, legacyCanonicalHash);
+
+    const snapshot = await port.snapshot('subscription-a');
+    const legacyFile = join(dirname(file), 'legacy-subscriptions.jsonl');
+    const legacyJournal = new JsonlOrganJournal(legacyFile);
+    await legacyJournal.append({
+      commitId: 'subscription-state-legacy-seed',
+      kind: 'event',
+      scope,
+      payload: {
+        type: 'subscription-state',
+        state: {
+          version: 1,
+          subscriptions: {
+            'subscription-a': {
+              ...snapshot,
+              policyHash: legacyCanonicalHash,
+              claims: snapshot.claims.map((item) => ({
+                ...item,
+                policyHash: legacyCanonicalHash,
+                taskId: { scope: 'task' as const, value: `scheduled-task-${item.occurrenceId}` },
+                operationId: { scope: 'operation' as const, value: `scheduled-operation-${item.occurrenceId}` },
+              })),
+            },
+          },
+        },
+      },
+    });
+
+    let expectedReceipt: ServeTaskTerminalReceipt | undefined;
+    const executionJournal = new JsonlOrganJournal(join(dirname(file), 'legacy-claim-exec.jsonl'));
+    const reopened = new SubscriptionControlPort(legacyJournal, scope, legacyFile, {
+      ownsFirstAdmissionAuthority: true,
+      executeOccurrence: async ({ claim: claimArg }) => {
+        await executionJournal.append({
+          commitId: `legacy-claim-${claimArg.operationId.value}`,
+          kind: 'event',
+          scope: {
+            organId: scope.organId,
+            taskId: claimArg.taskId,
+            cycleId: { scope: 'cycle', value: 'cycle-legacy-claim-1' },
+            operationId: claimArg.operationId,
+          },
+          payload: { type: 'legacy-claim-executed' },
+        });
+        const base = terminal(claimArg.taskId);
+        expectedReceipt = {
+          ...base,
+          operationId: claimArg.operationId,
+          verification: { ...base.verification, operationId: claimArg.operationId },
+        };
+        return expectedReceipt;
+      },
+    });
+    const listed = await reopened.list();
+    assert.equal(listed[0]?.policyHash, shaHash);
+    const listedClaim = listed[0]?.claims[0];
+    assert.ok(listedClaim);
+    assert.equal(listedClaim.policyHash, shaHash);
+    assert.equal(listedClaim.taskId.value.includes('::'), false, 'normalized claim taskId satisfies journal scope grammar');
+    assert.equal(listedClaim.operationId.value.includes('::'), false, 'normalized claim operationId satisfies journal scope grammar');
+    assert.deepEqual(await reopened.claimRecord(claimed.occurrenceId), listedClaim);
+    const receipt = await reopened.consumeExecution(claimed.occurrenceId, listedClaim);
+    assert.ok(expectedReceipt);
+    assert.deepEqual(receipt, expectedReceipt);
+
+    // Claiming directly with legacy/colon IDs returns normalized claim matching persisted authority and retries idempotently.
+    await withStore(async (colonPort, colonFile) => {
+      const p2 = policy({ executionMode: 'scheduled', startAt: '2026-10-03T00:00:00.000Z' });
+      await colonPort.create(subscription({ subscriptionId: 'sub-colon-1' }), p2);
+      const colonInput = claim({
+        subscriptionId: 'sub-colon-1',
+        taskId: { scope: 'task' as const, value: 'scheduled-task-sub-colon-1::1::1' },
+        operationId: { scope: 'operation' as const, value: 'scheduled-operation-sub-colon-1::1::1' },
+      });
+      const firstClaim = await colonPort.claim(colonInput);
+      assert.equal(firstClaim.taskId.value.includes('::'), false, 'claim() returns normalized taskId');
+      assert.equal(firstClaim.operationId.value.includes('::'), false, 'claim() returns normalized operationId');
+      const retryClaim = await colonPort.claim(colonInput);
+      assert.deepEqual(retryClaim, firstClaim, 'identical retry matches normalized persisted claim');
+      await assert.rejects(
+        () => colonPort.claim(claim({
+          subscriptionId: 'sub-colon-1',
+          taskId: { scope: 'task' as const, value: 'scheduled-task-wrong::1::1' },
+          operationId: { scope: 'operation' as const, value: 'scheduled-operation-sub-colon-1::1::1' },
+        })),
+        (err: unknown) => err instanceof SubscriptionSchedulerError && err.code === 'invalid-occurrence',
+      );
+      const colonExecJournal = new JsonlOrganJournal(join(dirname(colonFile), 'colon-claim-exec.jsonl'));
+      let directReceipt: ServeTaskTerminalReceipt | undefined;
+      const directPort = new SubscriptionControlPort(new JsonlOrganJournal(colonFile), scope, colonFile, {
+        ownsFirstAdmissionAuthority: true,
+        executeOccurrence: async ({ claim: c }) => {
+          await colonExecJournal.append({
+            commitId: `direct-claim-${c.operationId.value}`,
+            kind: 'event',
+            scope: { organId: scope.organId, taskId: c.taskId, cycleId: { scope: 'cycle', value: 'cycle-direct-1' }, operationId: c.operationId },
+            payload: { type: 'direct-claim-ok' },
+          });
+          const b = terminal(c.taskId);
+          directReceipt = { ...b, operationId: c.operationId, verification: { ...b.verification, operationId: c.operationId } };
+          return directReceipt;
+        },
+      });
+      const consumedDirect = await directPort.consumeExecution(firstClaim.occurrenceId, firstClaim);
+      assert.ok(directReceipt);
+      assert.deepEqual(consumedDirect, directReceipt);
+
+      // Mixed colon taskId + clean operationId creates consistently, retries idempotently, and rejects mismatch
+      await colonPort.create(subscription({ subscriptionId: 'sub-mixed-1' }), p2);
+      const mixedInput = claim({
+        subscriptionId: 'sub-mixed-1',
+        taskId: { scope: 'task' as const, value: 'custom:task' },
+        operationId: { scope: 'operation' as const, value: 'operation-a' },
+      });
+      const mixedCreated = await colonPort.claim(mixedInput);
+      assert.equal(mixedCreated.taskId.value.includes(':'), false);
+      assert.equal(mixedCreated.operationId.value, 'operation-a');
+      const mixedRetry = await colonPort.claim(mixedInput);
+      assert.deepEqual(mixedRetry, mixedCreated);
+      await assert.rejects(
+        () => colonPort.claim(claim({
+          subscriptionId: 'sub-mixed-1',
+          taskId: { scope: 'task' as const, value: 'wrong:task' },
+          operationId: { scope: 'operation' as const, value: 'operation-a' },
+        })),
+        (err: unknown) => err instanceof SubscriptionSchedulerError && err.code === 'invalid-occurrence',
+      );
+    });
   });
 });
