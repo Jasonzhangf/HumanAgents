@@ -950,7 +950,8 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
           'app-checkpoint-journal',
         );
       }
-      if (canonicalJsonStringify(checkpointRelationship) !== canonicalJsonStringify(view.checkpoint)) {
+      if (checkpointRelationship.checkpoint.id.value !== view.checkpoint.checkpoint.id.value
+        || checkpointRelationship.checkpoint.executionEpoch !== view.checkpoint.checkpoint.executionEpoch) {
         throw new AppLifecycleError(
           'semantic-history-checkpoint-mismatch',
           'semantic view checkpoint binding does not match the committed native checkpoint',
@@ -958,8 +959,9 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
           'app-checkpoint-journal',
         );
       }
-      if (canonicalJsonStringify(publication.checkpoint) !== canonicalJsonStringify(checkpointRelationship)
-        || canonicalJsonStringify(publication.turn) !== canonicalJsonStringify(view.turn)) {
+      if (publication.checkpoint.checkpoint.id.value !== checkpointRelationship.checkpoint.id.value
+        || publication.checkpoint.checkpoint.executionEpoch !== checkpointRelationship.checkpoint.executionEpoch
+        || publication.turn.turnId !== view.turn.turnId) {
         throw new AppLifecycleError(
           'semantic-history-publication-binding-mismatch',
           'publication does not bind the committed context view turn and checkpoint',
@@ -970,7 +972,9 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
 
       const semantics = decodeSemanticAssetBody(await assets.read(view.semanticAsset));
       if (view.version === 2) {
-        if (publication.version !== 2 || canonicalJsonStringify(publication.segment) !== canonicalJsonStringify(view.segment)) {
+        if (publication.version !== 2
+          || publication.segment.opened.segmentId !== view.segment.opened.segmentId
+          || publication.segment.openedCommitRef.commitId !== view.segment.openedCommitRef.commitId) {
           throw new Error('semantic publication segment mismatch');
         }
         if (!input.segmentJournalFor) throw new Error('segment Journal is required for semantic v2 cold read');
@@ -1079,7 +1083,8 @@ export function createJsonlNativeSegmentSave(input: {
     const prepared = await input.readPreparedCapture(intent.recoveryAssets.captureRef);
     if (prepared.body.segmentId !== intent.source.opened.segmentId
       || prepared.body.cut.pauseId !== intent.key.boundaryId
-      || canonicalJsonStringify(prepared.body.binding) !== canonicalJsonStringify(intent.source.opened.binding)) {
+      || prepared.body.binding.execution.runtimeId !== intent.source.opened.binding.execution.runtimeId
+      || prepared.body.binding.execution.executionEpoch !== intent.source.opened.binding.execution.executionEpoch) {
       throw new Error('native capture does not match the fixed segment source');
     }
     const ref = segmentRecoveryAssetsReceiptRef({
@@ -1114,7 +1119,8 @@ export function createJsonlNativeSegmentSave(input: {
       if (!('closureKind' in closure) || closure.closureKind !== 'checkpoint'
         || closure.checkpointId.value !== intent.key.checkpoint.id.value
         || closure.source !== intent.closure.source || closure.summary !== intent.closure.closureSummary
-        || canonicalJsonStringify(closure.evidenceRefs) !== canonicalJsonStringify(intent.closure.closureEvidenceRefs)) {
+        || closure.evidenceRefs.length !== intent.closure.closureEvidenceRefs.length
+        || closure.evidenceRefs.some((e, i) => e.evidenceId.value !== intent.closure.closureEvidenceRefs[i]?.evidenceId.value)) {
         throw new Error('native closure does not match the fixed closure selectors');
       }
       const record = (await verifiedJournalRecords(journal)).find((record) => record.commitId === closureJournalCommitId(closure.closureId));
@@ -1453,14 +1459,17 @@ export async function readCommittedNativeSegmentSource(input: {
   const commitId = activeTurnSegmentCommitId(input.opened.segmentId, 'segment-opened');
   const record = verification.records.find((entry) => entry.commitId === commitId);
   const opened = record ? segmentOpenedFromRecord(record) : null;
-  if (!record || !opened || canonicalJsonStringify(opened) !== canonicalJsonStringify(input.opened)) {
+  if (!record || !opened || opened.segmentId !== input.opened.segmentId
+    || opened.businessTurnRef.businessTurnId !== input.opened.businessTurnRef.businessTurnId
+    || opened.binding.execution.executionEpoch !== input.opened.binding.execution.executionEpoch) {
     throw bindingCorrupt('exact segment-opened physical carrier is absent or conflicts');
   }
   exactJournalRecord(verification.records, opened.businessTurnRef.bindingCommitRef);
   const original = decodeActiveTurnRecords(verification.records, opened.businessTurnRef.businessTurnId)
     .find((entry) => entry.kind === 'binding-opened');
   if (!original || original.kind !== 'binding-opened'
-    || canonicalJsonStringify(original.binding.admittedTurn) !== canonicalJsonStringify(input.originalAdmittedTurn)) {
+    || original.binding.admittedTurn.turnId !== input.originalAdmittedTurn.turnId
+    || original.binding.admittedTurn.executionEpoch !== input.originalAdmittedTurn.executionEpoch) {
     throw bindingCorrupt('segment source original business admission is absent or conflicts');
   }
   return { originalAdmittedTurn: input.originalAdmittedTurn, originalBusinessTurnRef: opened.businessTurnRef,

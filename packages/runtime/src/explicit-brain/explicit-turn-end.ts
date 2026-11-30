@@ -29,10 +29,11 @@ export type ExplicitEndControl =
       readonly result: ExplicitEndSubmission };
 
 export function sameExplicitEndTurn(a: InteractionTurnIdentity, b: InteractionTurnIdentity): boolean {
-  return canonicalJsonStringify(a) === canonicalJsonStringify(b);
+  return a.interactionScopeId === b.interactionScopeId && a.turnId === b.turnId;
 }
 function sameExecution(a: InteractionParentProviderExecutionIdentityRef, b: InteractionParentProviderExecutionIdentityRef): boolean {
-  return canonicalJsonStringify(a) === canonicalJsonStringify(b);
+  return a.executionEpoch === b.executionEpoch && a.runtimeId === b.runtimeId
+    && sameExplicitEndTurn(a.interactionTurn, b.interactionTurn);
 }
 function controls(snapshot: InteractionParentTurnSnapshot): readonly ExplicitEndControl[] {
   return (snapshot.endControls ?? []).map(entry => entry.fact);

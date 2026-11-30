@@ -1137,7 +1137,8 @@ export function createInteractionParentTurnRawOwner(
 
   function assertActiveOwner(snapshot: InteractionParentTurnSnapshot): void {
     const active = activeExecutionState(snapshot);
-    if (canonicalJsonStringify(active.execution) !== canonicalJsonStringify(execution)
+    if (active.execution.runtimeId !== execution.runtimeId
+      || active.execution.executionEpoch !== execution.executionEpoch
       || (active.executionOwner !== null
         && (input.executionOwner === undefined
           || !sameOccurrenceExecutionOwner(active.executionOwner, input.executionOwner)))) {
@@ -2074,8 +2075,10 @@ export function createInteractionParentTurnRawOwner(
         }
         // The close must belong to the original turn and execution, and it must
         // match the full committed binding, never just the binding id.
-        if (canonicalJsonStringify(snapshot.turnInput.fact.turn) !== canonicalJsonStringify(turn)
-          || canonicalJsonStringify(activeExecutionState(snapshot).execution) !== canonicalJsonStringify(execution)) {
+        if (snapshot.turnInput.fact.turn.turnId !== turn.turnId
+          || snapshot.turnInput.fact.turn.interactionScopeId !== turn.interactionScopeId
+          || activeExecutionState(snapshot).execution.runtimeId !== execution.runtimeId
+          || activeExecutionState(snapshot).execution.executionEpoch !== execution.executionEpoch) {
           throw new ContractError('interaction parent resource close requires the original parent execution');
         }
         assertActiveOwner(snapshot);

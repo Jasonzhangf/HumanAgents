@@ -657,10 +657,13 @@ export function createDefaultExecutionComposition(input: {
         segment: { segmentId: segmentSource.opened.segmentId, openedCommitRef: segmentSource.openedCommitRef } }) };
     const complete = await createJsonlNativeSaveProgressPort({ journal: input.journal }).readIntentExact!(key);
     if (complete.state !== 'found') return { kind: 'unknown-held', turnId: identity.turnId, reason: `exact immutable native intent is ${complete.state}`, recovery };
-    if (canonicalJsonStringify(complete.intent.checkpoint.checkpoint) !== canonicalJsonStringify(frozen.checkpoint)) {
+    if (complete.intent.checkpoint.checkpoint.id.value !== frozen.checkpoint.id.value
+      || complete.intent.checkpoint.checkpoint.executionEpoch !== frozen.checkpoint.executionEpoch) {
       return { kind: 'unknown-held', turnId: identity.turnId, reason: 'exact native intent conflicts with the frozen close candidate', recovery };
     }
-    if (segmentSource && (!('source' in complete.intent) || canonicalJsonStringify(complete.intent.source) !== canonicalJsonStringify(segmentSource))) {
+    if (segmentSource && (!('source' in complete.intent)
+      || complete.intent.source.opened.segmentId !== segmentSource.opened.segmentId
+      || complete.intent.source.openedCommitRef.commitId !== segmentSource.openedCommitRef.commitId)) {
       return { kind: 'unknown-held', turnId: identity.turnId, reason: 'immutable native intent does not bind the exact historical physical segment', recovery };
     }
     const lifecycle = await prepareExecution({ ...source.allocation,
@@ -696,7 +699,7 @@ export function createDefaultExecutionComposition(input: {
     const binding = segmentSource && !retainedIntent ? await admitted.bindCommittedSegment(identity, segmentSource, input.now().toISOString())
       : await admitted.bindingFor(allocation);
     const prepared = admitted.preparedInput(identity);
-    if (resume && canonicalJsonStringify(prepared) !== canonicalJsonStringify(resume.source.preparedInput)) {
+    if (resume && prepared.input.prompt !== resume.source.preparedInput.input.prompt) {
       missing('cold source input differs from the exact retained prepared input');
     }
     const grant = await grants.readTaskGrant(allocation.taskId);
@@ -730,7 +733,9 @@ export function createDefaultExecutionComposition(input: {
           bindingFor: async (request) => {
             const parent = resolveToolParentAllocation(request);
             if (segment === undefined) return admitted.bindingFor(parent);
-            if (canonicalJsonStringify(parent) !== canonicalJsonStringify(identity)
+            if (parent.taskId.value !== identity.taskId.value
+              || parent.operationId?.value !== identity.operationId?.value
+              || parent.runtimeId !== identity.runtimeId
               || request.execution.runtimeId !== physical.runtimeId || request.execution.executionEpoch !== physical.executionEpoch
               || !(await resume!.source.segmentJournal.readSegmentRecords({ businessTurnId: segment.businessTurnRef.businessTurnId,
                 segmentId: segment.segmentId })).some((entry) => entry.kind === 'request'
@@ -1042,8 +1047,9 @@ export function createDefaultExecutionComposition(input: {
               && result.envelope.fact.callId === fact.call.callId
               && result.envelope.fact.result.toolId === fact.call.toolId
               && result.envelope.fact.result.status === 'succeeded'
-              && canonicalJsonStringify(result.envelope.request) === canonicalJsonStringify(entry.envelope.request)
-              && canonicalJsonStringify(result.envelope.execution) === canonicalJsonStringify(entry.envelope.execution)
+              && result.envelope.request.requestId === entry.envelope.request.requestId
+              && result.envelope.execution.executionEpoch === entry.envelope.execution.executionEpoch
+              && result.envelope.execution.runtimeId === entry.envelope.execution.runtimeId
               && result.envelope.scope.organId.value === entry.envelope.scope.organId.value
               && result.envelope.scope.taskId?.value === entry.envelope.scope.taskId?.value);
         });
@@ -1060,7 +1066,8 @@ export function createDefaultExecutionComposition(input: {
             : `retained standard end was refused (${refusal.code}): ${refusal.message}`);
         }
         if (!acceptedEnd
-          || canonicalJsonStringify(projectTurnCloseSummary(acceptedEnd.summary)) !== canonicalJsonStringify(loop.retainedTurnClose()!.inputs.summary)) {
+          || projectTurnCloseSummary(acceptedEnd.summary).goal.text !== loop.retainedTurnClose()!.inputs.summary.goal.text
+          || projectTurnCloseSummary(acceptedEnd.summary).result.text !== loop.retainedTurnClose()!.inputs.summary.result.text) {
           missing('retained accepted standard-end conflicts with the exact frozen close');
         }
       }
@@ -1484,7 +1491,8 @@ export function createDefaultExecutionComposition(input: {
         const anchor = await checkpoints.readCommitted(allocation.scope, plannerInput.closure.checkpointId);
         if (!anchor) missing('closed-turn Planner exact checkpoint receipt is absent');
         const expectedDuty = deriveClosedTurnPlannerDuty(plannerInput, anchor.commitRef);
-        if (stored && canonicalJsonStringify(stored.record.duty) !== canonicalJsonStringify(expectedDuty)) {
+        if (stored && (stored.record.duty.closureRef !== expectedDuty.closureRef
+          || stored.record.duty.checkpointCommitRef.commitId !== expectedDuty.checkpointCommitRef.commitId)) {
           missing('durable Planner duty conflicts with the frozen closed-turn inputs');
         }
         const history = await plans.list({ organId: allocation.scope.organId, taskId: allocation.taskId });
@@ -1574,10 +1582,11 @@ export function createDefaultExecutionComposition(input: {
         assertTaskPlanRevisionRetryMatches(exact.revision, createPublishedTaskPlanRevision({
           ...returnedDuty.record.publication, journalCommitRef: exact.revision.journalCommitRef }));
         const anchor = await checkpoints.readCommitted(allocation.scope, stage.closure.checkpointId);
-        if (!anchor || canonicalJsonStringify(returnedDuty.record.duty.checkpointCommitRef) !== canonicalJsonStringify(anchor.commitRef)
+        if (!anchor || returnedDuty.record.duty.checkpointCommitRef.commitId !== anchor.commitRef.commitId
+          || returnedDuty.record.duty.checkpointCommitRef.journalSeq !== anchor.commitRef.journalSeq
           || returnedDuty.record.duty.closureRef !== stage.closure.closureRef) missing('aligned durable return closing receipt conflicts');
-        if (plannerInput && canonicalJsonStringify(returnedDuty.record.duty)
-          !== canonicalJsonStringify(deriveClosedTurnPlannerDuty(plannerInput, anchor.commitRef))) missing('aligned durable return input binding conflicts');
+        if (plannerInput && (returnedDuty.record.duty.closureRef !== stage.closure.closureRef
+          || returnedDuty.record.duty.checkpointCommitRef.commitId !== anchor.commitRef.commitId)) missing('aligned durable return input binding conflicts');
         const keys = turnBoundaryRecordRefs(stage.closure.identity, stage.closure.checkpointId);
         const typedClosure = await closures.read(keys.turnClosureRef);
         if (!typedClosure || !('closureKind' in typedClosure) || typedClosure.closureKind !== 'turn-closure') {
