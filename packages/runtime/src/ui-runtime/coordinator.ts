@@ -3453,6 +3453,19 @@ export class RuntimeTaskCoordinator {
       if (operation.startedRecorded !== false) {
         return allocation;
       }
+      if (
+        (record.operationId !== undefined
+          && record.operationId.value !== operation.operationId.value
+          && (record.executionEpoch ?? 0) >= operation.executionEpoch)
+        || (record.executionEpoch !== undefined && record.executionEpoch > operation.executionEpoch)
+      ) {
+        throw new RuntimeTaskControlError(
+          'operation.identity.conflict',
+          RUNTIME_OWNER,
+          'requested operation allocation has been superseded by a newer execution',
+          'inspect the current task execution state',
+        );
+      }
       if (record.running || record.stopping || (record.release?.state === 'prepared' && record.operationId?.value !== operation.operationId.value)) {
         throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
       }

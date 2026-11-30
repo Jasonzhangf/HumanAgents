@@ -2487,6 +2487,105 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         assert.equal(coldFirstCoord.hasOperationStarted(firstOpId), true);
         await coldFirstCoord.releaseExecution(firstTask.taskId, firstOpId);
         await waitFor(() => coldFirst.taskDashboard(firstTask.taskId).state === 'succeeded', 'retried first execution succeeded');
+
+        // Superseded exact retry: after a newer op B advances to epoch 2, retrying an older unstarted op A rejects and never overwrites B
+        const superRoot = join(firstFailRoot, 'superseded');
+        await mkdir(superRoot, { recursive: true });
+        const superSvc = createTestService(
+          superRoot,
+          new FakeReplayExecutionRuntimePort({
+            binding,
+            stepDelayMs: 5,
+            replay: [{ kind: 'terminal', state: 'blocked', summary: 'B settled', terminalState: 'blocked' }],
+          }),
+        );
+        const superSvcAny = superSvc as unknown as { coordinator: RuntimeTaskCoordinator };
+        const superTask = superSvc.createTask({ title: 'Superseded Op Task', directive: 'run' });
+        const superJournal = (superSvcAny.coordinator as unknown as { journal: UiRuntimeJournal }).journal;
+        const origSuperAppend = superJournal.append.bind(superJournal);
+        let failOpAStart = true;
+        (superJournal as unknown as { append: (rec: { readonly kind: string; readonly operationId?: { readonly value: string } }) => void }).append = (rec) => {
+          if (failOpAStart && rec.kind === 'operation.started' && rec.operationId?.value === 'op-superseded-A') {
+            failOpAStart = false;
+            throw new Error('disk full on op A started');
+          }
+          return origSuperAppend(rec as never);
+        };
+        const opA = id('operation', 'op-superseded-A');
+        assert.throws(
+          () => superSvcAny.coordinator.prepareExecution(superTask.taskId, { prompt: 'run A', operationId: opA }),
+          /disk full on op A started/,
+        );
+        await superSvc.startExecution(superTask.taskId, { prompt: 'run B epoch 1' });
+        await waitFor(() => superSvc.taskDashboard(superTask.taskId).state === 'blocked', 'op B epoch 1 settled');
+        const opB = await superSvc.startExecution(superTask.taskId, { prompt: 'run C epoch 2' });
+        await waitFor(() => superSvc.taskDashboard(superTask.taskId).state === 'blocked', 'op C epoch 2 settled');
+        assert.throws(
+          () => superSvcAny.coordinator.prepareExecution(superTask.taskId, { prompt: 'run A', operationId: opA }),
+          (err: unknown) => (err as { code?: string }).code === 'operation.identity.conflict',
+        );
+        const coldSuper = createTestService(
+          join(firstFailRoot, 'superseded'),
+          new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 5 }),
+        );
+        await coldSuper.hydrate();
+        const coldSuperCoord = (coldSuper as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator;
+        assert.throws(
+          () => coldSuperCoord.prepareExecution(superTask.taskId, { prompt: 'run A', operationId: opA }),
+          (err: unknown) => (err as { code?: string }).code === 'operation.identity.conflict',
+        );
+        assert.equal(coldSuperCoord.taskSnapshot(superTask.taskId).operationId, opB.operationId.value);
+        assert.equal(coldSuperCoord.taskSnapshot(superTask.taskId).executionEpoch, opB.executionEpoch);
+
+        // Hydrated parent with unstarted prepared op + two children exposes ambiguity on BOTH continue and explicit task.read_result
+        const ambParent = coldSuperCoord.createTask({ title: 'Amb Unstarted Parent', directive: 'amb' });
+        const ambChild1 = coldSuperCoord.createTask({ title: 'Amb Child 1', directive: 'c1' });
+        const ambChild2 = coldSuperCoord.createTask({ title: 'Amb Child 2', directive: 'c2' });
+        (coldSuperCoord as unknown as {
+          tasks: Map<string, { operationId?: { scope: 'operation'; value: string }; executionEpoch?: number }>;
+          operations: Map<string, { operationId: { scope: 'operation'; value: string }; taskId: typeof ambParent.taskId; executionEpoch: number; input: string; orchestrated: boolean; startedRecorded?: boolean; events: unknown[]; seq: number }>;
+        }).operations.set('unstarted-parent-op', {
+          operationId: id('operation', 'unstarted-parent-op'),
+          taskId: ambParent.taskId,
+          executionEpoch: 1,
+          input: 'amb',
+          orchestrated: false,
+          startedRecorded: false,
+          events: [],
+          seq: 0,
+        });
+        (coldSuperCoord as unknown as {
+          tasks: Map<string, { operationId?: { scope: 'operation'; value: string }; executionEpoch?: number; state: string }>;
+        }).tasks.set(ambParent.taskId.value, {
+          ...((coldSuperCoord as unknown as { tasks: Map<string, Record<string, unknown>> }).tasks.get(ambParent.taskId.value)!),
+          operationId: id('operation', 'unstarted-parent-op'),
+          executionEpoch: 1,
+          state: 'waiting',
+        } as never);
+        const coldSuperMutable = coldSuper as unknown as {
+          options: { taskIdentity?: unknown };
+          subscriptionControl?: unknown;
+          explicitTaskResultReader: (i: { interactionId: string; rawInput: string }) => (idStr: string) => Promise<{ publicationState?: string; executionTaskIds?: string[] }>;
+        };
+        coldSuperMutable.options.taskIdentity = {
+          read: async ({ taskId: tid }: { readonly taskId: { readonly value: string } }) =>
+            tid.value === ambParent.taskId.value ? { taskId: ambParent.taskId, source: { requirementId: 'req-amb-unstarted' } } : undefined,
+        };
+        coldSuperMutable.subscriptionControl = {
+          list: async () => [{
+            subscription: { subscriptionId: 'sub-amb-unstarted', goalId: 'req-amb-unstarted', scheduleRevision: 1, state: 'active', busyPolicy: 'skip', currentOccurrenceOrdinal: 1 },
+            claims: [
+              { taskId: ambChild1.taskId, occurrenceId: 'occ-amb-1' },
+              { taskId: ambChild2.taskId, occurrenceId: 'occ-amb-2' },
+            ],
+          }],
+        };
+        const ambRead = await coldSuperMutable.explicitTaskResultReader({
+          interactionId: 'i-amb-read',
+          rawInput: 'resume',
+        })(ambParent.taskId.value);
+        assert.equal(ambRead.publicationState, 'ambiguous');
+        assert.deepEqual(ambRead.executionTaskIds, [ambChild1.taskId.value, ambChild2.taskId.value]);
       } finally {
         await rm(firstFailRoot, { recursive: true, force: true });
       }

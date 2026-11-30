@@ -6794,7 +6794,7 @@ export class UiRuntimeService {
     };
     if (!taskBelongsToBoundProject(task)) rejectOutOfScopeTask();
     let execution = task;
-    if (!hasOwnExecutionOrFailure(task) && this.options.taskIdentity !== undefined && this.subscriptionControl !== undefined) {
+    if (!this.hasStartedOrQueuedTaskExecution(task) && this.options.taskIdentity !== undefined && this.subscriptionControl !== undefined) {
       const snapshots = this.coordinator.taskSnapshots();
       const identities = new Map<string, TaskIdentityRecord>();
       await Promise.all(snapshots.map(async (snapshot) => {
