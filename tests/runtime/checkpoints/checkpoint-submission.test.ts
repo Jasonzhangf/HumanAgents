@@ -902,125 +902,13 @@ test('same checkpoint value in different scopes keeps commit and closure identit
   assert.equal(closureIds[0] === closureIds[1], false);
 });
 
-test('legacy checkpoint closure ids remain readable for submission retries and reentry', async () => {
-  const input = submissionInput();
-  assert.equal(CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version, 1);
-  assert.equal(CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.scope, 'checkpoint-id');
-  const legacyClosureId = `checkpoint-closure:${input.checkpoint.id.value}`;
-  await input.journal.append({
-    ownerId: 'task-owner',
-    commitId: checkpointCommitId(input.checkpoint),
-    checkpoint: input.checkpoint,
-  });
-  input.closurePort.records.set(legacyClosureId, {
-    closureKind: 'checkpoint',
-    compatibilityVersion: CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version,
-    closureId: legacyClosureId,
-    checkpointId: input.checkpoint.id,
-    source: 'agent-tool',
-    outcome: input.checkpoint.outcome,
-    summary: input.checkpoint.summary,
-    next: input.checkpoint.next,
-    evidenceRefs: input.checkpoint.evidenceRefs,
-    reentry: { allowed: true, reason: 'waiting checkpoint can be reentered from its recovery condition' },
-  });
-
-  const retried = await submitCheckpoint(input);
-  assert.equal(retried.state, 'committed');
-  assert.equal(input.closurePort.committed.length, 0);
-
-  // Reading a legacy closure never authorizes an unbound mutation.
-  await rejectsWithMessage(
-    () => commitReentry({
-      ownerId: 'task-owner',
-      closureId: 'reentry-from-legacy-closure',
-      checkpoint: input.checkpoint,
-      previousExecutionEpoch: input.checkpoint.executionEpoch,
-      newExecutionEpoch: input.checkpoint.executionEpoch + 1,
-      nextAction: { kind: 'continue', ref: 'after-legacy-reentry' },
-      journal: input.journal,
-      closurePort: input.closurePort,
-      admissionPort: new FakeAdmissionPort(),
-    }),
-    /legacy unbound reentry is read-only/,
-  );
-
-  // A confirmed conditional command may reuse the decoded legacy closure as its source.
-  const { command, port, commits } = conditionalReentryFixture(input.checkpoint, legacyClosureId);
-  const committed = await commitReentry({ ownerId: 'task-owner', conditional: { port, command } });
-  assert.equal(committed.state, 'committed');
-  assert.equal(committed.record.sourceClosureRef, legacyClosureId);
-  assert.equal(commits.length, 1);
-  assert.equal(input.closurePort.committed.length, 0);
-});
-
-test('pre-version legacy checkpoint closures infer v1 for retry and reentry', async () => {
-  const input = submissionInput();
-  const legacyId = `checkpoint-closure:${input.checkpoint.id.value}`;
-  await input.journal.append({
-    ownerId: 'task-owner',
-    commitId: checkpointCommitId(input.checkpoint),
-    checkpoint: input.checkpoint,
-  });
-  input.closurePort.records.set(legacyId, {
-    closureKind: 'checkpoint',
-    closureId: legacyId,
-    checkpointId: input.checkpoint.id,
-    source: 'agent-tool',
-    outcome: input.checkpoint.outcome,
-    summary: input.checkpoint.summary,
-    next: input.checkpoint.next,
-    evidenceRefs: input.checkpoint.evidenceRefs,
-    reentry: { allowed: true, reason: 'waiting checkpoint can be reentered from its recovery condition' },
-  } as CheckpointClosureRecord);
-
-  const retried = await submitCheckpoint(input);
-  assert.equal(retried.state, 'committed');
-  assert.equal(retried.closure.compatibilityVersion, undefined);
-
-  const { command, port, commits } = conditionalReentryFixture(input.checkpoint, legacyId);
-  const reentry = await commitReentry({ ownerId: 'task-owner', conditional: { port, command } });
-  assert.equal(reentry.state, 'committed');
-  assert.equal(reentry.record.sourceClosureRef, legacyId);
-  assert.equal(commits.length, 1);
-  assert.equal(input.closurePort.committed.length, 0);
-});
-
-test('legacy checkpoint closure mismatches fail explicitly without canonical fallback', async () => {
-  const input = submissionInput();
-  const legacyId = `checkpoint-closure:${input.checkpoint.id.value}`;
-  input.closurePort.records.set(legacyId, {
-    closureKind: 'checkpoint',
-    compatibilityVersion: CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version,
-    closureId: legacyId,
-    checkpointId: input.checkpoint.id,
-    source: 'agent-tool',
-    outcome: input.checkpoint.outcome,
-    summary: 'different legacy summary',
-    next: input.checkpoint.next,
-    evidenceRefs: input.checkpoint.evidenceRefs,
-    reentry: { allowed: true, reason: 'mismatched legacy closure' },
-  });
-
-  await assert.rejects(async () => {
-    try {
-      await submitCheckpoint(input);
-    } catch (error) {
-      assert.equal((error as Error).message, 'legacy checkpoint closure v1 does not match the checkpoint');
-      throw error;
-    }
-  });
-  assert.equal(input.journal.appended.length, 0);
-  assert.equal(input.closurePort.committed.length, 0);
-});
-
 test('unsupported persisted checkpoint closure versions fail before Journal append or commit', async () => {
   const input = submissionInput();
-  const legacyId = `checkpoint-closure:${input.checkpoint.id.value}`;
-  input.closurePort.records.set(legacyId, {
+  const canonicalId = `checkpoint-closure:${checkpointCommitId(input.checkpoint)}`;
+  input.closurePort.records.set(canonicalId, {
     closureKind: 'checkpoint',
     compatibilityVersion: 3 as never,
-    closureId: legacyId,
+    closureId: canonicalId,
     checkpointId: input.checkpoint.id,
     source: 'agent-tool',
     outcome: input.checkpoint.outcome,
@@ -1042,10 +930,9 @@ test('unsupported persisted checkpoint closure versions fail before Journal appe
   assert.equal(input.closurePort.committed.length, 0);
 });
 
-test('checkpoint closure compatibility declares the sunset boundary and rejects unsupported versions', () => {
+test('checkpoint closure compatibility rejects unsupported versions', () => {
   assert.equal(CHECKPOINT_CLOSURE_COMPATIBILITY.current.version, 2);
   assert.equal(CHECKPOINT_CLOSURE_COMPATIBILITY.current.scope, 'checkpoint-commit-id');
-  assert.equal(CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.sunsetCondition.includes('remove after'), true);
   assert.throws(
     () => {
       try {

@@ -12,11 +12,9 @@ import {
 import {
   DETERMINISTIC_INSPECT_TOOL_NAME,
   DeterministicInspectRoute,
-  LegacyInternalRouteAdapter,
   OperationAdapterError,
   WorkspaceCodeSearchFunctions,
   createAgentReachWebSearchProvider,
-  type LegacyInternalExecutionContext,
   type OperationExecutionRequest,
 } from '../../../packages/adapters/operations/src/index.js';
 
@@ -251,123 +249,6 @@ test('inspect scope expansion fails explicitly before any result is claimed', as
       assert.equal(error.failure.operationId.value, operationId.value);
       return true;
     },
-  );
-});
-
-test('legacy adapter preserves entry identity, scope, and exact thrown errors without fallback execution', async () => {
-  const thrown = new Error('legacy tool failed');
-  const contexts: LegacyInternalExecutionContext[] = [];
-  let calls = 0;
-  const adapter = new LegacyInternalRouteAdapter({
-    entryId: 'internal.tool.one',
-    async execute(context) {
-      calls += 1;
-      contexts.push(context);
-      throw thrown;
-    },
-  });
-
-  await assert.rejects(
-    () => adapter.execute(request({ toolName: 'legacy.internal.one' })),
-    (error) => error === thrown,
-  );
-  assert.equal(calls, 1);
-  assert.equal(contexts.length, 1);
-  assert.equal(contexts[0].entryId, 'internal.tool.one');
-  assert.equal(contexts[0].operationId.value, operationId.value);
-  assert.deepEqual(contexts[0].scope, effectiveScope);
-  assert.equal(contexts[0].inputRef, 'artifact://input/one');
-});
-
-test('legacy adapter wraps successful output under the old entry identity', async () => {
-  const adapter = new LegacyInternalRouteAdapter({
-    entryId: 'internal.tool.two',
-    async execute(context) {
-      return {
-        outputRef: `artifact://legacy/${context.entryId}/custom`,
-        outputDigest: 'sha256:legacy-output',
-        evidenceRefs: [{
-          evidenceId: id('evidence', 'legacy-success'),
-          kind: 'tool',
-          source: 'legacy-test',
-          locator: 'legacy://success',
-          scope: effectiveScope,
-        }],
-      };
-    },
-  });
-
-  const observation = await adapter.execute(request({ toolName: 'legacy.internal.two' }));
-
-  assert.equal(observation.operationId.value, operationId.value);
-  assert.equal(observation.outputRef, 'artifact://legacy/internal.tool.two/custom');
-  assert.equal(observation.outputDigest, 'sha256:legacy-output');
-  assert.equal(observation.evidenceRefs.length, 1);
-  assert.equal(observation.evidenceRefs[0].source, 'legacy-test');
-  assert.deepEqual(observation.evidenceRefs[0].scope, effectiveScope);
-});
-
-test('legacy adapter rejects incomplete output instead of inventing an artifact', async () => {
-  const adapter = new LegacyInternalRouteAdapter({
-    entryId: 'internal.tool.incomplete',
-    async execute() { return undefined; },
-  });
-
-  await assert.rejects(
-    () => adapter.execute(request()),
-    (error) => error instanceof OperationAdapterError
-      && error.failure.failureClass === 'contract'
-      && /complete output/.test(error.failure.message),
-  );
-});
-
-test('legacy adapter rejects evidence outside the effective scope', async () => {
-  const adapter = new LegacyInternalRouteAdapter({
-    entryId: 'internal.tool.foreign',
-    async execute() {
-      return {
-        outputRef: 'artifact://legacy/foreign/output',
-        outputDigest: 'sha256:foreign',
-        evidenceRefs: [{
-          evidenceId: id('evidence', 'foreign-evidence'),
-          kind: 'tool',
-          source: 'legacy-test',
-          locator: 'legacy://foreign',
-          scope: { ...effectiveScope, taskId: id('task', 'task-b') },
-        }],
-      };
-    },
-  });
-
-  await assert.rejects(
-    () => adapter.execute(request()),
-    (error) => error instanceof OperationAdapterError
-      && /scope/.test(error.failure.message),
-  );
-});
-
-test('legacy adapter rejects evidence with a broader scope than the operation', async () => {
-  const adapter = new LegacyInternalRouteAdapter({
-    entryId: 'internal.tool.broad',
-    async execute() {
-      return {
-        outputRef: 'artifact://legacy/broad/output',
-        outputDigest: 'sha256:broad',
-        evidenceRefs: [{
-          evidenceId: id('evidence', 'broad-evidence'),
-          kind: 'tool',
-          source: 'legacy-test',
-          locator: 'legacy://broad',
-          scope: { organId },
-        }],
-      };
-    },
-  });
-
-  await assert.rejects(
-    () => adapter.execute(request()),
-    (error) => error instanceof OperationAdapterError
-      && /scope/.test(error.failure.message),
   );
 });
 

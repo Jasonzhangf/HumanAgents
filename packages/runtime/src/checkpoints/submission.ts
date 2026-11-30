@@ -77,28 +77,18 @@ export const CHECKPOINT_CLOSURE_COMPATIBILITY = {
     version: 2,
     scope: 'checkpoint-commit-id',
   },
-  legacy: {
-    version: 1,
-    scope: 'checkpoint-id',
-    sunsetCondition: 'remove after all supported closure stores contain no legacy checkpoint-id records',
-  },
 } as const;
 
 export function assertSupportedCheckpointClosureCompatibilityVersion(
   version: number,
 ): asserts version is CheckpointClosureCompatibilityVersion {
-  if (version !== CHECKPOINT_CLOSURE_COMPATIBILITY.current.version
-    && version !== CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version) {
+  if (version !== CHECKPOINT_CLOSURE_COMPATIBILITY.current.version) {
     throw new CheckpointSubmissionError(`unsupported checkpoint closure compatibility version: ${String(version)}`);
   }
 }
 
 function checkpointClosureId(checkpoint: Pick<Checkpoint, 'id' | 'scope'>): string {
   return `checkpoint-closure:${checkpointCommitId(checkpoint)}`;
-}
-
-function legacyCheckpointClosureId(checkpoint: Pick<Checkpoint, 'id'>): string {
-  return `checkpoint-closure:${checkpoint.id.value}`;
 }
 
 function sameCheckpointClosureContent(left: CheckpointClosureRecord, right: CheckpointClosureRecord): boolean {
@@ -144,40 +134,19 @@ async function readCheckpointClosure(
 ): Promise<ClosureRecord | null> {
   assertSupportedCheckpointClosureCompatibilityVersion(CHECKPOINT_CLOSURE_COMPATIBILITY.current.version);
   const scoped = await port.read(checkpointClosureId(checkpoint));
-  if (scoped) {
-    if ('closureKind' in scoped && scoped.closureKind === 'checkpoint') {
-      if (scoped.closureId !== checkpointClosureId(checkpoint)) {
-        throw new CheckpointSubmissionError('checkpoint closure identity does not match its canonical key');
-      }
-      assertStoredCheckpointClosureVersion(scoped, CHECKPOINT_CLOSURE_COMPATIBILITY.current.version);
-      if (!closureMatchesCheckpoint(scoped, checkpoint)) {
-        throw new CheckpointSubmissionError(
-          `canonical checkpoint closure v${CHECKPOINT_CLOSURE_COMPATIBILITY.current.version} does not match the checkpoint`,
-        );
-      }
+  if (!scoped) return null;
+  if ('closureKind' in scoped && scoped.closureKind === 'checkpoint') {
+    if (scoped.closureId !== checkpointClosureId(checkpoint)) {
+      throw new CheckpointSubmissionError('checkpoint closure identity does not match its canonical key');
     }
-    return scoped;
+    assertStoredCheckpointClosureVersion(scoped, CHECKPOINT_CLOSURE_COMPATIBILITY.current.version);
+    if (!closureMatchesCheckpoint(scoped, checkpoint)) {
+      throw new CheckpointSubmissionError(
+        `canonical checkpoint closure v${CHECKPOINT_CLOSURE_COMPATIBILITY.current.version} does not match the checkpoint`,
+      );
+    }
   }
-
-  assertSupportedCheckpointClosureCompatibilityVersion(CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version);
-  const legacy = await port.read(legacyCheckpointClosureId(checkpoint));
-  if (!legacy) return null;
-  if (
-    !('closureKind' in legacy)
-    || legacy.closureKind !== 'checkpoint'
-    || legacy.closureId !== legacyCheckpointClosureId(checkpoint)
-  ) {
-    throw new CheckpointSubmissionError(
-      `legacy checkpoint closure v${CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version} does not match the checkpoint`,
-    );
-  }
-  assertStoredCheckpointClosureVersion(legacy, CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version);
-  if (!closureMatchesCheckpoint(legacy, checkpoint)) {
-    throw new CheckpointSubmissionError(
-      `legacy checkpoint closure v${CHECKPOINT_CLOSURE_COMPATIBILITY.legacy.version} does not match the checkpoint`,
-    );
-  }
-  return legacy;
+  return scoped;
 }
 
 function asSubmissionError(error: unknown): CheckpointSubmissionError {
