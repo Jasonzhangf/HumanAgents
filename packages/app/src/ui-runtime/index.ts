@@ -694,7 +694,6 @@ export async function startUiRuntime(options: UiRuntimeLaunchOptions): Promise<U
           coldExecution: {
             resolveColdExecutionResumeRequest: composition.resolveColdExecutionResumeRequest,
             readColdExecutionSource: composition.readColdExecutionSource,
-            admitSegment: composition.admitSegment,
             readIncarnationBinding: composition.readIncarnationBinding,
             recoverOriginalTurn: composition.recoverOriginalTurn,
             createResumedExecutionDriver: composition.createResumedExecutionDriver,

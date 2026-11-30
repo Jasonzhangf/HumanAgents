@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { id, type ActiveTurnCaptureBody, type ContextHistoryRecord, type JournalCommitRef, type ScopeRef, type WorkAssignment } from '../../../packages/contracts/src/index.js';
 import { validateContextHistoryRecord } from '../../../packages/contracts/src/agent-loop.js';
-import type { ResumedTurnSegmentOpened } from '../../../packages/contracts/src/active-turn-segments.js';
 import { JsonlOrganJournal, type JournalRecord } from '../../../packages/adapters/jsonl/src/index.js';
 import { AgentLoopRuntime, type AgentLoopStartRequest } from '../../../packages/runtime/src/agent-loop/runtime.js';
 import { frozenTurnCloseRef } from '../../../packages/runtime/src/checkpoints/closure.js';
@@ -130,7 +129,7 @@ test('public incarnation handoff preserves the exact same-turn context with a fr
   const authorityCommitRef = receipt(await journal.append({ kind: 'event', scope, commitId: 'current-grant', payload: { kind: 'grant-fixture', permissionRevision: 'current-permission' } }));
   const businessRegistrationCommitRef = receipt(await journal.append({ kind: 'event', scope, commitId: 'segment-registration', payload: { kind: 'registration-fixture', requestRef: 'cold-segment-request' } }));
   const businessTurnRef = { businessTurnId: original.turn!.identity.turnId, bindingCommitRef: bindingRef, execution: { runtimeId: original.agentRuntimeId, executionEpoch: original.executionEpoch } };
-  const segment: ResumedTurnSegmentOpened = {
+  const segment = {
     kind: 'segment-opened', segmentId: 'cold-segment-2', businessTurnRef,
     predecessor: { segmentId: businessTurnRef.businessTurnId, recoveryAssetsReceiptRef: 'exact-original-recovery-receipt' },
     binding: { businessTurnRef, assignment, scope, execution: { runtimeId: original.agentRuntimeId, executionEpoch: 2 }, incarnation: { runtimeId: original.agentRuntimeId, generation: 1, agentInstanceId: 'cold-instance-2', roleId: 'humanagent.ui-runtime.provider-execution', taskId: assignment.taskId, assignmentId: assignment.assignmentId, executionEpoch: 2 } },
@@ -140,7 +139,12 @@ test('public incarnation handoff preserves the exact same-turn context with a fr
   const verifiedBefore = await journal.verify();
   const targetHeadBefore = (await port.readContextHistory({ scope, agentRuntimeId: segment.binding.incarnation.runtimeId, limit: 1 })).currentContextCommitRef;
   assert.deepEqual(targetHeadBefore, sourceRef);
-  const resumed = await AgentLoopRuntime.resumeIncarnation({ ...original, permissionRevision: 'current-permission' }, port, { segment, sourceContextCommitRef: sourceRef });
+  const resumed = await AgentLoopRuntime.resumeIncarnation({ ...original, permissionRevision: 'current-permission' }, port, {
+    incarnation: segment.binding.incarnation,
+    assignment,
+    scope,
+    sourceContextCommitRef: sourceRef,
+  });
   const installed = resumed.contextHistoryRecord();
   const installedRef = resumed.contextCommitRef();
   if (!installedRef) throw new Error('incarnation context was not installed');
@@ -219,67 +223,6 @@ test('public incarnation handoff preserves the exact same-turn context with a fr
   assert.equal(port.commits.length, commitsBeforeHistorical, 'rejected ordinary restore must not publish');
   assert.equal(port.reads.length, readsBeforeHistorical, 'rejected ordinary restore must fail before exact context read');
 
-  const wrongBusinessTurnRef = { ...segment.businessTurnRef, businessTurnId: 'different-business-turn' };
-  const wrongSegment: ResumedTurnSegmentOpened = {
-    ...segment,
-    businessTurnRef: wrongBusinessTurnRef,
-    binding: { ...segment.binding, businessTurnRef: wrongBusinessTurnRef },
-  };
-  await assert.rejects(
-    () => AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
-      binding: { kind: 'segment', segment: wrongSegment },
-      contextCommitRef: installedRef,
-      exact: { checkpointId: null },
-    }),
-    /historical segment does not bind the original business turn/,
-  );
-  assert.equal(port.commits.length, commitsBeforeHistorical, 'rejected historical binding must not publish');
-  assert.equal(port.reads.length, readsBeforeHistorical, 'rejected historical binding must fail before exact context read');
-
-  await assert.rejects(
-    () => AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
-      binding: { kind: 'segment', segment },
-      contextCommitRef: sourceRef,
-      exact: { checkpointId: null },
-    }),
-    /exact committed context does not match the historical physical binding/,
-  );
-  assert.equal(port.commits.length, commitsBeforeHistorical, 'rejected exact context must not publish');
-  assert.equal(port.reads.length, readsBeforeHistorical + 1, 'rejected exact context must read that exact context once');
-  const readsBeforeCorrectHistorical = port.reads.length;
-
-  const journalBeforeHistorical = await journal.verify();
-  const historical = await AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
-    binding: { kind: 'segment', segment },
-    contextCommitRef: installedRef,
-    exact: { checkpointId: null },
-  });
-  assert.equal(historical.recovery.stage, 'closure-absent');
-  assert.equal(historical.recovery.advance, 'resume-same-turn');
-  assert.equal(historical.recovery.turnId, original.turn!.identity.turnId);
-  assert.deepEqual(readKeys, [frozenTurnCloseRef(original.turn!.identity)], 'recovery must use the original admitted identity key');
-  assert.equal(historical.loop.contextCommitRef()?.commitId, installedRef.commitId);
-  assert.deepEqual(historical.loop.contextHistoryRecord(), installed);
-  assert.equal(historical.loop.snapshot().modeState.agentRuntimeId, segment.binding.execution.runtimeId);
-  assert.equal(historical.loop.snapshot().modeState.executionEpoch, 2);
-  assert.equal(historical.loop.snapshot().lease.executionEpoch, 2);
-  assert.equal(original.turn!.identity.executionEpoch, 1);
-  assert.notEqual(historical.loop.snapshot().modeState.executionEpoch, original.turn!.identity.executionEpoch);
-  assert.deepEqual(original.turn!.identity, identityBeforeHistorical, 'historical restore must not mutate the original admitted identity');
-  assert.equal(historical.loop.currentTurnTransition().phase, 'open');
-  assert.equal(historical.loop.currentTurnTransition().turnOwnerRef, original.turn!.ownerId);
-  assert.equal(port.commits.length, commitsBeforeHistorical, 'historical restore must not publish a context');
-  assert.equal(port.reads.length, readsBeforeCorrectHistorical + 1, 'historical restore must read exactly one committed context');
-  assert.equal(port.reads.at(-1)?.commitId, installedRef.commitId);
-  const journalAfterHistorical = await journal.verify();
-  assert.equal(journalAfterHistorical.valid, true);
-  assert.deepEqual(journalAfterHistorical.records, journalBeforeHistorical.records, 'historical restore must not change the journal prefix');
-  assert.equal(
-    journalAfterHistorical.records.filter((row) => row.payload?.kind === 'segment-opened').length,
-    journalBeforeHistorical.records.filter((row) => row.payload?.kind === 'segment-opened').length,
-    'historical restore must not open a new segment',
-  );
-
   const initialBody: ActiveTurnCaptureBody = {
     version: 1,
     binding: {
@@ -311,9 +254,57 @@ test('public incarnation handoff preserves the exact same-turn context with a fr
     cut: { pauseId: 'cold-pause', lastSeq: 0, producersDrained: true, frozenAt: '2026-10-13T00:00:00.000Z' },
     completionRefs: [],
   };
+  await assert.rejects(
+    () => AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
+      binding: { bindingCommitRef: bindingRef, binding: { ...initialBody.binding, admittedTurn: { ...initialBody.binding.admittedTurn, turnId: 'different-business-turn' } } },
+      contextCommitRef: sourceRef,
+      exact: { checkpointId: null },
+    }),
+    /historical binding does not bind/,
+  );
+  assert.equal(port.commits.length, commitsBeforeHistorical, 'rejected historical binding must not publish');
+  assert.equal(port.reads.length, readsBeforeHistorical, 'rejected historical binding must fail before exact context read');
+
+  await assert.rejects(
+    () => AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
+      binding: { bindingCommitRef: bindingRef, binding: initialBody.binding },
+      contextCommitRef: installedRef,
+      exact: { checkpointId: null },
+    }),
+    /exact committed context does not match the historical physical binding/,
+  );
+  assert.equal(port.commits.length, commitsBeforeHistorical, 'rejected exact context must not publish');
+  assert.equal(port.reads.length, readsBeforeHistorical + 1, 'rejected exact context must read that exact context once');
+
+  const journalBeforeHistorical = await journal.verify();
+  const historical = await AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
+    binding: { bindingCommitRef: bindingRef, binding: initialBody.binding },
+    contextCommitRef: sourceRef,
+    exact: { checkpointId: null },
+  });
+  assert.equal(historical.recovery.stage, 'closure-absent');
+  assert.equal(historical.recovery.advance, 'resume-same-turn');
+  assert.equal(historical.recovery.turnId, original.turn!.identity.turnId);
+  assert.deepEqual(readKeys, [frozenTurnCloseRef(original.turn!.identity)], 'recovery must use the original admitted identity key');
+  assert.equal(historical.loop.contextCommitRef()?.commitId, sourceRef.commitId);
+  assert.deepEqual(historical.loop.contextHistoryRecord(), source);
+  assert.equal(historical.loop.snapshot().modeState.agentRuntimeId, initialBody.binding.execution.runtimeId);
+  assert.equal(historical.loop.snapshot().modeState.executionEpoch, 1);
+  assert.equal(historical.loop.snapshot().lease.executionEpoch, 1);
+  assert.equal(original.turn!.identity.executionEpoch, 1);
+  assert.deepEqual(original.turn!.identity, identityBeforeHistorical, 'historical restore must not mutate the original admitted identity');
+  assert.equal(historical.loop.currentTurnTransition().phase, 'open');
+  assert.equal(historical.loop.currentTurnTransition().turnOwnerRef, original.turn!.ownerId);
+  assert.equal(port.commits.length, commitsBeforeHistorical, 'historical restore must not publish a context');
+  assert.equal(port.reads.length, readsBeforeHistorical + 2, 'historical restore must read exactly one committed context');
+  assert.equal(port.reads.at(-1)?.commitId, sourceRef.commitId);
+  const journalAfterHistorical = await journal.verify();
+  assert.equal(journalAfterHistorical.valid, true);
+  assert.deepEqual(journalAfterHistorical.records, journalBeforeHistorical.records, 'historical restore must not change the journal prefix');
+
   const readsBeforeV1 = port.reads.length;
   const v1 = await AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
-    binding: { kind: 'initial', initial: { bindingCommitRef: bindingRef, body: initialBody } },
+    binding: { bindingCommitRef: bindingRef, binding: initialBody.binding },
     contextCommitRef: sourceRef,
     exact: { checkpointId: null },
   });
@@ -322,27 +313,6 @@ test('public incarnation handoff preserves the exact same-turn context with a fr
   assert.equal(v1.loop.snapshot().lease.executionEpoch, 1);
   assert.equal(port.reads.length, readsBeforeV1 + 1, 'v1 historical restore must read exactly one committed context');
   assert.deepEqual((await journal.verify()).records, journalAfterHistorical.records, 'v1 historical restore must not change the journal');
-
-  const readsBeforeInitialOpen = port.reads.length;
-  const initialOpen = await AgentLoopRuntime.restoreHistoricalTurn(historicalRequest, port, {
-    binding: {
-      kind: 'initial-open',
-      initial: {
-        kind: 'initial-open',
-        anchor: { bindingCommitRef: bindingRef, recordsThroughCommitRef: bindingRef },
-        binding: initialBody.binding,
-        initialInput: initialBody.initialInput,
-      },
-    },
-    contextCommitRef: sourceRef,
-    exact: { checkpointId: null },
-  });
-  assert.equal(initialOpen.recovery.stage, 'closure-absent');
-  assert.equal(initialOpen.recovery.advance, 'resume-same-turn');
-  assert.equal(initialOpen.loop.snapshot().modeState.executionEpoch, 1);
-  assert.equal(initialOpen.loop.snapshot().lease.executionEpoch, 1);
-  assert.equal(port.reads.length, readsBeforeInitialOpen + 1, 'initial-open historical restore must read exactly one committed context');
-  assert.deepEqual((await journal.verify()).records, journalAfterHistorical.records, 'initial-open historical restore must not change the journal');
 
   const historicalActor = { agentRuntimeId: historical.loop.snapshot().modeState.agentRuntimeId, leaseId: historical.loop.snapshot().lease.leaseId };
   const closedScope = await historical.loop.closeObservationScope(historicalActor);

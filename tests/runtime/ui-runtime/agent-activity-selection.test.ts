@@ -14,25 +14,18 @@ import {
   type TaskActualExecutionGraphNode,
   type TaskActualExecutionGraphSnapshot,
   type TaskActualExecutionOrphanChildDeliveryNode,
-  type TaskActualExecutionResumedSegmentNode,
   type TaskId,
   type TaskRuntimeIncarnation,
   type TurnClosureReference,
   type WorkAssignment,
   type WorkResult,
 } from '../../../packages/contracts/src/index.js';
-import type {
-  ActiveTurnSegmentBinding,
-  OriginalBusinessTurnRef,
-  ResumedTurnSegmentOpened,
-} from '../../../packages/contracts/src/active-turn-segments.js';
 import {
   selectTaskActualExecutionGraph,
   type AgentActivityActiveSource,
   type AgentActivityGraphChildDeliverySource,
   type AgentActivityGraphChildInvocationSource,
   type AgentActivityNativeSource,
-  type AgentActivityResumedSource,
   type SelectTaskActualExecutionGraphInput,
 } from '../../../packages/runtime/src/observation/agent-activity.js';
 
@@ -193,83 +186,6 @@ const businessClosure: TurnClosureReference = {
   closedAt: '2026-10-18T00:00:00.000Z',
 };
 
-const originalBusinessTurnRef: OriginalBusinessTurnRef = {
-  businessTurnId: 'turn-2',
-  bindingCommitRef: activeCommit,
-  execution: { runtimeId: 'native-runtime-1', executionEpoch: 1 },
-};
-
-function segment(
-  segmentId: string,
-  predecessorSegmentId: string,
-  phase: number,
-  predecessorOverride?: ResumedTurnSegmentOpened['predecessor'],
-): { readonly opened: ResumedTurnSegmentOpened; readonly openedCommitRef: JournalCommitRef; readonly source: AgentActivityResumedSource } {
-  const segmentIncarnation = incarnation(
-    'native-runtime-2',
-    phase,
-    `agent-instance-${segmentId}`,
-    `assignment-${segmentId}`,
-    phase + 2,
-  );
-  const assignment = workAssignment(`assignment-${segmentId}`, {
-    pipelineNodeId: 'node-resumed',
-    attempt: phase,
-    executionEpoch: 1,
-    objective: `resume ${segmentId}`,
-  });
-  const binding: ActiveTurnSegmentBinding = {
-    businessTurnRef: originalBusinessTurnRef,
-    assignment,
-    execution: { runtimeId: 'native-runtime-2', executionEpoch: segmentIncarnation.executionEpoch },
-    incarnation: segmentIncarnation,
-    scope: SCOPE,
-  };
-  const opened: ResumedTurnSegmentOpened = {
-    kind: 'segment-opened',
-    segmentId,
-    businessTurnRef: originalBusinessTurnRef,
-    predecessor: predecessorOverride ?? {
-      segmentId: predecessorSegmentId,
-      recoveryAssetsReceiptRef: `receipt:${predecessorSegmentId}`,
-    },
-    binding,
-    authorityCommitRef: commit(`commit-authority-${segmentId}`, 10 + phase),
-    businessRegistrationCommitRef: commit(`commit-registration-${segmentId}`, 20 + phase),
-    requestRef: `request-${segmentId}`,
-    inputIdentity: { requestRef: `request-${segmentId}`, digest: `sha256:${String(phase).repeat(64)}` },
-  };
-  const openedCommitRef = commit(`commit-opened-${segmentId}`, 30 + phase);
-  return {
-    opened,
-    openedCommitRef,
-    source: {
-      sourceId: `resumed-segment-${segmentId}`,
-      ownerId: 'runtime-context',
-      commitRefs: [],
-      evidenceRefs: [evidence(`resumed-${segmentId}`)],
-      boundLive: false,
-      terminalCommitRefs: phase === 1 ? [closureCommit] : [],
-      opened,
-      openedCommitRef,
-    },
-  };
-}
-
-const firstSegment = segment('segment-1', 'segment-0', 1);
-const secondSegment = segment('segment-2', 'segment-1', 2);
-const initialOpenSegment = segment('segment-initial-open', 'turn-2', 3, {
-  segmentId: 'turn-2',
-  initialOpen: { bindingCommitRef: activeCommit, recordsThroughCommitRef: activeCommit },
-});
-const mismatchedInitialOpenSegment = segment('segment-initial-open-mismatch', 'turn-2', 4, {
-  segmentId: 'turn-2',
-  initialOpen: {
-    bindingCommitRef: commit('commit-foreign-binding', 88),
-    recordsThroughCommitRef: commit('commit-foreign-record', 89),
-  },
-});
-
 const childAssignment = workAssignment('assignment-child', {
   pipelineNodeId: 'node-child',
   attempt: 1,
@@ -348,7 +264,6 @@ function baseInput(overrides: Partial<SelectTaskActualExecutionGraphInput> = {})
     taskScope: TASK_SCOPE,
     nativeAllocations: [],
     activeTurns: [],
-    resumedSegments: [],
     rawChildInvocations: [],
     childDeliveries: [],
     businessClosures: [],
@@ -425,12 +340,6 @@ test('maps exact turn and segment identities and only emits proven relations', (
     },
     nativeAllocations: [nativeSource],
     activeTurns: [activeSource],
-    resumedSegments: [
-      firstSegment.source,
-      secondSegment.source,
-      initialOpenSegment.source,
-      mismatchedInitialOpenSegment.source,
-    ],
     rawChildInvocations: [childInvocationSource],
     childDeliveries: [childDeliverySource, orphanDeliverySource],
     businessClosures: [{ closure: businessClosure, commitRef: closureCommit }],
@@ -448,19 +357,6 @@ test('maps exact turn and segment identities and only emits proven relations', (
     'native allocation node missing',
   );
   assert.equal(nativeNode.currency, 'historical');
-  const resumed = nodes.filter(
-    (node): node is TaskActualExecutionResumedSegmentNode => node.kind === 'resumed-segment',
-  );
-  assert.deepEqual(
-    resumed.map((node) => node.segmentId).sort(),
-    ['segment-1', 'segment-2', 'segment-initial-open', 'segment-initial-open-mismatch'],
-  );
-  assert.equal(resumed.every((node) => node.segmentState.status === 'opened'), true);
-  assert.equal(
-    resumed.find((node) => node.segmentId === 'segment-1')!.terminalCommitRefs.length,
-    0,
-    'a business closure never becomes a physical segment terminal',
-  );
   const invocation = nodes.find(
     (node): node is TaskActualExecutionChildInvocationNode => node.kind === 'child-invocation',
   );
@@ -473,48 +369,11 @@ test('maps exact turn and segment identities and only emits proven relations', (
   assert.equal(invocationNode.linkage.status, 'linked');
   assert.equal(snapshot.history.status, 'recorded');
   if (snapshot.history.status !== 'recorded') return;
-  const segmentOneId = resumed.find((node) => node.segmentId === 'segment-1')!.nodeId;
-  const segmentTwoId = resumed.find((node) => node.segmentId === 'segment-2')!.nodeId;
-  assert.equal(
-    snapshot.history.edges.some((edge) =>
-      edge.kind === 'precedes' && edge.fromNodeId === segmentOneId && edge.toNodeId === segmentTwoId),
-    true,
-  );
   assert.equal(
     snapshot.history.edges.some((edge) =>
       edge.kind === 'delegates-child'
       && edge.fromNodeId === activeNode.nodeId
       && edge.toNodeId === invocationNode.nodeId),
     true,
-  );
-  assert.equal(
-    snapshot.history.edges.some((edge) => edge.kind === 'contains' && edge.toNodeId === segmentTwoId),
-    true,
-  );
-  const initialOpenNode = requireNode(
-    resumed.find((node) => node.segmentId === 'segment-initial-open'),
-    'initial-open resumed segment node missing',
-  );
-  const mismatchedNode = requireNode(
-    resumed.find((node) => node.segmentId === 'segment-initial-open-mismatch'),
-    'mismatched initial-open resumed segment node missing',
-  );
-  assert.equal(
-    snapshot.history.edges.some((edge) =>
-      edge.kind === 'precedes'
-      && edge.fromNodeId === activeNode.nodeId
-      && edge.toNodeId === initialOpenNode.nodeId),
-    true,
-    'a proven initial-open anchor precedes from the exact original active-turn node',
-  );
-  assert.deepEqual(
-    {
-      edge: snapshot.history.edges.some((edge) =>
-        edge.kind === 'precedes' && edge.toNodeId === mismatchedNode.nodeId),
-      unresolved: snapshot.history.ungrouped.some((entry) =>
-        entry.kind === 'precedes' && entry.nodeId === mismatchedNode.nodeId),
-    },
-    { edge: false, unresolved: true },
-    'a mismatched initial-open anchor stays unresolved and emits no precedes edge',
   );
 });

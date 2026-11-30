@@ -26,7 +26,6 @@ import {
   type WorkAssignment,
   type WorkResult,
 } from '@humanagent/contracts';
-import { originalBusinessTurnRefFromBinding } from '../../packages/contracts/src/active-turn-segments.js';
 import { ContractError as SourceContractError } from '../../packages/contracts/src/errors.js';
 import {
   type InspectionExecutableCheck,
@@ -252,13 +251,5 @@ test('public consumer names the active-turn raw identity apart from the Provider
   // @ts-expect-error the narrow raw fact identity cannot satisfy the Provider-wide identity
   const rawIsNotProviderWide: ProviderExecutionIdentityRef = rawExecution;
   void rawIsNotProviderWide;
-});
-
-test('initial-open anchor derives businessTurnRef from binding', () => {
-  const bindingCommitRef = { commitId: 'commit-binding-a', journalSeq: 6, recordDigest: 'sha256:' + 'b'.repeat(64) };
-  const businessTurnRef = originalBusinessTurnRefFromBinding(bindingCommitRef, baseBody.binding);
-  assert.equal(businessTurnRef.businessTurnId, admittedTurn.turnId);
-  assert.equal(businessTurnRef.bindingCommitRef.journalSeq, bindingCommitRef.journalSeq);
-  assert.equal(businessTurnRef.execution.executionEpoch, execution.executionEpoch);
 });
 

@@ -1,6 +1,5 @@
 import type { JsonlOrganJournal } from '../../../adapters/jsonl/src/index.js';
 import {
-  createJsonlActiveTurnSegmentJournal,
   decodeActiveTurnRecords,
   listTaskActiveTurnBindings,
 } from '../../../adapters/jsonl/src/active-turn.js';
@@ -16,7 +15,6 @@ import type {
   TaskId,
 } from '../../../contracts/src/index.js';
 import { id } from '../../../contracts/src/index.js';
-import { activeTurnSegmentCommitId } from '../../../contracts/src/active-turn-segments.js';
 import type { RuntimeReadFailure, RuntimeReadResult } from '../../../ui/contracts/runtime.js';
 import type { CallUsageInput } from './call-usage-read.js';
 
@@ -179,16 +177,8 @@ async function taskRows(options: JournalCallUsageReaderOptions, taskIds: readonl
   }
   for (const binding of [...bindings].sort((left, right) => left.commitRef.journalSeq - right.commitRef.journalSeq)) {
     const businessTurnId = binding.binding.admittedTurn.turnId;
-    const segmentJournal = createJsonlActiveTurnSegmentJournal({ journal: options.controlJournal, businessTurnId });
     for (const record of decodeActiveTurnRecords(records, businessTurnId)) {
       accept(record, businessTurnId, suffix => activeTurnCommitId(businessTurnId, suffix));
-    }
-    const segments = await segmentJournal.readSegments(businessTurnId);
-    for (const segment of segments) {
-      const recordsForSegment = await segmentJournal.readSegmentRecords({ businessTurnId, segmentId: segment.segmentId });
-      for (const record of recordsForSegment) {
-        accept(record, businessTurnId, suffix => activeTurnSegmentCommitId(segment.segmentId, suffix));
-      }
     }
   }
   return fold.rows();

@@ -20,12 +20,9 @@ import type {
 } from '../../../contracts/src/index.js';
 import { validateTaskAgentActivitySelectionQuery } from '../../../contracts/src/agent-activity.js';
 import { sameTaskExecutionInstanceIdentity } from '../../../contracts/src/index.js';
-import { activeTurnSegmentCommitId } from '../../../contracts/src/active-turn-segments.js';
-import type { ResumedTurnSegmentOpened } from '../../../contracts/src/active-turn-segments.js';
 import type { JsonlOrganJournal, JournalRecord } from '../../../adapters/jsonl/src/index.js';
 import { resolveTaskFlowGuidanceFromBinding } from '../../../core/src/task-flow-definition.js';
 import {
-  createJsonlActiveTurnSegmentJournal,
   decodeActiveTurnRecords,
   listTaskActiveTurnBindings,
   selectActiveTurnCommitRefs,
@@ -33,7 +30,6 @@ import {
 import { decodeTaskIdentityRecords } from '../../../adapters/jsonl/src/task-identities.js';
 import {
   closureFromRecord,
-  readCommittedNativeSegmentSource,
 } from '../checkpoint-journal.js';
 import {
   type DurableJournalReadResult,
@@ -58,7 +54,6 @@ import {
   type AgentActivityNativeSource,
   type AgentActivityPlannerSource,
   type AgentActivityPoolSource,
-  type AgentActivityResumedSource,
   type AgentActivityReviewSource,
 } from '../../../runtime/src/observation/agent-activity.js';
 import type { AgentRuntimePoolManager } from '../../../runtime/src/orchestration/runtime-pool.js';
@@ -263,7 +258,6 @@ function detailFields(
 export interface TaskAgentActivityCoreSources {
   readonly nativeAllocations: readonly AgentActivityNativeSource[];
   readonly activeTurns: readonly AgentActivityActiveSource[];
-  readonly resumedSegments: readonly AgentActivityResumedSource[];
   readonly unavailableSources: readonly TaskAgentActivityUnavailableSource[];
 }
 
@@ -295,18 +289,11 @@ interface AssembledTaskAgentActivityCoreContext {
   readonly taskScope: TaskIdentityScope;
   readonly controlRecords: readonly JournalRecord[];
   readonly activeSources: readonly DecodedActiveTurnSource[];
-  readonly segmentSources: readonly DecodedResumedSegmentSource[];
 }
 
 interface DecodedActiveTurnSource {
   readonly binding: Awaited<ReturnType<typeof listTaskActiveTurnBindings>>[number]['binding'];
   readonly bindingCommitRef: JournalCommitRef;
-  readonly entries: readonly ActiveTurnJournalRecord[];
-}
-
-interface DecodedResumedSegmentSource {
-  readonly opened: ResumedTurnSegmentOpened;
-  readonly openedCommitRef: JournalCommitRef;
   readonly entries: readonly ActiveTurnJournalRecord[];
 }
 
@@ -520,9 +507,7 @@ async function assembleTaskAgentActivityCoreContext(
   const taskScope: TaskIdentityScope = { organId, taskId: options.taskId };
 
   const activeTurns: AgentActivityActiveSource[] = [];
-  const resumedSegments: AgentActivityResumedSource[] = [];
   const activeSources: DecodedActiveTurnSource[] = [];
-  const segmentSources: DecodedResumedSegmentSource[] = [];
   const unavailableSources: TaskAgentActivityUnavailableSource[] = [];
   let bindings: Awaited<ReturnType<typeof listTaskActiveTurnBindings>> = [];
   try {
@@ -554,44 +539,6 @@ async function assembleTaskAgentActivityCoreContext(
         bindingCommitRef: entry.commitRef,
         entries: activeEntries,
       });
-
-      const segmentJournal = createJsonlActiveTurnSegmentJournal({
-        journal: options.controlJournal,
-        businessTurnId,
-      });
-      const openedSegments = await segmentJournal.readSegments(businessTurnId);
-      for (const opened of openedSegments) {
-        const exact = await readCommittedNativeSegmentSource({
-          journal: options.controlJournal,
-          originalAdmittedTurn: entry.binding.admittedTurn,
-          opened,
-        });
-        const segmentEntries = await segmentJournal.readSegmentRecords({
-          businessTurnId,
-          segmentId: exact.opened.segmentId,
-        });
-        resumedSegments.push({
-          sourceId: `resumed-segment:${exact.opened.segmentId}`,
-          ownerId: OWNER_ID,
-          commitRefs: [],
-          evidenceRefs: [],
-          boundLive: undefined,
-          terminalCommitRefs: terminalCommitRefs(
-            controlRecords,
-            exact.opened.businessTurnRef.businessTurnId,
-            exact.opened.binding.assignment.assignmentId,
-            exact.opened.binding.scope,
-            exact.openedCommitRef.journalSeq,
-          ),
-          opened: exact.opened,
-          openedCommitRef: exact.openedCommitRef,
-        });
-        segmentSources.push({
-          opened: exact.opened,
-          openedCommitRef: exact.openedCommitRef,
-          entries: segmentEntries,
-        });
-      }
     }
   } catch (error) {
     return readFailure(
@@ -641,11 +588,10 @@ async function assembleTaskAgentActivityCoreContext(
   return {
     ok: true,
     value: {
-      sources: { nativeAllocations, activeTurns, resumedSegments, unavailableSources },
+      sources: { nativeAllocations, activeTurns, unavailableSources },
       taskScope,
       controlRecords,
       activeSources,
-      segmentSources,
     },
   };
 }
@@ -703,7 +649,6 @@ function selectAndProjectAgentActivity(
     ...(input.currentAuthority === undefined ? {} : { currentAuthority: input.currentAuthority }),
     nativeAllocations: input.core.nativeAllocations,
     activeTurns: input.core.activeTurns,
-    resumedSegments: input.core.resumedSegments,
     childInvocations: input.remainingSources.childInvocations,
     runtimePoolLeases: input.remainingSources.runtimePoolLeases,
     milestoneReviews: input.remainingSources.milestoneReviews,
@@ -749,18 +694,6 @@ function childInvocationEnvelope(
   invocationId: string,
 ): JournalCommitRef | undefined {
   const expected = activeTurnCommitId(turnId, `invocation:${invocationId}`);
-  const found = records.find((record) => record.commitId === expected);
-  if (found === undefined || found.commitId === undefined) return undefined;
-  return { commitId: found.commitId, journalSeq: found.seq, recordDigest: found.recordDigest };
-}
-
-/** Exact committed envelope of one segment child invocation. */
-function segmentChildInvocationEnvelope(
-  records: readonly JournalRecord[],
-  segmentId: string,
-  invocationId: string,
-): JournalCommitRef | undefined {
-  const expected = activeTurnSegmentCommitId(segmentId, `invocation:${invocationId}`);
   const found = records.find((record) => record.commitId === expected);
   if (found === undefined || found.commitId === undefined) return undefined;
   return { commitId: found.commitId, journalSeq: found.seq, recordDigest: found.recordDigest };
@@ -830,7 +763,6 @@ function missingSource(sourceId: string, message: string): TaskAgentActivityUnav
 function assembleChildInvocations(input: {
   readonly taskId: TaskId;
   readonly activeSources: readonly DecodedActiveTurnSource[];
-  readonly segmentSources: readonly DecodedResumedSegmentSource[];
   readonly controlRecords: readonly JournalRecord[];
   readonly work: readonly ReturnedWork[];
 }): {
@@ -847,9 +779,7 @@ function assembleChildInvocations(input: {
     parentLocation: AgentActivityCurrentLocation,
   ): void => {
     for (const record of invocationSnapshots(entries)) {
-      const envelope = isSegment
-        ? segmentChildInvocationEnvelope(input.controlRecords, carrierId, record.invocationId)
-        : childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
+      const envelope = childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
       if (envelope === undefined) {
         unavailableSources.push(missingSource(`child-invocation:${record.invocationId}`, 'child invocation has no committed invocation envelope'));
         continue;
@@ -881,16 +811,6 @@ function assembleChildInvocations(input: {
       businessTurnId: turnId,
     });
   }
-  for (const segment of input.segmentSources) {
-    const segmentId = segment.opened.segmentId;
-    collect(segment.entries, segmentId, true, {
-      instance: { kind: 'incarnation', incarnation: segment.opened.binding.incarnation },
-      assignmentId: segment.opened.binding.assignment.assignmentId,
-      businessTurnId: segment.opened.businessTurnRef.businessTurnId,
-      segmentId,
-    });
-  }
-
   return { sources, unavailableSources };
 }
 
@@ -914,9 +834,7 @@ function childReturnCommits(
     && entry.entry.invocationId === invocation.invocationId
     && entry.entry.kind === invocation.binding.kind);
   if (!returned) return [];
-  const commitId = segment
-    ? activeTurnSegmentCommitId(carrierId, `delivery:${invocation.invocationId}`)
-    : activeTurnCommitId(carrierId, `delivery:${invocation.invocationId}`);
+  const commitId = activeTurnCommitId(carrierId, `delivery:${invocation.invocationId}`);
   const record = records.find((entry) => entry.commitId === commitId);
   const ref = record === undefined ? null : journalCommitRef(record);
   return ref === null ? [] : [ref];
@@ -927,11 +845,9 @@ function childDeliveryEnvelope(
   records: readonly JournalRecord[],
   carrierId: string,
   invocationId: string,
-  segment: boolean,
+  _segment: boolean,
 ): JournalCommitRef | undefined {
-  const commitId = segment
-    ? activeTurnSegmentCommitId(carrierId, `delivery:${invocationId}`)
-    : activeTurnCommitId(carrierId, `delivery:${invocationId}`);
+  const commitId = activeTurnCommitId(carrierId, `delivery:${invocationId}`);
   const record = records.find((entry) => entry.commitId === commitId);
   return record === undefined ? undefined : journalCommitRef(record) ?? undefined;
 }
@@ -956,7 +872,6 @@ interface GraphChildSources {
  */
 function graphChildSources(input: {
   readonly activeSources: readonly DecodedActiveTurnSource[];
-  readonly segmentSources: readonly DecodedResumedSegmentSource[];
   readonly controlRecords: readonly JournalRecord[];
   readonly work: readonly ReturnedWork[];
 }): GraphChildSources {
@@ -1008,9 +923,7 @@ function graphChildSources(input: {
     parentLocation: AgentActivityCurrentLocation,
   ): void => {
     for (const record of invocationSnapshots(entries)) {
-      const envelope = isSegment
-        ? segmentChildInvocationEnvelope(input.controlRecords, carrierId, record.invocationId)
-        : childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
+      const envelope = childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
       if (envelope === undefined) {
         unavailableSources.push(missingSource(
           `child-invocation:${carrierId}:${record.invocationId}`,
@@ -1050,23 +963,6 @@ function graphChildSources(input: {
       },
     );
   }
-  for (const segment of input.segmentSources) {
-    const businessTurnId = segment.opened.businessTurnRef.businessTurnId;
-    const segmentId = segment.opened.segmentId;
-    collectCarrier(
-      segment.entries,
-      segmentId,
-      true,
-      { kind: 'resumed-segment', businessTurnId, segmentId, openedCommitRef: segment.openedCommitRef },
-      {
-        instance: { kind: 'incarnation', incarnation: segment.opened.binding.incarnation },
-        assignmentId: segment.opened.binding.assignment.assignmentId,
-        businessTurnId,
-        segmentId,
-      },
-    );
-  }
-
   const businessClosures: CommittedBusinessClosure[] = [];
   for (const record of input.controlRecords) {
     const commitRef = journalCommitRef(record);
@@ -1196,7 +1092,7 @@ export async function readTaskAgentActivity(
     });
     if (!planner.ok) return projectionFailure(planner.failure);
     const work: ReturnedWork[] = [];
-    for (const source of [...context.activeSources, ...context.segmentSources]) {
+    for (const source of context.activeSources) {
       for (const entry of source.entries) {
         if (entry.kind === 'child-delivery' && entry.entry.kind === 'execution') {
           work.push({ assignment: entry.entry.assignment, result: entry.entry.result });
@@ -1206,14 +1102,12 @@ export async function readTaskAgentActivity(
     const child = assembleChildInvocations({
       taskId: options.taskId,
       activeSources: context.activeSources,
-      segmentSources: context.segmentSources,
       work,
       controlRecords: context.controlRecords,
     });
     const pool = assembleRuntimePoolLeases({ taskId: options.taskId,
       targets: [
         ...child.sources.map((source) => ({ instance: { kind: 'incarnation' as const, incarnation: source.record.incarnation! }, objective: source.objective })),
-        ...context.sources.resumedSegments.map(({ opened }) => ({ instance: { kind: 'incarnation' as const, incarnation: opened.binding.incarnation }, objective: opened.binding.assignment.objective })),
       ],
       ...(options.live?.inspectPool === undefined ? {} : { inspectPool: options.live.inspectPool }) });
     const pages = await listMilestoneReviews({ taskScope: context.taskScope, i2Journal: options.i2Journal });
@@ -1235,7 +1129,6 @@ export async function readTaskAgentActivity(
     const guidance = resolveTaskFlowGuidanceFromBinding(identity?.taskFlow);
     const graph = graphChildSources({
       activeSources: context.activeSources,
-      segmentSources: context.segmentSources,
       controlRecords: context.controlRecords,
       work,
     });
@@ -1244,7 +1137,6 @@ export async function readTaskAgentActivity(
       ...(guidance === undefined ? {} : { guidance }),
       nativeAllocations: context.sources.nativeAllocations,
       activeTurns: context.sources.activeTurns,
-      resumedSegments: context.sources.resumedSegments,
       rawChildInvocations: graph.rawChildInvocations,
       childDeliveries: graph.childDeliveries,
       businessClosures: graph.businessClosures,

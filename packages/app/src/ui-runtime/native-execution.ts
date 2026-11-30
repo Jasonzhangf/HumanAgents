@@ -7,14 +7,12 @@ import {
   type ProviderSubmitResult,
   type RecoveryHoldFacts,
 } from '../../../contracts/src/index.js';
-import type { PreparedActiveTurnSegmentCaptureV2 } from '../../../contracts/src/active-turn-segments.js';
 import type { ProviderRequestContextHook, ProviderRequestContextUnit, RequestScopedInstructions } from '../../../contracts/src/provider-request-context.js';
 import { ProviderAgentDriver, type ProviderAgentDriverOptions } from '../../../adapters/provider/src/agent-driver.js';
 import type { ProviderEvidenceSink } from '../../../adapters/provider/src/evidence.js';
 import { JsonlOrganJournal } from '../../../adapters/jsonl/src/index.js';
-import { ActiveTurnContext, ActiveTurnSegmentContext } from '../../../runtime/src/context/active-turn-context.js';
-import { ActiveTurnSegmentRecoveryCapture } from '../../../runtime/src/context/active-turn-capture.js';
-import type { ActiveTurnJournalPort, ActiveTurnSegmentJournalPort } from '../../../runtime/src/context/active-turn-journal.js';
+import { ActiveTurnContext } from '../../../runtime/src/context/active-turn-context.js';
+import type { ActiveTurnJournalPort } from '../../../runtime/src/context/active-turn-journal.js';
 import { readSemanticTurnContext,
   type SemanticReasoningLineageFilterV1 } from '../../../runtime/src/context/semantic-turn-context-reader.js';
 import type { SemanticHistoryExactLookupV1 } from '../../../runtime/src/context/semantic-history.js';
@@ -22,19 +20,17 @@ import { prepareCheckpointClosure, type CheckpointClosurePermissionEvidence } fr
 import { submitCheckpoint } from '../../../runtime/src/checkpoints/submission.js';
 import { checkpointCommitId } from '../../../runtime/src/checkpoints/coordinator.js';
 import type { ContextHistoryPort } from '../../../runtime/src/checkpoints/ports.js';
-import { NATIVE_SAVE_PHASES, isNativeSegmentSaveIntentV2, type NativeSaveIntent } from '../../../runtime/src/checkpoints/native-save-contract.js';
+import { NATIVE_SAVE_PHASES, type NativeSaveIntent } from '../../../runtime/src/checkpoints/native-save-contract.js';
 import type { OperationControlReadback, OperationControlSelector } from '../../../runtime/src/gateway/ports.js';
 import type { OperationCompletionJournalPort } from '../../../runtime/src/gateway/operation-completion.js';
 import { createJsonlNativeTurnSave } from '../native-default-composition.js';
 import { createNativeRecoveryAssets } from '../native-recovery-assets.js';
 import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal,
-  createJsonlSemanticHistoryJournal, createNativeSegmentRequestContext,
+  createJsonlSemanticHistoryJournal,
   verifiedDeadEndContextUnits } from '../checkpoint-journal.js';
 
 export type NativeAdmittedExecution =
-  | { readonly version: 1; readonly activeTurn: ActiveTurnContext }
-  | { readonly version: 2; readonly activeTurn: ActiveTurnSegmentContext; readonly segmentJournal: ActiveTurnSegmentJournalPort;
-      readonly source: import('../../../contracts/src/active-turn-segments.js').NativeSegmentSaveSourceV2 };
+  | { readonly version: 1; readonly activeTurn: ActiveTurnContext };
 
 /** Current owner facts. Null is unknown, never a successful empty recovery. */
 export interface NativeExecutionOwnerReaders {
@@ -61,8 +57,6 @@ export interface NativeExecutionInput {
   readonly artifactsRoot: string;
   readonly activeTurnJournal: ActiveTurnJournalPort;
   readonly activeTurnJournalFor?: (turnId: string) => Pick<ActiveTurnJournalPort, 'replay'>;
-  /** Per-turn segment reader for prior completed v2 turns; the query's turn ID is the authority. */
-  readonly segmentJournalFor?: (businessTurnId: string) => Pick<ActiveTurnSegmentJournalPort, 'readSegmentRecords'>;
   /** Actual shared completion port. Recovery-assets cold reads resolve completion truth through it. */
   readonly completionJournal?: OperationCompletionJournalPort;
   readonly rawEvidence: ProviderEvidenceSink;
@@ -84,7 +78,7 @@ export interface NativeExecutionInput {
 export function createNativeExecution(input: NativeExecutionInput) {
   const admitted = input.admitted;
   const active = admitted.activeTurn;
-  const binding = admitted.version === 1 ? admitted.activeTurn.activeBinding : admitted.activeTurn.segmentBinding();
+  const binding = admitted.activeTurn.activeBinding;
   assertSameScope(binding.scope, input.provider.scope);
   if (binding.execution.runtimeId !== input.provider.runtimeId
     || binding.execution.executionEpoch !== input.provider.executionEpoch
@@ -101,7 +95,6 @@ export function createNativeExecution(input: NativeExecutionInput) {
   const semantic = createJsonlSemanticHistoryJournal({ filePath: input.filePath, journal: input.journal,
     artifactsRoot: input.artifactsRoot, activeTurnJournal: input.activeTurnJournal,
     ...(input.activeTurnJournalFor === undefined ? {} : { activeTurnJournalFor: input.activeTurnJournalFor }),
-    ...(input.segmentJournalFor === undefined ? {} : { segmentJournalFor: input.segmentJournalFor }),
     rawContent: input.rawContent, timeAuthority: input.timeAuthority });
 
   async function latestFullContext() {
@@ -122,12 +115,7 @@ export function createNativeExecution(input: NativeExecutionInput) {
     return { record, commitRef: head.currentContextCommitRef };
   }
 
-  const nativeContext: ProviderRequestContextHook = admitted.version === 2
-    ? createNativeSegmentRequestContext({ activeTurn: admitted.activeTurn, segmentJournal: admitted.segmentJournal,
-      history: semantic, priorCompletedTurns: input.priorCompletedTurns, rawContent: input.rawContent,
-      ...(input.reasoningLineage === undefined ? {} : { reasoningLineage: input.reasoningLineage }),
-      rules: input.rules, orientation: input.orientation })
-    : async (request) => {
+  const nativeContext: ProviderRequestContextHook = async (request) => {
       const resolved = await readSemanticTurnContext({ history: semantic, priorCompletedTurns: input.priorCompletedTurns,
         live: { prefix: await admitted.activeTurn.readLivePrefix(admitted.activeTurn.currentBindingRef()), rawContent: input.rawContent },
         runtimeId: binding.execution.runtimeId, scope: binding.scope, assignment: binding.assignment,
@@ -196,12 +184,8 @@ export function createNativeExecution(input: NativeExecutionInput) {
     },
   };
 
-  const segmentCapture = admitted.version === 2
-    ? new ActiveTurnSegmentRecoveryCapture(admitted.activeTurn, input.owners.readCaptureReferences, input.now) : undefined;
-  segmentCapture?.bindProvider(producer);
   let release!: () => void;
-  const lifetime = admitted.version === 1 ? admitted.activeTurn.runProducer(() => new Promise<void>((resolve) => { release = resolve; })) : undefined;
-  let captured: Promise<{ readonly captureRef: string; readonly prepared: PreparedRecoveryCapture | PreparedActiveTurnSegmentCaptureV2 }> | undefined;
+  const lifetime = admitted.activeTurn.runProducer(() => new Promise<void>((resolve) => { release = resolve; }));
   let originalPrepared: Promise<PreparedRecoveryCapture> | undefined;
   let originalCapture: { readonly captureRef: string; readonly prepared: PreparedRecoveryCapture } | undefined;
   let drained: Promise<Awaited<ReturnType<typeof producer.closeProductionAndDrain>>> | undefined;
@@ -209,7 +193,6 @@ export function createNativeExecution(input: NativeExecutionInput) {
   function drainCurrentTurn(boundaryId: string) {
     if (boundary !== undefined && boundary !== boundaryId) throw new Error('native capture has one save boundary');
     boundary = boundaryId;
-    if (admitted.version === 2) return producer.closeProductionAndDrain({ execution: binding.execution, boundaryId });
     return drained ??= (async () => {
       const runtimeDrain = admitted.activeTurn.closeAndDrainProducers();
       let drain;
@@ -222,45 +205,23 @@ export function createNativeExecution(input: NativeExecutionInput) {
   async function prepareCapture(boundaryId: string) {
     if (boundary !== undefined && boundary !== boundaryId) throw new Error('native capture has one save boundary');
     boundary = boundaryId;
-    if (admitted.version === 1) {
-      if (originalCapture) return originalCapture;
-      // Producer/owner reads and the cut are sampled exactly once. Persistence
-      // retry uses this same validated body; a drain/acceptance rejection stays
-      // retained and cannot recapture newer facts.
-      originalPrepared ??= (async () => {
-        const drain = await drainCurrentTurn(boundaryId);
-        const refs = await input.owners.readCaptureReferences();
-        const initialInput = (await admitted.activeTurn.readLivePrefix(admitted.activeTurn.currentBindingRef())).initialInput;
-        if (!initialInput) throw new Error('native capture requires the actual committed initial input asset');
-        const prepared: PreparedRecoveryCapture = { body: admitted.activeTurn.capture({ pauseId: boundaryId,
-          frozenAt: input.now().toISOString(), initialInput, checkpointPath: refs.checkpointPath, completionRefs: refs.completionRefs }),
-          controlRecordCount: admitted.activeTurn.controlRecordCount(), producerDrains: [drain],
-          completionLookups: refs.completionLookups, recovery: refs.recovery };
-        return prepared;
-      })();
-      const prepared = await originalPrepared;
-      const receipt = await recovery.commitCapturePhase({ turnId: prepared.body.binding.admittedTurn.turnId, boundaryId, prepared });
-      originalCapture = { captureRef: receipt.commitIdentity,
-        prepared: (await recovery.readRecoveryAssetsExact(receipt.commitIdentity)).prepared };
-      return originalCapture;
-    }
-    captured ??= (async () => {
-      if (admitted.version === 2 && segmentCapture) {
-        const prepared = await segmentCapture.prepare(boundaryId);
-        const receipt = await recovery.writeSegmentCapturePhase({ businessTurnId: prepared.body.businessTurnRef.businessTurnId,
-          segmentId: prepared.body.segmentId, boundaryId, prepared });
-        return { captureRef: receipt.commitIdentity, prepared: (await recovery.readSegmentRecoveryAssetsExact(receipt.commitIdentity)).prepared };
-      }
-      throw new Error('native capture owner mismatch');
+    if (originalCapture) return originalCapture;
+    originalPrepared ??= (async () => {
+      const drain = await drainCurrentTurn(boundaryId);
+      const refs = await input.owners.readCaptureReferences();
+      const initialInput = (await admitted.activeTurn.readLivePrefix(admitted.activeTurn.currentBindingRef())).initialInput;
+      if (!initialInput) throw new Error('native capture requires the actual committed initial input asset');
+      const prepared: PreparedRecoveryCapture = { body: admitted.activeTurn.capture({ pauseId: boundaryId,
+        frozenAt: input.now().toISOString(), initialInput, checkpointPath: refs.checkpointPath, completionRefs: refs.completionRefs }),
+        controlRecordCount: admitted.activeTurn.controlRecordCount(), producerDrains: [drain],
+        completionLookups: refs.completionLookups, recovery: refs.recovery };
+      return prepared;
     })();
-    const attempt = captured;
-    try { return await attempt; }
-    catch (error) {
-      // The segment capture owner retains its immutable cut and drain. Only
-      // persistence may retry; clearing this acknowledgement never recaptures.
-      if (captured === attempt) captured = undefined;
-      throw error;
-    }
+    const prepared = await originalPrepared;
+    const receipt = await recovery.commitCapturePhase({ turnId: prepared.body.binding.admittedTurn.turnId, boundaryId, prepared });
+    originalCapture = { captureRef: receipt.commitIdentity,
+      prepared: (await recovery.readRecoveryAssetsExact(receipt.commitIdentity)).prepared };
+    return originalCapture;
   }
 
   async function prepareTurnClosure(checkpoint: import('../../../contracts/src/index.js').Checkpoint, boundaryId: string,
@@ -297,28 +258,19 @@ export function createNativeExecution(input: NativeExecutionInput) {
     ...(input.completionJournal === undefined ? {} : { completionJournal: input.completionJournal }) };
   const saveOwner = createJsonlNativeTurnSave({
     ...common,
-    ...(admitted.version === 2 ? { segmentJournal: admitted.segmentJournal } : {}),
-    readPreparedCapture: async (ref) => admitted.version === 1
-      ? (await recovery.readRecoveryAssetsExact(ref)).prepared
-      : (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared,
+    readPreparedCapture: async (ref) => (await recovery.readRecoveryAssetsExact(ref)).prepared,
   });
   let saveIntent: NativeSaveIntent | undefined;
   return { driver, requestContext, prepareCapture, prepareTurnClosure, drainCurrentTurn,
-    recoveryAssetsReader: ({ readRecoveryAssetsExact: recovery.readRecoveryAssetsExact,
-      async readBoundaryRecoveryAssetsExact(ref: string) {
-        return admitted.version === 1 ? { version: 1 as const, assets: await recovery.readRecoveryAssetsExact(ref) }
-          : { version: 2 as const, assets: await recovery.readSegmentRecoveryAssetsExact(ref), source: admitted.source };
-      } } satisfies
+    recoveryAssetsReader: ({ readRecoveryAssetsExact: recovery.readRecoveryAssetsExact } satisfies
       import('../../../runtime/src/agent-loop/reviewed-milestone-boundary.js').ReviewedBoundaryRecoveryAssetsPort),
     readHistoryPublicationExact: saveOwner.readHistoryPublicationExact,
     readBoundaryReceipts: saveOwner.readBoundaryReceipts,
     async readSaveStageFacts(): Promise<import('../../../runtime/src/ui-runtime/current-state.js').RuntimeTaskStageFacts> {
       if (saveIntent === undefined) return { state: 'known', stages: NATIVE_SAVE_PHASES.map((phase) => ({
         stageId: phase, state: 'not-executed', blockedByStage: 'turn-close',
-        causeRef: admitted.version === 1 ? admitted.activeTurn.currentBindingRef()
-          : `active-turn-segment://${admitted.activeTurn.segmentOpened.segmentId}`,
-        recoveryRef: admitted.version === 1 ? admitted.activeTurn.activeBinding.admittedTurn.recoveryStateRef
-          : `active-turn-segment://${admitted.activeTurn.segmentOpened.segmentId}`,
+        causeRef: admitted.activeTurn.currentBindingRef(),
+        recoveryRef: admitted.activeTurn.activeBinding.admittedTurn.recoveryStateRef,
       })) };
       const stages = await Promise.all(NATIVE_SAVE_PHASES.map(async (phase) => {
         const receipt = await saveOwner.readExact(phase, saveIntent!);
@@ -337,7 +289,6 @@ export function createNativeExecution(input: NativeExecutionInput) {
       return driver.close();
     },
     async save(intent: NativeSaveIntent) {
-      if (isNativeSegmentSaveIntentV2(intent) !== (admitted.version === 2)) throw new Error('native save version must follow the actual admitted context');
       const frozen = await prepareCapture(intent.key.boundaryId);
       if (frozen.captureRef !== intent.recoveryAssets.captureRef) throw new Error('native save must use the actual frozen capture receipt');
       const relationship = await checkpoints.readNativeCheckpoint({ checkpoint: intent.key.checkpoint });
@@ -345,12 +296,8 @@ export function createNativeExecution(input: NativeExecutionInput) {
       const committed = await checkpoints.readCommitted(binding.scope, intent.key.checkpoint.id);
       if (!committed) throw new Error('native save requires exact checkpoint readback');
       const bound = await checkpoints.readCheckpointRecoveryBinding(binding.scope, committed.commitRef);
-      if (admitted.version === 1) {
-        if (!bound || bound.turnRecoveryRef !== frozen.captureRef) {
-          throw new Error('native original-turn save requires the exact canonical capture binding');
-        }
-      } else if (!bound) {
-        await prepareClosure(intent, relationship);
+      if (!bound || bound.turnRecoveryRef !== frozen.captureRef) {
+        throw new Error('native original-turn save requires the exact canonical capture binding');
       }
       if (saveIntent && canonicalJsonStringify(saveIntent) !== canonicalJsonStringify(intent)) {
         throw new Error('native save retry changed the retained immutable intent');

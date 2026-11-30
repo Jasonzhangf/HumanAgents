@@ -103,15 +103,11 @@ export function resolveStandardTurnClosingOutcome(
 }
 
 function bindingOf(input: ExecutionOwnerFactsInput) {
-  return input.admitted.version === 1
-    ? input.admitted.activeTurn.activeBinding
-    : input.admitted.activeTurn.segmentBinding();
+  return input.admitted.activeTurn.activeBinding;
 }
 
 function liveBindingRef(input: ExecutionOwnerFactsInput): string {
-  return input.admitted.version === 1
-    ? input.admitted.activeTurn.currentBindingRef()
-    : `active-turn-segment://${input.admitted.activeTurn.segmentOpened.segmentId}`;
+  return input.admitted.activeTurn.currentBindingRef();
 }
 
 function sameExecution(
@@ -164,9 +160,7 @@ export function createExecutionOwnerReaders(input: ExecutionOwnerFactsInput): Na
   };
 
   async function readLivePrefix() {
-    return input.admitted.version === 1
-      ? await input.admitted.activeTurn.readLivePrefix(input.admitted.activeTurn.currentBindingRef())
-      : await input.admitted.activeTurn.readLivePrefix();
+    return await input.admitted.activeTurn.readLivePrefix(input.admitted.activeTurn.currentBindingRef());
   }
 
   async function knownCurrentState() {

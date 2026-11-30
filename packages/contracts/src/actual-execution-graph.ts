@@ -5,7 +5,6 @@ import type {
   ChildCallKind,
   ChildInvocationRecord,
 } from './active-turn-context.js';
-import type { ResumedTurnSegmentOpened } from './active-turn-segments.js';
 import type {
   TaskAgentActivityCurrency,
   TaskAgentActivityUnavailableSource,
@@ -36,7 +35,6 @@ import type {
 export type TaskActualExecutionNodeKind =
   | 'native-allocation'
   | 'active-turn'
-  | 'resumed-segment'
   | 'child-invocation'
   | 'orphan-child-delivery'
   | 'milestone-review'
@@ -70,12 +68,6 @@ export type TaskActualExecutionContainingLocation =
       readonly kind: 'active-turn';
       readonly businessTurnId: string;
       readonly bindingCommitRef: JournalCommitRef;
-    }
-  | {
-      readonly kind: 'resumed-segment';
-      readonly businessTurnId: string;
-      readonly segmentId: string;
-      readonly openedCommitRef: JournalCommitRef;
     };
 
 /**
@@ -149,29 +141,6 @@ export interface TaskActualExecutionActiveTurnNode
   readonly binding: ActiveTurnBinding;
   readonly bindingCommitRef: JournalCommitRef;
   readonly businessClosure: TaskActualExecutionBusinessClosure;
-}
-
-export interface TaskActualExecutionResumedSegmentNode
-  extends TaskActualExecutionInstanceNodeCommon {
-  readonly kind: 'resumed-segment';
-  readonly instance: {
-    readonly kind: 'incarnation';
-    readonly incarnation: TaskRuntimeIncarnation;
-  };
-  readonly businessTurnId: string;
-  readonly segmentId: string;
-  readonly opened: ResumedTurnSegmentOpened;
-  readonly openedCommitRef: JournalCommitRef;
-  /**
-   * The opened record proves an opened physical segment. A business closure
-   * never closes every physical segment. An empty `terminalCommitRefs` means no
-   * exact terminal fact exists for this segment, so it stays open/unknown
-   * instead of being reported closed.
-   */
-  readonly terminalCommitRefs: readonly JournalCommitRef[];
-  readonly segmentState:
-    | { readonly status: 'opened' }
-    | { readonly status: 'unknown'; readonly reason: string };
 }
 
 export type TaskActualExecutionChildAcquisition =
@@ -309,7 +278,6 @@ export interface TaskActualExecutionClosedTurnPlannerNode
 export type TaskActualExecutionGraphNode =
   | TaskActualExecutionNativeAllocationNode
   | TaskActualExecutionActiveTurnNode
-  | TaskActualExecutionResumedSegmentNode
   | TaskActualExecutionChildInvocationNode
   | TaskActualExecutionOrphanChildDeliveryNode
   | TaskActualExecutionMilestoneReviewNode

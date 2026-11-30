@@ -1,4 +1,3 @@
-import { projectAdmittedTurnIdentityV1 as projectSegmentIdentity } from '../context/semantic-history.js';
 import {
   id,
   canonicalJsonStringify,
@@ -156,7 +155,6 @@ export type ClosedTurnPlannerCallInput = {
    * to the physical scope for callers that carry no separate declaration.
    */
   readonly capabilityScope?: ScopeRef;
-  readonly segmentSource?: import('../../../contracts/src/active-turn-segments.js').NativeSegmentSaveSourceV2;
 } & ClosedTurnPlannerPlanBasis;
 
 /** Stable identity of one Planner duty. An identical retry reuses it; changed input under it conflicts. */
@@ -380,7 +378,6 @@ export function deriveClosedTurnPlannerDuty(input: ClosedTurnPlannerCallInput, c
     ...(input.taskFlow === undefined ? {} : { taskFlow: input.taskFlow }),
     refinedResults: input.refinedResults,
     ...(input.summaryEvidenceContext === undefined ? {} : { summaryEvidenceContext: input.summaryEvidenceContext }),
-    ...(input.segmentSource === undefined ? {} : { segmentSource: input.segmentSource }),
     ...(input.priorPlan === null ? {
       identity: input.identity,
       directive: input.task.directive,
@@ -448,11 +445,6 @@ function assertInput(input: ClosedTurnPlannerCallInput): void {
       'the predecessor plan revision does not name this task',
       { scope, nextAction: { kind: 'recover', ref: 'closed-turn-planner-call.plan' }, conditionRef: 'closed-turn-planner-call.plan' },
     );
-  }
-  if (input.segmentSource) {
-    if (canonicalJsonStringify(projectSegmentIdentity(input.segmentSource.originalAdmittedTurn)) !== canonicalJsonStringify(input.closure.identity)) {
-      throw new Error('closed Planner segment source does not retain the original business identity');
-    }
   }
   if (input.capabilityScope) {
     const declared = input.capabilityScope;
@@ -701,7 +693,7 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
       );
     }
     if (anchor.checkpoint.id.value !== checkpointId.value
-      || anchor.checkpoint.executionEpoch !== (input.segmentSource?.opened.binding.execution.executionEpoch ?? input.allocation.executionEpoch)) {
+      || anchor.checkpoint.executionEpoch !== input.allocation.executionEpoch) {
       throw new ClosedTurnPlannerCallError(
         'planner.call.checkpoint-mismatch',
         'the committed checkpoint does not match the closed turn anchor',

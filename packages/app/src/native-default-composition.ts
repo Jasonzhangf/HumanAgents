@@ -1,9 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
   NATIVE_SAVE_PHASES,
-  isNativeSegmentSaveIntentV2,
-  nativeSegmentSaveIntentDigestV2,
-  nativeSegmentSaveKeyDigestV2,
   type NativeSaveIntent,
   type NativeSaveKey,
   type NativeSavePhase,
@@ -14,12 +11,10 @@ import type { CheckpointClosureRecord } from '../../runtime/src/checkpoints/clos
 import type {
   ActiveTurnJournalPort,
   ActiveTurnJournalRecord,
-  ActiveTurnSegmentJournalPort,
 } from '../../runtime/src/context/active-turn-journal.js';
 import {
   contextViewIdentityV1,
   historyPublicationIdentityV1,
-  projectAdmittedTurnIdentityV1,
 } from '../../runtime/src/context/semantic-history.js';
 import {
   canonicalJsonStringify,
@@ -33,10 +28,6 @@ import {
   type ScopeRef,
 } from '../../contracts/src/index.js';
 import {
-  activeTurnSegmentCommitId,
-  type PreparedActiveTurnSegmentCaptureV2,
-} from '../../contracts/src/active-turn-segments.js';
-import {
   JsonlOrganJournal,
   type JournalRecord,
 } from '../../adapters/jsonl/src/index.js';
@@ -48,7 +39,6 @@ import {
 import {
   createNativeRecoveryAssets,
   recoveryAssetsReceiptRef,
-  segmentRecoveryAssetsReceiptRef,
 } from './native-recovery-assets.js';
 import type { OperationCompletionJournalPort } from '../../runtime/src/gateway/operation-completion.js';
 
@@ -85,9 +75,7 @@ function closureJournalRecord(
 }
 
 async function saveKeyDigest(key: NativeSaveKey): Promise<string> {
-  return 'version' in key && key.version === 2
-    ? nativeSegmentSaveKeyDigestV2(key)
-    : canonicalJsonStringify({ domain: 'humanagent.native-save-key.v1', value: key });
+  return canonicalJsonStringify({ domain: 'humanagent.native-save-key.v1', value: key });
 }
 
 export async function readNativeSaveIntentExact(journal: JsonlOrganJournal, key: NativeSaveKey): Promise<
@@ -118,13 +106,12 @@ export function createJsonlNativeTurnSave(input: {
   readonly artifactsRoot: string;
   readonly activeTurnJournal: ActiveTurnJournalPort;
   readonly activeTurnJournalFor?: (turnId: string) => Pick<ActiveTurnJournalPort, 'replay'>;
-  readonly segmentJournal?: ActiveTurnSegmentJournalPort;
   /** Actual shared completion port; recovery-assets cold reads resolve real completion truth through it. */
   readonly completionJournal?: OperationCompletionJournalPort;
   readonly rawContent: RawContentReadPort;
   readonly timeAuthority: CheckpointTimeAuthority;
   /** Exact frozen producer capture, selected by the intent's captureRef. */
-  readonly readPreparedCapture: (captureRef: string) => Promise<PreparedRecoveryCapture | PreparedActiveTurnSegmentCaptureV2>;
+  readonly readPreparedCapture: (captureRef: string) => Promise<PreparedRecoveryCapture>;
   /** Runtime closure owner supplies the actual closure decision after checkpoint read. */
   readonly prepareClosure: (
     intent: NativeSaveIntent,
@@ -171,29 +158,10 @@ export function createJsonlNativeTurnSave(input: {
   }
 
   async function capture(intent: NativeSaveIntent): Promise<{
-    readonly prepared: PreparedRecoveryCapture | PreparedActiveTurnSegmentCaptureV2;
+    readonly prepared: PreparedRecoveryCapture;
     readonly ref: string;
   }> {
-    const prepared = await input.readPreparedCapture(intent.recoveryAssets.captureRef);
-    if (isNativeSegmentSaveIntentV2(intent)) {
-      const segPrepared = prepared as PreparedActiveTurnSegmentCaptureV2;
-      if (segPrepared.body.segmentId !== intent.source.opened.segmentId
-        || segPrepared.body.cut.pauseId !== intent.key.boundaryId
-        || segPrepared.body.binding.execution.runtimeId !== intent.source.opened.binding.execution.runtimeId
-        || segPrepared.body.binding.execution.executionEpoch !== intent.source.opened.binding.execution.executionEpoch) {
-        throw new Error('native capture does not match the fixed segment source');
-      }
-      const ref = segmentRecoveryAssetsReceiptRef({
-        businessTurnId: intent.key.turn.turnId,
-        segmentId: segPrepared.body.segmentId,
-        boundaryId: intent.key.boundaryId,
-        cut: segPrepared.body.cut,
-        captureDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(segPrepared.body)).digest('hex')}`,
-        controlRecordCount: segPrepared.controlRecordCount,
-      });
-      return { prepared: segPrepared, ref };
-    }
-    const v1Prepared = prepared as PreparedRecoveryCapture;
+    const v1Prepared = await input.readPreparedCapture(intent.recoveryAssets.captureRef);
     if (v1Prepared.body.binding.admittedTurn.turnId !== intent.key.turn.turnId
       || v1Prepared.body.cut.pauseId !== intent.key.boundaryId
       || !sameScope(v1Prepared.body.binding.scope, intent.key.turn.scopeRef)) {
@@ -236,10 +204,6 @@ export function createJsonlNativeTurnSave(input: {
       const selected = await capture(intent);
       const record = (await verifiedRecords()).find((candidate) => candidate.commitId === selected.ref);
       if (!record) return null;
-      if (isNativeSegmentSaveIntentV2(intent)) {
-        const read = await recovery.readSegmentRecoveryAssetsExact(selected.ref);
-        return receipt(phase, intent, record, read.prepared.body.cut.frozenAt, intent.checkpoint.timeAuthority);
-      }
       const read = await recovery.readRecoveryAssetsExact(selected.ref);
       return receipt(phase, intent, record, read.prepared.body.cut.frozenAt, intent.checkpoint.timeAuthority);
     }
@@ -262,14 +226,12 @@ export function createJsonlNativeTurnSave(input: {
         || closure.evidenceRefs.some((e, i) => e.evidenceId.value !== intent.closure.closureEvidenceRefs[i]?.evidenceId.value)) {
         throw new Error('native closure does not match the fixed closure selectors');
       }
-      if (!isNativeSegmentSaveIntentV2(intent)) {
-        const committed = await checkpoints.readCommitted(intent.key.checkpoint.scope, intent.key.checkpoint.id);
-        if (!committed) throw new Error('native closure requires the exact full checkpoint receipt');
-        const binding = await checkpoints.readCheckpointRecoveryBinding(intent.key.checkpoint.scope, committed.commitRef);
-        if (!binding || !closure.recoveryBinding || binding.turnRecoveryRef !== intent.recoveryAssets.captureRef
-          || binding.turnRecoveryRef !== closure.recoveryBinding.turnRecoveryRef) {
-          throw new Error('native closure requires the exact physical checkpoint/capture binding');
-        }
+      const committed = await checkpoints.readCommitted(intent.key.checkpoint.scope, intent.key.checkpoint.id);
+      if (!committed) throw new Error('native closure requires the exact full checkpoint receipt');
+      const binding = await checkpoints.readCheckpointRecoveryBinding(intent.key.checkpoint.scope, committed.commitRef);
+      if (!binding || !closure.recoveryBinding || binding.turnRecoveryRef !== intent.recoveryAssets.captureRef
+        || binding.turnRecoveryRef !== closure.recoveryBinding.turnRecoveryRef) {
+        throw new Error('native closure requires the exact physical checkpoint/capture binding');
       }
       const record = closureJournalRecord(await verifiedRecords(), intent.closure.closureId);
       if (!record) throw new Error('native closure has no Journal record');
@@ -293,20 +255,11 @@ export function createJsonlNativeTurnSave(input: {
   async function commit(phase: NativeSavePhase, intent: NativeSaveIntent): Promise<NativeSavePhaseReceipt> {
     if (phase === 'recovery-assets') {
       const selected = await capture(intent);
-      if (isNativeSegmentSaveIntentV2(intent)) {
-        await recovery.writeSegmentCapturePhase({
-          businessTurnId: intent.key.turn.turnId,
-          segmentId: intent.key.segment.segmentId,
-          boundaryId: intent.key.boundaryId,
-          prepared: selected.prepared as PreparedActiveTurnSegmentCaptureV2,
-        });
-      } else {
-        await recovery.commitCapturePhase({
-          turnId: intent.key.turn.turnId,
-          boundaryId: intent.key.boundaryId,
-          prepared: selected.prepared as PreparedRecoveryCapture,
-        });
-      }
+      await recovery.commitCapturePhase({
+        turnId: intent.key.turn.turnId,
+        boundaryId: intent.key.boundaryId,
+        prepared: selected.prepared,
+      });
     } else if (phase === 'checkpoint') {
       await checkpoints.commitNativeCheckpoint({
         ownerId: intent.ownerId,
@@ -317,34 +270,19 @@ export function createJsonlNativeTurnSave(input: {
       const closure = await input.prepareClosure(intent, await checkpoint(intent));
       await closures.commit(closure);
     } else if (phase === 'context-view') {
-      if (isNativeSegmentSaveIntentV2(intent)) {
-        await semantic.commitContextViewV2!({
-          ownerId: intent.ownerId,
-          accepted: {
-            version: 2,
-            segment: intent.source,
-            checkpoint: await checkpoint(intent),
-            acceptance: intent.contextView.acceptance,
-            semantics: intent.contextView.semantics,
-            adoptedChildren: intent.contextView.adoptedChildren,
-            recovery: intent.contextView.recovery,
-          },
-        });
-      } else {
-        const binding = await originalBinding();
-        await semantic.commitContextView({
-          ownerId: intent.ownerId,
-          accepted: {
-            version: 1,
-            admittedTurn: binding.admittedTurn,
-            checkpoint: await checkpoint(intent),
-            acceptance: intent.contextView.accepted.acceptance,
-            semantics: intent.contextView.accepted.semantics,
-            adoptedChildren: intent.contextView.accepted.adoptedChildren,
-            recovery: intent.contextView.accepted.recovery,
-          },
-        });
-      }
+      const binding = await originalBinding();
+      await semantic.commitContextView({
+        ownerId: intent.ownerId,
+        accepted: {
+          version: 1,
+          admittedTurn: binding.admittedTurn,
+          checkpoint: await checkpoint(intent),
+          acceptance: intent.contextView.accepted.acceptance,
+          semantics: intent.contextView.accepted.semantics,
+          adoptedChildren: intent.contextView.accepted.adoptedChildren,
+          recovery: intent.contextView.accepted.recovery,
+        },
+      });
     } else {
       const view = await exact('context-view', intent);
       if (!view) throw new Error('history publication requires an actual context-view receipt');
@@ -360,22 +298,12 @@ export function createJsonlNativeTurnSave(input: {
           timeAuthority: view.timeAuthority,
         },
       };
-      if (isNativeSegmentSaveIntentV2(intent)) {
-        await semantic.commitHistoryPublicationV2!({
-          ownerId: intent.ownerId,
-          turn: intent.key.turn,
-          segment: intent.source,
-          checkpoint: await checkpoint(intent),
-          contextView: viewRef,
-        });
-      } else {
-        await semantic.commitHistoryPublication({
-          ownerId: intent.ownerId,
-          turn: intent.key.turn,
-          checkpoint: await checkpoint(intent),
-          contextView: viewRef,
-        });
-      }
+      await semantic.commitHistoryPublication({
+        ownerId: intent.ownerId,
+        turn: intent.key.turn,
+        checkpoint: await checkpoint(intent),
+        contextView: viewRef,
+      });
     }
     const actual = await exact(phase, intent);
     if (!actual) throw new Error(`native ${phase} owner returned without an exact receipt`);
@@ -384,9 +312,7 @@ export function createJsonlNativeTurnSave(input: {
 
   async function saveTurnCheckpoint(intent: NativeSaveIntent): Promise<NativeBoundarySaveResult> {
     const locator = await saveKeyDigest(intent.key);
-    const fingerprint = isNativeSegmentSaveIntentV2(intent)
-      ? await nativeSegmentSaveIntentDigestV2(intent)
-      : canonicalJsonStringify({ domain: 'humanagent.native-save-input.v1', value: intent });
+    const fingerprint = canonicalJsonStringify({ domain: 'humanagent.native-save-input.v1', value: intent });
     const commitId = `native-save-intent:v1:${locator.slice(7)}`;
     await journal.transaction(
       ({ records }) => {

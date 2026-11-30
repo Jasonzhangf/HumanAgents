@@ -45,12 +45,7 @@ import {
   type TurnSummaryEvidenceContext,
 } from '../../../contracts/src/index.js';
 import { validateContextHistoryRecord } from '../../../contracts/src/agent-loop.js';
-import type { ActiveTurnCaptureBody } from '../../../contracts/src/active-turn-context.js';
-import {
-  type ActiveTurnInitialOpenSegmentSource,
-  type ActiveTurnInitialSegmentCapture,
-  type ResumedTurnSegmentOpened,
-} from '../../../contracts/src/active-turn-segments.js';
+import type { ActiveTurnBinding } from '../../../contracts/src/active-turn-context.js';
 import {
   assertAgentModeTransitionCurrent,
   assertContextReplacementCurrent,
@@ -143,19 +138,10 @@ export interface AgentLoopStartRequest extends AgentLoopRuntimeRequest {
 export type AgentLoopRestoreRequest = AgentLoopRuntimeRequest;
 
 /** Exact historical physical binding for one original admitted business turn. */
-export type HistoricalTurnBinding =
-  | {
-      readonly kind: 'initial';
-      readonly initial: ActiveTurnInitialSegmentCapture;
-    }
-  | {
-      readonly kind: 'initial-open';
-      readonly initial: ActiveTurnInitialOpenSegmentSource;
-    }
-  | {
-      readonly kind: 'segment';
-      readonly segment: ResumedTurnSegmentOpened;
-    };
+export type HistoricalTurnBinding = {
+  readonly bindingCommitRef: JournalCommitRef;
+  readonly binding: ActiveTurnBinding;
+};
 
 export interface AgentLoopTurnConfig {
   readonly identity: AdmittedTurnIdentity;
@@ -422,77 +408,25 @@ function historicalPhysicalBinding(
   readonly agentRuntimeId: string;
   readonly executionEpoch: number;
   readonly scope: ScopeRef;
-  readonly committedSegment?: ResumedTurnSegmentOpened;
 } {
-  if (binding.kind === 'initial') {
-    const { initial } = binding;
-    validateJournalCommitRef(initial.bindingCommitRef);
-    const capture = initial.body.binding;
-    try {
-      validateAdmittedTurn(capture.admittedTurn, identity);
-    } catch {
-      throw new AgentLoopRuntimeError('conflict', 'historical initial capture does not bind the original admitted turn');
-    }
-    if (!sameScope(capture.scope, identity.scopeRef)
-      || !sameId(capture.assignment.taskId, identity.taskRef)
-      || capture.assignment.assignmentId !== identity.workAssignmentRef
-      || capture.assignment.inputRevision !== identity.inputRevision
-      || capture.execution.executionEpoch !== identity.executionEpoch) {
-      throw new AgentLoopRuntimeError('conflict', 'historical initial capture does not bind the original business turn and execution');
-    }
-    return {
-      agentRuntimeId: capture.execution.runtimeId,
-      executionEpoch: capture.execution.executionEpoch,
-      scope: capture.scope,
-    };
+  validateJournalCommitRef(binding.bindingCommitRef);
+  const capture = binding.binding;
+  try {
+    validateAdmittedTurn(capture.admittedTurn, identity);
+  } catch {
+    throw new AgentLoopRuntimeError('conflict', 'historical binding does not bind the original admitted turn');
   }
-
-  if (binding.kind === 'initial-open') {
-    const { initial } = binding;
-    validateJournalCommitRef(initial.anchor.bindingCommitRef);
-    validateJournalCommitRef(initial.anchor.recordsThroughCommitRef);
-    const capture = initial.binding;
-    try {
-      validateAdmittedTurn(capture.admittedTurn, identity);
-    } catch {
-      throw new AgentLoopRuntimeError('conflict', 'historical initial open does not bind the original admitted turn');
-    }
-    if (!sameScope(capture.scope, identity.scopeRef)
-      || !sameId(capture.assignment.taskId, identity.taskRef)
-      || capture.assignment.assignmentId !== identity.workAssignmentRef
-      || capture.assignment.inputRevision !== identity.inputRevision
-      || capture.execution.executionEpoch !== identity.executionEpoch) {
-      throw new AgentLoopRuntimeError('conflict', 'historical initial open does not bind the original business turn and execution');
-    }
-    return {
-      agentRuntimeId: capture.execution.runtimeId,
-      executionEpoch: capture.execution.executionEpoch,
-      scope: capture.scope,
-    };
-  }
-
-  const { segment } = binding;
-  const { businessTurnRef, assignment, execution, incarnation, scope } = segment.binding;
-  if (identity.turnId !== segment.businessTurnRef.businessTurnId
-    || identity.turnId !== businessTurnRef.businessTurnId
-    || identity.workAssignmentRef !== assignment.assignmentId
-    || !sameId(identity.taskRef, assignment.taskId)
-    || !sameScope(identity.scopeRef, scope)
-    || identity.inputRevision !== assignment.inputRevision
-    || identity.executionEpoch !== businessTurnRef.execution.executionEpoch
-    || identity.executionEpoch !== assignment.executionEpoch
-    || !sameId(incarnation.taskId, assignment.taskId)
-    || incarnation.assignmentId !== assignment.assignmentId
-    || incarnation.runtimeId !== execution.runtimeId
-    || incarnation.executionEpoch !== execution.executionEpoch
-    || digest(segment.binding.businessTurnRef) !== digest(segment.businessTurnRef)) {
-    throw new AgentLoopRuntimeError('conflict', 'historical segment does not bind the original business turn and physical execution');
+  if (!sameScope(capture.scope, identity.scopeRef)
+    || !sameId(capture.assignment.taskId, identity.taskRef)
+    || capture.assignment.assignmentId !== identity.workAssignmentRef
+    || capture.assignment.inputRevision !== identity.inputRevision
+    || capture.execution.executionEpoch !== identity.executionEpoch) {
+    throw new AgentLoopRuntimeError('conflict', 'historical binding does not bind the original business turn and execution');
   }
   return {
-    agentRuntimeId: execution.runtimeId,
-    executionEpoch: execution.executionEpoch,
-    scope,
-    committedSegment: segment,
+    agentRuntimeId: capture.execution.runtimeId,
+    executionEpoch: capture.execution.executionEpoch,
+    scope: capture.scope,
   };
 }
 
@@ -621,7 +555,6 @@ export class AgentLoopRuntime {
     private readonly request: AgentLoopRuntimeRequest,
     private readonly contextHistory: ContextHistoryPort,
     initialDurableContext: ContextBuildInput<JsonValue> | null,
-    private readonly committedSegment?: ResumedTurnSegmentOpened,
   ) {
     nonEmpty(request.agentRuntimeId, 'agent runtime id');
     nonEmpty(request.permissionRevision, 'permission revision');
@@ -661,7 +594,7 @@ export class AgentLoopRuntime {
       if (!sameId(identity.cycleRef, cycleId) || !sameId(request.scope.cycleId, cycleId)) {
         throw new AgentLoopRuntimeError('conflict', 'durable turn cycle must match the runtime scope cycle');
       }
-      if (identity.executionEpoch !== request.executionEpoch && !committedSegment) {
+      if (identity.executionEpoch !== request.executionEpoch) {
         throw new AgentLoopRuntimeError('conflict', 'durable turn execution epoch must match the runtime execution epoch');
       }
     }
@@ -774,7 +707,7 @@ export class AgentLoopRuntime {
       executionEpoch: physical.executionEpoch,
       scope: physical.scope,
       mode: record.loopControl.mode,
-    }, contextHistory, null, physical.committedSegment);
+    }, contextHistory, null);
     runtime.installCommittedContext(record, input.contextCommitRef, true);
     const recovery = await runtime.recoverTurn(undefined, input.exact);
     return { loop: runtime, recovery };
@@ -785,27 +718,23 @@ export class AgentLoopRuntime {
     request: Omit<AgentLoopRestoreRequest, 'agentRuntimeId' | 'executionEpoch' | 'scope' | 'activeRefs' | 'omittedRefs'>,
     contextHistory: ContextHistoryPort,
     input: {
-      readonly segment: ResumedTurnSegmentOpened;
+      readonly incarnation: import('../../../contracts/src/index.js').TaskRuntimeIncarnation;
+      readonly assignment: import('../../../contracts/src/index.js').WorkAssignment;
+      readonly scope: ScopeRef;
       readonly sourceContextCommitRef: JournalCommitRef;
     },
   ): Promise<AgentLoopRuntime> {
-    const { segment } = input;
-    const { incarnation, execution, assignment, scope } = segment.binding;
+    const { incarnation, assignment, scope } = input;
     const turn = request.turn;
     if (!turn) throw new AgentLoopRuntimeError('turn-not-configured', 'incarnation handoff requires the original durable turn');
     const identity = turn.identity;
     if (!sameScope(identity.scopeRef, scope)
       || !sameId(identity.taskRef, assignment.taskId)
       || !sameId(incarnation.taskId, assignment.taskId)
-      || identity.turnId !== segment.businessTurnRef.businessTurnId
       || identity.workAssignmentRef !== assignment.assignmentId
       || incarnation.assignmentId !== assignment.assignmentId
-      || identity.inputRevision !== assignment.inputRevision
-      || identity.executionEpoch !== assignment.executionEpoch
-      || identity.executionEpoch !== segment.businessTurnRef.execution.executionEpoch
-      || execution.runtimeId !== incarnation.runtimeId
-      || digest(segment.binding.businessTurnRef) !== digest(segment.businessTurnRef)) {
-      throw new AgentLoopRuntimeError('conflict', 'resumed segment does not bind the original business turn and actual incarnation');
+      || identity.inputRevision !== assignment.inputRevision) {
+      throw new AgentLoopRuntimeError('conflict', 'incarnation does not bind the original business turn');
     }
     const source = await readCommittedContextHistory(contextHistory, scope, input.sourceContextCommitRef);
     if (!sameScope(source.scope, scope)
@@ -820,9 +749,9 @@ export class AgentLoopRuntime {
       agentRuntimeId: incarnation.runtimeId,
       executionEpoch: incarnation.executionEpoch,
       scope,
-    }, contextHistory, null, segment);
+    }, contextHistory, null);
     const record = runtime.prepareIncarnationHandoff(source, head.currentContextCommitRef);
-    await runtime.publishPrepared(`incarnation:${segment.segmentId}`, record, head.currentContextCommitRef);
+    await runtime.publishPrepared(`incarnation:${incarnation.agentInstanceId}`, record, head.currentContextCommitRef);
     return runtime;
   }
 
@@ -1958,7 +1887,7 @@ export class AgentLoopRuntime {
       seq,
       previousCheckpointId: previous?.id ?? null,
       directiveRevision: identity.directiveRevision,
-      executionEpoch: this.committedSegment?.binding.execution.executionEpoch ?? identity.executionEpoch,
+      executionEpoch: this.request.executionEpoch,
       outcome: input.outcome,
       summary: renderTurnCloseSummary(input.summary),
       recoveryStateRef,
@@ -2149,7 +2078,7 @@ export class AgentLoopRuntime {
   private issueLease(profile: AgentModeCapabilityProfile, observationScopeId: string): import('../../../contracts/src/index.js').ModeLease {
     const issuedAt = this.now();
     const lease = {
-      leaseId: `${this.request.agentRuntimeId}:lease:${this.committedSegment ? `incarnation:${this.committedSegment.binding.incarnation.agentInstanceId}:` : ''}${this.leaseOrdinal += 1}`,
+      leaseId: `${this.request.agentRuntimeId}:lease:${this.leaseOrdinal += 1}`,
       agentRuntimeId: this.request.agentRuntimeId,
       role: this.request.role,
       mode: profile.mode,

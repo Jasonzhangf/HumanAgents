@@ -8,10 +8,6 @@ import type {
   RuntimeRequestRecord,
   ScopeRef,
 } from '../../../contracts/src/index.js';
-import type {
-  ActiveTurnSegmentBinding,
-  ResumedTurnSegmentOpened,
-} from '../../../contracts/src/active-turn-segments.js';
 import { RuntimeActiveTurnError } from './active-turn-context.js';
 import { foldActiveTurn, type ResolvedActiveTurnCore } from './active-turn-materializer.js';
 
@@ -72,33 +68,6 @@ export interface ResolvedLiveAcceptedPrefix extends ResolvedActiveTurnCore {
   readonly cut: ActiveTurnLivePrefixWatermark;
 }
 
-/**
- * A live read over one resumed segment's committed projection. It is a distinct
- * type from the v1 `ActiveTurnLivePrefix` so existing initial-turn consumers are
- * not widened. The actual opened segment record carries the current binding and
- * incarnation, and the unique original input asset is referenced rather than
- * copied. The type deliberately has no `frozenAt`, `pauseId` or
- * `producersDrained` field.
- */
-export interface ActiveTurnSegmentLivePrefix {
-  readonly kind: 'segment-live-accepted-prefix';
-  readonly segment: ResumedTurnSegmentOpened;
-  readonly binding: ActiveTurnSegmentBinding;
-  readonly initialInput: RawAsset;
-  readonly entries: readonly AcceptedTurnEntry[];
-  readonly requests: readonly RuntimeRequestRecord[];
-  readonly childInvocations: readonly ChildInvocationRecord[];
-  readonly watermark: ActiveTurnLivePrefixWatermark;
-  readonly obligations: readonly ActiveTurnProductionObligationRef[];
-}
-
-/** The materialized resumed-segment prefix, distinguished by its live cut. */
-export interface ResolvedActiveTurnSegmentLivePrefix extends ResolvedActiveTurnCore<ActiveTurnSegmentBinding> {
-  readonly kind: 'segment-live-accepted-prefix';
-  readonly segment: ResumedTurnSegmentOpened;
-  readonly cut: ActiveTurnLivePrefixWatermark;
-}
-
 export function sameActiveTurnScope(left: ScopeRef, right: ScopeRef): boolean {
   return left.organId.value === right.organId.value
     && left.taskId?.value === right.taskId?.value
@@ -134,33 +103,4 @@ export async function materializeLiveAcceptedPrefix(input: {
     rawContent,
   });
   return { kind: 'live-accepted-prefix', ...core };
-}
-
-/**
- * Resolves a resumed segment through the same shared folding, raw reader, tool
- * pairing and adoption selection as the v1 live prefix. The narrow fold input
- * carries the real segment execution identity and scope; it never constructs a
- * fake v1 capture or `AdmittedTurn`.
- */
-export async function materializeActiveTurnSegmentLivePrefix(input: {
-  readonly prefix: ActiveTurnSegmentLivePrefix;
-  readonly rawContent: RawContentReadPort;
-}): Promise<ResolvedActiveTurnSegmentLivePrefix> {
-  const { prefix, rawContent } = input;
-  const core = await foldActiveTurn<ActiveTurnLivePrefixWatermark, ActiveTurnSegmentBinding>({
-    binding: prefix.binding,
-    initialInput: prefix.initialInput,
-    entries: prefix.entries,
-    requests: prefix.requests,
-    childInvocations: prefix.childInvocations,
-    cut: prefix.watermark,
-    checkpointPath: [],
-    completionRefs: [],
-    rawContent,
-  });
-  return {
-    kind: 'segment-live-accepted-prefix',
-    segment: prefix.segment,
-    ...core,
-  };
 }

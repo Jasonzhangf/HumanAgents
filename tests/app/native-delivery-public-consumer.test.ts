@@ -21,7 +21,7 @@ import { createChildBodyAssetPort } from '../../packages/app/src/ui-runtime/chil
 import { startUiRuntime } from '../../packages/app/src/ui-runtime/index.js';
 import { FakeReplayExecutionRuntimePort } from '../../packages/app/src/ui-runtime/fake-port.js';
 import { createJsonlClosedTurnPlannerCallJournal } from '../../packages/app/src/ui-runtime/planner-call-journal.js';
-import { createActiveTurnSegmentJournal, createNativeRecoveryAssets } from '../../packages/app/src/native-recovery-assets.js';
+import { createNativeRecoveryAssets } from '../../packages/app/src/native-recovery-assets.js';
 import { JsonlOperationCompletionJournal } from '../../packages/adapters/jsonl/src/operation-completion.js';
 import { createPreparedOperationBoundary } from '../../packages/app/src/prepared-operation-boundary.js';
 import { createJsonlI2JournalPort } from '../../packages/app/src/i2-journal.js';
@@ -39,7 +39,7 @@ import { createJsonlOperationControlJournal } from '../../packages/app/src/opera
 import { createJsonlContextHistoryPort, createJsonlCheckpointJournal, createJsonlCheckpointClosurePort } from '../../packages/app/src/checkpoint-journal.js';
 import { createAppChildCheckpointAdapter } from '../../packages/app/src/ui-runtime/child-checkpoint-adapter.js';
 import { readDaemonLease } from '../../packages/app/src/supervisor/supervisor.js';
-import { ActiveTurnContext, ActiveTurnSegmentContext } from '../../packages/runtime/src/context/active-turn-context.js';
+import { ActiveTurnContext } from '../../packages/runtime/src/context/active-turn-context.js';
 import type { AdmittedTurn, ReviewAssignment, ReviewResult } from '../../packages/contracts/src/index.js';
 import { readCheckpointClosurePreparation, turnBoundaryRecordRefs } from '../../packages/runtime/src/checkpoints/closure.js';
 import type { NativeSaveIntent } from '../../packages/runtime/src/checkpoints/native-save-contract.js';
@@ -417,38 +417,6 @@ if (!coldConsumerMode) test('App child checkpoint adapter commits native pre/rev
   assert.equal(parent.childInvocations()[0]?.postReviewCheckpointRef, post.checkpoint.id.value);
 
   const segmentScope = { ...scope, cycleId: id('cycle', 'segment-cycle'), operationId: id('operation', 'segment-operation') };
-  const activeRecords = (await journal.verify()).records.filter((record) => record.commitId?.startsWith('active-turn:'));
-  const bindingRecord = activeRecords.find((record) => record.commitId?.endsWith(':binding-opened'))!;
-  const tailRecord = activeRecords.at(-1)!;
-  const bindingCommitRef = { commitId: bindingRecord.commitId!, journalSeq: bindingRecord.seq, recordDigest: bindingRecord.recordDigest };
-  const recordsThroughCommitRef = { commitId: tailRecord.commitId!, journalSeq: tailRecord.seq, recordDigest: tailRecord.recordDigest };
-  const businessTurnRef = { businessTurnId: originalAdmittedTurn.turnId, bindingCommitRef,
-    execution: parent.executionIdentity() };
-  const segmentRegistration = await fact('segment-registration', segmentScope);
-  const segment = await ActiveTurnSegmentContext.open({
-    segment: { kind: 'segment-opened', segmentId: 'segment-2', businessTurnRef,
-      predecessor: { segmentId: 'initial', initialOpen: { bindingCommitRef, recordsThroughCommitRef } },
-      binding: { businessTurnRef, assignment: { ...worker, executionEpoch: 2 }, scope: segmentScope,
-        execution: { runtimeId: 'segment-runtime', executionEpoch: 2 },
-        incarnation: { runtimeId: 'segment-runtime', generation: 2, agentInstanceId: 'segment-agent', roleId: 'executor',
-          taskId: scope.taskId, assignmentId: worker.assignmentId, executionEpoch: 2 } },
-      authorityCommitRef: admission, businessRegistrationCommitRef: segmentRegistration,
-      requestRef: 'segment-request', inputIdentity: { requestRef: 'segment-request', digest: 'segment-intent' } },
-    initialInput: refinedDelivery, port: { async readSegmentRecords() { return []; }, async appendSegmentRecord() { throw new Error('unused'); } },
-  });
-  const segmentRecovery = evidence(segmentRegistration.commitId, segmentScope);
-  const segmentAdapter = createAppChildCheckpointAdapter({ store, parent: segment, originalAdmittedTurn, recoveryStateRef: segmentRecovery });
-  const segmentCall = { ...call, invocationId: 'segment-child', parentExecution: { runtimeId: 'segment-runtime', executionEpoch: 2, ...segmentScope },
-    businessRegistrationCommitRef: await fact('segment-child-registration', segmentScope) };
-  const segmentSelected = { ...selected, scope: segmentScope, invocationId: segmentCall.invocationId,
-    assignment: { ...review, executionEpoch: 2 }, executionEpoch: 2 };
-  const segmentPre = await segmentAdapter.pre({ call: segmentCall, selected: segmentSelected, worker });
-  assert.equal(segmentPre.checkpoint.executionEpoch, 2, 'checkpoint uses current segment epoch, not original admission epoch');
-  assert.deepEqual(segmentPre.checkpoint.scope, segmentScope);
-  assert.deepEqual(segmentPre.checkpoint.cycleId, segmentScope.cycleId);
-  assert.equal(segmentPre.checkpoint.directiveRevision, 3);
-  assert.deepEqual(await freshStore.readCommitted(segmentScope, segmentPre.checkpoint.id), segmentPre);
-
   // Fail the actual native transaction, while keeping the normal read methods.
   const failingJournal = new JsonlOrganJournal(filePath);
   failingJournal.transaction = async () => { throw new Error('native commit refused'); };
@@ -465,8 +433,8 @@ if (!coldConsumerMode) test('App child checkpoint adapter commits native pre/rev
   }, /native commit refused/);
   assert.equal(await readFile(filePath, 'utf8'), beforeFailure);
   assert.equal(parent.childInvocations().some((entry) => entry.invocationId === failureCall.invocationId), false);
-  console.log('App child checkpoint adapter evidence', JSON.stringify({ nativeRecords: 3, replayUnchanged: true,
-    originalEpoch: originalAdmittedTurn.executionEpoch, segmentEpoch: segmentPre.checkpoint.executionEpoch, fixture: root }));
+  console.log('App child checkpoint adapter evidence', JSON.stringify({ nativeRecords: 2, replayUnchanged: true,
+    originalEpoch: originalAdmittedTurn.executionEpoch, fixture: root }));
 });
 
 // Observed failure: a committed file.list inspect result strands settling
@@ -2071,14 +2039,7 @@ async function readHeldThirdTurn(input: {
           && record.record.phase === 'dispatched'
           && record.record.scope.operationId?.value === operationId.value);
         if (!dispatched) continue;
-        const segmentJournal = createActiveTurnSegmentJournal({
-          journalPath: fixture.layout.organJournalPath,
-          assetRoot: join(fixture.paths.artifactsRoot, 'ui-provider-evidence'),
-          completionJournal: new JsonlOperationCompletionJournal({ journal: fixture.journal }),
-          businessTurnId: candidate.binding.admittedTurn.turnId,
-        });
-        const recovery = await segmentJournal.readSegmentRecoveryReceipt(candidate.binding.admittedTurn.turnId);
-        if (recovery.status === 'initial-open') return { candidate, allocation, recovery };
+        return { candidate, allocation };
       }
       return undefined;
     },
@@ -2087,8 +2048,6 @@ async function readHeldThirdTurn(input: {
   );
   if (selected === undefined) throw new Error('the held business turn is absent');
   const { candidate, allocation } = selected;
-  const recovery = selected.recovery;
-  if (recovery.status !== 'initial-open') throw new Error(`held turn recovery receipt is ${recovery.status}`);
   const bindings = [...await listTaskActiveTurnBindings({ journal: fixture.journal, scope: taskScope })]
     .sort((left, right) => left.commitRef.journalSeq - right.commitRef.journalSeq);
   const selectedBinding = candidate.binding;
@@ -2114,7 +2073,6 @@ async function readHeldThirdTurn(input: {
     operationId,
     allocation: allocation.allocation,
     dispatched: dispatchedRecord.record,
-    recovery,
     current,
   };
 }
@@ -2139,19 +2097,6 @@ interface ColdConsumerReceipt {
   readonly binding: {
     readonly businessTurnId: string;
     readonly operationId?: string;
-  };
-  readonly successor: {
-    readonly segmentId: string;
-    readonly executionEpoch: number;
-    readonly predecessor: {
-      readonly kind: 'initial-open';
-      readonly initialOpen: {
-        readonly bindingCommitRef: JournalCommitView;
-        readonly recordsThroughCommitRef: JournalCommitView;
-      };
-    };
-    readonly assignmentId: string;
-    readonly inputRevision: number;
   };
   readonly planner: {
     readonly dutyKey: string;
@@ -2254,15 +2199,9 @@ async function runHeldColdConsumer(input: {
     assert.equal(receipt.task.output, EXACT_BODY);
     assert.equal(receipt.task.operationId, interruption.operationId.value);
     assert.equal(receipt.planner.decision, 'complete');
-    assert.equal(receipt.successor.predecessor.kind, 'initial-open');
-    assert.equal(receipt.successor.predecessor.initialOpen.recordsThroughCommitRef.commitId,
-      interruption.recovery.anchor.recordsThroughCommitRef.commitId);
-    assert.equal(receipt.successor.assignmentId, receipt.allocation.assignmentId);
-    assert.equal(receipt.successor.inputRevision, receipt.allocation.inputRevision);
     assert.equal(receipt.allocation.assignmentId, interruption.allocation.assignmentId);
     assert.equal(receipt.allocation.inputRevision, interruption.allocation.inputRevision);
     assert.equal(receipt.allocation.executionEpoch, interruption.allocation.executionEpoch);
-    assert.ok(receipt.successor.executionEpoch > receipt.allocation.executionEpoch);
     assert.equal(receipt.publicOutput.state, 'committed');
     assert.ok(receipt.publicOutput.commits?.some((commit) => commit.text === EXACT_BODY));
 
@@ -2460,35 +2399,13 @@ async function runColdConsumerChild(): Promise<void> {
     const bindings = await listTaskActiveTurnBindings({ journal, scope: taskScope });
     const binding = bindings.find((entry) => entry.binding.scope.operationId?.value === operation);
     if (binding === undefined) throw new Error('the resumed operation has no active-turn binding');
-    const segmentJournal = createActiveTurnSegmentJournal({
-      journalPath: controlJournalPath,
-      assetRoot: join(paths.artifactsRoot, 'ui-provider-evidence'),
-      completionJournal: new JsonlOperationCompletionJournal({ journal }),
-      businessTurnId: binding.binding.admittedTurn.turnId,
-    });
-    const segments = await segmentJournal.readSegments(binding.binding.admittedTurn.turnId);
-    const successor = segments.at(-1);
-    if (successor === undefined) throw new Error('the resumed operation committed no successor segment');
-    const predecessor = successor.predecessor;
-    if (predecessor.initialOpen === undefined) {
-      throw new Error('the resumed operation predecessor was not anchored at initial-open');
-    }
-    const initialOpen = predecessor.initialOpen;
-    assert.equal(successor.binding.scope.operationId?.value, operation,
-      'the successor segment retains the retained operation identity');
-    assert.equal(successor.binding.assignment.assignmentId, allocation.allocation.assignmentId,
-      'the successor segment retains the retained assignment identity');
-    assert.equal(successor.binding.assignment.inputRevision, allocation.allocation.inputRevision,
-      'the successor segment retains the retained input revision');
-    assert.ok(successor.binding.execution.executionEpoch > allocation.allocation.executionEpoch,
-      'the successor epoch must exceed the interrupted allocation epoch');
     const publication = await new ServiceExecutionCheckpointStore(
       controlJournalPath,
       journal,
       () => new Date(),
     ).readPublicOutputs({
-      scope: successor.binding.scope,
-      executionEpoch: successor.binding.execution.executionEpoch,
+      scope: binding.binding.scope,
+      executionEpoch: binding.binding.execution.executionEpoch,
     });
     assert.equal(publication.state, 'committed');
     assert.ok(publication.commits.some((commit) => commit.text === EXACT_BODY));
@@ -2512,13 +2429,6 @@ async function runColdConsumerChild(): Promise<void> {
       binding: {
         businessTurnId: binding.binding.admittedTurn.turnId,
         operationId: binding.binding.scope.operationId?.value,
-      },
-      successor: {
-        segmentId: successor.segmentId,
-        executionEpoch: successor.binding.execution.executionEpoch,
-        predecessor: { kind: 'initial-open', initialOpen },
-        assignmentId: successor.binding.assignment.assignmentId,
-        inputRevision: successor.binding.assignment.inputRevision,
       },
       planner: {
         dutyKey: finalPlanner.dutyKey,
@@ -4797,7 +4707,6 @@ if (!coldConsumerMode) test('native three-turn public consumer cold-resumes inte
     assert.equal(fixture.upstream.interruptedThirdTurn(), true,
       'the controlled upstream held exactly the interrupted third-turn request');
     assert.equal(fixture.upstream.turnThreeHeld(), true);
-    assert.equal(outcome.interruption.recovery.status, 'initial-open');
     assert.ok(outcome.interruption.binding.admittedTurn.turnId.length > 0);
     assert.equal(outcome.interruption.current.state, 'known',
       'the interruption leaves an actual typed current-state record');
@@ -4861,7 +4770,6 @@ if (!coldConsumerMode) test('native three-turn public consumer cold-resumes inte
       operationId: outcome.interruption.operationId.value,
       businessTurnId: outcome.interruption.businessTurnId,
       allocation: outcome.receipt.allocation,
-      successor: outcome.receipt.successor,
       planner: outcome.receipt.planner,
       acceptedEffectCount: outcome.acceptedEffectCount,
       fixture: fixture.root,

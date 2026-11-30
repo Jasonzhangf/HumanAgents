@@ -1,22 +1,14 @@
 import { createHash } from 'node:crypto';
 import { ImmutableAssetStore } from '../../adapters/filesystem/src/index.js';
-import { readResumedSegmentSemanticTurnContext,
-  type SemanticReasoningLineageFilterV1 } from '../../runtime/src/context/semantic-turn-context-reader.js';
-import type { ActiveTurnSegmentContext } from '../../runtime/src/context/active-turn-context.js';
-import type { ProviderRequestContextHook, ProviderRequestContextUnit } from '../../contracts/src/provider-request-context.js';
+import type { ProviderRequestContextUnit } from '../../contracts/src/provider-request-context.js';
+import type { SemanticReasoningLineageFilterV1 } from '../../runtime/src/context/semantic-turn-context-reader.js';
 import {
-  isNativeSegmentSaveIntentV2,
   type NativeSaveIntent,
   type NativeSavePhase,
   type NativeSavePhaseReceipt,
-  type NativeSegmentSaveIntentV2,
 } from '../../runtime/src/checkpoints/native-save-contract.js';
-import { activeTurnSegmentCommitId, type ResumedTurnSegmentOpened,
-  type NativeSegmentSaveSourceV2, type PreparedActiveTurnSegmentCaptureV2,
-  type ActiveTurnSegmentChainInitial } from '../../contracts/src/active-turn-segments.js';
 import {
   createNativeRecoveryAssets,
-  segmentRecoveryAssetsReceiptRef,
 } from './native-recovery-assets.js';
 import type { OperationCompletionJournalPort } from '../../runtime/src/gateway/operation-completion.js';
 import {
@@ -39,47 +31,36 @@ import type {
   NativeCheckpointCommitRequest,
   NativeCheckpointJournalPort,
   SemanticContextViewCommitRequest,
-  SemanticContextViewCommitRequestV2,
   SemanticHistoryPersistencePort,
   SemanticHistoryPublicationCommitRequest,
-  SemanticHistoryPublicationCommitRequestV2,
 } from '../../runtime/src/checkpoints/ports.js';
-import type { ActiveTurnJournalPort, ActiveTurnSegmentJournalPort, ActiveTurnSegmentJournalRecord } from '../../runtime/src/context/active-turn-journal.js';
+import type { ActiveTurnJournalPort } from '../../runtime/src/context/active-turn-journal.js';
 import {
   buildSemanticContextViewBodyV1,
-  buildSemanticContextViewBodyV2,
   buildSemanticHistoryPublicationBodyV1,
-  buildSemanticHistoryPublicationBodyV2,
   contextViewIdentityV1,
   contextViewIntentDigestV1,
-  contextViewIntentDigestV2,
   encodeSemanticAssetBodyV1,
   historyPublicationIdentityV1,
   historyPublicationIntentDigestV1,
-  historyPublicationIntentDigestV2,
   projectAdmittedTurnIdentityV1,
   projectCommittedSemanticCheckpointV1,
-  projectCommittedSemanticCheckpointV2,
   semanticAssetDigestV1,
   semanticAssetIdV1,
   type AdoptedChildSourceV1,
-  type AdoptedChildSourceV2,
   type CommittedSemanticCheckpointV1,
   type CommittedSemanticCheckpoint,
   type FourPartSemanticViewV1,
   type SemanticAssetDescriptorV1,
   type SemanticContextViewBodyV1,
-  type SemanticContextViewBodyV2,
   type SemanticHistoryDigestV1,
   type SemanticHistoryExactLookupV1,
   type SemanticHistoryPublicationBodyV1,
-  type SemanticHistoryPublicationBodyV2,
   type SemanticPhase,
   type SemanticPhaseReceiptV1,
 } from '../../runtime/src/context/semantic-history.js';
 import { materializeAdoptedChildSource } from '../../runtime/src/context/semantic-history-adoption.js';
 import { JsonlOrganJournal, type JournalRecord } from '../../adapters/jsonl/src/index.js';
-import { decodeActiveTurnRecords } from '../../adapters/jsonl/src/active-turn.js';
 import type {
   Checkpoint,
   ContextHistoryRecord,
@@ -177,32 +158,6 @@ function exactSemanticJournalRecord(
 }
 
 
-async function assertCompleteSegmentAdoptions(input: {
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly children: readonly AdoptedChildSourceV2[];
-  readonly records: readonly ActiveTurnSegmentJournalRecord[];
-  readonly rawContent: RawContentReadPort;
-}): Promise<void> {
-  const invocations = input.records.filter((record) => record.kind === 'child-invocation').map((record) => record.record);
-  const adopted = new Map(invocations.filter((record) => record.adoptedResultSeq !== undefined).map((record) => [record.invocationId, record]));
-  if (adopted.size !== input.children.length) throw new Error('native semantic selectors omit or duplicate an actual adopted child');
-  for (const source of input.children) {
-    const invocation = adopted.get(source.invocationId);
-    const delivery = input.records.filter((record) => record.kind === 'child-delivery').map((record) => record.entry)
-      .find((entry) => entry.invocationId === source.invocationId && entry.seq === source.deliverySeq);
-    if (source.segmentId !== input.segment.opened.segmentId
-      || source.parentTurn.turnId !== input.segment.originalAdmittedTurn.turnId
-      || !invocation || !delivery || invocation.childTurnId !== source.childTurnId
-      || invocation.adoptedResultSeq !== source.deliverySeq || invocation.binding.kind !== source.kind
-      || invocation.checkpointReceiptRef !== source.preCallCheckpointRef
-      || invocation.postReviewCheckpointRef !== source.postReviewCheckpointRef || delivery.kind !== source.kind) {
-      throw new Error('semantic adopted child does not match the exact segment delivery');
-    }
-    adopted.delete(source.invocationId);
-    await input.rawContent.read({ scope: source.refinedDelivery.ref.scope, content: source.refinedDelivery });
-  }
-}
-
 function decodeSemanticAssetBody(bytes: Uint8Array): FourPartSemanticViewV1 {
   let parsed: unknown;
   try {
@@ -283,7 +238,6 @@ interface SemanticHistoryReadDependencies {
   readonly journal?: JsonlOrganJournal;
   readonly artifactsRoot: string;
   readonly activeTurnJournalFor: (turnId: string) => Pick<ActiveTurnJournalPort, 'replay'>;
-  readonly segmentJournalFor?: (turnId: string) => Pick<ActiveTurnSegmentJournalPort, 'readSegmentRecords'>;
   readonly rawContent: RawContentReadPort;
 }
 
@@ -319,8 +273,6 @@ export function createJsonlSemanticHistoryJournal(input: {
   readonly artifactsRoot: string;
   readonly activeTurnJournal: ActiveTurnJournalPort;
   readonly activeTurnJournalFor?: (turnId: string) => Pick<ActiveTurnJournalPort, 'replay'>;
-  readonly segmentJournal?: ActiveTurnSegmentJournalPort;
-  readonly segmentJournalFor?: (turnId: string) => Pick<ActiveTurnSegmentJournalPort, 'readSegmentRecords'>;
   readonly rawContent: RawContentReadPort;
   readonly timeAuthority: CheckpointTimeAuthority;
 }): SemanticHistoryPersistencePort & {
@@ -329,9 +281,6 @@ export function createJsonlSemanticHistoryJournal(input: {
 } {
   return semanticHistoryJournal({ ...input,
     activeTurnJournalFor: input.activeTurnJournalFor ?? (() => input.activeTurnJournal),
-    ...(input.segmentJournalFor !== undefined
-      ? { segmentJournalFor: input.segmentJournalFor }
-      : input.segmentJournal === undefined ? {} : { segmentJournalFor: () => input.segmentJournal! }),
   });
 }
 
@@ -407,7 +356,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
     for (const record of await verifiedRecords()) {
       if (!sameScope(record.scope, scope) || record.kind !== 'event'
         || record.payload?.['kind'] !== SEMANTIC_HISTORY_PUBLICATION_KIND) continue;
-      const body = semanticBody<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2>(record, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
+      const body = semanticBody<SemanticHistoryPublicationBodyV1>(record, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
       const receipt = await phaseReceipt({ record, phase: 'history-publication', identity: body.identity,
         committedAt: body.committedAt, authority: body.timeAuthority, scope });
       result.push({
@@ -492,14 +441,14 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
   const port = {
     listCompletedTurnLookups,
     selectActiveReasoningLineage,
-    async commitContextView(request: SemanticContextViewCommitRequest | SemanticContextViewCommitRequestV2): Promise<SemanticPhaseReceiptV1> {
+    async commitContextView(request: SemanticContextViewCommitRequest): Promise<SemanticPhaseReceiptV1> {
       const authority = writeAuthority();
       const timeAuthority: CheckpointTimeAuthorityMetadata = {
         source: authority.source, owner: authority.owner, authorityRef: authority.authorityRef,
       };
       if (!request.ownerId.trim()) failApp('semantic-history-owner-missing', 'semantic context-view commit requires an owner');
       const accepted = request.accepted;
-      const turn = projectAdmittedTurnIdentityV1(accepted.version === 2 ? accepted.segment.originalAdmittedTurn : accepted.admittedTurn);
+      const turn = projectAdmittedTurnIdentityV1(accepted.admittedTurn);
       const scope = accepted.checkpoint.checkpoint.scope;
       const identity = await contextViewIdentityV1({ turn, checkpoint: accepted.checkpoint.checkpoint });
 
@@ -515,15 +464,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         locator: reference.locator,
         size: reference.size,
       };
-      const expectedIntent = accepted.version === 2 ? await contextViewIntentDigestV2({
-        segment: accepted.segment,
-        checkpoint: accepted.checkpoint,
-        acceptance: accepted.acceptance,
-        semanticAsset: descriptor,
-        adoptedChildren: accepted.adoptedChildren,
-        evidenceRefs: accepted.acceptance.sourceEvidenceRefs,
-        recovery: accepted.recovery,
-      }) : await contextViewIntentDigestV1({
+      const expectedIntent = await contextViewIntentDigestV1({
         turn,
         checkpoint: accepted.checkpoint,
         acceptance: accepted.acceptance,
@@ -537,7 +478,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         ({ records }) => ({ existing: records.find((record) => record.commitId === identity) }),
         async ({ existing }, append) => {
           if (existing) {
-            const persisted = semanticBody<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(existing, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
+            const persisted = semanticBody<SemanticContextViewBodyV1>(existing, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
             if (persisted.intentDigest !== expectedIntent) {
               failApp('semantic-history-intent-conflict', `context-view identity is already committed with a different intent: ${identity}`);
             }
@@ -547,9 +488,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
             });
           }
           const committedAt = await authority.sampleCommittedAt();
-          const body = accepted.version === 2
-            ? await buildSemanticContextViewBodyV2({ accepted, semanticAsset: descriptor, committedAt, timeAuthority })
-            : await buildSemanticContextViewBodyV1({ accepted, semanticAsset: descriptor, committedAt, timeAuthority });
+          const body = await buildSemanticContextViewBodyV1({ accepted, semanticAsset: descriptor, committedAt, timeAuthority });
           const appended = await append({ commitId: identity, kind: 'event', scope, payload: body as unknown as Record<string, unknown> });
           return await phaseReceipt({
             record: appended, phase: 'context-view', identity,
@@ -559,17 +498,11 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
       );
     },
 
-    async commitContextViewV2(request: SemanticContextViewCommitRequestV2): Promise<SemanticPhaseReceiptV1> {
-      return port.commitContextView(request);
-    },
-
-    async commitHistoryPublication(request: SemanticHistoryPublicationCommitRequest | SemanticHistoryPublicationCommitRequestV2): Promise<SemanticPhaseReceiptV1> {
+    async commitHistoryPublication(request: SemanticHistoryPublicationCommitRequest): Promise<SemanticPhaseReceiptV1> {
       if (!request.ownerId.trim()) failApp('semantic-history-owner-missing', 'semantic history-publication commit requires an owner');
       const scope = request.checkpoint.checkpoint.scope;
       const identity = await historyPublicationIdentityV1({ turn: request.turn, checkpoint: request.checkpoint.checkpoint });
-      const expectedIntent = 'segment' in request
-        ? await historyPublicationIntentDigestV2(request)
-        : await historyPublicationIntentDigestV1({ turn: request.turn, checkpoint: request.checkpoint, contextView: request.contextView });
+      const expectedIntent = await historyPublicationIntentDigestV1({ turn: request.turn, checkpoint: request.checkpoint, contextView: request.contextView });
       const viewReceipt = parseJournalReceipt(request.contextView.receipt.journalReceiptRef);
       if (viewReceipt.scopeDigest !== await scopeDigest(scope)) {
         failApp('semantic-history-phase-scope-mismatch', 'context-view receipt scope does not match the publication checkpoint scope');
@@ -583,12 +516,12 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         async ({ existing, view }, append) => {
           if (!view) failApp('semantic-history-context-view-missing', `context-view receipt is not committed: ${request.contextView.receipt.journalReceiptRef}`);
           if (!sameScope(view.scope, scope)) failApp('semantic-history-phase-scope-mismatch', 'context-view record scope does not match the publication checkpoint scope');
-          const viewBody = semanticBody<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(view, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
+          const viewBody = semanticBody<SemanticContextViewBodyV1>(view, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
           if (viewBody.identity !== request.contextView.identity) {
             failApp('semantic-history-phase-identity-mismatch', 'context-view receipt does not carry the referenced view identity');
           }
           if (existing) {
-            const persisted = semanticBody<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2>(existing, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
+            const persisted = semanticBody<SemanticHistoryPublicationBodyV1>(existing, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
             if (persisted.intentDigest !== expectedIntent) {
               failApp('semantic-history-intent-conflict', `history-publication identity is already committed with a different intent: ${identity}`);
             }
@@ -602,9 +535,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
             source: authority.source, owner: authority.owner, authorityRef: authority.authorityRef,
           };
           const committedAt = await authority.sampleCommittedAt();
-          const body = 'segment' in request
-            ? await buildSemanticHistoryPublicationBodyV2({ ...request, committedAt, timeAuthority })
-            : await buildSemanticHistoryPublicationBodyV1({ ...request, committedAt, timeAuthority });
+          const body = await buildSemanticHistoryPublicationBodyV1({ ...request, committedAt, timeAuthority });
           const appended = await append({ commitId: identity, kind: 'event', scope, payload: body as unknown as Record<string, unknown> });
           return await phaseReceipt({
             record: appended, phase: 'history-publication', identity,
@@ -614,24 +545,20 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
       );
     },
 
-    async commitHistoryPublicationV2(request: SemanticHistoryPublicationCommitRequestV2): Promise<SemanticPhaseReceiptV1> {
-      return port.commitHistoryPublication(request);
-    },
-
     async readContextViewByIdentity(request: { readonly scope: ScopeRef; readonly identity: string }) {
-      return readSemanticByIdentity<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(
+      return readSemanticByIdentity<SemanticContextViewBodyV1>(
         request, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
     },
 
     async readHistoryPublicationByIdentity(request: { readonly scope: ScopeRef; readonly identity: string }) {
-      return readSemanticByIdentity<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2>(
+      return readSemanticByIdentity<SemanticHistoryPublicationBodyV1>(
         request, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
     },
 
     async readContextView(request: {
       readonly scope: ScopeRef;
       readonly contextViewReceiptRef: string;
-    }): Promise<SemanticContextViewBodyV1 | SemanticContextViewBodyV2 | null> {
+    }): Promise<SemanticContextViewBodyV1 | null> {
       const parsed = parseJournalReceipt(request.contextViewReceiptRef);
       if (parsed.scopeDigest !== await scopeDigest(request.scope)) {
         failApp('semantic-history-receipt-scope-mismatch', 'context-view receipt scope does not match the requested scope');
@@ -639,7 +566,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
       const record = exactSemanticJournalRecord(await verifiedRecords(), parsed.seq, parsed.digestHex);
       if (!record) return null;
       if (!sameScope(record.scope, request.scope)) failApp('semantic-history-receipt-scope-mismatch', 'context-view record scope does not match the requested scope');
-      return semanticBody<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(record, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
+      return semanticBody<SemanticContextViewBodyV1>(record, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
     },
 
     async readCommittedSemanticCheckpoint(
@@ -655,7 +582,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
       if (!sameScope(publicationRecord.scope, lookup.scope)) {
         failApp('semantic-history-receipt-scope-mismatch', 'publication record scope does not match the requested scope');
       }
-      const publication = semanticBody<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2>(publicationRecord, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
+      const publication = semanticBody<SemanticHistoryPublicationBodyV1>(publicationRecord, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
       if (publication.checkpoint.checkpoint.id.scope !== lookup.checkpoint.id.scope
         || publication.checkpoint.checkpoint.id.value !== lookup.checkpoint.id.value
         || !sameScope(publication.checkpoint.checkpoint.scope, lookup.checkpoint.scope)) {
@@ -666,7 +593,7 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
       const viewRecord = exactSemanticJournalRecord(records, viewParsed.seq, viewParsed.digestHex);
       if (!viewRecord) failApp('semantic-history-context-view-missing', `publication references an uncommitted context view: ${publication.contextView.receipt.journalReceiptRef}`);
       if (!sameScope(viewRecord.scope, lookup.scope)) failApp('semantic-history-receipt-scope-mismatch', 'context-view record scope does not match the requested scope');
-      const view = semanticBody<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(viewRecord, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
+      const view = semanticBody<SemanticContextViewBodyV1>(viewRecord, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
       if (view.identity !== publication.contextView.identity) {
         failApp('semantic-history-phase-identity-mismatch', 'publication context-view identity does not match the committed context view');
       }
@@ -692,24 +619,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         record: publicationRecord, phase: 'history-publication', identity: publication.identity,
         committedAt: publication.committedAt, authority: publication.timeAuthority, scope: lookup.scope,
       });
-      if (view.version === 2) {
-        if (publication.version !== 2
-          || publication.segment.opened.segmentId !== view.segment.opened.segmentId
-          || publication.segment.openedCommitRef.commitId !== view.segment.openedCommitRef.commitId) {
-          throw new Error('semantic publication segment mismatch');
-        }
-        if (!input.segmentJournalFor) throw new Error('segment Journal is required for semantic v2 cold read');
-        const segmentRecords = await input.segmentJournalFor(view.turn.turnId).readSegmentRecords({
-          businessTurnId: view.turn.turnId,
-          segmentId: view.segment.opened.segmentId,
-        });
-        await assertCompleteSegmentAdoptions({ segment: view.segment, children: view.adoptedChildren, records: segmentRecords, rawContent: input.rawContent });
-        return projectCommittedSemanticCheckpointV2({
-          turn: view.turn, segment: view.segment, checkpoint: checkpointRelationship,
-          contextView: actualViewReceipt, historyPublication, semantics,
-          evidenceRefs: view.evidenceRefs, adoptedChildren: view.adoptedChildren, recovery: view.recovery,
-        });
-      }
       if (publication.version !== 1) throw new Error('semantic publication version mismatch');
       const adoptedChildren: AdoptedChildSourceV1[] = [];
       const activeTurnRecords = await input.activeTurnJournalFor(view.turn.turnId).replay();
@@ -750,79 +659,6 @@ export function verifiedDeadEndContextUnits(
         ? {} : { suggestedAlternatives: deadEnd.suggestedAlternatives }),
     }),
   }));
-}
-
-/** Fresh async hook over the live Runtime owner plus exact Journal history. */
-export function createNativeSegmentRequestContext(input: {
-  readonly activeTurn: ActiveTurnSegmentContext;
-  readonly segmentJournal: ActiveTurnSegmentJournalPort;
-  readonly history: SemanticHistoryPersistencePort;
-  readonly priorCompletedTurns: readonly SemanticHistoryExactLookupV1[];
-  readonly reasoningLineage?: SemanticReasoningLineageFilterV1;
-  readonly rawContent: RawContentReadPort;
-  readonly rules: readonly string[];
-  readonly orientation: (request: Parameters<ProviderRequestContextHook>[0]) => Promise<string | undefined>;
-}): ProviderRequestContextHook {
-  return async (request) => {
-    const binding = input.activeTurn.segmentBinding();
-    if (request.execution.runtimeId !== binding.execution.runtimeId
-      || request.execution.executionEpoch !== binding.execution.executionEpoch
-      || request.execution.taskId.value !== binding.assignment.taskId.value) {
-      throw new Error('request context execution does not match the live segment');
-    }
-    const turnId = binding.businessTurnRef.businessTurnId;
-    const initialSource = await input.segmentJournal.readInitialSegmentSource(turnId);
-    if (!initialSource) throw new Error('request context requires the actual original initial source');
-    const initial: ActiveTurnSegmentChainInitial = initialSource.kind === 'captured'
-      ? { kind: 'captured', body: initialSource.body }
-      : initialSource;
-    const resolved = await readResumedSegmentSemanticTurnContext({
-      history: input.history,
-      priorCompletedTurns: input.priorCompletedTurns,
-      ...(input.reasoningLineage === undefined ? {} : { reasoningLineage: input.reasoningLineage }),
-      segment: { chain: { businessTurnRef: binding.businessTurnRef, initial,
-        segments: await input.segmentJournal.readSegments(turnId) },
-        exactReads: input.segmentJournal,
-        live: { prefix: await input.activeTurn.readLivePrefix(), rawContent: input.rawContent } },
-      runtimeId: binding.execution.runtimeId, scope: binding.scope, assignment: binding.assignment,
-      rules: input.rules, orientation: await input.orientation(request),
-    });
-    const units: ProviderRequestContextUnit[] = [];
-    const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    for (const message of resolved.context.messages) {
-      if (message.kind === 'semantic-turn-prefix') {
-        units.push({ kind: 'message', role: 'user', text: canonicalJsonStringify({
-          objective: message.objective, rules: message.rules, successCriteria: message.successCriteria,
-          failureCriteria: message.failureCriteria, incompleteCriteria: message.incompleteCriteria,
-        }) });
-      } else if (message.kind === 'semantic-checkpoint') {
-        units.push({ kind: 'message', role: 'assistant', text: canonicalJsonStringify({
-          checkpointId: message.checkpoint.checkpointId,
-          committedAt: message.checkpoint.committedAt,
-          description: message.checkpoint.description,
-          evidenceRefs: message.checkpoint.evidenceRefs,
-          goal: message.checkpoint.goal, actions: message.checkpoint.did,
-          result: message.checkpoint.result, nextStep: message.checkpoint.next,
-          adoptedChildren: message.checkpoint.adoptedChildren.map((child) => ({
-            childTurnId: child.childTurnId,
-            scope: child.scope,
-            content: child.content,
-            text: text(child.bytes),
-          })),
-        }) });
-      } else if (message.kind === 'refined-child') {
-        units.push({ kind: 'message', role: 'assistant', text: text(message.bytes) });
-      } else {
-        const unit = message.message;
-        if (unit.kind === 'initial-input') units.push({ kind: 'message', role: 'user', text: text(unit.bytes) });
-        else if (unit.kind === 'content') units.push({ kind: 'message', role: 'assistant', text: text(unit.bytes) });
-        else if (unit.kind === 'tool-call') units.push({ kind: 'tool-call', callId: unit.callId, toolId: unit.toolId, arguments: unit.arguments });
-        else units.push({ kind: 'tool-result', callId: unit.callId, toolId: unit.toolId, output: text(unit.rawOutput), status: unit.status, evidenceRefs: [unit.rawOutputRef] });
-      }
-    }
-    units.push(...verifiedDeadEndContextUnits(resolved.verifiedDeadEnds));
-    return { canonical: { units }, ...(resolved.instructions === undefined ? {} : { instructions: resolved.instructions }) };
-  };
 }
 
 export function checkpointEvidenceText(checkpoint: Checkpoint): string {
@@ -962,52 +798,9 @@ function inTask(scope: ScopeRef, taskScope: ScopeRef): boolean {
     && scope.taskId?.value === taskScope.taskId?.value;
 }
 
-/** Typed committed segment carrier, shared by the canonical fold and durable floor read. */
-export function segmentOpenedFromRecord(record: JournalRecord): ResumedTurnSegmentOpened | null {
-  if (record.kind !== 'event' || record.payload?.['type'] !== 'active-turn.segment-record') return null;
-  const raw = record.payload['record'];
-  if (!raw || typeof raw !== 'object' || (raw as { readonly kind?: unknown }).kind !== 'segment-opened') return null;
-  const value = raw as ResumedTurnSegmentOpened;
-  if (record.commitId !== activeTurnSegmentCommitId(value.segmentId, 'segment-opened')
-    || !sameScope(record.scope, value.binding.scope)) {
-    throw bindingCorrupt('committed segment carrier identity or scope does not match its binding');
-  }
-  return value;
-}
-
-/** Physical receipt comes from the verified carrier; no string-derived receipt. */
-export async function readCommittedNativeSegmentSource(input: {
-  readonly journal: JsonlOrganJournal;
-  readonly originalAdmittedTurn: NativeSegmentSaveSourceV2['originalAdmittedTurn'];
-  readonly opened: ResumedTurnSegmentOpened;
-}): Promise<NativeSegmentSaveSourceV2> {
-  const verification = await input.journal.verify();
-  if (!verification.valid) throw bindingCorrupt(verification.error ?? 'segment Journal verification failed');
-  const commitId = activeTurnSegmentCommitId(input.opened.segmentId, 'segment-opened');
-  const record = verification.records.find((entry) => entry.commitId === commitId);
-  const opened = record ? segmentOpenedFromRecord(record) : null;
-  if (!record || !opened || opened.segmentId !== input.opened.segmentId
-    || opened.businessTurnRef.businessTurnId !== input.opened.businessTurnRef.businessTurnId
-    || opened.binding.execution.executionEpoch !== input.opened.binding.execution.executionEpoch) {
-    throw bindingCorrupt('exact segment-opened physical carrier is absent or conflicts');
-  }
-  exactJournalRecord(verification.records, opened.businessTurnRef.bindingCommitRef);
-  const original = decodeActiveTurnRecords(verification.records, opened.businessTurnRef.businessTurnId)
-    .find((entry) => entry.kind === 'binding-opened');
-  if (!original || original.kind !== 'binding-opened'
-    || original.binding.admittedTurn.turnId !== input.originalAdmittedTurn.turnId
-    || original.binding.admittedTurn.executionEpoch !== input.originalAdmittedTurn.executionEpoch) {
-    throw bindingCorrupt('segment source original business admission is absent or conflicts');
-  }
-  return { originalAdmittedTurn: input.originalAdmittedTurn, originalBusinessTurnRef: opened.businessTurnRef,
-    opened, openedCommitRef: journalCommitRef(record) };
-}
-
 /**
  * One execution-position fold for ordinary context publications and the
- * conditional record that owns a nested restored context, plus a committed
- * segment's exact-checkpoint incarnation handoff. The enclosing
- * physical reentry receipt is the context/control receipt for later writes.
+ * conditional record that owns a nested restored context.
  */
 export function foldExecutionPositionFromRecords(
   records: readonly JournalRecord[],
@@ -1017,30 +810,11 @@ export function foldExecutionPositionFromRecords(
   let position = base;
   let context = contextHistoryFromRecord(exactJournalRecord(records, position.contextCommitRef));
   if (!context) throw bindingCorrupt('execution position context is missing');
-  let pending: ResumedTurnSegmentOpened | null = null;
   for (const record of records) {
     if (!inTask(record.scope, taskScope)) continue;
-    const segment = segmentOpenedFromRecord(record);
-    if (segment && sameScope(segment.binding.scope, context.scope)
-      && segment.binding.execution.executionEpoch > position.executionEpoch) {
-      if (pending) throw bindingCorrupt('successor segment context is pending before another segment opened');
-      const predecessor = segment.predecessor.segmentId === segment.businessTurnRef.businessTurnId
-        ? segment.businessTurnRef.execution
-        : records.filter((candidate) => candidate.seq < record.seq)
-          .map(segmentOpenedFromRecord)
-          .find((candidate) => candidate?.segmentId === segment.predecessor.segmentId
-            && candidate.businessTurnRef.businessTurnId === segment.businessTurnRef.businessTurnId)?.binding.execution;
-      if (!predecessor || predecessor.runtimeId !== context.agentRuntimeId
-        || predecessor.executionEpoch !== position.executionEpoch) {
-        throw bindingCorrupt('successor segment does not follow the canonical context incarnation');
-      }
-      pending = segment;
-      continue;
-    }
     if (record.seq <= position.controlCommitRef.journalSeq) continue;
     const transition = conditionalReentryFromRecord(record);
     if (transition) {
-      if (pending) throw bindingCorrupt('successor segment context is pending before conditional reentry');
       if (!sameCommitRef(transition.expectedCurrentControlCommitRef, position.controlCommitRef)
         || transition.previousExecutionEpoch !== position.executionEpoch) {
         throw bindingCorrupt('conditional execution-position chain conflicts');
@@ -1057,7 +831,6 @@ export function foldExecutionPositionFromRecords(
     }
     const correction = contextCorrectionFromRecord(record);
     if (correction) {
-      if (pending) throw bindingCorrupt('successor segment context is pending before context correction');
       if (!sameCommitRef(correction.basis.expectedControlReceipt, position.controlCommitRef)
         || correction.previousExecutionEpoch !== position.executionEpoch) {
         throw bindingCorrupt('context correction execution-position chain conflicts');
@@ -1074,23 +847,6 @@ export function foldExecutionPositionFromRecords(
     }
     const candidate = contextHistoryFromRecord(record);
     if (!candidate) continue;
-    if (pending) {
-      const predecessor = candidate.loopCheckpoint.predecessor;
-      if (sameScope(candidate.scope, pending.binding.scope)
-        && candidate.agentRuntimeId === pending.binding.execution.runtimeId
-        && candidate.contextView.executionEpoch === pending.binding.execution.executionEpoch
-        && candidate.loopCheckpoint.executionEpoch === pending.binding.execution.executionEpoch
-        && predecessor?.checkpointId.scope === context.loopCheckpoint.checkpointId.scope
-        && predecessor.checkpointId.value === context.loopCheckpoint.checkpointId.value
-        && predecessor.digest === context.loopCheckpoint.digest) {
-        const ref = journalCommitRef(record);
-        position = { ...position, executionEpoch: pending.binding.execution.executionEpoch,
-          contextCommitRef: ref, controlCommitRef: ref };
-        context = candidate;
-        pending = null;
-      }
-      continue;
-    }
     if (sameScope(candidate.scope, context.scope)
       && candidate.agentRuntimeId === context.agentRuntimeId
       && candidate.contextView.executionEpoch === position.executionEpoch
@@ -1100,7 +856,6 @@ export function foldExecutionPositionFromRecords(
       context = candidate;
     }
   }
-  if (pending) throw bindingCorrupt(`successor segment ${pending.segmentId} context is pending or has no exact predecessor checkpoint`);
   return position;
 }
 

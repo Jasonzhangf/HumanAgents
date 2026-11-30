@@ -13,17 +13,13 @@ import type {
   JournalCommitRef,
   ScopeRef,
 } from '../../../contracts/src/index.js';
-import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import type {
-  AcceptedSemanticViewInputV2,
   AcceptedSemanticViewInputV1,
   CommittedSemanticCheckpoint,
   SemanticContextViewBodyV1,
-  SemanticContextViewBodyV2,
   SemanticContextViewIdentityV1,
   SemanticHistoryExactLookupV1,
   SemanticHistoryPublicationBodyV1,
-  SemanticHistoryPublicationBodyV2,
   SemanticHistoryPublicationIdentityV1,
   SemanticPhaseReceiptV1,
 } from '../context/semantic-history.js';
@@ -211,11 +207,6 @@ export interface SemanticContextViewCommitRequest {
   readonly accepted: AcceptedSemanticViewInputV1;
 }
 
-export interface SemanticContextViewCommitRequestV2 {
-  readonly ownerId: string;
-  readonly accepted: AcceptedSemanticViewInputV2;
-}
-
 export interface SemanticHistoryPublicationCommitRequest {
   readonly ownerId: string;
   readonly turn: AdmittedTurnIdentity;
@@ -226,35 +217,22 @@ export interface SemanticHistoryPublicationCommitRequest {
   };
 }
 
-export interface SemanticHistoryPublicationCommitRequestV2 {
-  readonly ownerId: string;
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly contextView: {
-    readonly identity: SemanticContextViewIdentityV1;
-    readonly receipt: SemanticPhaseReceiptV1;
-  };
-}
-
 /** Physical persistence belongs to App; exact reads never select latest. */
 export interface SemanticHistoryPersistencePort {
   commitContextView(input: SemanticContextViewCommitRequest): Promise<SemanticPhaseReceiptV1>;
-  commitContextViewV2?(input: SemanticContextViewCommitRequestV2): Promise<SemanticPhaseReceiptV1>;
   commitHistoryPublication(input: SemanticHistoryPublicationCommitRequest): Promise<SemanticPhaseReceiptV1>;
-  commitHistoryPublicationV2?(input: SemanticHistoryPublicationCommitRequestV2): Promise<SemanticPhaseReceiptV1>;
   readContextView(input: {
     readonly scope: ScopeRef;
     readonly contextViewReceiptRef: string;
-  }): Promise<SemanticContextViewBodyV1 | SemanticContextViewBodyV2 | null>;
+  }): Promise<SemanticContextViewBodyV1 | null>;
   readContextViewByIdentity?(input: {
     readonly scope: ScopeRef;
     readonly identity: SemanticContextViewIdentityV1;
-  }): Promise<SemanticContextViewBodyV1 | SemanticContextViewBodyV2 | null>;
+  }): Promise<SemanticContextViewBodyV1 | null>;
   readHistoryPublicationByIdentity?(input: {
     readonly scope: ScopeRef;
     readonly identity: SemanticHistoryPublicationIdentityV1;
-  }): Promise<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2 | null>;
+  }): Promise<SemanticHistoryPublicationBodyV1 | null>;
   readCommittedSemanticCheckpoint(input: SemanticHistoryExactLookupV1): Promise<CommittedSemanticCheckpoint | null>;
 }
 

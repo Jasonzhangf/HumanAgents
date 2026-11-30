@@ -21,9 +21,6 @@ import type { TaskIdentityConsumer } from '../../../runtime/src/orchestration/ta
 import type {
   ActiveTurnJournalRecord,
 } from '../../../runtime/src/context/active-turn-journal.js';
-import {
-  createActiveTurnSegmentJournal,
-} from '../native-recovery-assets.js';
 
 export interface InspectionTurnResourceReaderInput {
   readonly filePath: string;
@@ -37,9 +34,7 @@ export interface InspectionTurnResourceReaderInput {
 
 type LocatedTurn = {
   readonly resources: InspectionTurnResources;
-  readonly initial: NonNullable<Awaited<ReturnType<
-    InspectionTurnResources['segments']['readInitialSegmentSource']
-  >>>;
+  readonly records: readonly ActiveTurnJournalRecord[];
 };
 
 function sameTaskScope(left: ScopeRef, right: TaskIdentityScope): boolean {
@@ -74,25 +69,15 @@ export function createInspectionTurnResourceReader(
       journal: input.journal,
       turnId: logicalTurnId,
     });
-    const segments = createActiveTurnSegmentJournal({
-      journalPath: input.filePath,
-      assetRoot: input.artifactRoot,
-      businessTurnId: logicalTurnId,
-      ...(input.completionJournal === undefined
-        ? (input.completionJournalPath === undefined
-            ? {}
-            : { completionJournalPath: input.completionJournalPath })
-        : { completionJournal: input.completionJournal }),
-    });
-    const initial = await segments.readInitialSegmentSource(logicalTurnId);
-    if (initial === null) return null;
-    const binding = initial.kind === 'captured' ? initial.body.binding : initial.binding;
+    const records = await journal.replay();
+    const binding = records.find((record) => record.kind === 'binding-opened')?.binding;
+    if (binding === undefined) return null;
     if (!sameTaskScope(binding.scope, input.scope)) return null;
     const identity: TaskIdentityRecord | undefined = await input.taskIdentity.read(input.scope);
     if (identity === undefined) return null;
     return {
-      resources: { logicalTurnId, identity, journal, segments },
-      initial,
+      resources: { logicalTurnId, identity, journal },
+      records,
     };
   }
 
@@ -112,27 +97,9 @@ export function createInspectionTurnResourceReader(
       const located = await locateTurn(logicalTurnId);
       if (located === null) continue;
 
-      let found = located.initial.kind === 'captured'
-        && (located.initial.body.childInvocations.some((record) => record.invocationId === invocationId)
-          || located.initial.body.entries.some((record) =>
-            'invocationId' in record && record.invocationId === invocationId));
-
-      if (!found) {
-        found = recordsContainInvocation(await located.resources.journal.replay(), invocationId);
+      if (recordsContainInvocation(located.records, invocationId)) {
+        matchingTurns.add(logicalTurnId);
       }
-      if (!found) {
-        for (const segment of await located.resources.segments.readSegments(logicalTurnId)) {
-          const records = await located.resources.segments.readSegmentRecords({
-            businessTurnId: logicalTurnId,
-            segmentId: segment.segmentId,
-          });
-          if (recordsContainInvocation(records, invocationId)) {
-            found = true;
-            break;
-          }
-        }
-      }
-      if (found) matchingTurns.add(logicalTurnId);
     }
 
     if (matchingTurns.size > 1) {

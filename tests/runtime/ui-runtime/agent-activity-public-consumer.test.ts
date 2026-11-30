@@ -21,12 +21,6 @@ import {
   type TurnClosureReference,
   type WorkAssignment,
 } from '../../../packages/contracts/src/index.js';
-import type {
-  ActiveTurnSegmentBinding,
-  OriginalBusinessTurnRef,
-  ResumedTurnSegmentOpened,
-} from '../../../packages/contracts/src/active-turn-segments.js';
-// removed validateResumedTurnSegmentOpened import
 import { validateJournalCommitRef } from '../../../packages/contracts/src/i2-history.js';
 import {
   selectTaskAgentActivity,
@@ -38,7 +32,6 @@ import {
   type AgentActivityPlannerSource,
   type AgentActivityPoolSource,
   type AgentActivityReviewSource,
-  type AgentActivityResumedSource,
   type SelectTaskActualExecutionGraphInput,
   type SelectTaskAgentActivityInput,
 } from '../../../packages/runtime/src/index.js';
@@ -242,40 +235,6 @@ const resumedAssignment = workAssignment('assignment-resumed', {
   objective: 'resume epoch two',
   successCriteria: ['resumed turn completes'],
 });
-const resumedBusinessTurnRef: OriginalBusinessTurnRef = {
-  businessTurnId: 'turn-2',
-  bindingCommitRef: resumedBusinessBindingCommit,
-  execution: { runtimeId: 'native-runtime-1', executionEpoch: 1 },
-};
-const resumedBinding: ActiveTurnSegmentBinding = {
-  businessTurnRef: resumedBusinessTurnRef,
-  assignment: resumedAssignment,
-  execution: { runtimeId: 'native-runtime-2', executionEpoch: 3 },
-  incarnation: resumedIncarnation,
-  scope: SCOPE,
-};
-const resumedOpened: ResumedTurnSegmentOpened = {
-  kind: 'segment-opened',
-  segmentId: 'segment-2',
-  businessTurnRef: resumedBusinessTurnRef,
-  predecessor: { segmentId: 'segment-1', recoveryAssetsReceiptRef: 'receipt-1' },
-  binding: resumedBinding,
-  authorityCommitRef: commit('commit-resumed-authority', 8),
-  businessRegistrationCommitRef: commit('commit-resumed-registration', 9),
-  requestRef: 'request-resumed-2',
-  inputIdentity: { requestRef: 'request-resumed-2', digest: `sha256:${'2'.repeat(64)}` },
-};
-const resumedSource: AgentActivityResumedSource = {
-  sourceId: 'resumed-segment-2',
-  ownerId: 'runtime-context',
-  commitRefs: [],
-  evidenceRefs: [resumedEvidence],
-  boundLive: true,
-  terminalCommitRefs: [],
-  opened: resumedOpened,
-  openedCommitRef: resumedOpenedCommit,
-};
-
 const childIncarnation = incarnation('native-runtime-2', 3, 'agent-instance-child', 'assignment-child', 2);
 const childAssignment = workAssignment('assignment-child', {
   pipelineNodeId: 'node-child',
@@ -594,7 +553,6 @@ function plannerSource(overrides: Partial<AgentActivityPlannerSource> = {}): Age
     prepared: plannerPreparation,
     preparationCommitRef: plannerPreparationCommit,
     closure: plannerClosure,
-    resumedSegment: resumedOpened,
     ...overrides,
   };
 }
@@ -623,7 +581,6 @@ function plannerInput(
     currentAuthority,
     nativeAllocations: [],
     activeTurns: [],
-    resumedSegments: [],
     childInvocations: [],
     runtimePoolLeases: [],
     milestoneReviews: [],
@@ -708,7 +665,6 @@ function plannerGraphInput(
     taskScope: TASK_SCOPE,
     nativeAllocations: [],
     activeTurns: [plannerParentSource],
-    resumedSegments: [],
     rawChildInvocations: [],
     childDeliveries: [],
     businessClosures,
@@ -716,7 +672,6 @@ function plannerGraphInput(
     plannerCalls: [plannerSource({
       closure: undefined,
       prepared: plannerGraphPreparation,
-      resumedSegment: undefined,
     })],
     unavailableSources: [],
   };
@@ -752,7 +707,6 @@ function baseInput(query: SelectTaskAgentActivityInput['query']): SelectTaskAgen
     currentAuthority: authority,
     nativeAllocations: [nativeSource],
     activeTurns: [activeSource, orphanActiveSource],
-    resumedSegments: [resumedSource],
     childInvocations: [childSource, orphanChildSource],
     runtimePoolLeases: [poolSource],
     milestoneReviews: [reviewSource],
@@ -767,34 +721,6 @@ function recordOf(
   for (const record of records) if (record.sourceKind === sourceKind) return record;
   throw new Error(`expected a ${sourceKind} record`);
 }
-
-test('the resumed fixture is a valid typed segment-opened', () => {
-  // This proves the fixture matches the segment contract. It does not claim a
-  // real Journal opened receipt was observed.
-  validateJournalCommitRef(resumedBusinessTurnRef.bindingCommitRef);
-  validateJournalCommitRef(resumedOpened.authorityCommitRef);
-  validateJournalCommitRef(resumedOpened.businessRegistrationCommitRef);
-  validateJournalCommitRef(resumedOpenedCommit);
-});
-
-test('a physical execution epoch that differs from the incarnation is a source conflict', () => {
-  const mismatchedOpened: ResumedTurnSegmentOpened = {
-    ...resumedOpened,
-    binding: {
-      ...resumedBinding,
-      execution: { ...resumedBinding.execution, executionEpoch: 4 },
-    },
-  };
-  const input = baseInput({ taskId: TASK });
-  const outcome = selectTaskAgentActivity({
-    ...input,
-    resumedSegments: [{ ...resumedSource, opened: mismatchedOpened }],
-  });
-  assert.equal(outcome.ok, false);
-  if (outcome.ok) return;
-  assert.equal(outcome.failure.code, 'agent-activity.source-conflict');
-  assert.equal(outcome.failure.ownerId, SELECTOR_OWNER_ID);
-});
 
 test('catalog keeps the epoch 1 allocation historical and the live handles current', () => {
   const outcome = selectTaskAgentActivity(baseInput({ taskId: TASK }));
@@ -827,29 +753,12 @@ test('catalog keeps the epoch 1 allocation historical and the live handles curre
   // Live authoritative handles are current.
   assert.equal(outcome.value.current.length, 4);
   const currentKinds = outcome.value.current.map((record) => record.sourceKind).sort();
-  assert.deepEqual(currentKinds, ['active-turn', 'child-invocation', 'resumed-segment', 'runtime-pool-lease']);
+  assert.deepEqual(currentKinds, ['active-turn', 'child-invocation', 'runtime-pool-lease']);
   const activeRecord = recordOf(outcome.value.current, 'active-turn');
   assert.equal(activeRecord.executionEpoch, 2);
   assert.equal(activeRecord.attempt, 2);
   assert.equal(activeRecord.businessTurnId, 'turn-2');
   assert.equal(activeRecord.nodeId, 'node-implement');
-
-  // The resumed segment keeps the original business epoch 1 and projects the
-  // physical execution epoch 3 without rewriting the original business ref.
-  const resumedRecord = recordOf(outcome.value.current, 'resumed-segment');
-  assert.equal(resumedRecord.executionEpoch, 3);
-  assert.equal(resumedRecord.assignmentId, 'assignment-resumed');
-  assert.equal(resumedRecord.attempt, 2);
-  assert.equal(resumedRecord.businessTurnId, 'turn-2');
-  assert.equal(resumedRecord.segmentId, 'segment-2');
-  assert.equal(resumedRecord.nodeId, 'node-resumed');
-  assert.ok(resumedRecord.commitRefs[0] === resumedOpenedCommit);
-  assert.ok(resumedRecord.instance.kind === 'incarnation');
-  if (resumedRecord.instance.kind === 'incarnation') {
-    assert.equal(resumedRecord.instance.incarnation.executionEpoch, 3);
-  }
-  assert.equal(resumedAssignment.executionEpoch, 1);
-  assert.equal(resumedBusinessTurnRef.execution.executionEpoch, 1);
 
   // The acquired child keeps its own identity and never becomes its parent.
   const childCatalogRecord = recordOf(outcome.value.current, 'child-invocation');
@@ -1011,7 +920,6 @@ test('a live handle with terminal commits is history, not a source conflict', ()
     currentAuthority: { taskId: TASK, executionEpoch: 2, locations: [] },
     nativeAllocations: [],
     activeTurns: [{ ...activeSource, boundLive: true, terminalCommitRefs: [terminal] }],
-    resumedSegments: [],
     childInvocations: [],
     runtimePoolLeases: [],
     milestoneReviews: [],

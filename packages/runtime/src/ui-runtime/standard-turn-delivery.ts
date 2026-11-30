@@ -20,7 +20,6 @@ import {
   assertProviderToolExecutionFactBinding,
   ContractError,
 } from '../../../contracts/src/index.js';
-import type { ActiveTurnSegmentCaptureV2 } from '../../../contracts/src/active-turn-segments.js';
 import type { OperationCompletionJournalPort } from '../gateway/operation-completion.js';
 
 const OWNER = 'humanagent.runtime.standard-turn-delivery';
@@ -142,7 +141,7 @@ export interface StandardTurnDeliveryReadInput {
   readonly completionLookups: readonly CompletionReadInput[];
   readonly inspectCompletions?: readonly InspectToolCompletionDescriptor[];
   readonly initialInput?: RawAsset;
-  readonly exactSegments?: readonly (ActiveTurnCaptureBody | ActiveTurnSegmentCaptureV2)[];
+  readonly exactSegments?: readonly ActiveTurnCaptureBody[];
   /**
    * The exact immutable body for a text-only delivery. The App writes the
    * exact accepted `deliveryText` bytes through the existing immutable asset

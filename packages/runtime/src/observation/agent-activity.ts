@@ -37,7 +37,6 @@ import type {
   TurnClosureReference,
   WorkAssignment,
 } from '../../../contracts/src/index.js';
-import type { ResumedTurnSegmentOpened } from '../../../contracts/src/active-turn-segments.js';
 import type {
   ClosedTurnPlannerCallInvocationRecord,
   ClosedTurnPlannerCallPreparationRecord,
@@ -95,11 +94,6 @@ export interface AgentActivityActiveSource extends AgentActivitySourceEvidence {
   readonly bindingCommitRef: JournalCommitRef;
 }
 
-export interface AgentActivityResumedSource extends AgentActivitySourceEvidence {
-  readonly opened: ResumedTurnSegmentOpened;
-  readonly openedCommitRef: JournalCommitRef;
-}
-
 export interface AgentActivityChildSource extends AgentActivitySourceEvidence {
   readonly record: ChildInvocationRecord;
   readonly commitRef: JournalCommitRef;
@@ -149,7 +143,6 @@ export interface AgentActivityPlannerSource extends AgentActivitySourceEvidence 
   readonly returned?: ClosedTurnPlannerCallReturnRecord;
   readonly returnCommitRef?: JournalCommitRef;
   readonly closure?: TurnClosureReference;
-  readonly resumedSegment?: ResumedTurnSegmentOpened;
 }
 
 export interface SelectTaskAgentActivityInput {
@@ -158,7 +151,6 @@ export interface SelectTaskAgentActivityInput {
   readonly currentAuthority?: AgentActivityCurrentAuthority;
   readonly nativeAllocations: readonly AgentActivityNativeSource[];
   readonly activeTurns: readonly AgentActivityActiveSource[];
-  readonly resumedSegments: readonly AgentActivityResumedSource[];
   readonly childInvocations: readonly AgentActivityChildSource[];
   readonly runtimePoolLeases: readonly AgentActivityPoolSource[];
   readonly milestoneReviews: readonly AgentActivityReviewSource[];
@@ -171,7 +163,6 @@ export interface SelectTaskActualExecutionGraphInput {
   readonly guidance?: TaskFlowGuidance;
   readonly nativeAllocations: readonly AgentActivityNativeSource[];
   readonly activeTurns: readonly AgentActivityActiveSource[];
-  readonly resumedSegments: readonly AgentActivityResumedSource[];
   readonly rawChildInvocations: readonly AgentActivityGraphChildInvocationSource[];
   readonly childDeliveries: readonly AgentActivityGraphChildDeliverySource[];
   readonly businessClosures: readonly {
@@ -370,50 +361,6 @@ function buildActive(
     nodeId: assignment.pipelineNodeId,
     sourceKind: 'active-turn',
     commitRefs: [source.bindingCommitRef, ...source.commitRefs],
-    evidenceRefs: [...source.evidenceRefs],
-  };
-  return {
-    kind: 'record',
-    record: makeRecord(base, source.boundLive, source.terminalCommitRefs.length > 0, authority),
-  };
-}
-
-function buildResumed(
-  source: AgentActivityResumedSource,
-  taskId: TaskId,
-  authority: AgentActivityCurrentAuthority | undefined,
-): BuildResult {
-  const opened = source.opened;
-  const incarnation = opened.binding.incarnation;
-  const assignment = opened.binding.assignment;
-  if (incarnation.taskId.value !== taskId.value) {
-    return conflict(
-      `resumed segment ${source.sourceId} incarnation belongs to task ${incarnation.taskId.value}, not ${taskId.value}`,
-    );
-  }
-  if (assignment.taskId.value !== taskId.value) {
-    return conflict(
-      `resumed segment ${source.sourceId} assignment belongs to task ${assignment.taskId.value}, not ${taskId.value}`,
-    );
-  }
-  if (incarnation.assignmentId !== assignment.assignmentId
-    || incarnation.executionEpoch !== opened.binding.execution.executionEpoch) {
-    return conflict(
-      `resumed segment ${source.sourceId} incarnation does not match its assignment or the segment physical execution`,
-    );
-  }
-  const base: RecordBase = {
-    taskId: incarnation.taskId,
-    instance: { kind: 'incarnation', incarnation },
-    assignmentId: incarnation.assignmentId,
-    attempt: assignment.attempt,
-    executionEpoch: incarnation.executionEpoch,
-    objective: assignment.objective,
-    businessTurnId: opened.businessTurnRef.businessTurnId,
-    segmentId: opened.segmentId,
-    nodeId: assignment.pipelineNodeId,
-    sourceKind: 'resumed-segment',
-    commitRefs: [source.openedCommitRef, ...source.commitRefs],
     evidenceRefs: [...source.evidenceRefs],
   };
   return {
@@ -686,26 +633,6 @@ function buildPlanner(
     businessTurnId = source.closure.identity.turnId;
   }
 
-  let segmentId: string | undefined;
-  if (source.resumedSegment !== undefined) {
-    if (source.resumedSegment.binding.incarnation.taskId.value !== taskId.value
-      || source.resumedSegment.binding.execution.executionEpoch
-        !== prepared.checkpoint.checkpoint.executionEpoch
-      || source.resumedSegment.businessTurnRef.execution.executionEpoch
-        !== prepared.incarnation.executionEpoch) {
-      return conflict(
-        `planner call ${source.sourceId} resumed segment does not match its task or epochs`,
-      );
-    }
-    if (source.closure !== undefined
-      && source.resumedSegment.businessTurnRef.businessTurnId !== source.closure.identity.turnId) {
-      return conflict(
-        `planner call ${source.sourceId} resumed segment does not continue its closed turn`,
-      );
-    }
-    segmentId = source.resumedSegment.segmentId;
-  }
-
   const base: RecordBase = {
     taskId: prepared.incarnation.taskId,
     instance: { kind: 'incarnation', incarnation: prepared.incarnation },
@@ -713,7 +640,6 @@ function buildPlanner(
     executionEpoch: prepared.incarnation.executionEpoch,
     sourceKind: 'closed-turn-planner-call',
     ...(businessTurnId === undefined ? {} : { businessTurnId }),
-    ...(segmentId === undefined ? {} : { segmentId }),
     commitRefs: [
       source.preparationCommitRef,
       ...(source.invocationCommitRef === undefined ? [] : [source.invocationCommitRef]),
@@ -830,10 +756,6 @@ export function selectTaskAgentActivity(
   }
   for (const source of input.activeTurns) {
     const failure = apply(safeBuild(() => buildActive(source, input.taskId, authority)));
-    if (failure) return { ok: false, failure };
-  }
-  for (const source of input.resumedSegments) {
-    const failure = apply(safeBuild(() => buildResumed(source, input.taskId, authority)));
     if (failure) return { ok: false, failure };
   }
   for (const source of input.childInvocations) {
@@ -954,62 +876,8 @@ function activeTurnNodeId(businessTurnId: string, bindingCommitRef: JournalCommi
   return `active-turn:${businessTurnId}:${bindingCommitRef.commitId}`;
 }
 
-function resumedSegmentNodeId(
-  businessTurnId: string,
-  segmentId: string,
-  openedCommitRef: JournalCommitRef,
-): string {
-  return `resumed-segment:${businessTurnId}:${segmentId}:${openedCommitRef.commitId}`;
-}
-
-/**
- * Resolve the exact selected node a resumed segment precedes. The initial-open
- * branch points at the original active turn, so it must match that node's real
- * binding commit and a committed record of the node. The interrupted branch
- * must match the predecessor segment's real opened commit, not its id alone.
- * The captured branch keeps its existing receipt-free segment-id match.
- */
-function resolvePredecessorNode(
-  predecessor: ResumedTurnSegmentOpened['predecessor'],
-  businessTurnId: string,
-  nodes: readonly TaskActualExecutionGraphNode[],
-): { readonly nodeId: string } | { readonly reason: string } {
-  if (predecessor.initialOpen !== undefined) {
-    const anchor = predecessor.initialOpen;
-    const active = nodes.find((node) =>
-      node.kind === 'active-turn'
-      && node.businessTurnId === businessTurnId
-      && sameJournalCommitRef(node.bindingCommitRef, anchor.bindingCommitRef)
-      && node.commitRefs.some((ref) => sameJournalCommitRef(ref, anchor.recordsThroughCommitRef)));
-    return active === undefined
-      ? { reason: 'the initial-open anchor has no exact original active-turn node' }
-      : { nodeId: active.nodeId };
-  }
-  if (predecessor.interrupted !== undefined) {
-    const anchor = predecessor.interrupted;
-    const interrupted = nodes.find((node) =>
-      node.kind === 'resumed-segment'
-      && node.businessTurnId === businessTurnId
-      && node.segmentId === predecessor.segmentId
-      && sameJournalCommitRef(node.openedCommitRef, anchor.openedCommitRef));
-    return interrupted === undefined
-      ? { reason: 'the interrupted predecessor anchor has no exact opened segment node' }
-      : { nodeId: interrupted.nodeId };
-  }
-  const captured = nodes.find((node) =>
-    node.kind === 'resumed-segment'
-    && node.businessTurnId === businessTurnId
-    && node.segmentId === predecessor.segmentId);
-  return captured === undefined
-    ? { reason: 'the exact predecessor segment has no selected graph node' }
-    : { nodeId: captured.nodeId };
-}
-
 function locationKey(location: TaskActualExecutionContainingLocation): string {
-  if (location.kind === 'active-turn') {
-    return `active-turn:${location.businessTurnId}:${location.bindingCommitRef.commitId}`;
-  }
-  return `resumed-segment:${location.businessTurnId}:${location.segmentId}:${location.openedCommitRef.commitId}`;
+  return `active-turn:${location.businessTurnId}:${location.bindingCommitRef.commitId}`;
 }
 
 function childInvocationNodeId(
@@ -1259,45 +1127,6 @@ export function selectTaskActualExecutionGraph(
     });
   }
 
-  for (const source of input.resumedSegments) {
-    const record = requireRecord(
-      safeBuild(() => buildResumed(source, taskId, authority)),
-      `resumed segment ${source.sourceId}`,
-    );
-    const opened = source.opened;
-    const businessTurnId = opened.businessTurnRef.businessTurnId;
-    const nodeId = resumedSegmentNodeId(businessTurnId, opened.segmentId, source.openedCommitRef);
-    const exactTerminalCommitRefs = source.terminalCommitRefs.filter((ref) =>
-      !input.businessClosures.some(({ commitRef }) => sameJournalCommitRef(ref, commitRef)));
-    nodes.push({
-      ...nodeCommon(record, nodeId),
-      kind: 'resumed-segment',
-      instance: { kind: 'incarnation', incarnation: opened.binding.incarnation },
-      executionEpoch: opened.binding.incarnation.executionEpoch,
-      businessTurnId,
-      segmentId: opened.segmentId,
-      pipelineNodeId: opened.binding.assignment.pipelineNodeId,
-      opened,
-      openedCommitRef: source.openedCommitRef,
-      terminalCommitRefs: exactTerminalCommitRefs,
-      segmentState: { status: 'opened' },
-    });
-    locations.push({
-      nodeId,
-      instance: { kind: 'incarnation', incarnation: opened.binding.incarnation },
-      assignmentId: opened.binding.assignment.assignmentId,
-      businessTurnId,
-      segmentId: opened.segmentId,
-      pipelineNodeId: opened.binding.assignment.pipelineNodeId,
-      containingLocation: {
-        kind: 'resumed-segment',
-        businessTurnId,
-        segmentId: opened.segmentId,
-        openedCommitRef: source.openedCommitRef,
-      },
-    });
-  }
-
   const joinedDeliveries = new Set<AcceptedChildDelivery>();
   for (const source of input.rawChildInvocations) {
     const record = source.record;
@@ -1517,7 +1346,7 @@ export function selectTaskActualExecutionGraph(
     const closure = suppliedClosure
       ?? (dutyClosureMatch?.status === 'matched' ? dutyClosureMatch.closure : undefined);
     const businessTurnId = closure?.identity.turnId ?? record.businessTurnId;
-    const segmentId = source.resumedSegment?.segmentId ?? record.segmentId;
+    const segmentId = record.segmentId;
     const closureCommitRef = suppliedClosure === undefined
       ? (dutyClosureMatch?.status === 'matched' ? dutyClosureMatch.commitRef : undefined)
       : input.businessClosures.find(({ closure: candidate }) =>
@@ -1608,55 +1437,6 @@ export function selectTaskActualExecutionGraph(
         kind: 'contains',
         fromNodeId: allocationNodeId,
         toNodeId: activeNodeId,
-      });
-    }
-  }
-
-  for (const resumedSource of input.resumedSegments) {
-    const opened = resumedSource.opened;
-    const businessTurnId = opened.businessTurnRef.businessTurnId;
-    const resumedNodeId = resumedSegmentNodeId(
-      businessTurnId,
-      opened.segmentId,
-      resumedSource.openedCommitRef,
-    );
-    const parent = input.activeTurns.find(({ binding, bindingCommitRef }) =>
-      binding.admittedTurn.turnId === businessTurnId
-      && sameJournalCommitRef(bindingCommitRef, opened.businessTurnRef.bindingCommitRef));
-    if (parent === undefined) {
-      ungrouped.push({
-        nodeId: resumedNodeId,
-        kind: 'contains',
-        targetRef: opened.businessTurnRef.bindingCommitRef.commitId,
-        reason: 'the original business turn has no selected active-turn node',
-      });
-    } else {
-      const parentNodeId = activeTurnNodeId(businessTurnId, parent.bindingCommitRef);
-      edges.push({
-        edgeId: `contains:${parentNodeId}->${resumedNodeId}`,
-        kind: 'contains',
-        fromNodeId: parentNodeId,
-        toNodeId: resumedNodeId,
-      });
-    }
-    const predecessorResolution = resolvePredecessorNode(
-      opened.predecessor,
-      businessTurnId,
-      nodes,
-    );
-    if ('reason' in predecessorResolution) {
-      ungrouped.push({
-        nodeId: resumedNodeId,
-        kind: 'precedes',
-        targetRef: opened.predecessor.segmentId,
-        reason: predecessorResolution.reason,
-      });
-    } else {
-      edges.push({
-        edgeId: `precedes:${predecessorResolution.nodeId}->${resumedNodeId}`,
-        kind: 'precedes',
-        fromNodeId: predecessorResolution.nodeId,
-        toNodeId: resumedNodeId,
       });
     }
   }

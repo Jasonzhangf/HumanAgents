@@ -227,18 +227,6 @@ test('native Provider settlement derives only from the exact terminal, drain and
   }
 });
 
-test('current cold tail selects its exact v2 receipt and never the saved v1 predecessor', () => {
-  const old = { version: 1, source: { receipt: { commitIdentity: 'old', turnId } } } as unknown as RuntimeTaskProviderSettlementCapture;
-  const current = { version: 2, source: { receipt: { commitIdentity: 'current', segmentId: 'epoch-2' } } } as unknown as RuntimeTaskProviderSettlementCapture;
-  assert.equal(currentColdSegment({ tail: { segmentId: 'epoch-2', recoveryAssetsReceiptRef: 'current' }, captures: [old, current] }), current);
-  assert.equal(currentColdSegment({ tail: { segmentId: 'epoch-2', recoveryAssetsReceiptRef: 'current' }, captures: [old] }), null);
-  assert.equal(currentColdSegment({ tail: { segmentId: 'epoch-2', interrupted: { openedCommitRef: refFixture(), recordsThroughCommitRef: refFixture() } }, captures: [old] }), null);
-});
-
-function refFixture() {
-  return { commitId: 'interrupted', journalSeq: 1, recordDigest: 'sha256:fixture' };
-}
-
 test('native Provider settlement keeps hold when terminal, drain or close is missing or mismatched', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'humanagent-native-settlement-negative-'));
   try {

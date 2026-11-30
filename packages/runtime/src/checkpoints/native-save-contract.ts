@@ -1,6 +1,4 @@
-import { canonicalJsonStringify } from '../../../contracts/src/index.js';
 import { validateJournalCommitRef, type JournalCommitRef } from '../../../contracts/src/i2-history.js';
-import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import type {
   AdmittedTurnIdentity,
   Checkpoint,
@@ -11,17 +9,10 @@ import type {
 } from '../../../contracts/src/index.js';
 
 import {
-  projectAdmittedTurnIdentityV1,
   type AcceptedSemanticViewInputV1,
-  type AdoptedChildSourceV2,
-  type FourPartSemanticViewV1,
   type SemanticHistoryExactLookupV1,
   type SemanticHistoryKeyInputV1,
-  type SemanticHistoryRecoveryV1,
-  type SemanticViewAcceptanceV1,
 } from '../context/semantic-history.js';
-
-export type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 
 /** The five durable native save phases, in their only valid execution order. */
 export const NATIVE_SAVE_PHASES = [
@@ -45,25 +36,7 @@ export interface NativeSaveKeyV1 {
   readonly checkpoint: Pick<Checkpoint, 'id' | 'scope'>;
 }
 
-/**
- * Exact identity of one resumed-segment native save. It adds the explicit
- * version-2 segment discriminator so two segments of the same original
- * business turn stay distinct even when they share a boundary string. The
- * original turn identity stays the immutable admission; the segment carries
- * only its id and the actual opened commit receipt.
- */
-export interface NativeSegmentSaveKeyV2 {
-  readonly version: 2;
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: {
-    readonly segmentId: string;
-    readonly openedCommitRef: JournalCommitRef;
-  };
-  readonly boundaryId: string;
-  readonly checkpoint: Pick<Checkpoint, 'id' | 'scope'>;
-}
-
-export type NativeSaveKey = NativeSaveKeyV1 | NativeSegmentSaveKeyV2;
+export type NativeSaveKey = NativeSaveKeyV1;
 
 export type NativeSaveDigest = `sha256:${string}`;
 
@@ -92,53 +65,7 @@ export interface NativeSaveIntentV1 extends NativeSaveIntentCommon {
   readonly historyPublication: NativeHistoryPublicationSelectors;
 }
 
-/**
- * Control record persisted before resumed-segment phase work starts. It carries
- * the actual source bundle A read from the Journal, and only the inputs that
- * already exist before the save. The context-view and history-publication
- * selectors derive from this key plus actual prior-phase readbacks; no future
- * checkpoint relationship, publication receipt or progress sequence is fixed
- * here.
- */
-export interface NativeSegmentSaveIntentV2 extends NativeSaveIntentCommon {
-  readonly key: NativeSegmentSaveKeyV2;
-  readonly source: NativeSegmentSaveSourceV2;
-  readonly recoveryAssets: NativeSegmentRecoveryAssetsSelectorsV2;
-  readonly checkpoint: NativeCheckpointSelectors;
-  readonly closure: NativeClosureSelectors;
-  readonly contextView: NativeSegmentContextViewSelectorsV2;
-}
-
-export type NativeSaveIntent = NativeSaveIntentV1 | NativeSegmentSaveIntentV2;
-
-export function isNativeSegmentSaveIntentV2(intent: NativeSaveIntent): intent is NativeSegmentSaveIntentV2 {
-  return 'version' in intent.key && intent.key.version === 2;
-}
-
-/**
- * Resumed-segment recovery-assets input. It points at the canonical source
- * bundle and the current producer cut; it never copies grant, permission or
- * registration truth.
- */
-export interface NativeSegmentRecoveryAssetsSelectorsV2 {
-  readonly source: NativeSegmentSaveSourceV2;
-  readonly boundaryId: string;
-  /** Actual producer cut selector owned by the capture producer, not a mirror. */
-  readonly captureRef: string;
-}
-
-/**
- * Resumed-segment context-view input. It fixes only pre-save semantic inputs.
- * A reads the actual checkpoint relationship during the phase and then builds
- * the version-2 accepted view; the relationship is never pre-created here.
- */
-export interface NativeSegmentContextViewSelectorsV2 {
-  readonly source: NativeSegmentSaveSourceV2;
-  readonly acceptance: SemanticViewAcceptanceV1;
-  readonly semantics: FourPartSemanticViewV1;
-  readonly adoptedChildren: readonly AdoptedChildSourceV2[];
-  readonly recovery: SemanticHistoryRecoveryV1;
-}
+export type NativeSaveIntent = NativeSaveIntentV1;
 
 export interface NativeRecoveryAssetsSelectors {
   readonly turnId: string;
@@ -196,35 +123,4 @@ export interface NativeSavePhaseReceipt {
   readonly committedAt: string;
   readonly intentDigest: string;
   readonly timeAuthority: CheckpointTimeAuthorityMetadata;
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  return value;
-}
-
-/** The one canonical v2 key encoder. */
-export async function nativeSegmentSaveKeyDigestV2(key: NativeSegmentSaveKeyV2): Promise<NativeSaveDigest> {
-  if (key.version !== 2) throw new Error('native segment save key version must be 2');
-  return `sha256:${await sha256Hex(canonicalJsonStringify({ domain: 'humanagent.native-segment-save-key.v2', key }))}`;
-}
-
-/** The one canonical v2 intent digest. */
-export async function nativeSegmentSaveIntentDigestV2(
-  intent: NativeSegmentSaveIntentV2,
-): Promise<NativeSaveDigest> {
-  return `sha256:${await sha256Hex(canonicalJsonStringify({
-    domain: 'humanagent.native-segment-save-intent.v2',
-    key: intent.key,
-    source: intent.source,
-    recoveryAssets: intent.recoveryAssets,
-    checkpoint: intent.checkpoint,
-    closure: intent.closure,
-    contextView: intent.contextView,
-    ownerId: intent.ownerId,
-    recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
-    unresolvedOperationRefs: intent.unresolvedOperationRefs,
-    rawTurnRefs: intent.rawTurnRefs,
-    firstErrorRef: intent.firstErrorRef ?? null,
-    laterErrorRefs: intent.laterErrorRefs,
-  }))}`;
 }

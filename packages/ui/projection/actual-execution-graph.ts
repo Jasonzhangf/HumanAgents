@@ -13,7 +13,6 @@ import type {
   TaskActualExecutionMilestoneReviewNode,
   TaskActualExecutionNativeAllocationNode,
   TaskActualExecutionOrphanChildDeliveryNode,
-  TaskActualExecutionResumedSegmentNode,
   TaskAgentActivityUnavailableSource,
   TaskFlowGuidance,
   TaskFlowKind,
@@ -243,7 +242,6 @@ function instanceTechnical(
   node:
     | TaskActualExecutionNativeAllocationNode
     | TaskActualExecutionActiveTurnNode
-    | TaskActualExecutionResumedSegmentNode
     | TaskActualExecutionMilestoneReviewNode,
 ): Pick<
   TaskActualExecutionNodeTechnicalProjection,
@@ -323,46 +321,6 @@ function projectActiveTurn(
         ['binding', serialize(node.binding)],
         ['bindingCommitRef', serialize(node.bindingCommitRef)],
         ['businessClosure', serialize(node.businessClosure)],
-        ['unresolved', unresolved],
-      ])),
-      ...instanceTechnical(node),
-    },
-  };
-}
-
-function projectResumedSegment(
-  node: TaskActualExecutionResumedSegmentNode,
-  unresolved: string,
-): {
-  summary: TaskActualExecutionNodeSummaryProjection;
-  technical: TaskActualExecutionNodeTechnicalProjection;
-} {
-  const segmentState = node.segmentState;
-  const hasTerminal = node.terminalCommitRefs.length > 0;
-  const stateLabel = segmentState.status === 'unknown'
-    ? '状态未知'
-    : hasTerminal
-      ? '已记录结束'
-      : '进行中';
-  return {
-    summary: {
-      roleLabel: '恢复分段',
-      ...(node.objective === undefined ? {} : { objective: node.objective }),
-      stateLabel: withCurrency(node, stateLabel),
-      stateTone: segmentState.status === 'unknown' ? 'neutral' : hasTerminal ? 'neutral' : 'active',
-      ...(hasTerminal ? { outcomeLabel: '已记录结束' } : {}),
-      ...(segmentState.status === 'unknown'
-        ? { reason: '该恢复分段的执行状态尚未确认。' }
-        : hasTerminal
-          ? {}
-          : { reason: '尚未记录该分段的结束。' }),
-    },
-    technical: {
-      ...baseTechnical(node, technicalEntries([
-        ['opened', serialize(node.opened)],
-        ['openedCommitRef', serialize(node.openedCommitRef)],
-        ['terminalCommitRefs', serialize(node.terminalCommitRefs)],
-        ['segmentState', serialize(node.segmentState)],
         ['unresolved', unresolved],
       ])),
       ...instanceTechnical(node),
@@ -477,9 +435,6 @@ function projectChildInvocation(
       checkpointReceiptRef: node.checkpointReceiptRef,
       containingLocationKind: node.containingLocation.kind,
       containingLocationBusinessTurnId: node.containingLocation.businessTurnId,
-      ...(node.containingLocation.kind === 'resumed-segment'
-        ? { containingLocationSegmentId: node.containingLocation.segmentId }
-        : {}),
       ...(node.record.incarnation === undefined
         ? {}
         : {
@@ -535,9 +490,6 @@ function projectOrphanDelivery(
         : {
           containingLocationKind: node.containingLocation.kind,
           containingLocationBusinessTurnId: node.containingLocation.businessTurnId,
-          ...(node.containingLocation.kind === 'resumed-segment'
-            ? { containingLocationSegmentId: node.containingLocation.segmentId }
-            : {}),
         }),
     },
   };
@@ -648,8 +600,6 @@ function projectNode(
         return projectNativeAllocation(node, unresolved);
       case 'active-turn':
         return projectActiveTurn(node, unresolved);
-      case 'resumed-segment':
-        return projectResumedSegment(node, unresolved);
       case 'child-invocation':
         return projectChildInvocation(node, unresolved);
       case 'orphan-child-delivery':
@@ -674,8 +624,6 @@ function nodeDisplayLabel(node: TaskActualExecutionGraphNode): string {
       return '执行分配';
     case 'active-turn':
       return '执行轮次';
-    case 'resumed-segment':
-      return '恢复分段';
     case 'child-invocation':
       return node.callKind === 'execution' ? '子任务执行' : '子任务复核';
     case 'orphan-child-delivery':
@@ -759,7 +707,6 @@ function buildGroupDrafts(
 
   const containerNodeIds = new Set(nodes.filter((node) => (
     node.kind === 'active-turn'
-    || node.kind === 'resumed-segment'
     || (node.kind === 'native-allocation' && (childrenByParent.get(node.nodeId)?.length ?? 0) > 0)
   )).map((node) => node.nodeId));
   const containerNodes = nodes.filter((node) => containerNodeIds.has(node.nodeId));
@@ -777,9 +724,7 @@ function buildGroupDrafts(
     const numbered = (containerCounts.get(node.kind) ?? 0) > 1;
     const baseLabel = node.kind === 'active-turn'
       ? '执行轮次'
-      : node.kind === 'resumed-segment'
-        ? '恢复分段'
-        : '执行分配';
+      : '执行分配';
     const children = (childrenByParent.get(node.nodeId) ?? []).flatMap((childId) => {
       if (containerNodeIds.has(childId) || assignedNodeIds.has(childId)) return [];
       const child = nodeById.get(childId);
@@ -793,9 +738,7 @@ function buildGroupDrafts(
       purpose: CONTAINER_PURPOSES[
         node.kind === 'active-turn'
           ? 'active-turn'
-          : node.kind === 'resumed-segment'
-            ? 'resumed-segment'
-            : 'native-allocation'
+          : 'native-allocation'
       ],
       nodes: [node, ...children],
     });

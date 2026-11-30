@@ -112,7 +112,7 @@ export function createNativeProviderSettlementReader(input: {
       if (capture === null) return unknown('the cold source tail has no committed recovery-assets receipt; an older completed stream cannot settle the newer attempt');
       const { body, producerDrains } = capture.source.prepared;
       const receipt = capture.source.receipt;
-      const businessTurnId = capture.version === 1 ? capture.source.receipt.turnId : capture.source.receipt.businessTurnId;
+      const businessTurnId = capture.source.receipt.turnId;
       const execution = body.binding.execution;
       if (businessTurnId !== readInput.turnId || !same(body.binding.scope, readInput.scope)
         || !same(body.binding.assignment.taskId, readInput.taskId)

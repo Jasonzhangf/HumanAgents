@@ -27,7 +27,6 @@ import { createJsonlOperationControlJournal } from '../operation-control-journal
 import { AppLifecycleError } from '../errors.js';
 
 import type { AdmittedExecutionInput } from '../prepared-execution-input.js';
-import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 export type { AdmittedExecutionInput } from '../prepared-execution-input.js';
 import type { RegisteredParentChildCall } from '../../../runtime/src/orchestration/types.js';
 
@@ -241,51 +240,6 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
       invalid('the allocated parent has no exact durable operation control binding');
     }
     return parent.binding;
-  }
-
-  /** New physical control coverage retains the original immutable input/admission. */
-  async function bindCommittedSegment(allocation: RuntimeExecutionAllocation, source: NativeSegmentSaveSourceV2, occurredAt: string): Promise<OperationControlBinding> {
-    const physical = source.opened.binding;
-    if (physical.assignment.assignmentId !== allocation.assignmentId
-      || physical.assignment.inputRevision !== allocation.inputRevision
-      || !sameScope(physical.scope, allocation.scope)
-      || source.originalAdmittedTurn.executionEpoch !== allocation.executionEpoch) {
-      invalid('committed segment conflicts with retained business allocation');
-    }
-    const original = await bindingFor(allocation);
-    const control = await gateway.readControl({ scope: allocation.scope, agentRuntimeId: original.agentRuntimeId,
-      harnessExecutionEpoch: original.harnessExecutionEpoch });
-    if (control.state !== 'complete') invalid('original parent control is unknown');
-    const parent = control.operations.find((item) => item.intent.operationId.value === allocation.operationId.value);
-    if (!parent) invalid('original parent controller is absent');
-    if (source.opened.businessTurnRef.execution.runtimeId !== original.agentRuntimeId
-      || source.opened.businessTurnRef.execution.executionEpoch !== original.harnessExecutionEpoch) {
-      invalid('committed segment does not retain the original parent execution identity');
-    }
-    const registrationPort = options.taskGrantPort as TaskGrantPort & Partial<BusinessRegistrationReadPort>;
-    if (typeof registrationPort.readBusinessRegistration !== 'function') {
-      invalid('the concrete grant journal cannot read the committed segment business registration');
-    }
-    const registration = await registrationPort.readBusinessRegistration({
-      taskId: allocation.taskId,
-      requestRef: source.opened.requestRef,
-    });
-    if (registration === null
-      || !sameCommitRef(registration.commit, source.opened.businessRegistrationCommitRef)
-      || canonicalJsonStringify(registration.registration.inputIdentity) !== canonicalJsonStringify(source.opened.inputIdentity)) {
-      invalid('committed segment does not retain its exact admitted business registration');
-    }
-    const binding: OperationControlBinding = { ...original, agentRuntimeId: physical.execution.runtimeId,
-      harnessExecutionEpoch: physical.execution.executionEpoch, admissionCommitRef: source.opened.businessRegistrationCommitRef };
-    await gateway.initializeCoverage(binding);
-    const executionEpoch = physical.execution.executionEpoch;
-    if (executionEpoch <= parent.executionEpoch) invalid('committed segment execution epoch did not advance the parent control');
-    const { result: _oldResult, ...parentControl } = parent;
-    await gateway.applyExternalLifecycle({ control: { ...parentControl, binding, executionEpoch, status: 'accepted' },
-      event: { eventId: `segment-parent-admitted:${source.opened.segmentId}`, schemaVersion: 1,
-        kind: 'operation.accepted', operationId: allocation.operationId, taskId: allocation.taskId,
-        executionEpoch, status: 'accepted', occurredAt, evidenceRefs: [] } });
-    return binding;
   }
 
   /**
@@ -506,7 +460,6 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
     admitNewBusiness,
     admitExecution,
     bindingFor,
-    bindCommittedSegment,
     admitToolOperation,
     readChildToolBinding,
   };

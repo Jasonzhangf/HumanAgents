@@ -217,7 +217,7 @@ import { TaskIdentityConsumer } from '../../../runtime/src/orchestration/task-id
 import { TaskPlanRevisionConsumer } from '../../../runtime/src/orchestration/task-plan-revisions.js';
 import { JsonlTaskPlanRevisionJournal } from '../../../adapters/jsonl/src/task-plan-revisions.js';
 import { JsonlTaskIdentityJournal } from '../../../adapters/jsonl/src/task-identities.js';
-import { createJsonlActiveTurnJournal, createJsonlActiveTurnSegmentJournal, decodeActiveTurnRecords, listTaskActiveTurnBindings } from '../../../adapters/jsonl/src/active-turn.js';
+import { createJsonlActiveTurnJournal, decodeActiveTurnRecords, listTaskActiveTurnBindings } from '../../../adapters/jsonl/src/active-turn.js';
 import { childToolEventRecords, childToolSources, type ChildToolReadSource } from './child-tool-read.js';
 import { JsonlOperationCompletionJournal } from '../../../adapters/jsonl/src/operation-completion.js';
 import { ImmutableAssetStore } from '../../../adapters/filesystem/src/index.js';
@@ -953,9 +953,8 @@ interface QueuedRequirementObservation {
 
 function validateRequirementAdmissionReceipt(value: unknown): RequirementAdmissionReceipt {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new UiRuntimeApiError(
+    failApi(
       'ui-runtime.journal.invalid-admission',
-      APP_OWNER,
       'persisted requirement admission receipt is not an object',
       'repair the UI runtime journal before restoring the requirement admission projection',
       500,
@@ -971,9 +970,8 @@ function validateRequirementAdmissionReceipt(value: unknown): RequirementAdmissi
     || !['admitted', 'waiting', 'blocked'].includes(decision.status)
     || decision.queue !== classified.queue
   ) {
-    throw new UiRuntimeApiError(
+    failApi(
       'ui-runtime.journal.invalid-admission',
-      APP_OWNER,
       'persisted requirement admission receipt has an invalid classified queue or decision',
       'repair the UI runtime journal before restoring the requirement admission projection',
       500,
@@ -1454,9 +1452,8 @@ function observationProjection(
   const rootScopeRef = `task://${task.taskId.value}/observation`;
   const providerScopeRef = `${rootScopeRef}/pipeline.execute`;
   if (scopeRef !== undefined && scopeRef !== rootScopeRef && scopeRef !== providerScopeRef) {
-    throw new UiRuntimeApiError(
+    failApi(
       'observation.scope.not-found',
-      APP_OWNER,
       `unknown observation scope: ${scopeRef}`,
       'select an existing observation scope',
       404,
@@ -1552,9 +1549,8 @@ function projectObservationBoundary(
   } catch (error) {
     if (error instanceof UiProjectionError) {
       const unknownScope = error.message.startsWith('unknown observation scope');
-      throw new UiRuntimeApiError(
+      failApi(
         unknownScope ? 'observation.scope.not-found' : 'observation.node.not-found',
-        APP_OWNER,
         error.message,
         unknownScope ? 'select an existing observation scope' : 'select an existing observation node',
         404,
@@ -2601,7 +2597,6 @@ function checkpointHistoryReaderAssembly(
     contexts: createJsonlContextHistoryPort({ filePath, journal }),
     semantic: createJsonlSemanticHistoryReader({ filePath, journal, artifactsRoot,
       activeTurnJournalFor: (turnId) => createJsonlActiveTurnJournal({ journal, turnId }),
-      segmentJournalFor: (businessTurnId) => createJsonlActiveTurnSegmentJournal({ journal, businessTurnId }),
       rawContent: providerRawContentReader(filesystemProviderEvidenceSink(assets)),
     }),
     capture: createNativeRecoveryAssets({ journalPath: filePath, journal, assetRoot: artifactsRoot,
@@ -2765,12 +2760,10 @@ export class UiRuntimeService {
 
   setImplicitOrchestrationLimit(limit: number): number {
     if (!Number.isSafeInteger(limit) || limit < 1) {
-      throw new UiRuntimeApiError(
+      failApi(
         'settings.concurrency.invalid',
-        APP_OWNER,
         'implicitOrchestrationMaxRuntimes must be a positive safe integer',
         'provide an integer >= 1',
-        400,
       );
     }
     const previousLimit = this.implicitOrchestrationLimit;
@@ -2960,7 +2953,7 @@ export class UiRuntimeService {
           || error.code === 'member.manager-immutable'
           ? 409
           : 400;
-        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'choose an available member name and valid template', status);
+        failApi(error.code, error.message, 'choose an available member name and valid template', status);
       }
       throw error;
     }
@@ -2996,7 +2989,7 @@ export class UiRuntimeService {
     } catch (error) {
       if (error instanceof MemberRosterError) {
         const status = error.code === 'member.not-found' ? 404 : error.code === 'member.manager-immutable' ? 409 : 400;
-        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'provide valid editable member fields', status);
+        failApi(error.code, error.message, 'provide valid editable member fields', status);
       }
       throw error;
     }
@@ -3020,7 +3013,7 @@ export class UiRuntimeService {
     } catch (error) {
       if (error instanceof MemberRosterError) {
         const status = error.code === 'member.not-found' ? 404 : error.code === 'member.manager-immutable' ? 409 : 400;
-        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'only non-manager workers may be removed', status);
+        failApi(error.code, error.message, 'only non-manager workers may be removed', status);
       }
       throw error;
     }
@@ -3049,7 +3042,7 @@ export class UiRuntimeService {
             : error.code === 'addressing.ambiguous' || error.code === 'addressing.duplicate-ceo' || error.code === 'addressing.cross-project-forbidden'
               ? 409
               : 400;
-        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'provide a valid canonical or unambiguous local address', status);
+        failApi(error.code, error.message, 'provide a valid canonical or unambiguous local address', status);
       }
       throw error;
     }
@@ -3074,7 +3067,7 @@ export class UiRuntimeService {
     } catch (error) {
       if (error instanceof AddressingError) {
         const status = error.code === 'addressing.missing' ? 404 : error.code === 'addressing.remote-disconnected' ? 503 : 400;
-        throw new UiRuntimeApiError(error.code, APP_OWNER, error.message, 'specify an existing member or valid role', status);
+        failApi(error.code, error.message, 'specify an existing member or valid role', status);
       }
       throw error;
     }
@@ -3102,9 +3095,8 @@ export class UiRuntimeService {
   ): Promise<UiRuntimeTaskControlTarget> {
     const source = this.boundProjectSource();
     if (source === undefined || !this.isBoundScope(projectKey, mode)) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task-control.target.not-bound',
-        APP_OWNER,
         `task control target ${projectKey}/${mode} is outside the serve-bound scope`,
         'open the formal task navigation for the active project and mode',
         409,
@@ -3113,9 +3105,8 @@ export class UiRuntimeService {
     try {
       const task = this.taskDetail(taskId);
       if (task.taskId.value !== taskId.value) {
-        throw new UiRuntimeApiError(
+        failApi(
           'task-control.target.not-bound',
-          APP_OWNER,
           `task control target ${taskId.value} is not the live Task`,
           'open the formal task navigation for the active live Task',
           409,
@@ -3123,12 +3114,12 @@ export class UiRuntimeService {
       }
     } catch (error) {
       if (error instanceof UiRuntimeApiError) throw error;
-      throw new UiRuntimeApiError(
+      failApi(
         'task-control.target.not-bound',
-        APP_OWNER,
         `task control target ${taskId.value} is not a live Task in ${source.projectKey}/${this.mode}`,
         'open the formal task navigation for the active live Task',
         409,
+        APP_OWNER,
         undefined,
         error,
       );
@@ -3149,9 +3140,8 @@ export class UiRuntimeService {
     const target = await this.verifyControllableTaskTarget(taskId, projectKey, mode);
     const source = this.boundProjectSource();
     if (source === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task-control.scope.unavailable',
-        APP_OWNER,
         `task control scope ${target.projectKey}/${target.mode} has no Config-owned canonical Journal`,
         'start the runtime through the serve entry that resolves configuration',
         503,
@@ -3161,12 +3151,12 @@ export class UiRuntimeService {
       uiRuntimeControlJournalPath(uiRuntimeModeRoot(source.checkpointsRoot, target.mode)),
     ), taskId);
     if (!identity.ok) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task-control.scope.unavailable',
-        identity.failure.ownerId,
         identity.failure.message,
         identity.failure.nextAction,
         503,
+        identity.failure.ownerId,
       );
     }
     return identity.value;
@@ -3481,12 +3471,12 @@ export class UiRuntimeService {
         uiRuntimeControlJournalPath(uiRuntimeModeRoot(source.checkpointsRoot, resolved.mode)),
       ), taskId);
       if (!identity.ok) {
-        throw new UiRuntimeApiError(
+        failApi(
           'task.identity.missing',
-          identity.failure.ownerId,
           identity.failure.message,
           identity.failure.nextAction,
           503,
+          identity.failure.ownerId,
         );
       }
       organId = identity.value.organId;
@@ -3541,19 +3531,16 @@ export class UiRuntimeService {
     }
     const projectKey = rawProjectKey?.trim();
     if (!projectKey || (mode !== 'fake' && mode !== 'rcc')) {
-      throw new UiRuntimeApiError(
+      failApi(
         'read.scope.invalid',
-        APP_OWNER,
         'task observation requires both projectKey and mode',
         'send projectKey=<declared projectKey>&mode=fake|rcc, or omit both for the bound read',
-        400,
       );
     }
     const source = await this.findProjectSource(projectKey);
     if (source === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'project.unknown',
-        APP_OWNER,
         `no configured project: ${projectKey}`,
         'list configured projects and retry with a declared projectKey',
         404,
@@ -3565,12 +3552,12 @@ export class UiRuntimeService {
     const inventory = await this.readDurableInventory(source, mode);
     if (inventory.failures.length > 0) {
       const failure = inventory.failures[0]!;
-      throw new UiRuntimeApiError(failure.code, failure.ownerId, failure.message, failure.nextAction, 503);
+      failApi(failure.code, failure.message, failure.nextAction, 503, failure.ownerId);
     }
     const entry = inventory.entries.find((candidate) => candidate.snapshot.taskId.value === taskId.value);
     if (entry === undefined) {
       const failure = unknownTaskFailure(taskId, source.projectKey, mode);
-      throw new UiRuntimeApiError(failure.code, failure.ownerId, failure.message, failure.nextAction, 404);
+      failApi(failure.code, failure.message, failure.nextAction, 404, failure.ownerId);
     }
     return { kind: 'durable', source, mode, entry, admissions: inventory.admissions };
   }
@@ -3752,12 +3739,12 @@ export class UiRuntimeService {
         || activity.failure.code === 'agent-activity.selection-not-found'
         || activity.failure.code === 'agent-activity.conflicting-agent-role-selection'
       ) {
-        throw new UiRuntimeApiError(
+        failApi(
           'agent-activity.invalid-agent-role-selection',
-          'humanagent.app.ui-runtime.agent-activity',
           activity.failure.message,
           activity.failure.nextAction,
           400,
+          'humanagent.app.ui-runtime.agent-activity',
         );
       }
       return projection.agentDebugInspections;
@@ -3774,23 +3761,23 @@ export class UiRuntimeService {
     }
     if (selectedRoles.size === 0) return projection.agentDebugInspections;
     if (selectedRoles.size > 1) {
-      throw new UiRuntimeApiError(
+      failApi(
         'agent-activity.invalid-agent-role-selection',
-        'humanagent.app.ui-runtime.agent-activity',
         'the selected agent instance has conflicting canonical roles',
         'select one exact agent instance with one canonical role',
         400,
+        'humanagent.app.ui-runtime.agent-activity',
       );
     }
     const [role] = selectedRoles;
     const matched = projection.agentDebugInspections.filter((inspection) => inspection.agentRole === role);
     if (matched.length !== 1) {
-      throw new UiRuntimeApiError(
+      failApi(
         'agent-activity.invalid-agent-role-selection',
-        'humanagent.app.ui-runtime.agent-activity',
         `the selected agent instance role ${String(role)} is not canonical`,
         'select an agent instance with one canonical role',
         400,
+        'humanagent.app.ui-runtime.agent-activity',
       );
     }
     return matched;
@@ -3844,12 +3831,12 @@ export class UiRuntimeService {
 
   async executeExplicitDecision(decision: InteractionDecision): Promise<readonly unknown[]> {
     if (this.explicitBrainRuntime === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.runtime-unavailable',
-        'humanagent.runtime.explicit-brain',
         'explicit brain operational tools are not connected to a workspace runtime',
         'start the UI runtime with a project workspace binding',
         503,
+        'humanagent.runtime.explicit-brain',
       );
     }
     try {
@@ -3862,22 +3849,22 @@ export class UiRuntimeService {
   memoryContextReceipt(operationId: OperationId): MemoryContextReceipt {
     const context = this.memoryContexts.get(operationId.value);
     if (!context) {
-      throw new UiRuntimeApiError(
+      failApi(
         'memory-binding-missing',
-        'memory-coordinator',
         `memory context is missing for operation: ${operationId.value}`,
         'start an execution before requesting memory context',
         404,
+        'memory-coordinator',
       );
     }
     const currentEpoch = this.coordinator.taskSnapshot(context.receipt.taskId).executionEpoch;
     if (currentEpoch !== undefined && currentEpoch !== context.executionEpoch) {
-      throw new UiRuntimeApiError(
+      failApi(
         'memory-binding-mismatch',
-        'memory-coordinator',
         `memory context execution epoch ${context.executionEpoch} is stale for task ${context.receipt.taskId.value}`,
         'use the latest execution memory context',
         409,
+        'memory-coordinator',
       );
     }
     return context.receipt;
@@ -3893,12 +3880,12 @@ export class UiRuntimeService {
     try {
       task = this.coordinator.taskSnapshot(this.coordinator.operationTask(operationId));
     } catch {
-      throw new UiRuntimeApiError(
+      failApi(
         'memory-binding-missing',
-        'memory-coordinator',
         `memory context is missing for operation: ${operationId.value}`,
         'start an execution before requesting memory context',
         404,
+        'memory-coordinator',
       );
     }
     let terminal: RuntimeTaskSnapshot['events'][number] | undefined;
@@ -3910,22 +3897,22 @@ export class UiRuntimeService {
       }
     }
     if (terminal && (terminal.state === 'failed' || terminal.state === 'blocked')) {
-      throw new UiRuntimeApiError(
+      failApi(
         terminal.state === 'blocked' ? 'memory-context-blocked' : 'memory-context-failed',
-        terminal.ownerId ?? RUNTIME_OWNER,
         terminal.summary,
         terminal.nextAction ?? 'inspect the execution failure',
         terminal.state === 'blocked' ? 409 : 500,
+        terminal.ownerId ?? RUNTIME_OWNER,
         terminal.evidenceRefs,
       );
     }
     if (terminal) {
-      throw new UiRuntimeApiError(
+      failApi(
         'memory-context-unavailable',
-        'memory-coordinator',
         `memory context is unavailable for terminal operation: ${operationId.value}`,
         'start a new execution and request its memory context',
         409,
+        'memory-coordinator',
       );
     }
     return {
@@ -3969,22 +3956,34 @@ export class UiRuntimeService {
           && candidate.executionEpoch === executionEpoch
           && candidate.seq === seq);
         if (childMatches.length > 1) {
-          throw new UiRuntimeApiError('tool-output.binding-ambiguous', RUNTIME_OWNER,
+          failApi(
+            'tool-output.binding-ambiguous',
             'the selected child event has more than one committed child binding',
-            'repair the authoritative child invocation and binding records', 409);
+            'repair the authoritative child invocation and binding records',
+            409,
+            RUNTIME_OWNER,
+          );
         }
         const child = childMatches[0];
         if (child !== undefined) {
           childSelection = child;
           if (scope?.configuredAgentId !== undefined) {
-            throw new UiRuntimeApiError('tool-output.binding-unavailable', RUNTIME_OWNER,
+            failApi(
+              'tool-output.binding-unavailable',
               'a child tool event has no unique recorded member allocation',
-              'restore the authoritative member allocation before selecting this member', 409);
+              'restore the authoritative member allocation before selecting this member',
+              409,
+              RUNTIME_OWNER,
+            );
           }
           if (scope?.roleId !== undefined && child.execution?.role !== scope.roleId) {
-            throw new UiRuntimeApiError('tool-output.scope-mismatch', RUNTIME_OWNER,
+            failApi(
+              'tool-output.scope-mismatch',
               'the selected child event is outside the requested role',
-              'select a child event in the requested role scope', 404);
+              'select a child event in the requested role scope',
+              404,
+              RUNTIME_OWNER,
+            );
           }
           event = {
             eventId: child.eventId,
@@ -4016,12 +4015,12 @@ export class UiRuntimeService {
       }
     }
     if (event === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'tool-output.event-not-found',
-        RUNTIME_OWNER,
         `no event ${seq} on operation ${operationId.value} for task ${taskId.value}`,
         'select a recorded tool result event',
         404,
+        RUNTIME_OWNER,
       );
     }
     if ((scope?.roleId !== undefined || scope?.configuredAgentId !== undefined) && childSelection === undefined) {
@@ -4034,49 +4033,64 @@ export class UiRuntimeService {
       const allocation = allocations.length === 1 ? allocations[0] : undefined;
       if (allocation === undefined || (scope.roleId !== undefined && allocation.role === undefined)
         || (scope.configuredAgentId !== undefined && allocation.configuredAgentId === undefined)) {
-        throw new UiRuntimeApiError('tool-output.binding-unavailable', RUNTIME_OWNER,
-          'the selected event has no unique recorded role/member allocation', 'select an event with a recorded execution allocation', 409);
+        failApi(
+          'tool-output.binding-unavailable',
+          'the selected event has no unique recorded role/member allocation',
+          'select an event with a recorded execution allocation',
+          409,
+          RUNTIME_OWNER,
+        );
       }
       if ((scope.roleId !== undefined && allocation.role !== scope.roleId)
         || (scope.configuredAgentId !== undefined && allocation.configuredAgentId !== scope.configuredAgentId)) {
-        throw new UiRuntimeApiError('tool-output.scope-mismatch', RUNTIME_OWNER,
-          'the selected event is outside the requested role/member', 'select an event in the requested role/member scope', 404);
+        failApi(
+          'tool-output.scope-mismatch',
+          'the selected event is outside the requested role/member',
+          'select an event in the requested role/member scope',
+          404,
+          RUNTIME_OWNER,
+        );
       }
     }
     if (resolved.kind !== 'bound') {
-      throw new UiRuntimeApiError('tool-output.reader-unavailable', RUNTIME_OWNER,
-        'no tool report store is bound for the selected project and mode', 'read through an instance bound to this project and mode', 501);
+      failApi(
+        'tool-output.reader-unavailable',
+        'no tool report store is bound for the selected project and mode',
+        'read through an instance bound to this project and mode',
+        501,
+        RUNTIME_OWNER,
+      );
     }
     if (event.toolId === undefined || event.status !== 'succeeded' || event.outputRef === undefined || event.outputDigest === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'tool-output.not-available',
-        RUNTIME_OWNER,
         'the event is not a succeeded tool result with an immutable output descriptor',
         'select a succeeded file.search result event',
         409,
+        RUNTIME_OWNER,
       );
     }
     try {
       validatePersistedToolExecutionFact(event, { taskId, operationId, executionEpoch });
     } catch (error) {
-      throw new UiRuntimeApiError(
+      failApi(
         'tool-output.fact-integrity',
-        RUNTIME_OWNER,
         error instanceof Error ? error.message : 'the persisted tool execution fact is not related to the selected event',
         'repair or discard the UI runtime journal before restarting',
         409,
+        RUNTIME_OWNER,
         undefined,
         error,
       );
     }
     const outputStore = childSelection === undefined ? this.options.toolOutputStore : this.options.childToolOutputStore;
     if (outputStore === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'tool-output.reader-unavailable',
-        RUNTIME_OWNER,
         'the tool output report store is not bound',
         'restart the runtime with the provider tool report store',
         501,
+        RUNTIME_OWNER,
       );
     }
     let report: unknown;
@@ -4086,24 +4100,24 @@ export class UiRuntimeService {
         outputDigest: event.outputDigest,
       });
     } catch (error) {
-      throw new UiRuntimeApiError(
+      failApi(
         'tool-output.report-missing-or-changed',
-        RUNTIME_OWNER,
         error instanceof Error ? error.message : 'the tool output report could not be verified against its digest',
         'inspect the report store for the descriptor',
         409,
+        RUNTIME_OWNER,
       );
     }
     if (event.toolId === RESPONSES_FILE_SEARCH_TOOL.toolId && event.executionFact !== undefined) {
       try {
         validateCodeSearchReport(report);
       } catch (error) {
-        throw new UiRuntimeApiError(
+        failApi(
           'tool-output.report-unqualified',
-          RUNTIME_OWNER,
           error instanceof Error ? error.message : 'the file.search report is not qualified',
           'inspect the persisted file.search report contract',
           409,
+          RUNTIME_OWNER,
           undefined,
           error,
         );
@@ -4226,13 +4240,9 @@ export class UiRuntimeService {
     const source = this.isBoundScope(input.projectKey, input.mode)
       ? this.boundProjectSource()
       : await this.findProjectSource(input.projectKey);
-    if (source === undefined) throw new UiRuntimeApiError(
-      'project.unknown',
-      APP_OWNER,
-      `project ${input.projectKey} is not declared in the control root`,
-      'select a declared project',
-      404,
-    );
+    if (source === undefined) {
+      failApi('project.unknown', `project ${input.projectKey} is not declared in the control root`, 'select a declared project', 404);
+    }
     const journalPath = uiRuntimeControlJournalPath(uiRuntimeModeRoot(source.checkpointsRoot, input.mode));
     const boundJournal = this.isBoundScope(input.projectKey, input.mode) ? this.options.interactionParentJournal : undefined;
     const controlJournal = boundJournal === undefined ? new JsonlOrganJournal(journalPath) : undefined;
@@ -4757,9 +4767,8 @@ export class UiRuntimeService {
   ): Promise<RuntimeTaskSnapshotInput> {
     const taskIdentity = this.options.taskIdentity;
     if (taskIdentity === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task-identity.owner-missing',
-        APP_OWNER,
         'the new-task entry cannot create a Task without the Task identity owner',
         'assemble the Task identity consumer over the runtime control journal',
         500,
@@ -5441,18 +5450,16 @@ export class UiRuntimeService {
     const roundKey = 'roundKey' in input ? input.roundKey : '';
     const round = current.rounds.find((candidate) => candidate.roundKey === roundKey);
     if (round === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'main-topic.round-not-found',
-        APP_OWNER,
         `conversation round not found: ${roundKey}`,
         'refresh the conversation and select an existing round',
         404,
       );
     }
     if (round.removable !== true) {
-      throw new UiRuntimeApiError(
+      failApi(
         'main-topic.round-active',
-        APP_OWNER,
         `conversation round ${roundKey} is still active or awaiting resolution`,
         'stop or complete the active task before removing it from conversation history',
         409,
@@ -5647,9 +5654,8 @@ export class UiRuntimeService {
   private productSelectionFor(scope: ProductBoardScope): ProductReadSelection {
     if (scope.kind === 'task') {
       if (scope.mode !== this.mode) {
-        throw new UiRuntimeApiError(
+        failApi(
           'product-read.mode-mismatch',
-          APP_OWNER,
           `task scope mode ${scope.mode} is not the serve-bound mode ${this.mode}`,
           'read the product board with the bound project mode',
           409,
@@ -5663,9 +5669,8 @@ export class UiRuntimeService {
   private productSelectionForRequest(scope: ProductReadRequestScope): ProductReadSelection {
     if ('kind' in scope) return this.productSelectionFor(scope);
     if (scope.mode !== this.mode) {
-      throw new UiRuntimeApiError(
+      failApi(
         'product-read.mode-mismatch',
-        APP_OWNER,
         `read scope mode ${scope.mode} is not the serve-bound mode ${this.mode}`,
         'read the product board with the bound project mode',
         409,
@@ -5761,7 +5766,7 @@ export class UiRuntimeService {
     if (!taskScope.ok) {
       const { code, ownerId, message, nextAction } = taskScope.failure;
       if (code === 'tool-observation.scope-unavailable') return [];
-      throw new UiRuntimeApiError(code, ownerId, message, nextAction, code === 'tool-observation.scope-mismatch' ? 409 : 503);
+      failApi(code, message, nextAction, code === 'tool-observation.scope-mismatch' ? 409 : 503, ownerId);
     }
     const committed = await controlJournal.replay();
     const bindings = await listTaskActiveTurnBindings({ journal: { replay: async () => committed }, scope: taskScope.value });
@@ -5849,8 +5854,11 @@ export class UiRuntimeService {
   ): Promise<ProductSessionReadWithDebug> {
     const selection = this.productSelectionForRequest(scope);
     if ((options.roleId !== undefined || options.configuredAgentId !== undefined) && selection.taskId === undefined) {
-      throw new UiRuntimeApiError('tool-output.task-scope-required', APP_OWNER,
-        'role/member tool reads require an exact task', 'send taskId with the role/member selection', 400);
+      failApi(
+        'tool-output.task-scope-required',
+        'role/member tool reads require an exact task',
+        'send taskId with the role/member selection',
+      );
     }
     const toolEvents: ProductTaskToolEvent[] = [];
     let unboundToolEvents = false;
@@ -5861,8 +5869,12 @@ export class UiRuntimeService {
       if ((options.roleId !== undefined || options.configuredAgentId !== undefined
         || task.events.some(event => event.kind === 'provider.tool' || event.kind === 'provider.tool-result'))
         && !this.isBoundScope(selection.projectKey, selection.mode)) {
-        throw new UiRuntimeApiError('product-read.scope-not-bound', APP_OWNER,
-          'product task read is outside the serve-bound project/mode', 'use the instance bound to this task scope', 409);
+        failApi(
+          'product-read.scope-not-bound',
+          'product task read is outside the serve-bound project/mode',
+          'use the instance bound to this task scope',
+          409,
+        );
       }
       const records = this.options.journal?.replay() ?? [];
       for (const event of task.events) {
@@ -5898,8 +5910,13 @@ export class UiRuntimeService {
       }
     }
     if (unboundToolEvents && toolEvents.length === 0) {
-      throw new UiRuntimeApiError('tool-output.binding-unavailable', RUNTIME_OWNER,
-        'no matching tool event has a unique recorded role/member allocation', 'restore the authoritative allocation before selecting this role/member', 409);
+      failApi(
+        'tool-output.binding-unavailable',
+        'no matching tool event has a unique recorded role/member allocation',
+        'restore the authoritative allocation before selecting this role/member',
+        409,
+        RUNTIME_OWNER,
+      );
     }
     const facts = await this.productBoardReadFacts(selection);
     const boardIndex = composeProductBoardIndex(facts.input);
@@ -6214,8 +6231,12 @@ export class UiRuntimeService {
   private async explicitTaskTarget(interaction: ExplicitInteractionSnapshot, rawTaskId: string) {
     if (interaction.workspace !== undefined && this.options.projectKey !== undefined
       && interaction.workspace.projectKey !== this.options.projectKey) {
-      throw new UiRuntimeApiError('explicit-brain.workspace-outside-serve-scope', APP_OWNER,
-        'task is outside the serve-bound project', 'use the project owning this conversation', 403);
+      failApi(
+        'explicit-brain.workspace-outside-serve-scope',
+        'task is outside the serve-bound project',
+        'use the project owning this conversation',
+        403,
+      );
     }
     const taskId = id('task', rawTaskId);
     const task = this.coordinatorOrQueuedTaskSnapshot(taskId);
@@ -6228,9 +6249,8 @@ export class UiRuntimeService {
         && candidate.boardOwner.projectId === boundProjectKey;
     };
     const rejectOutOfScopeTask = (): never => {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.task-outside-serve-scope',
-        APP_OWNER,
         'task is outside the serve-bound project Board',
         'use a task from the serve-bound project',
         403,
@@ -6694,13 +6714,7 @@ export class UiRuntimeService {
       const allTasks = this.coordinator.taskSnapshots();
       const childExecutionsByParentId = await this.explicitChildExecutionsByParentId(allTasks);
       if (!this.isExplicitTaskContinuationAuthorized(interaction, task, execution, allTasks, childExecutionsByParentId)) {
-        throw new UiRuntimeApiError(
-          'task.continue.unauthorized',
-          RUNTIME_OWNER,
-          '当前请求未授权恢复或继续执行该任务。',
-          '请先明确确认继续目标任务后重试',
-          403,
-        );
+        failApi('task.continue.unauthorized', '当前请求未授权恢复或继续执行该任务。', '请先明确确认继续目标任务后重试', 403, RUNTIME_OWNER);
       }
       const selector = readSelectors?.get(rawTaskId) ?? readSelectors?.get(execution.taskId.value);
       if (selector !== undefined && (
@@ -6868,12 +6882,12 @@ export class UiRuntimeService {
         && this.isExplicitTaskCommandAuthorized('continue', interaction, task, execution, allTasks, childExecutionsByParentId)
         && this.coordinator.diagnoseTask(execution.taskId).hasVerifiedDeliverable);
     if (!authorized) {
-      throw new UiRuntimeApiError(
+      failApi(
         mode === 'continue' ? 'task.continue.unauthorized' : 'task.manage.unauthorized',
-        RUNTIME_OWNER,
         mode === 'continue' ? '当前请求未授权恢复或继续执行该任务。' : `当前请求未授权执行 ${mode} 操作。`,
         '请先明确确认目标任务及对应管理操作后重试',
         403,
+        RUNTIME_OWNER,
       );
     }
     const selector = readSelectors?.get(rawTaskId) ?? readSelectors?.get(execution.taskId.value);
@@ -6927,13 +6941,7 @@ export class UiRuntimeService {
       const allTasks = this.coordinator.taskSnapshots();
       const childExecutionsByParentId = await this.explicitChildExecutionsByParentId(allTasks);
       if (!this.isExplicitTaskCommandAuthorized('organize', interaction, undefined, undefined, allTasks, childExecutionsByParentId)) {
-        throw new UiRuntimeApiError(
-          'task.manage.unauthorized',
-          RUNTIME_OWNER,
-          '当前请求未授权直接整理创建新任务。',
-          '请明确要求整理或创建任务后重试',
-          403,
-        );
+        failApi('task.manage.unauthorized', '当前请求未授权直接整理创建新任务。', '请明确要求整理或创建任务后重试', 403, RUNTIME_OWNER);
       }
       const created = await this.createTask({
         title: input.title!,
@@ -7121,8 +7129,12 @@ export class UiRuntimeService {
       const selected = requested === undefined ? declared : requested.map(ref => {
         const matches = declared.filter(member => member.memberRef === ref);
         if (matches.length !== 1) {
-          throw new UiRuntimeApiError('project.snapshot.member-unavailable', APP_OWNER,
-            'member is absent or ambiguous in the authorized project roster', 'select an exact member from the project snapshot', 404);
+          failApi(
+            'project.snapshot.member-unavailable',
+            'member is absent or ambiguous in the authorized project roster',
+            'select an exact member from the project snapshot',
+            404,
+          );
         }
         return matches[0]!;
       });
@@ -7475,22 +7487,22 @@ export class UiRuntimeService {
   ): Promise<SubscriptionControlReceipt> {
     const port = this.subscriptionControl;
     if (!port) {
-      throw new UiRuntimeApiError(
+      failApi(
         'execution-plan.control-unavailable',
-        RUNTIME_OWNER,
         'execution plan control is not wired to the UI runtime',
         'start the UI runtime with the durable subscription control port',
         503,
+        RUNTIME_OWNER,
       );
     }
     const snapshot = await this.subscriptionSnapshot(port, subscriptionId);
     if (snapshot === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'execution-plan.not-found',
-        RUNTIME_OWNER,
         `no persisted execution plan: ${subscriptionId}`,
         'read the persisted execution plans before controlling one',
         404,
+        RUNTIME_OWNER,
       );
     }
     try {
@@ -7503,12 +7515,12 @@ export class UiRuntimeService {
       });
     } catch (error) {
       if (error instanceof ContractError) {
-        throw new UiRuntimeApiError(
+        failApi(
           'execution-plan.invalid-request',
-          RUNTIME_OWNER,
           error.message,
           'send a supported action, a non-empty idempotencyKey and a canonical requestedAt instant',
           400,
+          RUNTIME_OWNER,
         );
       }
       throw apiError(error);
@@ -7567,12 +7579,12 @@ export class UiRuntimeService {
         requestedAt: this.now().toISOString(),
       });
     } catch (error) {
-      throw new UiRuntimeApiError(
+      failApi(
         'execution-plan.orphan-cancel-failed',
-        RUNTIME_OWNER,
         `task ${taskId.value} was deleted but its execution plan ${snapshot.subscription.subscriptionId} is still live: ${error instanceof Error ? error.message : String(error)}`,
         `cancel the orphaned plan through POST /api/plans/${encodeURIComponent(snapshot.subscription.subscriptionId)}/control`,
         409,
+        RUNTIME_OWNER,
         undefined,
         error,
       );
@@ -7699,13 +7711,7 @@ export class UiRuntimeService {
       return projectRuntimeTaskHistory(task, query);
     } catch (error) {
       if (error instanceof ContractError) {
-        throw new UiRuntimeApiError(
-          'history.query.invalid',
-          APP_OWNER,
-          error.message,
-          'send a valid history query',
-          400,
-        );
+        failApi('history.query.invalid', error.message, 'send a valid history query');
       }
       throw apiError(error);
     }
@@ -7716,9 +7722,8 @@ export class UiRuntimeService {
   private async resolveProjectCatalog(): Promise<ConfiguredProjectCatalog> {
     const resolver = this.readResources?.projectCatalog ?? this.options.projectCatalog;
     if (resolver === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'read.catalog-unavailable',
-        APP_OWNER,
         'the UI runtime was started without a configured project catalog',
         'start the runtime through the serve entry that resolves configuration',
         503,
@@ -8803,9 +8808,12 @@ export class UiRuntimeService {
     // Waiting for an independent grant must retain the prepared allocation.
     // The coordinator still performs the full TG1 admission on actual release.
     if (!await this.executionAutoStartAllowed(taskId)) {
-      throw new UiRuntimeApiError('execution-composition.owner-source-missing', APP_OWNER,
+      failApi(
+        'execution-composition.owner-source-missing',
         'verified TG1 owner is absent; no Provider factory can run',
-        'grant this Task before releasing its prepared operation', 409);
+        'grant this Task before releasing its prepared operation',
+        409,
+      );
     }
     const released = await this.coordinator.releaseExecution(taskId, operationId);
     this.watchExecutionForImplicitWakeup(operationId);
@@ -8868,12 +8876,12 @@ export class UiRuntimeService {
       const status = this.status();
       if (!this.canStartProviderExecution(status)) {
         const providerError = this.options.providerError;
-        throw new UiRuntimeApiError(
+        failApi(
           providerError?.code ?? `provider.readiness.${status.providerState}`,
-          providerError?.ownerId ?? 'humanagent.provider-adapter',
           providerError?.message ?? `provider readiness is ${status.providerState}`,
           providerError?.nextAction ?? 'inspect provider readiness',
           409,
+          providerError?.ownerId ?? 'humanagent.provider-adapter',
         );
       }
       this.activeContinuationParentGuards.get(taskId.value)?.();
@@ -9057,12 +9065,12 @@ export class UiRuntimeService {
       const status = this.status();
       if (!this.canStartProviderExecution(status)) {
         const providerError = this.options.providerError;
-        throw new UiRuntimeApiError(
+        failApi(
           providerError?.code ?? `provider.readiness.${status.providerState}`,
-          providerError?.ownerId ?? 'humanagent.provider-adapter',
           providerError?.message ?? `provider readiness is ${status.providerState}`,
           providerError?.nextAction ?? 'inspect provider readiness',
           409,
+          providerError?.ownerId ?? 'humanagent.provider-adapter',
         );
       }
       // The retained task must exist before any selector runs; a missing task is
@@ -9156,18 +9164,17 @@ export class UiRuntimeService {
         const status = this.status();
         if (!this.canStartProviderExecution(status)) {
           const providerError = this.options.providerError;
-          throw new UiRuntimeApiError(
+          failApi(
             providerError?.code ?? `provider.readiness.${status.providerState}`,
-            providerError?.ownerId ?? 'humanagent.provider-adapter',
             providerError?.message ?? `provider readiness is ${status.providerState}`,
             providerError?.nextAction ?? 'inspect provider readiness',
             409,
+            providerError?.ownerId ?? 'humanagent.provider-adapter',
           );
         }
         if (!await this.executionAutoStartAllowed(task.taskId)) {
-          throw new UiRuntimeApiError(
+          failApi(
             'scheduled-occurrence.grant-pending',
-            APP_OWNER,
             `scheduled occurrence ${input.binding.occurrenceId} is prepared but has no exact child execution grant`,
             `grant task ${task.taskId.value} through its scoped control entry before retrying the occurrence`,
             409,
@@ -9180,12 +9187,12 @@ export class UiRuntimeService {
       const snapshot = this.coordinator.taskSnapshot(task.taskId);
       const committed = snapshot.checkpoint;
       if (committed === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'scheduled-occurrence.checkpoint-missing',
-          RUNTIME_OWNER,
           `execution ${started.operationId.value} terminated without a committed checkpoint`,
           'inspect the execution terminal evidence before retrying the occurrence',
           409,
+          RUNTIME_OWNER,
         );
       }
       return occurrenceTerminalProduction({
@@ -9198,7 +9205,7 @@ export class UiRuntimeService {
       });
     } catch (error) {
       if (error instanceof OccurrenceTerminalError) {
-        throw new UiRuntimeApiError(error.code, RUNTIME_OWNER, error.message, 'inspect the committed execution checkpoint', 409);
+        failApi(error.code, error.message, 'inspect the committed execution checkpoint', 409, RUNTIME_OWNER);
       }
       throw apiError(error);
     }
@@ -9214,12 +9221,12 @@ export class UiRuntimeService {
     const title = `计划执行 ${binding.occurrenceId}`;
     const existing = this.coordinator.taskSnapshots().find((task) => task.taskId.value === binding.taskId.value);
     if (existing !== undefined && (existing.title !== title || existing.directive !== prompt)) {
-      throw new UiRuntimeApiError(
+      failApi(
         'scheduled-occurrence.task-identity-conflict',
-        RUNTIME_OWNER,
         `occurrence task ${binding.taskId.value} already belongs to different task content`,
         'inspect the persisted occurrence task identity before dispatching it',
         409,
+        RUNTIME_OWNER,
       );
     }
     const task = existing ?? this.coordinator.createTask({ taskId: binding.taskId, title, directive: prompt });
@@ -9244,12 +9251,12 @@ export class UiRuntimeService {
         || current.executionEpoch !== binding.executionEpoch
         || this.coordinator.operationTask(binding.operationId).value !== current.taskId.value
       ) {
-        throw new UiRuntimeApiError(
+        failApi(
           'scheduled-occurrence.execution-identity-conflict',
-          RUNTIME_OWNER,
           `retained execution ${current.operationId ?? 'unknown'}@${current.executionEpoch ?? 'unknown'} does not match occurrence binding ${binding.operationId.value}@${binding.executionEpoch}`,
           'inspect the persisted occurrence claim before dispatching it',
           409,
+          RUNTIME_OWNER,
         );
       }
       return {
@@ -9268,12 +9275,12 @@ export class UiRuntimeService {
     });
     if (allocation.operationId.value !== binding.operationId.value
       || allocation.executionEpoch !== binding.executionEpoch) {
-      throw new UiRuntimeApiError(
+      failApi(
         'scheduled-occurrence.execution-identity-conflict',
-        RUNTIME_OWNER,
         `started execution ${allocation.operationId.value}@${allocation.executionEpoch} does not match occurrence binding ${binding.operationId.value}@${binding.executionEpoch}`,
         'inspect the persisted occurrence claim before dispatching it',
         409,
+        RUNTIME_OWNER,
       );
     }
     return { task: this.coordinator.taskSnapshot(task.taskId), allocation, terminalReuse: false };
@@ -9288,9 +9295,8 @@ export class UiRuntimeService {
     if (taskIdentity === undefined) return;
     const source = this.typedFinalRequirementFor(envelope);
     if (source === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'scheduled-occurrence.identity-source-missing',
-        APP_OWNER,
         `scheduled occurrence ${binding.occurrenceId} has no exact typed requirement source`,
         'inspect the confirmed requirement and execution plan before dispatching the occurrence',
         409,
@@ -9326,12 +9332,12 @@ export class UiRuntimeService {
       .envelopes
       .find((candidate) => candidate.requirementId === requirementId);
     if (envelope === undefined || !envelope.normalizedInput.trim()) {
-      throw new UiRuntimeApiError(
+      failApi(
         'scheduled-occurrence.requirement-missing',
-        RUNTIME_OWNER,
         `no confirmed requirement is retained for execution plan ${binding.subscriptionId}`,
         'inspect the persisted execution plan before dispatching it',
         409,
+        RUNTIME_OWNER,
       );
     }
     return envelope;
@@ -9403,32 +9409,32 @@ export class UiRuntimeService {
     const executionSnapshot = this.coordinator.taskSnapshot(taskId);
     if (options?.requireNoOperation === true
       && (executionSnapshot.operationId !== undefined || executionSnapshot.executionEpoch !== undefined)) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task.continue.stale-source',
-        RUNTIME_OWNER,
         '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
         '刷新任务状态后再试',
         409,
+        RUNTIME_OWNER,
       );
     }
     if (options?.expectedOperationId !== undefined
       && executionSnapshot.operationId !== options.expectedOperationId) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task.continue.stale-source',
-        RUNTIME_OWNER,
         '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
         '刷新任务状态后再试',
         409,
+        RUNTIME_OWNER,
       );
     }
     if (options?.expectedExecutionEpoch !== undefined
       && executionSnapshot.executionEpoch !== options.expectedExecutionEpoch) {
-      throw new UiRuntimeApiError(
+      failApi(
         'task.continue.stale-source',
-        RUNTIME_OWNER,
         '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
         '刷新任务状态后再试',
         409,
+        RUNTIME_OWNER,
       );
     }
     return executionSnapshot;
@@ -9459,12 +9465,12 @@ export class UiRuntimeService {
     }
     if (explicitParentTaskId !== undefined && explicitParentTaskId !== executionId.value) {
       if (authoritativeParentId === undefined || explicitParentTaskId !== authoritativeParentId.value) {
-        throw new UiRuntimeApiError(
+        failApi(
           'task.continue.parent-mismatch',
-          RUNTIME_OWNER,
           '指定的父任务与该执行记录的归属不一致。',
           '请从原任务或刷新后的执行卡片重试',
           409,
+          RUNTIME_OWNER,
         );
       }
     }
@@ -9538,12 +9544,12 @@ export class UiRuntimeService {
       );
       const resolved = await this.taskSnapshotWithParentExecutionTarget(taskId);
       if (resolved.executionTaskId === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'task.execution.ambiguous',
-          RUNTIME_OWNER,
           '同一项目的这项任务有多条执行记录，无法确定要继续哪一条。',
           '在任务列表中展开这项任务，选择要继续的执行。',
           409,
+          RUNTIME_OWNER,
         );
       }
       const executionId = resolved.executionTaskId;
@@ -9563,12 +9569,12 @@ export class UiRuntimeService {
           if (currentTarget.operationId !== preTarget.operationId
             || currentTarget.executionEpoch !== preTarget.executionEpoch
             || currentTarget.state !== preTarget.state) {
-            throw new UiRuntimeApiError(
+            failApi(
               'task.continue.stale-source',
-              RUNTIME_OWNER,
               '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
               '刷新任务状态后再试',
               409,
+              RUNTIME_OWNER,
             );
           }
         }
@@ -9593,12 +9599,12 @@ export class UiRuntimeService {
         if (cached !== undefined) {
           if (cached.expectedOperationId !== options?.expectedOperationId
             || cached.expectedExecutionEpoch !== options?.expectedExecutionEpoch) {
-            throw new UiRuntimeApiError(
+            failApi(
               'task.continue.stale-source',
-              RUNTIME_OWNER,
               '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
               '刷新任务状态后再试',
               409,
+              RUNTIME_OWNER,
             );
           }
           return cached.result;
@@ -9619,12 +9625,12 @@ export class UiRuntimeService {
           const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
           const dashboard = this.taskDashboard(executionId);
           if (dashboard.state === 'succeeded') {
-            throw new UiRuntimeApiError(
+            failApi(
               'task.already.succeeded',
-              RUNTIME_OWNER,
               '已完成的任务不能从恢复继续入口重复发起；如需再次执行，请提交新请求。',
               '发起新请求以重新执行该任务',
               409,
+              RUNTIME_OWNER,
             );
           }
           return { dashboard, executionSnapshot };
@@ -9669,12 +9675,12 @@ export class UiRuntimeService {
           };
         }
         if (initial.executionSnapshot.state === 'waiting' && initial.executionSnapshot.inputRequest !== undefined) {
-          throw new UiRuntimeApiError(
+          failApi(
             'task.input-request.pending',
-            RUNTIME_OWNER,
             initial.executionSnapshot.currentState || '任务正在等待用户补充输入',
             initial.executionSnapshot.nextStep || '先回答原问题或处理等待条件后再继续',
             409,
+            RUNTIME_OWNER,
           );
         }
         if (initial.dashboard.allowedActions.includes('recover')) {
@@ -9704,12 +9710,12 @@ export class UiRuntimeService {
           };
         }
         if (resumeAction.resumeIssue !== undefined) {
-          throw new UiRuntimeApiError(
+          failApi(
             resumeAction.resumeIssue.code,
-            RUNTIME_OWNER,
             resumeAction.resumeIssue.message,
             resumeAction.resumeIssue.nextAction,
             409,
+            RUNTIME_OWNER,
           );
         }
         if (resumeAction.resumeTarget !== undefined) {
@@ -9766,12 +9772,12 @@ export class UiRuntimeService {
             executionEpoch: receipt.executionEpoch,
           };
         }
-        throw new UiRuntimeApiError(
+        failApi(
           'task.not.continuable',
-          RUNTIME_OWNER,
           `任务当前状态（${refreshed.dashboard.stateLabel}）不允许继续执行。`,
           refreshed.dashboard.nextStep || '查看任务详情',
           409,
+          RUNTIME_OWNER,
         );
         } finally {
           if (this.activeContinuationParentGuards.get(executionId.value) === assertPreAsyncParentUnchanged) {
@@ -10000,13 +10006,7 @@ export class UiRuntimeService {
     } catch (error) {
       if (error instanceof ExplicitIntakeError
         && (error.code === 'idempotency-conflict' || error.code === 'idempotency-scope-incomplete')) {
-        throw new UiRuntimeApiError(
-          `explicit-brain.${error.code}`,
-          error.owner,
-          error.message,
-          error.nextAction,
-          409,
-        );
+        failApi(`explicit-brain.${error.code}`, error.message, error.nextAction, 409, error.owner);
       }
       throw apiError(error);
     }
@@ -10028,9 +10028,8 @@ export class UiRuntimeService {
       const workspaceCwd = this.options.workspaceRoot ?? this.options.runtimePaths?.workspaceCwd;
       const projectKey = this.options.projectKey ?? this.options.runtimePaths?.projectKey;
       if (workspaceCwd === undefined || projectKey === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.idempotency-scope-unavailable',
-          APP_OWNER,
           'the stable receive key cannot be bound without the serve-bound workspace',
           'start the runtime with its project workspace before accepting stable submissions',
           503,
@@ -10043,9 +10042,8 @@ export class UiRuntimeService {
       : requested;
     const boundKey = this.options.projectKey;
     if (boundKey !== undefined && target.projectKey !== boundKey) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.workspace-outside-serve-scope',
-        APP_OWNER,
         `input workspace ${target.workspaceCwd} (projectKey ${target.projectKey}) is outside the serve-bound project ${boundKey}`,
         `start humanagent serve for that workspace, or send the input without a workspace to target the serve-bound project`,
         409,
@@ -10057,9 +10055,8 @@ export class UiRuntimeService {
   private async resolveRequestedWorkspace(workspace: string): Promise<ExplicitInputWorkspace> {
     const controlRoot = this.options.runtimePaths?.controlRoot;
     if (controlRoot === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.workspace-unavailable',
-        APP_OWNER,
         'this runtime has no control-root binding to resolve an input workspace',
         'start the runtime through the serve entry before sending a workspace-carrying input',
         503,
@@ -10110,9 +10107,8 @@ export class UiRuntimeService {
   ): Promise<InteractionParentCommittedFact<InteractionProviderSettlementReceipt>> {
     const port = this.options.explicitProviderSettlementRead;
     if (port === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-provider-settlement.unavailable',
-        APP_OWNER,
         'this runtime has no composition-bound explicit provider settlement read port',
         'start the runtime through the formal composition that binds the parent Journal',
         503,
@@ -10147,12 +10143,12 @@ export class UiRuntimeService {
           snapshot = await this.explicitIntake.inspect(input.interactionId);
         }
         if (snapshot.state !== 'matching') {
-          throw new UiRuntimeApiError(
+          failApi(
             'explicit-brain.interpretation-state-invalid',
-            'humanagent.runtime.explicit-brain',
             `explicit input cannot be interpreted from ${snapshot.state}`,
             'inspect the current interaction state before retrying interpretation',
             409,
+            'humanagent.runtime.explicit-brain',
           );
         }
         return await this.settleExplicitInterpretation(snapshot);
@@ -10175,12 +10171,12 @@ export class UiRuntimeService {
     try {
       const snapshot = await this.explicitIntake.inspect(input.interactionId);
       if (snapshot.partial === undefined || snapshot.partial.partialRef !== input.partialRef) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.partial-invalid',
-          'humanagent.runtime.explicit-brain',
           'the supplied partial reference is not the current resumable explicit turn',
           'read the current interaction and continue its partial reference',
           409,
+          'humanagent.runtime.explicit-brain',
         );
       }
       const existing = this.explicitPartialContinuations.get(input.interactionId);
@@ -10358,53 +10354,53 @@ export class UiRuntimeService {
       ? undefined
       : this.coordinator.taskSnapshots().find((task) => task.taskId.value === interpreted.matchedTaskId);
     if (interpreted.matchedTaskId !== undefined && matched === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.task-match-invalid',
-        'humanagent.runtime.explicit-brain',
         `interaction agent selected an unknown task: ${interpreted.matchedTaskId}`,
         'retry interpretation using one of the current task candidates',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     if (relationTarget !== undefined && relationTarget.snapshot.state === 'partial') {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-action-required',
-        'humanagent.runtime.explicit-brain',
         'a partial request can only continue through its exact partial reference',
         'continue the selected interaction with its current partialRef',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     if (interpreted.kind === 'requirement' && interpreted.intent === 'create' && matched !== undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.task-match-conflict',
-        'humanagent.runtime.explicit-brain',
         'create cannot select an existing task',
         'retry interpretation as append or change, or omit the existing task match for a new task',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     if (interpreted.kind === 'requirement'
       && (interpreted.intent === 'append' || interpreted.intent === 'change')
       && matched === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.task-match-required',
-        'humanagent.runtime.explicit-brain',
         `${interpreted.intent} requires a current task match`,
         'retry interpretation with a current task or clarify the intended task',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     if (interpreted.kind === 'requirement' && relationTarget !== undefined
       && ((interpreted.intent === 'create' && relationTarget.candidate.taskId !== undefined)
         || ((interpreted.intent === 'append' || interpreted.intent === 'change')
           && relationTarget.candidate.taskId !== matched?.taskId.value))) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-action-conflict',
-        'humanagent.runtime.explicit-brain',
         'request relation target does not match the selected requirement action',
         'select the exact continuation target and its existing Task, or create an independent request',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     const matchResult = {
@@ -10512,12 +10508,12 @@ export class UiRuntimeService {
     if (relation === undefined || relation.kind === 'new') return undefined;
     const target = candidateContext.targets.get(relation.candidateId);
     if (target === undefined || target.candidate.interactionId === current.interactionId) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-invalid',
-        'humanagent.runtime.explicit-brain',
         'request relation does not identify a current same-scope interaction candidate',
         'retry interpretation using a candidate from the current request context',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     const fresh = (await this.explicitRequestCandidateContext(current)).targets.get(relation.candidateId);
@@ -10535,12 +10531,12 @@ export class UiRuntimeService {
       expectedRevision: entry.candidate.openTaskInputRequest?.expectedRevision,
     });
     if (fresh === undefined || binding(fresh) !== binding(target)) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-stale',
-        'humanagent.runtime.explicit-brain',
         'request relation target changed after candidate construction',
         'reload the current interaction and retry against its current state',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     return fresh;
@@ -10563,12 +10559,12 @@ export class UiRuntimeService {
       && revision.proposedIntent === 'create'
       && revision.title !== undefined;
     if (interpreted.kind !== 'answer' || !savedCreateDraft) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-resume-invalid',
-        'humanagent.runtime.explicit-brain',
         'resume-dispatch requires an action-only answer without a requirement proposal',
         'submit changed requirements through the normal confirmation path',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     const submitted = revision === undefined ? undefined : this.requirementSubmissions.finalReceipts().find(({ requestIdentity, requirement }) =>
@@ -10606,12 +10602,12 @@ export class UiRuntimeService {
       && revision.proposal === original.draft.proposal
       && revision.normalizedInput === original.draft.normalizedInput;
     if (target === undefined || !exactUnchangedDraft) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-resume-invalid',
-        'humanagent.runtime.explicit-brain',
         'resume-dispatch requires the exact unchanged, unsubmitted create draft and cannot carry new scope or goal content',
         'select a normal continuation action for changed requirements or submit the original draft explicitly',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     const actor = original.actor;
@@ -10622,12 +10618,12 @@ export class UiRuntimeService {
       ? actor.sourceRef
       : undefined;
     if (confirmedBy === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.request-relation-resume-actor-invalid',
-        'humanagent.runtime.explicit-brain',
         'resume-dispatch requires the original interaction’s verified product-principal actor',
         'confirm the original draft through an interaction received from the configured product principal',
         403,
+        'humanagent.runtime.explicit-brain',
       );
     }
     this.recordExplicitRequestRelation(current.interactionId, interpreted.requestRelation, target);
@@ -10760,12 +10756,12 @@ export class UiRuntimeService {
       const instructionRef = input.instructionRef ?? 'user-edit';
       const current = this.explicitIntake.currentDraftRevision(interactionId);
       if (current === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.typed-revision-required',
-          'humanagent.runtime.explicit-intake',
           `interaction has no typed draft revision to refine: ${interactionId}`,
           'generate the reviewable draft before editing it',
           409,
+          'humanagent.runtime.explicit-intake',
         );
       }
       const fields = {
@@ -10799,12 +10795,12 @@ export class UiRuntimeService {
     try {
       const snapshot = await this.explicitIntake.inspect(interactionId);
       if (snapshot.state !== 'awaiting-confirmation' && snapshot.state !== 'awaiting-intent') {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.regeneration-state-invalid',
-          'humanagent.runtime.explicit-brain',
           `explicit draft cannot be regenerated from ${snapshot.state}`,
           'inspect the current interaction state before regenerating the draft',
           409,
+          'humanagent.runtime.explicit-brain',
         );
       }
       const correction = instruction?.trim();
@@ -10833,12 +10829,12 @@ export class UiRuntimeService {
         }),
       });
       if (interpreted.kind !== 'requirement') {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.regeneration-not-a-requirement',
-          'humanagent.runtime.explicit-brain',
           'regeneration only applies to requirement drafts',
           'answer the clarification or submit a new input instead',
           409,
+          'humanagent.runtime.explicit-brain',
         );
       }
       await this.explicitIntake.propose(interactionId, {
@@ -10977,12 +10973,12 @@ export class UiRuntimeService {
   ): Promise<ExplicitBrainReceipt> {
     const interactionId = input.interactionId;
     if (interactionId === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.interaction-required',
-        'humanagent.runtime.explicit-brain',
         'typed final submit requires the owning interaction identity',
         'confirm the exact interaction that owns the draft revision',
         409,
+        'humanagent.runtime.explicit-brain',
       );
     }
     // Bind the caller to the draft and input revision that existed when this
@@ -10994,12 +10990,12 @@ export class UiRuntimeService {
     const requestKind = input.requestKind ?? 'new-task-create';
     const existingTaskChange = requestKind === 'existing-task-change';
     if (existingTaskChange && input.taskRef === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.missing-existing-task-target',
-        RUNTIME_OWNER,
         'existing-task-change requires the explicit selected taskRef',
         'select and pass the task target before confirming the change',
         400,
+        RUNTIME_OWNER,
       );
     }
     if (existingTaskChange) {
@@ -11009,21 +11005,21 @@ export class UiRuntimeService {
       // the same draft resubmittable with the exact target.
       const draftTaskRef = arrivalDraft?.matchedTasks.find((task) => task.relation === 'current')?.taskId;
       if (draftTaskRef === undefined || draftTaskRef.value !== input.taskRef!.value) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.task-target-mismatch',
-          RUNTIME_OWNER,
           `existing-task-change target ${input.taskRef!.value} does not match the confirmed draft revision target ${draftTaskRef?.value ?? 'missing'}`,
           'select the task that owns the confirmed draft revision before submitting the change',
           409,
+          RUNTIME_OWNER,
         );
       }
       if (input.draftRevisionVersion === undefined || input.draftRevisionHash === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.missing-draft-revision-binding',
-          RUNTIME_OWNER,
           'existing-task-change requires both draftRevisionVersion and draftRevisionHash',
           'reload the reviewable revision and pass both its version and hash',
           400,
+          RUNTIME_OWNER,
         );
       }
     }
@@ -11049,12 +11045,12 @@ export class UiRuntimeService {
     // Read the request-arrival typed revision before any policy refinement.
     let revision = this.explicitIntake.currentDraftRevision(interactionId);
     if (existingTaskChange && revision === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.typed-revision-required',
-        'humanagent.runtime.explicit-intake',
         `interaction has no reviewable typed draft revision to confirm: ${interactionId}`,
         'generate the reviewable draft before final submission',
         409,
+        'humanagent.runtime.explicit-intake',
       );
     }
     if (existingTaskChange
@@ -11080,12 +11076,12 @@ export class UiRuntimeService {
       });
     }
     if (revision === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.typed-revision-required',
-        'humanagent.runtime.explicit-intake',
         `interaction has no reviewable typed draft revision to confirm: ${interactionId}`,
         'generate the reviewable draft before final submission',
         409,
+        'humanagent.runtime.explicit-intake',
       );
     }
     if ((input.draftRevisionVersion !== undefined && input.draftRevisionVersion !== revision.revisionVersion)
@@ -11103,12 +11099,12 @@ export class UiRuntimeService {
     let bindExecutionPolicy = false;
     if (input.executionPolicy !== undefined) {
       if (existingTaskChange && revision.executionPolicy === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.existing-task-change-revision-immutable',
-          RUNTIME_OWNER,
           'existing-task-change cannot mint a policy revision after the caller confirmed the exact revision',
           'refine the reviewable draft before confirmation or omit the execution policy',
           409,
+          RUNTIME_OWNER,
         );
       }
       if (revision.executionPolicy !== undefined
@@ -11116,12 +11112,12 @@ export class UiRuntimeService {
         // The execution type is part of the immutable revision. A revision that
         // already fixed a different policy cannot be silently rebound at submit
         // time; the caller must submit against a revision created with the policy.
-        throw new UiRuntimeApiError(
+        failApi(
           'execution-plan.policy-immutable',
-          RUNTIME_OWNER,
           `draft revision already carries a different execution policy: ${revision.draftId}`,
           'create the reviewable draft with the intended execution policy before final submission',
           409,
+          RUNTIME_OWNER,
         );
       }
       bindExecutionPolicy = revision.executionPolicy === undefined;
@@ -11340,12 +11336,12 @@ export class UiRuntimeService {
   ): Promise<void> {
     const port = this.subscriptionControl;
     if (!port) {
-      throw new UiRuntimeApiError(
+      failApi(
         'execution-plan.persist-unavailable',
-        RUNTIME_OWNER,
         'execution plan persistence is not wired to the UI runtime',
         'start the UI runtime with the durable subscription control port',
         503,
+        RUNTIME_OWNER,
       );
     }
     const compiled = new ExecutionPolicyCompiler().compile(requirement, definition);
@@ -11353,12 +11349,12 @@ export class UiRuntimeService {
     const existing = await this.subscriptionSnapshot(port, subscriptionId);
     if (existing) {
       if (existing.policyHash !== compiled.policyHash) {
-        throw new UiRuntimeApiError(
+        failApi(
           'execution-plan.policy-conflict',
-          RUNTIME_OWNER,
           `subscription already exists with a different policy: ${subscriptionId}`,
           'inspect the persisted execution plan before resubmitting',
           409,
+          RUNTIME_OWNER,
         );
       }
       return;
@@ -11476,21 +11472,21 @@ export class UiRuntimeService {
       const attempt = await this.dispatchNextExplicitRequirementInternal();
       if (attempt.kind === 'dispatched') return attempt.receipt;
       if (attempt.kind === 'retired') {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.requirement-retired',
-          RUNTIME_OWNER,
           attempt.outcome.message,
           `inspect retired requirement ${attempt.outcome.requirementId} draft ${attempt.outcome.draftId} and resubmit against a current task`,
           409,
+          RUNTIME_OWNER,
         );
       }
       if (attempt.kind === 'empty') {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.inbox.empty',
-          RUNTIME_OWNER,
           'requirement inbox has no pending entry',
           'wait for a confirmed requirement',
           409,
+          RUNTIME_OWNER,
         );
       }
     }
@@ -11865,9 +11861,8 @@ export class UiRuntimeService {
     if (source === undefined) return;
     const taskIdentity = this.options.taskIdentity;
     if (taskIdentity === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.task-identity-owner-missing',
-        APP_OWNER,
         `typed new-task requirement ${consumed.requirementId} cannot be established without the Task identity owner`,
         'assemble the Task identity consumer over the runtime control journal',
         500,
@@ -11902,18 +11897,18 @@ export class UiRuntimeService {
         && requirement.inputRevision === consumed.inputRevision);
     if (candidates.length === 0) {
       if (this.confirmationLedger.currentRevision(consumed.draftId) === undefined) return undefined;
-      throw new UiRuntimeApiError(
-        'explicit-brain.task-identity-source-missing', APP_OWNER,
+      failApi(
+        'explicit-brain.task-identity-source-missing',
         `requirement ${consumed.requirementId} has no exact typed final-submit source for this FIFO entry`,
-        'inspect the final-submit receipt before retrying dispatch', 409,
+        'inspect the final-submit receipt before retrying dispatch',
+        409,
       );
     }
     const exact = candidates.find((requirement) => requirement.fifoSeq === consumed.fifoSeq
       && requirement.payloadRef === consumed.payloadRef);
     if (exact === undefined) {
-      throw new UiRuntimeApiError(
+      failApi(
         'explicit-brain.task-identity-source-conflict',
-        APP_OWNER,
         `requirement ${consumed.requirementId} has no exact typed final-submit source for this FIFO entry`,
         'inspect the persisted final-submit receipt before retrying dispatch',
         409,
@@ -12202,12 +12197,12 @@ export class UiRuntimeService {
       result = mutate();
       commitRef = this.persistExplicitBrainState();
       if (options?.requireDurableCommit === true && commitRef === undefined) {
-        throw new UiRuntimeApiError(
+        failApi(
           'explicit-brain.journal-required',
-          RUNTIME_OWNER,
           '当前服务未绑定持久化日志，无法保存部分轮次状态。',
           '请为服务配置持久化日志后重试',
           503,
+          RUNTIME_OWNER,
         );
       }
     } catch (error) {
@@ -12311,9 +12306,8 @@ function builtinTemplateRoot(): string {
   ];
   const root = candidates.find((candidate) => existsSync(join(candidate, 'builtin', 'prompt-registry.json')));
   if (!root) {
-    throw new UiRuntimeApiError(
+    failApi(
       'memory-context-policy-unavailable',
-      APP_OWNER,
       'execution agent template root is not configured',
       'configure the locked builtin template root before starting an execution',
       409,
@@ -12328,9 +12322,8 @@ async function loadExecutionMemoryContextPolicy(): Promise<MemoryContextPolicy> 
     return manifest.memoryContextPolicy;
   } catch (error) {
     if (error instanceof UiRuntimeApiError) throw error;
-    throw new UiRuntimeApiError(
+    failApi(
       'memory-context-policy-unavailable',
-      APP_OWNER,
       `execution agent template policy could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
       'repair the locked builtin execution template before starting an execution',
       409,
@@ -12450,12 +12443,12 @@ export class MemoryBoundExecutionDriver implements AgentDriver {
       });
     } catch (error) {
       if (error instanceof MemoryCoordinatorError) {
-        throw new UiRuntimeApiError(
+        failApi(
           'memory-binding-mismatch',
-          'memory-coordinator',
           error.message,
           'start a new task or refresh memory binding',
           409,
+          'memory-coordinator',
         );
       }
       throw error;
@@ -12483,12 +12476,12 @@ export class MemoryBoundExecutionDriver implements AgentDriver {
     if (recalled.status !== 'ready') throw memoryFailure(recalled.issue);
     const context = this.injection.take(this.input.runtimeId, recalled.value.contextId);
     if (!context) {
-      throw new UiRuntimeApiError(
+      failApi(
         'memory-context-unavailable',
-        'memory-coordinator',
         'memory context was not captured from the bound injection port',
         'recall memory context before attaching it',
         409,
+        'memory-coordinator',
       );
     }
     const attached = await this.composition.coordinator.attach({

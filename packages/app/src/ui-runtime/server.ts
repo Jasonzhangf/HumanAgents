@@ -1223,86 +1223,50 @@ async function handleRequest(
       || (/^\/api\/explicit\/interactions\/[^/]+\/events$/.test(path) && method === 'GET')
     );
     if (!scopedMethodSupported) {
-      throw new UiRuntimeApiError(
-        'conversation.scope.unsupported',
-        APP_OWNER,
-        `scope is not supported for ${method} ${path}`,
-        'use main-topic, input, interaction detail, interpret, or continue with the typed scope',
-        501,
-      );
+      failRoute('conversation.scope.unsupported', `scope is not supported for ${method} ${path}`,
+        'use main-topic, input, interaction detail, interpret, or continue with the typed scope', 501);
     }
-    if (path === '/api/liveness' && method === 'GET') {
-      writeJson(response, 200, { status: 'alive', service: 'humanagent.ui-runtime' });
-      return;
-    }
+    const json = (status: number, body: unknown, headers: Readonly<Record<string, string>> = {}): void =>
+      writeJson(response, status, body, headers);
+    const readResult = <T>(result: RuntimeReadResult<T>): void => writeReadResult(response, result);
+    if (path === '/api/liveness' && method === 'GET') return json(200, { status: 'alive', service: 'humanagent.ui-runtime' });
     if (path === '/api/auth/session' && method === 'GET') {
       const cookie = request.headers.cookie;
       const verification = await accessControl.verifySession(Array.isArray(cookie) ? cookie[0] : cookie);
-      const pairingCommand = formatPairingCommand({
-        controlRoot: productRoot,
-      });
+      const pairingCommand = formatPairingCommand({ controlRoot: productRoot });
       if (verification.state === 'valid') {
-        writeJson(response, 200, { authenticated: true, expiresAt: new Date(verification.session.expiresAt).toISOString(), pairingCommand });
-        return;
+        return json(200, { authenticated: true, expiresAt: new Date(verification.session.expiresAt).toISOString(), pairingCommand });
       }
-      if (
-        (verification.state === 'missing' || verification.state === 'expired')
-        && isLoopbackAddress(request.socket.remoteAddress)
-      ) {
+      if ((verification.state === 'missing' || verification.state === 'expired') && isLoopbackAddress(request.socket.remoteAddress)) {
         const session = await accessControl.issueLocalSession();
-        writeJson(response, 200, {
-          authenticated: true,
-          expiresAt: new Date(session.expiresAt).toISOString(),
-          pairingCommand,
-          localAccess: true,
+        return json(200, {
+          authenticated: true, expiresAt: new Date(session.expiresAt).toISOString(), pairingCommand, localAccess: true,
         }, { 'set-cookie': accessControl.sessionCookie(session) });
-        return;
       }
-      writeJson(response, 200, { authenticated: false, pairingCommand });
-      return;
+      return json(200, { authenticated: false, pairingCommand });
     }
     if (path === '/api/auth/pair' && method === 'POST') {
-      const body = await readBody(request);
-      const session = await accessControl.consumePairingCode(requireString(body, 'code'));
-      writeJson(response, 200, {
-        authenticated: true,
-        expiresAt: new Date(session.expiresAt).toISOString(),
-      }, { 'set-cookie': accessControl.sessionCookie(session) });
-      return;
+      const session = await accessControl.consumePairingCode(requireString(await readBody(request), 'code'));
+      return json(200, { authenticated: true, expiresAt: new Date(session.expiresAt).toISOString() }, { 'set-cookie': accessControl.sessionCookie(session) });
     }
     if (path === '/api/auth/logout' && method === 'POST') {
       await requireSession(accessControl, request);
       await accessControl.logout();
       await sseRegistry.revalidateNow(accessControl);
-      writeJson(response, 200, { authenticated: false }, { 'set-cookie': accessControl.clearSessionCookie() });
-      return;
+      return json(200, { authenticated: false }, { 'set-cookie': accessControl.clearSessionCookie() });
     }
     if (path === '/api/health/probe' && method === 'GET') {
-      writeJson(response, 405, {
-        error: {
-          code: 'request.method-not-allowed',
-          ownerId: APP_OWNER,
-          message: 'health probe requires POST',
-          nextAction: 'send an authenticated POST request',
-        },
-      }, { allow: 'POST' });
-      return;
+      return json(405, { error: { code: 'request.method-not-allowed', ownerId: APP_OWNER, message: 'health probe requires POST', nextAction: 'send an authenticated POST request' } }, { allow: 'POST' });
     }
     if (path === '/api/auth/pair/challenge' && method === 'POST') {
       requireSupervisor(accessControl, request, identity);
       const body = await readBody(request);
-      const leaseId = requireString(body, 'leaseId');
-      const generation = requirePositiveInteger(body, 'generation');
       const active = identity!();
-      if (leaseId !== active.leaseId || generation !== active.generation) {
+      if (requireString(body, 'leaseId') !== active.leaseId || requirePositiveInteger(body, 'generation') !== active.generation) {
         throw new AccessControlError('auth.supervisor.forbidden', 'pairing challenge does not match the active supervisor lease', 'read the active daemon lease and retry pairing', 403);
       }
       const challenge = await accessControl.issuePairingChallenge();
-      writeJson(response, 200, {
-        code: challenge.code,
-        expiresAt: new Date(challenge.expiresAt).toISOString(),
-      });
-      return;
+      return json(200, { code: challenge.code, expiresAt: new Date(challenge.expiresAt).toISOString() });
     }
     const supervisorControlled = (
       (path === '/api/runtime/identity' && method === 'GET')
@@ -1458,14 +1422,10 @@ async function handleRequest(
       writeJson(response, 200, await workspaceManagement.handle(method, body));
       return;
     }
-    if (path === '/api/runtime/status' && method === 'GET') {
-      writeJson(response, 200, service.status());
-      return;
-    }
+    if (path === '/api/runtime/status' && method === 'GET') return json(200, service.status());
     if (path === '/api/runtime/scheduler' && method === 'GET') {
       if (schedulerStatus === undefined) failRoute('scheduler.unsupported', 'this runtime was started without a due-time patrol', 'start the runtime through the supervisor-owned serve entry', 501);
-      writeJson(response, 200, await schedulerStatus());
-      return;
+      return json(200, await schedulerStatus());
     }
     const planControl = /^\/api\/plans\/([^/]+)\/control$/.exec(path);
     if (planControl && method === 'POST') {
@@ -1476,69 +1436,43 @@ async function handleRequest(
           ? 'the modify action has no production entry: no confirmationRef collection surface exists'
           : `unsupported execution plan control action: ${action}`, 'use pause, resume or cancel-future');
       }
-      writeJson(response, 200, await service.controlExecutionPlan(decodeURIComponent(planControl[1]!), {
-        action,
-        idempotencyKey: requireString(body, 'idempotencyKey'),
-        requestedAt: requireString(body, 'requestedAt'),
+      return json(200, await service.controlExecutionPlan(decodeURIComponent(planControl[1]!), {
+        action, idempotencyKey: requireString(body, 'idempotencyKey'), requestedAt: requireString(body, 'requestedAt'),
       }));
-      return;
     }
     if (path === '/api/runtime/identity' && method === 'GET') {
       if (identity === undefined) failRoute('daemon-identity.unsupported', 'this runtime is not hosted by a supervisor with an identity endpoint', 'request identity from the original humanagent serve owner', 501);
-      writeJson(response, 200, identity());
-      return;
+      return json(200, identity());
     }
     if (path === '/api/runtime/restart' && method === 'POST') {
       if (restart === undefined) failRoute('daemon-restart.unsupported', 'this runtime is not hosted by a restart-capable serve owner', 'request restart from the original humanagent serve owner', 501);
       const body = await readBody(request);
-      writeJson(response, 202, restart({ leaseId: requireString(body, 'leaseId'), generation: requirePositiveInteger(body, 'generation') }));
-      return;
+      return json(202, restart({ leaseId: requireString(body, 'leaseId'), generation: requirePositiveInteger(body, 'generation') }));
     }
-    if (path === '/api/health/probe' && method === 'POST') {
-      writeJson(response, 200, await service.healthProbe());
-      return;
-    }
-    if (path === '/api/health/snapshot' && method === 'GET') {
-      writeJson(response, 200, await service.healthSnapshot());
-      return;
-    }
-    if (path === '/api/memory/summary' && method === 'GET') {
-      writeJson(response, 200, await service.memorySummary(memoryReadParams(url, false)));
-      return;
-    }
+    if (path === '/api/health/probe' && method === 'POST') return json(200, await service.healthProbe());
+    if (path === '/api/health/snapshot' && method === 'GET') return json(200, await service.healthSnapshot());
+    if (path === '/api/memory/summary' && method === 'GET') return json(200, await service.memorySummary(memoryReadParams(url, false)));
     if (path === '/api/memory/query' && method === 'GET') {
       const params = memoryReadParams(url, true);
-      writeJson(response, 200, await service.memoryQuery({ ...params, query: params.query ?? '' }));
-      return;
+      return json(200, await service.memoryQuery({ ...params, query: params.query ?? '' }));
     }
     if (path === '/api/memory/inspect' && method === 'POST') {
       const body = await readBody(request);
-      writeJson(response, 200, await service.memoryInspect({
-        sourceRef: requireString(body, 'sourceRef'),
-        sourceDigest: requireString(body, 'sourceDigest'),
-      }));
-      return;
+      return json(200, await service.memoryInspect({ sourceRef: requireString(body, 'sourceRef'), sourceDigest: requireString(body, 'sourceDigest') }));
     }
     if (path === '/api/memory/compare' && method === 'POST') {
       const body = await readBody(request);
-      writeJson(response, 200, await service.memoryCompare({
-        leftRef: requireString(body, 'leftRef'),
-        rightRef: requireString(body, 'rightRef'),
-      }));
-      return;
+      return json(200, await service.memoryCompare({ leftRef: requireString(body, 'leftRef'), rightRef: requireString(body, 'rightRef') }));
     }
     if (path === '/api/memory/review' && method === 'POST') {
       const body = await readBody(request);
       const decision = requireString(body, 'decision');
       if (decision !== 'approve' && decision !== 'reject' && decision !== 'defer') {
-        throw new UiRuntimeApiError('request.invalid-field', APP_OWNER, 'request field decision must be approve, reject, or defer', 'provide a valid review decision');
+        failRoute('request.invalid-field', 'request field decision must be approve, reject, or defer', 'provide a valid review decision');
       }
-      writeJson(response, 200, await service.reviewSkillCandidate({
-        candidateId: requireString(body, 'candidateId'),
-        decision,
-        decisionReason: requireString(body, 'decisionReason'),
+      return json(200, await service.reviewSkillCandidate({
+        candidateId: requireString(body, 'candidateId'), decision, decisionReason: requireString(body, 'decisionReason'),
       }));
-      return;
     }
     if (path === '/api/dashboard' && method === 'GET') {
       const scope = url.searchParams.get('scope');
@@ -2338,59 +2272,33 @@ async function handleRequest(
       writeReadResult(response, await service.taskInspectionOccurrence(taskId, occurrenceId, optionalI2ReadScope(url)));
       return;
     }
-    const taskInspectionOccurrences = /^\/api\/tasks\/([^/]+)\/inspection-occurrences$/.exec(path);
-    if (taskInspectionOccurrences && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskInspectionOccurrences[1]!));
-      const readScope = optionalI2ReadScope(url);
-      const limit = requireHistoryLimit(url, 'i2-history');
-      const cursor = url.searchParams.get('cursor') ?? undefined;
-      const viewed = url.searchParams.get('viewed')?.trim() || undefined;
-      writeReadResult(response, await service.taskInspectionOccurrences(taskId, {
-        ...(readScope === undefined ? {} : readScope),
-        limit,
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(viewed === undefined ? {} : { viewed }),
-      }));
-      return;
-    }
     const taskBusinessCycle = /^\/api\/tasks\/([^/]+)\/cycles\/([^/]+)$/.exec(path);
     if (taskBusinessCycle && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskBusinessCycle[1]!));
-      const cycleId = decodeURIComponent(taskBusinessCycle[2]!);
-      writeReadResult(response, await service.taskBusinessCycle(taskId, cycleId, optionalI2ReadScope(url)));
-      return;
+      return readResult(await service.taskBusinessCycle(id('task', decodeURIComponent(taskBusinessCycle[1]!)), decodeURIComponent(taskBusinessCycle[2]!), optionalI2ReadScope(url)));
     }
+    const taskInspectionOccurrences = /^\/api\/tasks\/([^/]+)\/inspection-occurrences$/.exec(path);
     const taskBusinessCycles = /^\/api\/tasks\/([^/]+)\/cycles$/.exec(path);
-    if (taskBusinessCycles && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskBusinessCycles[1]!));
-      const readScope = optionalI2ReadScope(url);
-      const limit = requireHistoryLimit(url, 'i2-history');
-      const cursor = url.searchParams.get('cursor') ?? undefined;
-      const viewed = url.searchParams.get('viewed')?.trim() || undefined;
-      writeReadResult(response, await service.taskBusinessCycles(taskId, {
-        ...(readScope === undefined ? {} : readScope),
-        limit,
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(viewed === undefined ? {} : { viewed }),
-      }));
-      return;
-    }
     const taskReviews = /^\/api\/tasks\/([^/]+)\/reviews$/.exec(path);
-    if (taskReviews && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskReviews[1]!));
+    if ((taskInspectionOccurrences || taskBusinessCycles || taskReviews) && method === 'GET') {
+      const taskId = id('task', decodeURIComponent((taskInspectionOccurrences ?? taskBusinessCycles ?? taskReviews)![1]!));
       const readScope = optionalI2ReadScope(url);
       const limit = requireHistoryLimit(url, 'i2-history');
       const cursor = url.searchParams.get('cursor') ?? undefined;
-      const cycleId = url.searchParams.get('cycleId')?.trim() || undefined;
-      const milestoneId = url.searchParams.get('milestoneId')?.trim() || undefined;
-      writeReadResult(response, await service.taskMilestoneReviews(taskId, {
-        ...(readScope === undefined ? {} : readScope),
-        limit,
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(cycleId === undefined ? {} : { cycleId }),
-        ...(milestoneId === undefined ? {} : { milestoneId }),
-      }));
-      return;
+      if (taskReviews) {
+        const cycleId = url.searchParams.get('cycleId')?.trim() || undefined;
+        const milestoneId = url.searchParams.get('milestoneId')?.trim() || undefined;
+        return readResult(await service.taskMilestoneReviews(taskId, {
+          ...(readScope ?? {}), limit,
+          ...(cursor === undefined ? {} : { cursor }),
+          ...(cycleId === undefined ? {} : { cycleId }),
+          ...(milestoneId === undefined ? {} : { milestoneId }),
+        }));
+      }
+      const viewed = url.searchParams.get('viewed')?.trim() || undefined;
+      const query = { ...(readScope ?? {}), limit, ...(cursor === undefined ? {} : { cursor }), ...(viewed === undefined ? {} : { viewed }) };
+      return taskInspectionOccurrences
+        ? readResult(await service.taskInspectionOccurrences(taskId, query))
+        : readResult(await service.taskBusinessCycles(taskId, query));
     }
     const taskPlanHistory = /^\/api\/tasks\/([^/]+)\/task-plan-history$/.exec(path);
     if (taskPlanHistory && method === 'GET') {

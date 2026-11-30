@@ -9,12 +9,6 @@ import {
   type ScopeRef,
   type WorkAssignment,
 } from '../../../contracts/src/index.js';
-import type {
-  ActiveTurnSegmentChainInitial,
-  ActiveTurnSegmentChainRead,
-  ResumedTurnSegmentOpened,
-} from '../../../contracts/src/active-turn-segments.js';
-import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import type { SemanticHistoryPersistencePort } from '../checkpoints/ports.js';
 import type { DeadEndRecord } from '../checkpoints/closure.js';
 import {
@@ -23,25 +17,16 @@ import {
 } from './semantic-history.js';
 import {
   materializeLiveAcceptedPrefix,
-  materializeActiveTurnSegmentLivePrefix,
-  type ActiveTurnSegmentLivePrefix,
   type ActiveTurnLivePrefix,
   type ActiveTurnLivePrefixWatermark,
   type ActiveTurnProductionObligationRef,
   type ResolvedLiveAcceptedPrefix,
 } from './active-turn-live-prefix.js';
 import {
-  foldActiveTurn,
-  materializeActiveTurn,
   type ActiveTurnFoldBinding,
   type ResolvedActiveTurnCore,
   type ResolvedAdoptedChildDelivery,
 } from './active-turn-materializer.js';
-import type {
-  ActiveTurnInitialOpenExactRead,
-  ActiveTurnSegmentCaptureExactRead,
-  ActiveTurnSegmentJournalPort,
-} from './active-turn-journal.js';
 import {
   buildSemanticTurnContext,
   type AdoptedChildSemanticDelivery,
@@ -149,40 +134,6 @@ export interface SemanticTurnContextReaderInput {
   readonly reasoningLineage?: SemanticReasoningLineageFilterV1;
 }
 
-/**
- * The resumed-segment reader input. It keeps the v1 reader input unchanged and
- * makes the multi-segment sources explicit: the ordered S chain (including the
- * original immutable v1 capture), the exact J1 capture reader for earlier
- * segments, and the L live prefix for the current segment.
- */
-export interface SemanticTurnSegmentContextReaderInput {
-  /** The exact committed-history read seam. It is never a store or a mirror. */
-  readonly history: Pick<SemanticHistoryPersistencePort, 'readCommittedSemanticCheckpoint'>;
-  /** The exact prior-completed-turn lookups T-a/A selected. Order is history order. */
-  readonly priorCompletedTurns: readonly SemanticHistoryExactLookupV1[];
-  /**
-   * The resumed current business turn. The chain is in append order and its
-   * final segment is the live segment. The exact reader supplies only earlier
-   * segment captures; the live prefix is never read back as a frozen capture.
-   */
-  readonly segment: {
-    readonly chain: ActiveTurnSegmentChainRead;
-    readonly exactReads: Pick<ActiveTurnSegmentJournalPort, 'readSegmentCaptureExact' | 'readSegmentInterruptedExact' | 'readInitialOpenExact'>;
-    readonly live: {
-      readonly prefix: ActiveTurnSegmentLivePrefix;
-      readonly rawContent: RawContentReadPort;
-    };
-  };
-  readonly runtimeId: string;
-  readonly scope: ScopeRef;
-  readonly assignment: WorkAssignment;
-  readonly rules?: readonly string[];
-  /** Request-scoped orientation. It is transient and never enters canonical history. */
-  readonly orientation?: string;
-  /** Active-reasoning filter derived by the App journal owner. */
-  readonly reasoningLineage?: SemanticReasoningLineageFilterV1;
-}
-
 export interface ResolvedSemanticTurnContext {
   readonly context: SemanticTurnContext<SemanticCurrentTurnUnit>;
   readonly watermark: ActiveTurnLivePrefixWatermark;
@@ -190,30 +141,6 @@ export interface ResolvedSemanticTurnContext {
   readonly instructions?: { readonly text: string };
   /** Verified negative conclusions retained for the active reasoning lineage. */
   readonly verifiedDeadEnds?: readonly DeadEndRecord[];
-}
-
-function sameCanonical(left: unknown, right: unknown): boolean {
-  return canonicalJsonStringify(left) === canonicalJsonStringify(right);
-}
-
-function failSegment(code: string, message: string): never {
-  throw new SemanticTurnContextReaderError(code, message);
-}
-
-function assertSameSegmentValue(label: string, actual: unknown, expected: unknown): void {
-  if (!sameCanonical(actual, expected)) {
-    failSegment('semantic-turn-context.segment.identity-mismatch', `${label} does not match`);
-  }
-}
-
-/**
- * The unique original input asset of one business turn's initial segment,
- * whether it was captured (`kind: 'captured'`) or is only an initial-open
- * source. Both branches reference the same immutable asset; this never copies
- * or relabels it.
- */
-function chainInitialInput(initial: ActiveTurnSegmentChainInitial): RawAsset {
-  return initial.kind === 'captured' ? initial.body.initialInput : initial.initialInput;
 }
 
 /**
@@ -554,157 +481,6 @@ function buildResolvedSemanticTurnContext(input: {
     ...(contextInput.verifiedDeadEnds.length === 0 ? {} : { verifiedDeadEnds: contextInput.verifiedDeadEnds }),
   };
 }
-
-function validateSegmentExactCapture(input: {
-  readonly chain: ActiveTurnSegmentChainRead;
-  readonly segment: ResumedTurnSegmentOpened;
-  readonly exact: ActiveTurnSegmentCaptureExactRead;
-}): void {
-  const body = input.exact.prepared.body;
-  assertSameSegmentValue('exact segment capture segment id', body.segmentId, input.segment.segmentId);
-  assertSameSegmentValue('exact segment capture business turn', body.businessTurnRef, input.chain.businessTurnRef);
-  assertSameSegmentValue('exact segment capture binding', body.binding, input.segment.binding);
-  assertSameSegmentValue('exact segment capture predecessor', body.predecessor, input.segment.predecessor);
-  assertSameSegmentValue('exact segment capture original input', body.initialInput, chainInitialInput(input.chain.initial));
-  assertSameSegmentValue('exact segment capture receipt business turn', input.exact.receipt.businessTurnId, input.chain.businessTurnRef.businessTurnId);
-  assertSameSegmentValue('exact segment capture receipt segment id', input.exact.receipt.segmentId, input.segment.segmentId);
-  assertSameSegmentValue('exact segment capture receipt boundary', input.exact.receipt.boundaryId, body.cut.pauseId);
-}
-
-/** One prior segment resolution, kept with its segment identity for obligations. */
-interface PriorSegmentResolution {
-  readonly segmentId: string;
-  readonly core: ResolvedActiveTurnCore<ActiveTurnFoldBinding>;
-}
-
-/**
- * The outstanding production duties of one folded segment: dispatching,
- * dispatched and waiting requests, plus child invocations whose decision duty
- * is still open. It mirrors the live segment's own projection so a historical
- * segment keeps exactly the duties its committed records still owe.
- */
-function segmentObligations(core: ResolvedActiveTurnCore<ActiveTurnFoldBinding>): ActiveTurnProductionObligationRef[] {
-  const obligations: ActiveTurnProductionObligationRef[] = [];
-  for (const record of core.requests) {
-    if (record.phase === 'dispatching' || record.phase === 'dispatched' || record.phase === 'waiting') {
-      obligations.push({ kind: 'request', requestId: record.request.requestId, phase: record.phase });
-    }
-  }
-  const returned = new Set(core.entries
-    .filter((entry): entry is ResolvedAdoptedChildDelivery => entry.kind === 'adopted-child-delivery')
-    .map((entry) => entry.invocation.invocationId));
-  for (const invocation of core.childInvocations) {
-    const decided = invocation.adoptedResultSeq !== undefined || invocation.notSelectedResultSeq !== undefined;
-    const openReview = invocation.binding.kind === 'review' && invocation.postReviewCheckpointRef === undefined;
-    if (!returned.has(invocation.invocationId) || !decided || openReview) {
-      obligations.push({ kind: 'child-invocation', invocationId: invocation.invocationId, phase: 'pending' });
-    }
-  }
-  return obligations;
-}
-
-/**
- * Merge per-segment obligations in chain order, tagging each duty with the
- * segment that still owes it and de-duplicating by segment and identity. No
- * duty is settled, cancelled or re-issued by a new epoch.
- */
-function mergeSegmentObligations(groups: readonly {
-  readonly segmentId: string;
-  readonly obligations: readonly ActiveTurnProductionObligationRef[];
-}[]): ActiveTurnProductionObligationRef[] {
-  const merged: ActiveTurnProductionObligationRef[] = [];
-  const seen = new Set<string>();
-  for (const group of groups) {
-    for (const obligation of group.obligations) {
-      const entry: ActiveTurnProductionObligationRef = obligation.kind === 'request'
-        ? { kind: 'request', requestId: obligation.requestId, phase: obligation.phase, segmentId: group.segmentId }
-        : { kind: 'child-invocation', invocationId: obligation.invocationId, phase: 'pending', segmentId: group.segmentId };
-      const key = canonicalJsonStringify(entry);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(entry);
-    }
-  }
-  return merged;
-}
-
-async function resolvePriorSegmentCores(input: {
-  readonly chain: ActiveTurnSegmentChainRead;
-  readonly live: {
-    readonly prefix: ActiveTurnSegmentLivePrefix;
-    readonly rawContent: RawContentReadPort;
-  };
-  readonly exactReads: Pick<ActiveTurnSegmentJournalPort, 'readSegmentCaptureExact' | 'readSegmentInterruptedExact'>;
-}): Promise<readonly PriorSegmentResolution[]> {
-  const { chain } = input;
-
-  const liveSegment = input.live.prefix.segment;
-  const tail = chain.segments[chain.segments.length - 1];
-  if (tail === undefined) {
-    failSegment(
-      'semantic-turn-context.segment.live-missing',
-      'resumed segment reader requires at least one committed segment in the chain',
-    );
-  }
-  assertSameSegmentValue('live segment record', liveSegment, tail);
-  assertSameSegmentValue('live segment binding', input.live.prefix.binding, tail.binding);
-  assertSameSegmentValue('live segment original input', input.live.prefix.initialInput, chainInitialInput(chain.initial));
-
-  const resolved: PriorSegmentResolution[] = [];
-  for (let index = 0; index < chain.segments.length - 1; index += 1) {
-    const segment = chain.segments[index]!;
-    const successor = chain.segments[index + 1]!;
-    if (successor.predecessor.segmentId !== segment.segmentId) {
-      failSegment(
-        'semantic-turn-context.segment.predecessor-mismatch',
-        `segment ${successor.segmentId} does not precede-link ${segment.segmentId}`,
-      );
-    }
-    const predecessor = successor.predecessor;
-    if (predecessor.interrupted !== undefined) {
-      // The predecessor was opened and appended records but never committed a
-      // receipt. Read its committed live prefix at the exact anchor; it is a
-      // live cut, not a frozen capture, and claims no save.
-      const interrupted = await input.exactReads.readSegmentInterruptedExact({
-        businessTurnId: chain.businessTurnRef.businessTurnId,
-        predecessor: { segmentId: segment.segmentId, interrupted: predecessor.interrupted },
-      });
-      assertSameSegmentValue('interrupted segment record', interrupted.prefix.segment, segment);
-      assertSameSegmentValue('interrupted segment binding', interrupted.prefix.binding, segment.binding);
-      assertSameSegmentValue('interrupted segment original input', interrupted.prefix.initialInput, chainInitialInput(chain.initial));
-      resolved.push({ segmentId: segment.segmentId, core: await materializeActiveTurnSegmentLivePrefix({
-        prefix: interrupted.prefix, rawContent: input.live.rawContent,
-      }) });
-    } else if (predecessor.recoveryAssetsReceiptRef !== undefined) {
-      const exact = await input.exactReads.readSegmentCaptureExact({
-        businessTurnId: chain.businessTurnRef.businessTurnId,
-        segmentId: segment.segmentId,
-        recoveryAssetsReceiptRef: predecessor.recoveryAssetsReceiptRef,
-      });
-      validateSegmentExactCapture({ chain, segment, exact });
-      resolved.push({ segmentId: segment.segmentId, core: await foldActiveTurn({
-        binding: exact.prepared.body.binding,
-        initialInput: exact.prepared.body.initialInput,
-        entries: exact.prepared.body.entries,
-        requests: exact.prepared.body.requests,
-        childInvocations: exact.prepared.body.childInvocations,
-        cut: exact.prepared.body.cut,
-        checkpointPath: [],
-        completionRefs: [],
-        rawContent: input.live.rawContent,
-      }) });
-    } else {
-      // Only the first resumed segment may precede-link the original
-      // initial-open anchor; a later segment always links a committed segment.
-      failSegment(
-        'semantic-turn-context.segment.predecessor-invalid',
-        `segment ${segment.segmentId} has neither an exact receipt nor an interrupted anchor`,
-      );
-    }
-  }
-  return resolved;
-}
-
 export async function readSemanticTurnContext(
   input: SemanticTurnContextReaderInput,
 ): Promise<ResolvedSemanticTurnContext> {
@@ -731,84 +507,6 @@ export async function readSemanticTurnContext(
       controlRecordCount: resolved.cut.controlRecordCount,
     },
     obligations: input.live.prefix.obligations,
-    verifiedDeadEnds: retainedDeadEnds(input.reasoningLineage),
-  });
-}
-
-/**
- * Resolves the current logical turn across an ordered segment chain. Earlier
- * resumed segments come from exact J1 captures; the current segment comes from
- * the L live prefix. Every segment is folded with the shared active-turn fold,
- * then appended in chain order with segment-local sequence sorting. The unique
- * original input is emitted once, before the first segment's current content.
- */
-export async function readResumedSegmentSemanticTurnContext(
-  input: SemanticTurnSegmentContextReaderInput,
-): Promise<ResolvedSemanticTurnContext> {
-  const { chain } = input.segment;
-  const currentTurnId = chain.businessTurnRef.businessTurnId;
-  const semanticCheckpoints = await resolvePriorCompletedTurns(
-    input.history,
-    input.priorCompletedTurns,
-    currentTurnId,
-    input.segment.live.rawContent,
-  );
-
-  // The original segment is either the immutable v1 capture or the committed
-  // initial-open live prefix. The initial-open branch is folded through the same
-  // live-prefix materializer and keeps the original turn's open obligations.
-  const initialGroups: PriorSegmentResolution[] = [];
-  let initialCore: ResolvedActiveTurnCore<ActiveTurnFoldBinding>;
-  if (chain.initial.kind === 'captured') {
-    initialCore = await materializeActiveTurn({
-      capture: chain.initial.body,
-      rawContent: input.segment.live.rawContent,
-    });
-  } else {
-    const exactOpen: ActiveTurnInitialOpenExactRead = await input.segment.exactReads.readInitialOpenExact({
-      businessTurnId: chain.businessTurnRef.businessTurnId,
-      anchor: chain.initial.anchor,
-    });
-    assertSameSegmentValue('initial-open anchor', exactOpen.anchor, chain.initial.anchor);
-    assertSameSegmentValue('initial-open prefix binding', exactOpen.prefix.binding, chain.initial.binding);
-    assertSameSegmentValue('initial-open prefix original input', exactOpen.prefix.initialInput, chain.initial.initialInput);
-    initialCore = await materializeLiveAcceptedPrefix({
-      prefix: exactOpen.prefix,
-      rawContent: input.segment.live.rawContent,
-    });
-    initialGroups.push({ segmentId: chain.businessTurnRef.businessTurnId, core: initialCore });
-  }
-  const priorSegments = await resolvePriorSegmentCores({
-    chain,
-    live: input.segment.live,
-    exactReads: input.segment.exactReads,
-  });
-  const live = await materializeActiveTurnSegmentLivePrefix({
-    prefix: input.segment.live.prefix,
-    rawContent: input.segment.live.rawContent,
-  });
-
-  const activeTurn: SemanticTurnInputEntry<SemanticCurrentTurnUnit>[] = [];
-  activeTurn.push(...mapActiveTurnCore(initialCore, true));
-  for (const segment of priorSegments) {
-    activeTurn.push(...mapActiveTurnCore(segment.core, false));
-  }
-  activeTurn.push(...mapActiveTurnCore(live, false));
-
-  const obligations = mergeSegmentObligations([
-    ...initialGroups.map((group) => ({ segmentId: group.segmentId, obligations: segmentObligations(group.core) })),
-    ...priorSegments.map((segment) => ({ segmentId: segment.segmentId, obligations: segmentObligations(segment.core) })),
-    { segmentId: live.segment.segmentId, obligations: input.segment.live.prefix.obligations },
-  ]);
-
-  return buildResolvedSemanticTurnContext(input, {
-    semanticCheckpoints: retainedCheckpoints(semanticCheckpoints, input.reasoningLineage),
-    activeTurn: applyReasoningLineageFilter(activeTurn, obligations, input.reasoningLineage),
-    watermark: {
-      lastAcceptedSeq: live.cut.lastAcceptedSeq,
-      controlRecordCount: live.cut.controlRecordCount,
-    },
-    obligations,
     verifiedDeadEnds: retainedDeadEnds(input.reasoningLineage),
   });
 }

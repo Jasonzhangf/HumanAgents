@@ -1,9 +1,8 @@
 import {
   assertExecutionEpoch, canonicalJsonStringify, id,
-  type ProviderSettleReceipt, type ScopeRef, type WorkAssignment,
+  type ProviderSettleReceipt, type ScopeRef, type TaskRuntimeIncarnation, type WorkAssignment,
 } from '../../../contracts/src/index.js';
-import type { ActiveTurnInitialSegmentSource, ActiveTurnSegmentPredecessorRef,
-  ResumedTurnSegmentOpened } from '../../../contracts/src/active-turn-segments.js';
+import type { ActiveTurnBinding } from '../../../contracts/src/active-turn-context.js';
 import { AgentLoopRuntime, type RecoverTurnResult } from '../agent-loop/runtime.js';
 import {
   evaluateAndPersistTurnRecovery,
@@ -12,8 +11,6 @@ import {
 import type { CheckpointJournalPort, ContextHistoryPort } from '../checkpoints/ports.js';
 import type { ColdCurrentFacts } from './cold-current.js';
 import type { NativeSaveKey } from '../checkpoints/native-save-contract.js';
-import type { ActiveTurnSegmentJournalPort } from '../context/active-turn-journal.js';
-import { resumeActiveTurnSegment, type ResumeActiveTurnSegmentInput } from '../context/active-turn-segments.js';
 import type { RetryCycleControlRecord } from '../orchestration/retry-cycle.js';
 import type { RuntimePoolAcquireResult } from '../orchestration/runtime-pool.js';
 import type { TaskExecutionHandle } from '../orchestration/types.js';
@@ -23,23 +20,19 @@ import { RuntimeTaskControlError, type OperationRecord, type TaskRecord,
   type RuntimeExecutionRelease, type RuntimeTaskAssembly } from './coordinator.js';
 
 export interface RuntimeColdExecutionResumeRequest {
-  readonly businessTurnId: ResumeActiveTurnSegmentInput['businessTurnId'];
-  readonly predecessor: ActiveTurnSegmentPredecessorRef;
+  readonly businessTurnId: string;
 }
 
 /** Only the existing typed C facts consumed here; its App DTO stays App-owned. */
 export interface RuntimeColdExecutionFacts {
   readonly allocation: RuntimeExecutionAllocation;
-  readonly initial: ActiveTurnInitialSegmentSource;
+  readonly binding: ActiveTurnBinding;
   readonly assignment: WorkAssignment;
   readonly scope: ScopeRef;
-  readonly segments: readonly ResumedTurnSegmentOpened[];
-  readonly tail: ActiveTurnSegmentPredecessorRef;
   readonly captures: readonly RuntimeTaskProviderSettlementCapture[];
   readonly current: ColdCurrentFacts;
   readonly durableEpochs: readonly { readonly executionEpoch: number }[];
   readonly retryCycle: RetryCycleControlRecord | null;
-  readonly segmentJournal: ActiveTurnSegmentJournalPort;
 }
 
 type StandardTurnLifecycle = NonNullable<RuntimeExecutionDriver['standardTurn']>;
@@ -73,10 +66,6 @@ export interface RuntimeColdExecutionProducer {
     readonly allocation: RuntimeExecutionAllocation;
     readonly request: RuntimeColdExecutionResumeRequest;
   }): Promise<RuntimeColdExecutionFacts>;
-  admitSegment(
-    intent: Parameters<ResumeActiveTurnSegmentInput['admit']>[0],
-    assertBeforeWrite?: () => void,
-  ): ReturnType<ResumeActiveTurnSegmentInput['admit']>;
   readIncarnationBinding(source: RuntimeColdExecutionFacts): Promise<{
     readonly request: Parameters<typeof AgentLoopRuntime.resumeIncarnation>[0];
     readonly contextHistory: ContextHistoryPort;
@@ -88,7 +77,7 @@ export interface RuntimeColdExecutionProducer {
   createResumedExecutionDriver(input: {
     readonly source: RuntimeColdExecutionFacts;
     readonly allocation: RuntimeExecutionAllocation;
-    readonly segment: ResumedTurnSegmentOpened;
+    readonly incarnation: TaskRuntimeIncarnation;
     readonly loop: AgentLoopRuntime;
   }): Promise<RuntimeExecutionDriver & { readonly standardTurn: StandardTurnLifecycle }>;
 }
@@ -98,7 +87,7 @@ interface PreparedColdGeneration {
   readonly source: RuntimeColdExecutionFacts;
   readonly assembly: RuntimeTaskAssembly;
   readonly acquired: AcquiredColdExecution;
-  readonly segment: ResumedTurnSegmentOpened;
+  readonly incarnation: TaskRuntimeIncarnation;
   readonly loop: AgentLoopRuntime;
   readonly driver: RuntimeExecutionDriver & { readonly standardTurn: StandardTurnLifecycle };
 }
@@ -133,15 +122,9 @@ export interface ColdExecutionLifecycleBinding {
 
 const OWNER = 'humanagent.runtime.cold-execution';
 
-/** A saved predecessor is evidence only when it is the selected physical tail. */
-export function currentColdSegment(source: Pick<RuntimeColdExecutionFacts, 'tail' | 'captures'>): RuntimeTaskProviderSettlementCapture | null {
-  const receiptRef = source.tail.recoveryAssetsReceiptRef;
-  if (receiptRef === undefined) return null;
-  return source.captures.find((capture) =>
-    capture.source.receipt.commitIdentity === receiptRef
-    && (capture.version === 1
-      ? capture.source.receipt.turnId === source.tail.segmentId
-      : capture.source.receipt.segmentId === source.tail.segmentId)) ?? null;
+/** A saved capture is evidence when present. */
+export function currentColdSegment(source: Pick<RuntimeColdExecutionFacts, 'captures'>): RuntimeTaskProviderSettlementCapture | null {
+  return source.captures.at(-1) ?? null;
 }
 function hold(code: string, message: string): never {
   throw new RuntimeTaskControlError(code, OWNER, message,
@@ -154,9 +137,7 @@ function same(left: unknown, right: unknown): boolean {
 
 /** Runtime alone chooses a successor over all actual C floor facts. */
 function successorEpoch(source: RuntimeColdExecutionFacts): number {
-  const initialEpoch = source.initial.kind === 'captured'
-    ? source.initial.body.binding.execution.executionEpoch
-    : source.initial.binding.execution.executionEpoch;
+  const initialEpoch = source.binding.execution.executionEpoch;
 
   const currentEpochs: number[] = [];
   if (source.current.kind === 'checkpoint-bound') {
@@ -178,7 +159,6 @@ function successorEpoch(source: RuntimeColdExecutionFacts): number {
     initialEpoch,
     source.assignment.executionEpoch,
     ...currentEpochs,
-    ...source.segments.map((segment) => segment.binding.execution.executionEpoch),
     ...source.durableEpochs.map((fact) => fact.executionEpoch),
     ...(source.retryCycle?.attempts.map((attempt) => attempt.executionEpoch) ?? []),
   ];
@@ -219,11 +199,8 @@ export async function resumeColdExecution(
   if (!producer) hold('cold-execution.producer-unbound',
     'the actual source, grant, incarnation config, original turn recovery and native v2 composition are not bound');
   const source = await producer.readColdExecutionSource({ allocation, request });
-  const currentExecution = source.segments.at(-1)?.binding.execution
-    ?? (source.initial.kind === 'captured' ? source.initial.body.binding.execution : source.initial.binding.execution);
-  const initial = source.initial.kind === 'captured'
-    ? source.initial.body.binding
-    : source.initial.binding;
+  const currentExecution = source.binding.execution;
+  const initial = source.binding;
 
   const currentTaskId = source.current.kind === 'checkpoint-bound'
     ? source.current.current.task.id
@@ -244,7 +221,6 @@ export async function resumeColdExecution(
     || source.assignment.assignmentId !== allocation.assignmentId
     || source.assignment.inputRevision !== allocation.inputRevision
     || initial.admittedTurn.turnId !== request.businessTurnId
-    || !same(source.tail, request.predecessor)
     || !same(currentTaskId, taskId)) {
     hold('cold-execution.source-identity-mismatch', 'verified source conflicts with the retained original business identity');
   }
@@ -349,47 +325,23 @@ export async function resumeColdExecution(
   let transferred = false;
   let preparationError: unknown;
   try {
-    const guardedSegmentPorts = {
-      read: source.segmentJournal,
-      append: operatorRecovery?.assertBeforeAdmit
-        ? {
-            appendSegmentOpened: (appendInput: Parameters<typeof source.segmentJournal.appendSegmentOpened>[0]) =>
-              source.segmentJournal.appendSegmentOpened({
-                ...appendInput,
-                assertBeforeWrite: operatorRecovery.assertBeforeAdmit,
-              }),
-          }
-        : source.segmentJournal,
-    };
-    const resumed = await resumeActiveTurnSegment({
-      businessTurnId: request.businessTurnId,
-      segmentId: `${request.businessTurnId}:instance:${acquired.incarnation.agentInstanceId}`,
-      assignment: source.assignment, scope: source.scope, incarnation: acquired.incarnation,
-      ports: guardedSegmentPorts,
-      admit: (intent) => {
-        if (!same(intent.predecessor, request.predecessor)) {
-          hold('cold-execution.predecessor-changed', 'segment intent no longer names the selected exact predecessor');
-        }
-        operatorRecovery?.assertBeforeAdmit?.();
-        return producer.admitSegment(intent, operatorRecovery?.assertBeforeAdmit);
-      },
-    });
-    if (resumed.status !== 'resumed') {
-      hold(`cold-execution.${resumed.status}`, resumed.status === 'grant-denied'
-        ? resumed.reason : `exact predecessor recovery receipt is ${resumed.receipt.status}`);
-    }
-    if (!same(resumed.segment.predecessor, request.predecessor)) {
-      hold('cold-execution.predecessor-changed', 'committed segment no longer names the selected exact predecessor');
-    }
     const sourceContextCommitRef = source.current.kind === 'checkpoint-bound'
       ? source.current.current.position.contextCommitRef
       : source.current.position.contextCommitRef;
     const loop = await AgentLoopRuntime.resumeIncarnation(binding.request, binding.contextHistory, {
-      segment: resumed.segment, sourceContextCommitRef,
+      incarnation: acquired.incarnation,
+      assignment: source.assignment,
+      scope: source.scope,
+      sourceContextCommitRef,
     });
-    const driver = await producer.createResumedExecutionDriver({ source, allocation, segment: resumed.segment, loop });
+    const driver = await producer.createResumedExecutionDriver({
+      source,
+      allocation,
+      incarnation: acquired.incarnation,
+      loop,
+    });
     const prepared: PreparedColdExecution = {
-      kind: 'generation-ready', source, assembly, acquired, segment: resumed.segment, loop, driver,
+      kind: 'generation-ready', source, assembly, acquired, incarnation: acquired.incarnation, loop, driver,
     };
     operatorRecovery?.assertBeforeAdmit?.();
     const release = lifecycle.releaseToLifecycle(record, operation, prepared);

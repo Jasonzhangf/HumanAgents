@@ -1,19 +1,17 @@
 import { canonicalJsonStringify } from '../../../contracts/src/index.js';
 import type { NativeSaveIntent } from '../../../runtime/src/checkpoints/native-save-contract.js';
-import { isNativeSegmentSaveIntentV2, NATIVE_SAVE_PHASES } from '../../../runtime/src/checkpoints/native-save-contract.js';
+import { NATIVE_SAVE_PHASES } from '../../../runtime/src/checkpoints/native-save-contract.js';
 import { readCheckpointClosurePreparation } from '../../../runtime/src/checkpoints/closure.js';
 import { submitCheckpoint } from '../../../runtime/src/checkpoints/submission.js';
 import { createJsonlNativeTurnSave } from '../native-default-composition.js';
 import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal } from '../checkpoint-journal.js';
 import { createNativeRecoveryAssets } from '../native-recovery-assets.js';
 import type { NativeExecutionInput } from './native-execution.js';
-import type { ActiveTurnSegmentJournalPort } from '../../../runtime/src/context/active-turn-journal.js';
 
 /** Exact historical boundary owner. It owns no live Provider and cannot generate. */
 export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInput,
   'journal' | 'filePath' | 'artifactsRoot' | 'activeTurnJournal' | 'rawContent' | 'timeAuthority' | 'completionJournal'> & {
   readonly intent: NativeSaveIntent;
-  readonly segmentJournal: ActiveTurnSegmentJournalPort;
 }) {
   const intent = input.intent;
   const checkpoints = createJsonlCheckpointJournal(input);
@@ -22,9 +20,7 @@ export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInpu
     assetRoot: input.artifactsRoot, ...(input.completionJournal === undefined ? {} : { completionJournal: input.completionJournal }) });
   async function prepareCapture(boundaryId: string) {
     if (boundaryId !== intent.key.boundaryId) throw new Error('historical boundary selector conflicts');
-    const assets = isNativeSegmentSaveIntentV2(intent)
-      ? await recovery.readSegmentRecoveryAssetsExact(intent.recoveryAssets.captureRef)
-      : await recovery.readRecoveryAssetsExact(intent.recoveryAssets.captureRef);
+    const assets = await recovery.readRecoveryAssetsExact(intent.recoveryAssets.captureRef);
     return { captureRef: assets.receipt.commitIdentity, prepared: assets.prepared };
   }
   async function prepareTurnClosure(checkpoint: Parameters<typeof readCheckpointClosurePreparation>[1], boundaryId: string) {
@@ -47,20 +43,12 @@ export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInpu
     } };
   const owner = createJsonlNativeTurnSave({
     ...common,
-    segmentJournal: input.segmentJournal,
-    readPreparedCapture: async (ref) => isNativeSegmentSaveIntentV2(intent)
-      ? (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared
-      : (await recovery.readRecoveryAssetsExact(ref)).prepared,
+    readPreparedCapture: async (ref) => (await recovery.readRecoveryAssetsExact(ref)).prepared,
   });
   return { prepareCapture, prepareTurnClosure,
     readHistoryPublicationExact: owner.readHistoryPublicationExact,
     readBoundaryReceipts: owner.readBoundaryReceipts,
-    recoveryAssetsReader: { readRecoveryAssetsExact: recovery.readRecoveryAssetsExact,
-      async readBoundaryRecoveryAssetsExact(ref: string) {
-        return isNativeSegmentSaveIntentV2(intent)
-          ? { version: 2 as const, assets: await recovery.readSegmentRecoveryAssetsExact(ref), source: intent.source }
-          : { version: 1 as const, assets: await recovery.readRecoveryAssetsExact(ref) };
-      } },
+    recoveryAssetsReader: { readRecoveryAssetsExact: recovery.readRecoveryAssetsExact },
     async save(value: NativeSaveIntent) {
       if (canonicalJsonStringify(value) !== canonicalJsonStringify(intent)) throw new Error('historical native intent changed');
       const checkpoint = await checkpoints.readCommitted(intent.key.turn.scopeRef, intent.key.checkpoint.id);

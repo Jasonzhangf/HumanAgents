@@ -35,15 +35,8 @@ import {
   computeInspectionDefinitionDigest,
 } from '../../../core/src/i2-history.js';
 import type {
-  ActiveTurnInitialSegmentSource,
-  ActiveTurnSegmentPredecessorRef,
-  NativeSegmentSaveSourceV2,
-} from '../../../contracts/src/active-turn-segments.js';
-import type {
   ActiveTurnJournalRecord,
   ActiveTurnJournalPort,
-  ActiveTurnSegmentJournalRecord,
-  ActiveTurnSegmentJournalPort,
 } from '../context/active-turn-journal.js';
 import type { CheckpointRecoveryBinding, CommittedCheckpointRecord } from '../checkpoints/ports.js';
 import {
@@ -82,21 +75,14 @@ export interface InspectionTurnResources {
   readonly logicalTurnId: string;
   readonly identity: TaskIdentityRecord;
   readonly journal: Pick<ActiveTurnJournalPort, 'replay'>;
-  readonly segments: Pick<ActiveTurnSegmentJournalPort,
-    'readInitialSegmentSource' | 'readSegments' | 'readSegmentRecords'>;
 }
 
 export interface InspectionStopCaptureSource {
   readonly turn: AdmittedTurnIdentity;
   readonly boundaryId: string;
-  readonly segmentSource?: NativeSegmentSaveSourceV2;
   /** Committed receipt for this frozen capture, distinct from its prepared selector. */
   readonly recoveryAssetsReceiptRef: string;
   readonly assets: ReviewedBoundaryRecoveryAssetsPort;
-  readonly segments: Pick<
-    ActiveTurnSegmentJournalPort,
-    'readInitialOpenExact' | 'readSegmentInterruptedExact'
-  >;
 }
 
 export interface InspectionRuntimeResourceReader {
@@ -214,8 +200,11 @@ function mergeInspectionChildInvocations(values: readonly ChildInvocationRecord[
   return [...merged.values()];
 }
 
-function initialBinding(source: ActiveTurnInitialSegmentSource): ActiveTurnBinding {
-  return source.kind === 'captured' ? source.body.binding : source.binding;
+function bindingFromActiveTurnRecords(records: readonly ActiveTurnJournalRecord[]): ActiveTurnBinding | null {
+  for (const record of records) {
+    if (record.kind === 'binding-opened') return record.binding;
+  }
+  return null;
 }
 
 function executionEntries(entries: readonly AcceptedTurnEntry[]): AcceptedExecutionChildDelivery[] {
@@ -233,14 +222,6 @@ function exactCaptureRecords(body: ActiveTurnCaptureRecordsSource): InspectionTu
 function fromActiveTurnRecords(
   records: readonly ActiveTurnJournalRecord[],
 ): InspectionTurnExactRecords {
-  return {
-    childInvocations: records.flatMap((record) => record.kind === 'child-invocation' ? [record.record] : []),
-    entries: records.flatMap((record) => record.kind === 'child-delivery' && record.entry.kind === 'execution'
-      ? [record.entry] : []),
-  };
-}
-
-function fromSegmentRecords(records: readonly ActiveTurnSegmentJournalRecord[]): InspectionTurnExactRecords {
   return {
     childInvocations: records.flatMap((record) => record.kind === 'child-invocation' ? [record.record] : []),
     entries: records.flatMap((record) => record.kind === 'child-delivery' && record.entry.kind === 'execution'
@@ -642,11 +623,11 @@ async function readOccurrenceFactsForTurn(
   if (resources === null) {
     throw fail('invalid-state', `inspection turn ${logicalTurnId} has no durable active-turn resource`);
   }
-  const source = exact === undefined ? await resources.segments.readInitialSegmentSource(logicalTurnId) : null;
-  if (exact === undefined && source === null) {
+  const replayed = exact === undefined ? await resources.journal.replay() : [];
+  const binding = exact?.binding ?? bindingFromActiveTurnRecords(replayed);
+  if (binding === null) {
     throw fail('invalid-state', `inspection turn ${logicalTurnId} has no durable initial binding`);
   }
-  const binding = exact?.binding ?? initialBinding(source!);
   const acceptedPlan = binding.acceptedPlan;
   if (acceptedPlan === undefined) {
     throw fail('invalid-state', 'inspection stop has unresolved required facts: accepted plan binding');
@@ -710,18 +691,7 @@ async function readOccurrenceFactsForTurn(
       && sameRef(entry.record.openedCommitRef, cycleOpening.commitRef))
     .map((entry) => ({ record: entry.record, commitRef: entry.commitRef }));
   const close = onlyMatching(`business cycle close ${cycleId}`, closes, () => true);
-  const segmentRecords: InspectionTurnExactRecords[] = [];
-  for (const segment of exact === undefined ? await resources.segments.readSegments(logicalTurnId) : []) {
-    segmentRecords.push(fromSegmentRecords(await resources.segments.readSegmentRecords({
-      businessTurnId: logicalTurnId,
-      segmentId: segment.segmentId,
-    })));
-  }
-  const merged = exact?.records ?? mergeRecords([
-    ...(source?.kind === 'captured' ? [exactCaptureRecords(source.body)] : []),
-    fromActiveTurnRecords(await resources.journal.replay()),
-    ...segmentRecords,
-  ]);
+  const merged = exact?.records ?? fromActiveTurnRecords(replayed);
   const deliveries = merged.entries.flatMap((delivery) => {
     const invocation = merged.childInvocations.find((candidate) => candidate.invocationId === delivery.invocationId);
     if (invocation === undefined && delivery.inspectionDelivery !== undefined) {
@@ -774,112 +744,23 @@ async function readOccurrenceFactsForStop(
   if (recoveryBinding !== null && source.recoveryAssetsReceiptRef !== recoveryBinding.turnRecoveryRef) {
     throw fail('conflict', 'inspection stop receipt does not match its checkpoint binding');
   }
-  const reader = source.assets.readBoundaryRecoveryAssetsExact;
-  if (reader === undefined) {
-    throw fail('invalid-state', 'inspection stop has no exact typed recovery-assets reader');
+  const readback = await source.assets.readRecoveryAssetsExact(source.recoveryAssetsReceiptRef);
+  const receipt = readback.receipt;
+  const body = readback.prepared.body;
+  if (receipt.commitIdentity !== source.recoveryAssetsReceiptRef
+    || receipt.turnId !== source.turn.turnId
+    || !sameScope(body.binding.scope, committed.checkpoint.scope)
+    || receipt.boundaryId !== source.boundaryId
+    || body.cut.pauseId !== receipt.boundaryId
+    || body.binding.admittedTurn.turnId !== source.turn.turnId) {
+    throw fail('conflict', 'inspection stop capture does not match its committed source');
   }
-  const readback = await reader.call(source.assets, source.recoveryAssetsReceiptRef);
-  let executionEpoch: number;
-  let cut: InspectionTurnExactRecords;
-  let originalBinding: ActiveTurnBinding | undefined;
-  let currentSegmentId: string | undefined;
-  let predecessor: ActiveTurnSegmentPredecessorRef | undefined;
-  if (readback.version === 2) {
-    const receipt = readback.assets.receipt;
-    const body = readback.assets.prepared.body;
-    if (receipt.commitIdentity !== source.recoveryAssetsReceiptRef
-      || receipt.businessTurnId !== source.turn.turnId
-      || receipt.segmentId !== body.segmentId
-      || source.segmentSource === undefined
-      || source.segmentSource.opened.segmentId !== body.segmentId
-      || !sameRef(source.segmentSource.openedCommitRef, readback.source.openedCommitRef)
-      || !sameScope(body.binding.scope, committed.checkpoint.scope)
-      || receipt.boundaryId !== source.boundaryId
-      || body.cut.pauseId !== receipt.boundaryId
-      || JSON.stringify(source.segmentSource) !== JSON.stringify(readback.source)
-      || body.binding.businessTurnRef.businessTurnId !== source.turn.turnId) {
-      throw fail('conflict', 'inspection stop capture does not match its committed source');
-    }
-    executionEpoch = body.binding.execution.executionEpoch;
-    originalBinding = undefined;
-    currentSegmentId = body.segmentId;
-    predecessor = body.predecessor;
-    cut = exactCaptureRecords(body);
-  } else {
-    const receipt = readback.assets.receipt;
-    const body = readback.assets.prepared.body;
-    if (receipt.commitIdentity !== source.recoveryAssetsReceiptRef
-      || receipt.turnId !== source.turn.turnId
-      || source.segmentSource !== undefined
-      || !sameScope(body.binding.scope, committed.checkpoint.scope)
-      || receipt.boundaryId !== source.boundaryId
-      || body.cut.pauseId !== receipt.boundaryId
-      || body.binding.admittedTurn.turnId !== source.turn.turnId) {
-      throw fail('conflict', 'inspection stop capture does not match its committed source');
-    }
-    executionEpoch = body.binding.execution.executionEpoch;
-    originalBinding = body.binding;
-    cut = exactCaptureRecords(body);
-  }
-  if (executionEpoch !== committed.checkpoint.executionEpoch) {
+  if (body.binding.execution.executionEpoch !== committed.checkpoint.executionEpoch) {
     throw fail('conflict', 'inspection stop capture execution does not match the committed checkpoint');
   }
-  const prior: InspectionTurnExactRecords[] = [];
-  if (currentSegmentId !== undefined) {
-    const visited = new Set<string>([currentSegmentId]);
-    while (predecessor !== undefined) {
-      if (visited.has(predecessor.segmentId)) {
-        throw fail('conflict', 'inspection stop predecessor chain contains a cycle');
-      }
-      visited.add(predecessor.segmentId);
-      if (predecessor.recoveryAssetsReceiptRef !== undefined) {
-        const exact = await reader.call(source.assets, predecessor.recoveryAssetsReceiptRef);
-        if (exact.assets.receipt.commitIdentity !== predecessor.recoveryAssetsReceiptRef) {
-          throw fail('conflict', 'inspection stop predecessor capture does not match its chain link');
-        }
-        if (exact.version === 1) {
-          if (exact.assets.receipt.turnId !== source.turn.turnId
-            || exact.assets.prepared.body.binding.admittedTurn.turnId !== source.turn.turnId) {
-            throw fail('conflict', 'inspection stop original capture belongs to a different turn');
-          }
-          prior.push(exactCaptureRecords(exact.assets.prepared.body));
-          originalBinding = exact.assets.prepared.body.binding;
-          predecessor = undefined;
-        } else {
-          if (exact.assets.receipt.businessTurnId !== source.turn.turnId
-            || exact.assets.receipt.segmentId !== predecessor.segmentId) {
-            throw fail('conflict', 'inspection stop predecessor capture does not match its chain link');
-          }
-          prior.push(exactCaptureRecords(exact.assets.prepared.body));
-          predecessor = exact.assets.prepared.body.predecessor;
-        }
-      } else if (predecessor.interrupted !== undefined) {
-        const exact = await source.segments.readSegmentInterruptedExact({
-          businessTurnId: source.turn.turnId,
-          predecessor: { segmentId: predecessor.segmentId, interrupted: predecessor.interrupted },
-        });
-        prior.push({
-          childInvocations: exact.prefix.childInvocations,
-          entries: executionEntries(exact.prefix.entries),
-        });
-        predecessor = exact.prefix.segment.predecessor;
-      } else {
-        const exact = await source.segments.readInitialOpenExact({
-          businessTurnId: source.turn.turnId,
-          anchor: predecessor.initialOpen,
-        });
-        prior.push({
-          childInvocations: exact.prefix.childInvocations,
-          entries: executionEntries(exact.prefix.entries),
-        });
-        originalBinding = exact.prefix.binding;
-        predecessor = undefined;
-      }
-    }
-  }
-  const merged = mergeRecords([...prior, cut]);
+  const merged = exactCaptureRecords(body);
   const facts = await readOccurrenceFactsForTurn(dependencies, source.turn.turnId, taskScope,
-    { records: merged, binding: originalBinding });
+    { records: merged, binding: body.binding });
   if (facts === null) return [];
   const deliveries = merged.entries.flatMap((delivery) => {
     const invocation = merged.childInvocations.find((candidate) => candidate.invocationId === delivery.invocationId);
@@ -916,31 +797,18 @@ export function createInspectionRuntimeHelpers(
     if (resources.logicalTurnId !== logicalTurnId) {
       throw fail('conflict', 'inspection resource reader returned a different logical turn');
     }
-    const source = await resources.segments.readInitialSegmentSource(logicalTurnId);
-    if (source === null) {
+    const replayed = await resources.journal.replay();
+    const binding = bindingFromActiveTurnRecords(replayed);
+    if (binding === null) {
       throw fail('invalid-state', `inspection turn ${logicalTurnId} has no durable initial binding`);
     }
-    const binding = initialBinding(source);
     if (binding.admittedTurn.turnId !== logicalTurnId) {
       throw fail('conflict', 'inspection initial binding does not belong to the requested turn');
     }
     if (!sameTaskScope(binding.scope, resources.identity.scope)) {
       throw fail('conflict', 'inspection initial binding does not match the Task identity scope');
     }
-    const segments = await resources.segments.readSegments(logicalTurnId);
-    const records: InspectionTurnExactRecords[] = [
-      source.kind === 'captured'
-        ? exactCaptureRecords(source.body)
-        : { childInvocations: [], entries: [] },
-      fromActiveTurnRecords(await resources.journal.replay()),
-    ];
-    for (const segment of segments) {
-      records.push(fromSegmentRecords(await resources.segments.readSegmentRecords({
-        businessTurnId: logicalTurnId,
-        segmentId: segment.segmentId,
-      })));
-    }
-    return { resources, binding, records };
+    return { resources, binding, records: [fromActiveTurnRecords(replayed)] };
   }
 
   async function ensureCycleOpening(

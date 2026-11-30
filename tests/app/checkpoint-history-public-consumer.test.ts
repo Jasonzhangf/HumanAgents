@@ -14,7 +14,6 @@ import { JsonlOperationCompletionJournal } from '../../packages/adapters/jsonl/s
 import { ImmutableAssetStore } from '../../packages/adapters/filesystem/src/index.js';
 import { ActiveTurnContext } from '../../packages/runtime/src/context/active-turn-context.js';
 import { contextViewIdentityV1, projectAdmittedTurnIdentityV1 } from '../../packages/runtime/src/context/semantic-history.js';
-import { commitSemanticContextViewV1, commitSemanticHistoryPublicationV1 } from '../../packages/runtime/src/checkpoints/semantic-history.js';
 import { buildConditionalReentry } from '../../packages/runtime/src/checkpoints/conditional-reentry.js';
 import { admitTaskGrantBusiness } from '../../packages/runtime/src/admission/task-grant.js';
 import { durableContextDigest, produceContextHistory } from '../../packages/runtime/src/checkpoints/coordinator.js';
@@ -204,13 +203,13 @@ test('public owners supply semantic/capture references and a distinct effective 
   const semanticWriter = createJsonlSemanticHistoryJournal({ filePath: f.filePath, artifactsRoot: f.artifactsRoot,
     activeTurnJournal: f.activeTurnJournal, rawContent, timeAuthority: f.timeAuthority });
   const semantics = { goal: 'keep exact history', actions: 'read committed records', result: 'A stays current', nextStep: 'inspect A' };
-  const view = await commitSemanticContextViewV1({ port: semanticWriter, accepted: { version: 1,
+  const view = await semanticWriter.commitContextView({ ownerId: owner, accepted: { version: 1,
     admittedTurn: f.turn, checkpoint: f.nativeA, acceptance: { ownerId: owner,
       acceptanceRef: 'history-semantic-accepted', sourceEvidenceRefs: [evidence('semantic-accepted')] },
     semantics, adoptedChildren: [], recovery: { recoveryStateRef: f.turn.recoveryStateRef,
       recoveryResponsibilityRef: 'history-owner', unresolvedOperationRefs: [], laterErrorRefs: [] } } });
   const turn = projectAdmittedTurnIdentityV1(f.turn);
-  const publication = await commitSemanticHistoryPublicationV1({ port: semanticWriter, ownerId: owner, turn,
+  const publication = await semanticWriter.commitHistoryPublication({ ownerId: owner, turn,
     checkpoint: f.nativeA, contextView: { identity: await contextViewIdentityV1({ turn, checkpoint: f.a }), receipt: view } });
   const semantic = createJsonlSemanticHistoryReader({ filePath: f.filePath, artifactsRoot: f.artifactsRoot,
     activeTurnJournalFor: (turnId) => createJsonlActiveTurnJournal({ filePath: f.filePath, turnId }), rawContent });
@@ -425,14 +424,14 @@ test('active reasoning lineage follows bound closures across rewind and forward 
     relationship: CheckpointReceiptRelationshipV1, executionEpoch: number) {
     const admittedTurn = turnAt(executionEpoch);
     const turn = projectAdmittedTurnIdentityV1(admittedTurn);
-    const view = await commitSemanticContextViewV1({ port: semantic, accepted: { version: 1,
+    const view = await semantic.commitContextView({ ownerId: owner, accepted: { version: 1,
       admittedTurn, checkpoint: relationship, acceptance: { ownerId: owner,
         acceptanceRef: `lineage-acceptance-${label}`, sourceEvidenceRefs: [evidence(`lineage-acceptance-${label}`)] },
       semantics: { goal: `goal ${label}`, actions: `actions ${label}`, result: `result ${label}`,
         nextStep: `next ${label}` }, adoptedChildren: [],
       recovery: { recoveryStateRef: admittedTurn.recoveryStateRef, recoveryResponsibilityRef: 'history-owner',
         unresolvedOperationRefs: [], laterErrorRefs: [] } } });
-    const publication = await commitSemanticHistoryPublicationV1({ port: semantic, ownerId: owner, turn,
+    const publication = await semantic.commitHistoryPublication({ ownerId: owner, turn,
       checkpoint: relationship,
       contextView: { identity: await contextViewIdentityV1({ turn, checkpoint }), receipt: view } });
     return { view, publication };
@@ -546,7 +545,7 @@ test('active reasoning lineage follows bound closures across rewind and forward 
     checkpoint: duplicate, timeAuthority });
   const otherAdmittedTurn: AdmittedTurn = { ...turnAt(epoch), scopeRef: otherScope, cycleRef: otherCycle };
   const otherTurn = projectAdmittedTurnIdentityV1(otherAdmittedTurn);
-  const otherView = await commitSemanticContextViewV1({ port: semantic, accepted: { version: 1,
+  const otherView = await semantic.commitContextView({ ownerId: owner, accepted: { version: 1,
     admittedTurn: otherAdmittedTurn, checkpoint: duplicateNative, acceptance: { ownerId: owner,
       acceptanceRef: 'lineage-acceptance-other-cycle',
       sourceEvidenceRefs: [evidence('lineage-acceptance-other-cycle', otherScope)] },
@@ -554,7 +553,7 @@ test('active reasoning lineage follows bound closures across rewind and forward 
       nextStep: 'next other' }, adoptedChildren: [],
     recovery: { recoveryStateRef: otherAdmittedTurn.recoveryStateRef,
       recoveryResponsibilityRef: 'history-owner', unresolvedOperationRefs: [], laterErrorRefs: [] } } });
-  await commitSemanticHistoryPublicationV1({ port: semantic, ownerId: owner, turn: otherTurn,
+  await semantic.commitHistoryPublication({ ownerId: owner, turn: otherTurn,
     checkpoint: duplicateNative,
     contextView: { identity: await contextViewIdentityV1({ turn: otherTurn, checkpoint: duplicate }),
       receipt: otherView } });

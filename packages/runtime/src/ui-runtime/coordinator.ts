@@ -78,7 +78,7 @@ import type { InteractionClosureRecord } from '../checkpoints/closure.js';
 import { produceAdmittedTurn, newActiveTurnId, type RuntimeBindingSnapshot } from '../admission/admitted-turn.js';
 import { TaskGrantDeniedError } from '../admission/task-grant.js';
 import { ActiveTurnContext, RuntimeActiveTurnError, childInvocationId } from '../context/active-turn-context.js';
-import type { ActiveTurnJournalPort, ActiveTurnSegmentCaptureExactRead } from '../context/active-turn-journal.js';
+import type { ActiveTurnJournalPort } from '../context/active-turn-journal.js';
 import { ActiveTurnRecoveryCapture, type ActiveTurnProviderProducer, type RecoveryCaptureReferences } from '../context/recovery-assets.js';
 import type {
   ChildCallAdoptionInput,
@@ -817,8 +817,7 @@ export interface RuntimePreparedExecutionStopPort {
 
 /** Exact inputs for deriving Provider settlement from committed native facts. */
 export type RuntimeTaskProviderSettlementCapture =
-  | { readonly version: 1; readonly source: RecoveryAssetsReadback }
-  | { readonly version: 2; readonly source: ActiveTurnSegmentCaptureExactRead };
+  | { readonly version: 1; readonly source: RecoveryAssetsReadback };
 
 export interface RuntimeTaskProviderSettlementReadInput {
   readonly taskId: TaskId;
@@ -4399,8 +4398,7 @@ export class RuntimeTaskCoordinator {
           const request = await cold.resolveColdExecutionResumeRequest({ taskId, operationId: operation.operationId });
           const source = await cold.readColdExecutionSource({ allocation: operation.allocation, request });
           currentSegment = currentColdSegment(source);
-          executionEpoch = source.segments.at(-1)?.binding.execution.executionEpoch
-            ?? (source.initial.kind === 'captured' ? source.initial.body.binding.execution.executionEpoch : source.initial.binding.execution.executionEpoch);
+          executionEpoch = source.binding.execution.executionEpoch;
         }
         const nativeSettlement = await this.options.nativeProviderSettlement?.read({
           taskId: record.taskId,
@@ -4627,7 +4625,7 @@ export class RuntimeTaskCoordinator {
     // generation runs under. Adopt its epoch on the task projection before any
     // release action; the operation, allocation and journal event identity keep
     // their original business epoch.
-    record.executionEpoch = prepared.segment.binding.execution.executionEpoch;
+    record.executionEpoch = prepared.incarnation.executionEpoch;
     // Bind the real resumed driver before dispatch: the retained handle the
     // cold module already acquired executes through the assembly's shared
     // executor, which resolves the driver from this record instead of a second
@@ -8128,315 +8126,12 @@ export class RuntimeTaskCoordinator {
       this.pushEvent(record, operation, 'execution.terminal', closure.state, close.retained ? `execution ${closure.state}; provider retained for active executions` : `execution ${closure.state}; provider closed`, [...closure.evidenceRefs, ...close.evidenceRefs], undefined, undefined, undefined, undefined, 'final');
       this.finalize(record, closure.state);
     } catch (error) {
-      if (record.release?.state === 'prepared') {
-        if (!stoppingPreparation) operation.preparationFailure ??= { cause: error };
-        const projection = errorFromUnknown(error);
-        // A denial inside the admission edge runs before any business
-        // registration, active turn, driver or Provider call, so it has zero
-        // effect: record the exact rejected operation terminal durably, keep
-        // its operation and execution epoch in history, and release the
-        // prepared slot so a later independent start prepares a new operation
-        // instead of staying busy. A failure after the admission registered
-        // durable business/turn control is different: the registered recovery
-        // obligation must survive, so the prepared slot and its stop action are
-        // retained rather than released.
-        const code = (error as { readonly code?: unknown } | undefined)?.code;
-        const zeroEffectAdmissionDenial = (error instanceof RuntimeTaskControlError && error.code === 'execution.admission.missing')
-          || (inAdmitExecution && (
-            error instanceof TaskGrantDeniedError
-            || code === 'execution-composition.owner-source-missing'
-            || code === 'execution-admission-input-conflict'
-          ));
-        record.error = projection;
-        record.state = 'blocked';
-        record.running = false;
-        record.currentState = '执行准入受阻';
-        record.nextStep = projection.nextAction;
-        // The denial control fact travels only when the typed judgement says
-        // the admission edge refused before any durable business effect, and
-        // only when that fact reached the durable Journal. A persistence
-        // failure keeps the prepared allocation and its stop action alive,
-        // because an unrecorded denial keeps its recovery duty.
-        try {
-          this.pushEvent(record, operation, 'execution.terminal', 'blocked', projection.message,
-            [], projection.ownerId, projection.retryable, projection.nextAction,
-            zeroEffectAdmissionDenial
-              ? { error: projection, zeroEffectAdmissionDenial: true }
-              : { error: projection },
-            'final');
-          record.rejectRelease?.(error);
-        } catch (persistenceError) {
-          record.rejectRelease?.(new AggregateError([error, persistenceError],
-            'a zero-effect admission denial failed to persist its control fact'));
-          record.release = { state: 'prepared' };
-          record.allowedActions = record.stopping ? ['retry-stop'] : ['stop'];
-          return;
-        } finally {
-          record.rejectRelease = undefined;
-          record.resolveRelease = undefined;
-          record.releasePending = undefined;
-        }
-        if (zeroEffectAdmissionDenial) {
-          operation.zeroEffectAdmissionDenial = true;
-          record.release = undefined;
-          record.allowedActions = record.stopping ? ['retry-stop'] : ['start'];
-        } else {
-          record.release = { state: 'prepared' };
-          record.allowedActions = record.stopping ? ['retry-stop'] : ['stop'];
-        }
-        return;
-      }
-      if (record.postCommitRecoveryPending) return;
-      const startupFailureBeforeReady = executionReadyPending;
-      if (startupFailureBeforeReady) {
-        completeExecutionReady(false);
-      }
-      if (record.stopping && !startupFailureBeforeReady) return;
-      if (record.state === 'stopped' || runtime?.snapshot().state === 'stopped') {
-        this.finalize(record, 'stopped');
-        return;
-      }
-      const projection: MutableRuntimeTaskError = errorFromUnknown(error);
-      if (driver?.standardTurn) {
-        // Canonical turn failure retains its own checkpoint/recovery stage. The
-        // generic terminal path must not append a second projection checkpoint.
-        // The primary typed Provider error already recorded during observe()
-        // stays the task error; the settle/close failure is attached as its
-        // typed cleanupError instead of overwriting the first cause.
-        const primaryError: MutableRuntimeTaskError | undefined = record.error;
-        const effectiveError: MutableRuntimeTaskError = primaryError ?? projection;
-        record.error = effectiveError;
-        record.running = false;
-        record.state = 'blocked';
-        record.allowedActions = [];
-        record.nextStep = effectiveError.nextAction;
-        const attachCleanupError = (cleanupError: unknown) => {
-          const cleanup = errorFromUnknown(cleanupError);
-          if (cleanup.code === effectiveError.code && cleanup.message === effectiveError.message) return;
-          effectiveError.cleanupError = cleanup;
-        };
-        if (primaryError !== undefined) attachCleanupError(error);
-        let closedProviderEvidenceRefs: readonly EvidenceRef[] = [];
-        try {
-          const close = await this.closeForExecution(operation.operationId, driver, []);
-          if (close.state !== 'closed' || close.retained) {
-            attachCleanupError(new RuntimeTaskControlError('provider.close.failed', close.ownerId ?? RUNTIME_OWNER,
-              close.retained ? `provider close retained active executions in state ${close.state}` : `provider close is ${close.state}`,
-              toNextActionText(close.nextAction) ?? 'inspect provider close evidence'));
-          } else {
-            closedProviderEvidenceRefs = close.evidenceRefs;
-          }
-        } catch (cleanupError) {
-          attachCleanupError(cleanupError);
-        }
-        // The canonical tail commits this turn's checkpoint before align(). If
-        // that durable fact exists, the failure is post-commit: keep the exact
-        // transport cause, but mark committed-recovery instead of reporting the
-        // transport close as if the turn's committed result was lost.
-        const committedCheckpoint = record.checkpoint;
-        if (committedCheckpoint !== undefined) {
-          this.markCommittedCheckpointRecovery(record, effectiveError.nextAction);
-        }
-        await this.tryPersistCurrentState(record,
-          `turn-pending:${record.taskId.value}:${operation.operationId.value}:${effectiveError.code}`, scope);
-        if (committedCheckpoint !== undefined) {
-          this.pushEvent(record, operation, 'execution.terminal', 'blocked',
-            'checkpoint committed; post-commit lifecycle requires recovery',
-            [...closedProviderEvidenceRefs, ...committedCheckpoint.evidenceRefs],
-            effectiveError.ownerId, true, effectiveError.nextAction, { error: effectiveError }, 'final');
-          return;
-        }
-        this.pushEvent(record, operation, 'execution.terminal', 'blocked', effectiveError.message,
-          closedProviderEvidenceRefs, effectiveError.ownerId, effectiveError.retryable, effectiveError.nextAction, { error: effectiveError }, 'final');
-        return;
-      }
-      const businessScope: ScopeRef = { organId: this.options.organId, taskId: record.taskId, cycleId: scope.cycleId };
-      const errorEvidenceRef: EvidenceRef = {
-        evidenceId: id('evidence', `error-${record.operationId?.value ?? 'none'}-${record.checkpointSeq + 1}`),
-        kind: 'operation',
-        source: RUNTIME_OWNER,
-        locator: `operation/${record.operationId?.value ?? 'none'}/error`,
-        scope: businessScope,
-      };
-      const errorEvidenceRefs = [...operation.events.filter((event) => event.kind === 'provider.error').flatMap((event) => event.evidenceRefs), errorEvidenceRef];
-      const committedCheckpoint = record.checkpoint;
-      const committedContext = error instanceof RuntimeContextCommitError && committedCheckpoint !== undefined;
-      let committedProjection: MutableRuntimeTaskError | undefined;
-      if (committedContext && committedCheckpoint) {
-        committedProjection = projection;
-        record.error = committedProjection;
-        this.markCommittedCheckpointRecovery(record, committedProjection.nextAction);
-        this.pushEvent(
-          record,
-          operation,
-          'execution.terminal',
-          'blocked',
-          'checkpoint committed; post-commit lifecycle requires recovery',
-          [...errorEvidenceRefs, ...committedCheckpoint.evidenceRefs],
-          committedProjection.ownerId,
-          true,
-          committedProjection.nextAction,
-          { error: committedProjection },
-          'final',
-        );
-      } else {
-        record.error = projection;
-        this.pushEvent(record, operation, 'provider.error', 'failed', projection.message, [], projection.ownerId, projection.retryable, projection.nextAction);
-      }
-      const outcome: 'failed' | 'blocked' = 'failed';
-      const runtimeState = runtime?.snapshot().state ?? 'failed';
-      let cleanupEvidenceRefs: readonly EvidenceRef[] = [];
-      let cleanupFailure: unknown;
-      let abandonedProviderOperation = false;
-      if (composition && runtimeState === 'running') {
-        try {
-          const closure = await composition.settle();
-          cleanupEvidenceRefs = closure.evidenceRefs;
-          // An ordinary settle cannot complete a fully observed waiting execution:
-          // the adapter retains the provider session, so close() would reject with
-          // close.pending.executions and mask the real failure. The only
-          // contract-sanctioned release is the standard stop control.
-          abandonedProviderOperation = closure.state === 'waiting' || closure.state === 'blocked';
-        } catch (settleError) {
-          cleanupFailure = settleError;
-        }
-      }
-      if (abandonedProviderOperation && cleanupFailure === undefined) {
-        try {
-          const stopped = await this.stopAbandonedProviderExecution(record, operation, scope);
-          cleanupEvidenceRefs = [...cleanupEvidenceRefs, ...stopped.evidenceRefs];
-        } catch (stopError) {
-          if (record.postCommitRecoveryPending) {
-            // The stopped checkpoint is durable and the original failure stays
-            // primary. Inspection settlement and Provider cleanup are attached
-            // under it by the stop owner, so no second close or failure
-            // checkpoint may erase that recovery obligation.
-            return;
-          }
-          cleanupFailure = stopError;
-        }
-      }
-      if (driver) {
-        try {
-          const close = await this.closeForExecution(operation.operationId, driver, [...errorEvidenceRefs, ...cleanupEvidenceRefs]);
-          cleanupEvidenceRefs = [...cleanupEvidenceRefs, ...close.evidenceRefs];
-          if (close.state !== 'closed') {
-            throw new RuntimeTaskControlError('provider.close.failed', close.ownerId ?? RUNTIME_OWNER, `provider close is ${close.state}`, toNextActionText(close.nextAction) ?? 'inspect provider close evidence');
-          }
-          // A retained close means another execution still owns the shared
-          // provider, so this task's provider was never actually closed. Any
-          // pending cleanup failure must survive: the abandoned execution may
-          // still be active, so the task stays blocked with retry-stop instead
-          // of reporting a clean failure.
-          if (!close.retained) cleanupFailure = undefined;
-        } catch (cleanupError) {
-          cleanupFailure = cleanupError;
-        }
-      }
-      if (committedProjection && committedCheckpoint) {
-        if (cleanupFailure) {
-          const cleanupProjection: MutableRuntimeTaskError = errorFromUnknown(cleanupFailure);
-          if (!cleanupProjection.evidenceRefs?.length && cleanupEvidenceRefs.length > 0) {
-            cleanupProjection.evidenceRefs = cleanupEvidenceRefs;
-          }
-          committedProjection.cleanupError = cleanupProjection;
-          record.error = committedProjection;
-          this.pushEvent(
-            record,
-            operation,
-            'provider.error',
-            'blocked',
-            cleanupProjection.message,
-            cleanupEvidenceRefs,
-            cleanupProjection.ownerId,
-            true,
-            cleanupProjection.nextAction,
-            { error: committedProjection },
-          );
-        }
-        return;
-      }
-      if (cleanupFailure) {
-        const cleanupProjection: MutableRuntimeTaskError = errorFromUnknown(cleanupFailure);
-        if (!cleanupProjection.evidenceRefs?.length && cleanupEvidenceRefs.length > 0) {
-          cleanupProjection.evidenceRefs = cleanupEvidenceRefs;
-        }
-        // The runtime owns whether a stop control can still reach the provider
-        // session: a `failed`/`unknown` runtime rejects stop (assertStopTarget),
-        // RCC v3 rejects stop once the stream is terminal, and a fenced stop
-        // claim left active by a failed attention publication is not retryable.
-        // Ask the runtime instead of re-deriving admissibility from state, so we
-        // never advertise a retry-stop that the stop lifecycle would refuse.
-        const stopIsPossible = runtime?.canStartStopControl(operation.operationId) ?? false;
-        projection.cleanupError = cleanupProjection;
-        record.error = projection;
-        record.state = 'blocked';
-        record.running = stopIsPossible;
-        record.stopping = stopIsPossible;
-        record.currentState = '失败收拢未完成';
-        record.nextStep = cleanupProjection.nextAction;
-        record.allowedActions = stopIsPossible ? ['retry-stop'] : [];
-        record.updatedAt = this.now().toISOString();
-        this.pushEvent(
-          record,
-          operation,
-          'provider.error',
-          'blocked',
-          cleanupProjection.message,
-          cleanupEvidenceRefs,
-          cleanupProjection.ownerId,
-          true,
-          cleanupProjection.nextAction,
-          { error: projection },
-        );
-        try {
-          await this.commitBusinessCheckpoint(record, scope, 'blocked', errorEvidenceRefs);
-        } catch (checkpointError) {
-          const checkpointProjection = errorFromUnknown(checkpointError);
-          record.error = checkpointProjection;
-          record.nextStep = checkpointProjection.nextAction;
-        }
-        return;
-      }
-      // This task execution has terminated with no residual stop or retry-stop
-      // duty (including retained-close and no-driver paths). Clear the
-      // runtime-time ['stop'] so the settled projection reports ['start']
-      // (or [] once blocked).
-      record.allowedActions = [];
-      try {
-        await this.commitBusinessCheckpoint(record, scope, outcome, errorEvidenceRefs);
-      } catch (checkpointError) {
-        const checkpointProjection = errorFromUnknown(checkpointError);
-        record.error = checkpointProjection;
-        this.pushEvent(
-          record,
-          operation,
-          'provider.error',
-          'blocked',
-          checkpointProjection.message,
-          [],
-          checkpointProjection.ownerId,
-          true,
-          checkpointProjection.nextAction,
-          { error: checkpointProjection },
-        );
-        this.finalize(record, 'blocked');
-        return;
-      }
-      this.pushEvent(
-        record,
-        operation,
-        'execution.terminal',
-        outcome,
-        projection.message,
-        [...errorEvidenceRefs, ...cleanupEvidenceRefs],
-        projection.ownerId,
-        projection.retryable,
-        projection.nextAction,
-        { error: projection },
-        'final',
-      );
-      this.finalize(record, outcome);
+      await this.handleExecutionFailure({
+        record, operation, scope, error,
+        inAdmitExecution, stoppingPreparation,
+        executionReadyPending, completeExecutionReady,
+        driver, runtime, composition,
+      });
     } finally {
       if (!(record.stopping && record.release?.state === 'prepared')) {
         record.rejectRelease?.(new RuntimeTaskControlError('execution.not.released', RUNTIME_OWNER,
@@ -8448,6 +8143,196 @@ export class RuntimeTaskCoordinator {
       this.activeExecutions.delete(operation.operationId.value);
       delete operation.executionCompletion;
     }
+  }
+
+  private async handleExecutionFailure(input: {
+    readonly record: TaskRecord;
+    readonly operation: OperationRecord;
+    readonly scope: ScopeRef;
+    readonly error: unknown;
+    readonly inAdmitExecution: boolean;
+    readonly stoppingPreparation: boolean;
+    readonly executionReadyPending: boolean;
+    readonly completeExecutionReady: (ready: boolean) => void;
+    readonly driver?: RuntimeExecutionDriver;
+    readonly runtime?: AgentRuntime;
+    readonly composition?: RuntimeExecutionComposition;
+  }): Promise<void> {
+    const { record, operation, scope, error, inAdmitExecution, stoppingPreparation, executionReadyPending, completeExecutionReady, driver, runtime, composition } = input;
+    if (record.release?.state === 'prepared') {
+      if (!stoppingPreparation) operation.preparationFailure ??= { cause: error };
+      const projection = errorFromUnknown(error);
+      const code = (error as { readonly code?: unknown } | undefined)?.code;
+      const zeroEffectAdmissionDenial = (error instanceof RuntimeTaskControlError && error.code === 'execution.admission.missing')
+        || (inAdmitExecution && (
+          error instanceof TaskGrantDeniedError
+          || code === 'execution-composition.owner-source-missing'
+          || code === 'execution-admission-input-conflict'
+        ));
+      record.error = projection;
+      record.state = 'blocked';
+      record.running = false;
+      record.currentState = '执行准入受阻';
+      record.nextStep = projection.nextAction;
+      try {
+        this.pushEvent(record, operation, 'execution.terminal', 'blocked', projection.message, [],
+          projection.ownerId, projection.retryable, projection.nextAction,
+          zeroEffectAdmissionDenial ? { error: projection, zeroEffectAdmissionDenial: true } : { error: projection }, 'final');
+        record.rejectRelease?.(error);
+      } catch (persistenceError) {
+        record.rejectRelease?.(new AggregateError([error, persistenceError], 'a zero-effect admission denial failed to persist its control fact'));
+        record.release = { state: 'prepared' };
+        record.allowedActions = record.stopping ? ['retry-stop'] : ['stop'];
+        return;
+      } finally {
+        record.rejectRelease = undefined;
+        record.resolveRelease = undefined;
+        record.releasePending = undefined;
+      }
+      if (zeroEffectAdmissionDenial) {
+        operation.zeroEffectAdmissionDenial = true;
+        record.release = undefined;
+        record.allowedActions = record.stopping ? ['retry-stop'] : ['start'];
+      } else {
+        record.release = { state: 'prepared' };
+        record.allowedActions = record.stopping ? ['retry-stop'] : ['stop'];
+      }
+      return;
+    }
+    if (record.postCommitRecoveryPending) return;
+    if (executionReadyPending) completeExecutionReady(false);
+    if (record.stopping && !executionReadyPending) return;
+    if (record.state === 'stopped' || runtime?.snapshot().state === 'stopped') {
+      this.finalize(record, 'stopped');
+      return;
+    }
+    const projection: MutableRuntimeTaskError = errorFromUnknown(error);
+    if (driver?.standardTurn) {
+      const primaryError: MutableRuntimeTaskError | undefined = record.error;
+      const effectiveError: MutableRuntimeTaskError = primaryError ?? projection;
+      record.error = effectiveError;
+      record.running = false;
+      record.state = 'blocked';
+      record.allowedActions = [];
+      record.nextStep = effectiveError.nextAction;
+      const attachCleanupError = (cleanupError: unknown) => {
+        const cleanup = errorFromUnknown(cleanupError);
+        if (cleanup.code !== effectiveError.code || cleanup.message !== effectiveError.message) effectiveError.cleanupError = cleanup;
+      };
+      if (primaryError !== undefined) attachCleanupError(error);
+      let closedEvidence: readonly EvidenceRef[] = [];
+      try {
+        const close = await this.closeForExecution(operation.operationId, driver, []);
+        if (close.state !== 'closed' || close.retained) {
+          attachCleanupError(new RuntimeTaskControlError('provider.close.failed', close.ownerId ?? RUNTIME_OWNER,
+            close.retained ? `provider close retained active executions in state ${close.state}` : `provider close is ${close.state}`,
+            toNextActionText(close.nextAction) ?? 'inspect provider close evidence'));
+        } else closedEvidence = close.evidenceRefs;
+      } catch (cleanupError) {
+        attachCleanupError(cleanupError);
+      }
+      const committedCheckpoint = record.checkpoint;
+      if (committedCheckpoint !== undefined) this.markCommittedCheckpointRecovery(record, effectiveError.nextAction);
+      await this.tryPersistCurrentState(record, `turn-pending:${record.taskId.value}:${operation.operationId.value}:${effectiveError.code}`, scope);
+      this.pushEvent(record, operation, 'execution.terminal', 'blocked',
+        committedCheckpoint ? 'checkpoint committed; post-commit lifecycle requires recovery' : effectiveError.message,
+        committedCheckpoint ? [...closedEvidence, ...committedCheckpoint.evidenceRefs] : closedEvidence,
+        effectiveError.ownerId, committedCheckpoint ? true : effectiveError.retryable, effectiveError.nextAction,
+        { error: effectiveError }, 'final');
+      return;
+    }
+    const businessScope: ScopeRef = { organId: this.options.organId, taskId: record.taskId, cycleId: scope.cycleId };
+    const errorEvidenceRefs = [
+      ...operation.events.filter((event) => event.kind === 'provider.error').flatMap((event) => event.evidenceRefs),
+      { evidenceId: id('evidence', `error-${record.operationId?.value ?? 'none'}-${record.checkpointSeq + 1}`), kind: 'operation' as const,
+        source: RUNTIME_OWNER, locator: `operation/${record.operationId?.value ?? 'none'}/error`, scope: businessScope },
+    ];
+    const committedCheckpoint = record.checkpoint;
+    const committedProjection = error instanceof RuntimeContextCommitError && committedCheckpoint ? projection : undefined;
+    if (committedProjection && committedCheckpoint) {
+      record.error = committedProjection;
+      this.markCommittedCheckpointRecovery(record, committedProjection.nextAction);
+      this.pushEvent(record, operation, 'execution.terminal', 'blocked', 'checkpoint committed; post-commit lifecycle requires recovery',
+        [...errorEvidenceRefs, ...committedCheckpoint.evidenceRefs], committedProjection.ownerId, true, committedProjection.nextAction,
+        { error: committedProjection }, 'final');
+    } else {
+      record.error = projection;
+      this.pushEvent(record, operation, 'provider.error', 'failed', projection.message, [], projection.ownerId, projection.retryable, projection.nextAction);
+    }
+    let cleanupEvidenceRefs: readonly EvidenceRef[] = [];
+    let cleanupFailure: unknown;
+    let abandoned = false;
+    if (composition && (runtime?.snapshot().state ?? 'failed') === 'running') {
+      try {
+        const closure = await composition.settle();
+        cleanupEvidenceRefs = closure.evidenceRefs;
+        abandoned = closure.state === 'waiting' || closure.state === 'blocked';
+      } catch (settleError) { cleanupFailure = settleError; }
+    }
+    if (abandoned && cleanupFailure === undefined) {
+      try {
+        const stopped = await this.stopAbandonedProviderExecution(record, operation, scope);
+        cleanupEvidenceRefs = [...cleanupEvidenceRefs, ...stopped.evidenceRefs];
+      } catch (stopError) {
+        if (record.postCommitRecoveryPending) return;
+        cleanupFailure = stopError;
+      }
+    }
+    if (driver) {
+      try {
+        const close = await this.closeForExecution(operation.operationId, driver, [...errorEvidenceRefs, ...cleanupEvidenceRefs]);
+        cleanupEvidenceRefs = [...cleanupEvidenceRefs, ...close.evidenceRefs];
+        if (close.state !== 'closed') {
+          throw new RuntimeTaskControlError('provider.close.failed', close.ownerId ?? RUNTIME_OWNER, `provider close is ${close.state}`, toNextActionText(close.nextAction) ?? 'inspect provider close evidence');
+        }
+        if (!close.retained) cleanupFailure = undefined;
+      } catch (cleanupError) { cleanupFailure = cleanupError; }
+    }
+    if (cleanupFailure) {
+      const cleanupProjection: MutableRuntimeTaskError = errorFromUnknown(cleanupFailure);
+      if (!cleanupProjection.evidenceRefs?.length && cleanupEvidenceRefs.length > 0) cleanupProjection.evidenceRefs = cleanupEvidenceRefs;
+      if (committedProjection && committedCheckpoint) {
+        committedProjection.cleanupError = cleanupProjection;
+        record.error = committedProjection;
+        this.pushEvent(record, operation, 'provider.error', 'blocked', cleanupProjection.message,
+          cleanupEvidenceRefs, cleanupProjection.ownerId, true, cleanupProjection.nextAction, { error: committedProjection });
+        return;
+      }
+      const stopIsPossible = runtime?.canStartStopControl(operation.operationId) ?? false;
+      projection.cleanupError = cleanupProjection;
+      record.error = projection;
+      record.state = 'blocked';
+      record.running = stopIsPossible;
+      record.stopping = stopIsPossible;
+      record.currentState = '失败收拢未完成';
+      record.nextStep = cleanupProjection.nextAction;
+      record.allowedActions = stopIsPossible ? ['retry-stop'] : [];
+      record.updatedAt = this.now().toISOString();
+      this.pushEvent(record, operation, 'provider.error', 'blocked', cleanupProjection.message,
+        cleanupEvidenceRefs, cleanupProjection.ownerId, true, cleanupProjection.nextAction, { error: projection });
+      try {
+        await this.commitBusinessCheckpoint(record, scope, 'blocked', errorEvidenceRefs);
+      } catch (checkpointError) {
+        const cpErr = errorFromUnknown(checkpointError);
+        record.error = cpErr;
+        record.nextStep = cpErr.nextAction;
+      }
+      return;
+    }
+    if (committedProjection && committedCheckpoint) return;
+    record.allowedActions = [];
+    try {
+      await this.commitBusinessCheckpoint(record, scope, 'failed', errorEvidenceRefs);
+    } catch (checkpointError) {
+      const cpErr = errorFromUnknown(checkpointError);
+      record.error = cpErr;
+      this.pushEvent(record, operation, 'provider.error', 'blocked', cpErr.message, [], cpErr.ownerId, true, cpErr.nextAction, { error: cpErr });
+      this.finalize(record, 'blocked');
+      return;
+    }
+    this.pushEvent(record, operation, 'execution.terminal', 'failed', projection.message,
+      [...errorEvidenceRefs, ...cleanupEvidenceRefs], projection.ownerId, projection.retryable, projection.nextAction, { error: projection }, 'final');
+    this.finalize(record, 'failed');
   }
 
   private async waitForTransientRetry(
@@ -9788,8 +9673,7 @@ export class RuntimeTaskCoordinator {
               if (cold?.resolveColdExecutionResumeRequest && operation.allocation) {
                 const request = await cold.resolveColdExecutionResumeRequest({ taskId: task.taskId, operationId: operation.operationId });
                 const current = await cold.readColdExecutionSource({ allocation: operation.allocation, request });
-                task.executionEpoch = current.segments.at(-1)?.binding.execution.executionEpoch
-                  ?? (current.initial.kind === 'captured' ? current.initial.body.binding.execution.executionEpoch : current.initial.binding.execution.executionEpoch);
+                task.executionEpoch = current.binding.execution.executionEpoch;
               }
               const decision = await evaluateAndPersistTurnRecovery({
                 ledger,

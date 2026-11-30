@@ -1,5 +1,5 @@
 import { assertSameScope, type ToolRegistration } from '../../../contracts/src/index.js';
-import type { ActiveTurnContext, ActiveTurnSegmentContext } from '../../../runtime/src/context/active-turn-context.js';
+import type { ActiveTurnContext } from '../../../runtime/src/context/active-turn-context.js';
 import type { OperationControlBinding } from '../../../runtime/src/gateway/ports.js';
 import { APP_CHILD_CALL_TOOL, type AppChildOperationAdmissionPort } from './child-producer.js';
 import type { createExecutionAdmission } from './execution-admission.js';
@@ -7,7 +7,7 @@ import type { createExecutionAdmission } from './execution-admission.js';
 export interface AppChildOperationAdmissionOptions {
   readonly admission: Pick<ReturnType<typeof createExecutionAdmission>, 'admitToolOperation'>;
   readonly binding: OperationControlBinding;
-  readonly parent: Pick<ActiveTurnContext | ActiveTurnSegmentContext, 'entries' | 'requests' | 'scope' | 'executionIdentity'>;
+  readonly parent: Pick<ActiveTurnContext, 'entries' | 'requests' | 'scope' | 'executionIdentity'>;
   readonly registration: ToolRegistration;
 }
 

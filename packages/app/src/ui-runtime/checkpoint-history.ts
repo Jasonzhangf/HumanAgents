@@ -19,14 +19,12 @@ import type {
 } from '../../../runtime/src/checkpoints/ports.js';
 import type {
   AdoptedChildSourceV1,
-  AdoptedChildSourceV2,
   CommittedSemanticCheckpoint,
   SemanticHistoryExactLookupV1,
   SemanticPhaseReceiptV1,
 } from '../../../runtime/src/context/semantic-history.js';
 import type { ContextHistoryRecord } from '../../../contracts/src/agent-loop.js';
 import type {
-  NativeActiveTurnSegmentCaptureReadback,
   NativeRecoveryAssets,
   NativeRecoveryAssetsReadback,
 } from '../native-recovery-assets.js';
@@ -175,7 +173,7 @@ function mapPhaseReceipt(
 }
 
 function mapAdoptedChild(
-  child: AdoptedChildSourceV1 | AdoptedChildSourceV2,
+  child: AdoptedChildSourceV1,
 ): RuntimeCheckpointAdoptedChildProjection {
   const base = {
     invocationId: child.invocationId,
@@ -188,7 +186,7 @@ function mapAdoptedChild(
       ? {}
       : { postReviewCheckpointRef: child.postReviewCheckpointRef }),
   };
-  return 'segmentId' in child ? { ...base, segmentId: child.segmentId } : base;
+  return base;
 }
 
 function mapSemantic(committed: CommittedSemanticCheckpoint): RuntimeCheckpointSemanticProjection {
@@ -229,21 +227,11 @@ function mapSemantic(committed: CommittedSemanticCheckpoint): RuntimeCheckpointS
       laterErrorRefs: [...committed.recovery.laterErrorRefs],
     },
   };
-  if (committed.version === 2) {
-    return {
-      ...base,
-      version: 2,
-      segment: {
-        segmentId: committed.segment.opened.segmentId,
-        openedCommitRef: toCommitRef(committed.segment.openedCommitRef),
-      },
-    };
-  }
   return { ...base, version: 1 };
 }
 
 function mapCapture(
-  readback: NativeRecoveryAssetsReadback | NativeActiveTurnSegmentCaptureReadback,
+  readback: NativeRecoveryAssetsReadback,
   turnRecoveryRef: string,
 ): RuntimeCheckpointCaptureProjection {
   return {
@@ -366,15 +354,13 @@ async function readSemantic(
 async function readCapture(
   capture: CheckpointHistoryReaderDependencies['capture'],
   turnRecoveryRef: string,
-  version: 1 | 2,
+  _version: 1 | 2,
 ): Promise<RuntimeCheckpointCaptureRead> {
   if (capture === undefined) {
     return { state: 'unavailable', reason: 'recovery capture reader is not bound' };
   }
   try {
-    const readback = version === 2
-      ? await capture.readSegmentRecoveryAssetsExact(turnRecoveryRef)
-      : await capture.readRecoveryAssetsExact(turnRecoveryRef);
+    const readback = await capture.readRecoveryAssetsExact(turnRecoveryRef);
     return mapCapture(readback, turnRecoveryRef);
   } catch (error) {
     return { state: 'unavailable', reason: errorMessage(error) };
@@ -394,7 +380,7 @@ export interface CheckpointHistoryReaderDependencies {
   readonly contexts: Pick<ContextHistoryPort, 'readContextCommit'>;
   readonly semantic?: CheckpointHistorySemanticReader;
   readonly native?: Pick<NativeCheckpointJournalPort, 'readNativeCheckpoint'>;
-  readonly capture?: Pick<NativeRecoveryAssets, 'readRecoveryAssetsExact' | 'readSegmentRecoveryAssetsExact'>;
+  readonly capture?: Pick<NativeRecoveryAssets, 'readRecoveryAssetsExact'>;
 }
 
 export interface CheckpointHistoryReadInput {

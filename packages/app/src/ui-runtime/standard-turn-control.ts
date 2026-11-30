@@ -2,7 +2,6 @@ import { canonicalJsonStringify, type AcceptedRawFact, type BusinessPayload,
   id, type EvidenceRef, type ProviderExecutionIdentityRef, type ProviderToolCall,
   type ProviderToolDefinition, type RuntimeRequestRecord } from '../../../contracts/src/index.js';
 import type { AdmittedTurnIdentity } from '../../../contracts/src/native-reasoning.js';
-import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import { projectAdmittedTurnIdentityV1 } from '../../../runtime/src/context/semantic-history.js';
 import { ContractError } from '../../../contracts/src/errors.js';
 import {
@@ -132,17 +131,6 @@ export interface StandardTurnEndOwnerPort {
    * The exact binding for the actual call: the committed segment source, the
    * durable request registration and the accepted standard-end tool-call of
    * that same request. Provider request identity is independent of business
-   * turn identity, so the normal check is registration <-> accepted fact.
-   */
-  resolveSegmentBinding?(input: {
-    readonly execution: ProviderExecutionIdentityRef;
-    readonly requestId?: string;
-    readonly call: ProviderToolCall;
-  }): Promise<{
-    readonly source: NativeSegmentSaveSourceV2;
-    readonly request: RuntimeRequestRecord;
-    readonly acceptedEndCall: AcceptedRawFact;
-  } | null>;
   /** Resolve the admitted turn bound to the actual typed Provider request. */
   resolveBoundTurn(input: {
     readonly execution: ProviderExecutionIdentityRef;
@@ -290,48 +278,7 @@ export function createStandardTurnEndExecutor(input: StandardTurnEndControlInput
           'no admitted turn is bound to the actual provider request; the standard end cannot be accepted',
         );
       }
-      const segment = input.owner.resolveSegmentBinding
-        ? await input.owner.resolveSegmentBinding({ execution, ...(requestId === undefined ? {} : { requestId }), call })
-        : null;
-      if (segment === null) {
-        if (input.owner.resolveSegmentBinding) {
-          throw new StandardTurnEndError(
-            'standard-turn-end.unbound',
-            'the committed segment has no exact request registration and accepted end call for the actual provider request',
-          );
-        }
-        assertBoundExecution(identity, execution);
-      } else {
-        const physical = segment.source.opened.binding;
-        // Business identity stays the original admitted turn; the Provider
-        // request identity is its own value and is proven by the exact
-        // registration <-> accepted fact match, never by turn equality.
-        const accepted = segment.acceptedEndCall;
-        const endCall = accepted.envelope.fact.kind === 'tool-call'
-          ? accepted.envelope.fact.call : null;
-        if (canonicalJsonStringify(projectAdmittedTurnIdentityV1(segment.source.originalAdmittedTurn)) !== canonicalJsonStringify(identity)
-          || physical.execution.runtimeId !== execution.runtimeId
-          || physical.execution.executionEpoch !== execution.executionEpoch
-          || physical.scope.taskId?.value !== execution.taskId.value
-          || physical.scope.operationId?.value !== execution.operationId.value
-          || segment.request.request.requestId !== requestId
-          || segment.request.scope.organId.value !== physical.scope.organId.value
-          || segment.request.scope.taskId?.value !== physical.scope.taskId?.value
-          || segment.request.scope.operationId?.value !== physical.scope.operationId?.value
-          || canonicalJsonStringify(segment.request.request) !== canonicalJsonStringify(accepted.envelope.request)
-          || canonicalJsonStringify(accepted.envelope.execution) !== canonicalJsonStringify(physical.execution)
-          || accepted.envelope.scope.organId.value !== physical.scope.organId.value
-          || accepted.envelope.scope.taskId?.value !== physical.scope.taskId?.value
-          || accepted.envelope.scope.operationId?.value !== physical.scope.operationId?.value
-          || endCall === null
-          || !isStandardTurnEndToolId(endCall.toolId)
-          || endCall.callId !== call.callId) {
-          throw new StandardTurnEndError(
-            'standard-turn-end.binding',
-            'committed segment, exact request registration or accepted end call conflicts',
-          );
-        }
-      }
+      assertBoundExecution(identity, execution);
       let parsed: StandardTurnEndInput;
       try {
         parsed = parseStandardTurnEndArguments(call);

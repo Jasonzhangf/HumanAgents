@@ -4,6 +4,7 @@ import {
   type JournalRecord,
   type JsonlOrganJournal,
 } from '../../../adapters/jsonl/src/index.js';
+import { OrganJournalTable } from '../../../adapters/jsonl/src/table.js';
 import {
   canonicalJsonStringify,
   validateTaskIdentityRecord,
@@ -244,14 +245,21 @@ export function createJsonlClosedTurnPlannerCallJournal(input: {
   readonly journal: JsonlOrganJournal;
 }): ClosedTurnPlannerCallJournalReader {
   const { journal } = input;
-
-  async function verifiedRecords(): Promise<readonly JournalRecord[]> {
-    return journal.readRecords();
-  }
+  const table = new OrganJournalTable<ClosedTurnPlannerCallRecord>({
+    journal,
+    recordType: CLOSED_TURN_PLANNER_CALL_PAYLOAD,
+    decode: (record) => {
+      const payload = readPayload(record);
+      if (!payload) return undefined;
+      assertRecord(payload.record);
+      return payload.record;
+    },
+    encode: (record) => ({ schemaVersion: CLOSED_TURN_PLANNER_CALL_SCHEMA_VERSION, record }),
+  });
 
   async function read(scope: ScopeRef, dutyKey: string): Promise<ClosedTurnPlannerCallCommittedRecord | null> {
     nonEmpty(dutyKey, 'closed-turn planner call duty key');
-    const matches = matchingRecords(await verifiedRecords(), scope, dutyKey);
+    const matches = matchingRecords(await journal.readRecords(), scope, dutyKey);
     if (matches.length === 0) return null;
     assertSingleDuty(matches, dutyKey);
     const selected = furthest(matches);
@@ -263,86 +271,46 @@ export function createJsonlClosedTurnPlannerCallJournal(input: {
 
   async function readTaskDuties(scope: ScopeRef): Promise<readonly ClosedTurnPlannerCallTaskDutyRead[]> {
     const groups = new Map<string, JournalRecord[]>();
-    for (const record of await verifiedRecords()) {
+    for (const record of await journal.readRecords()) {
       if (!inTask(record.scope, scope)) continue;
       const payload = readPayload(record);
       if (!payload) continue;
       assertRecord(payload.record);
-      const dutyKey = payload.record.duty.dutyKey;
-      const group = groups.get(dutyKey);
+      const group = groups.get(payload.record.duty.dutyKey);
       if (group) group.push(record);
-      else groups.set(dutyKey, [record]);
+      else groups.set(payload.record.duty.dutyKey, [record]);
     }
-    const duties: ClosedTurnPlannerCallTaskDutyRead[] = [];
-    for (const [dutyKey, group] of groups) {
-      duties.push(taskDutyRead(group, dutyKey));
-    }
-    return duties;
+    return [...groups.entries()].map(([dutyKey, group]) => taskDutyRead(group, dutyKey));
   }
 
   async function append(record: ClosedTurnPlannerCallRecord): Promise<JournalCommitRef> {
     assertRecord(record);
-    const dutyKey = record.duty.dutyKey;
-    const stage = record.stage;
+    const { dutyKey } = record.duty;
+    const { stage, invocationId } = record;
     const commitId = commitIdFor(dutyKey, stage);
     const scope = record.duty.scope;
-    return await journal.transaction(
-        ({ records }) => {
-          const existing = records.find((candidate) => candidate.commitId === commitId);
-          if (existing) {
-            const payload = readPayload(existing);
-            if (!payload || !sameRecord(payload.record, record)) {
-              throw new JournalCommitConflictError(commitId, existing);
-            }
-            return { kind: 'existing' as const, record: existing };
-          }
-          const priorStages = matchingRecords(records, scope, dutyKey);
-          assertSingleDuty(priorStages, dutyKey);
-          const priorStage = priorStages.reduce<ClosedTurnPlannerCallStage | undefined>((latest, candidate) => {
-            const payload = readPayload(candidate);
-            if (!payload) return latest;
-            const candidateStage = stageOf(payload.record);
-            if (latest === undefined || STAGE_ORDER[candidateStage] > STAGE_ORDER[latest]) return candidateStage;
-            return latest;
-          }, undefined);
-          if (stage === 'prepared' && priorStage !== undefined) {
-            throw new JournalCommitConflictError(commitId, priorStages[0]!);
-          }
-          if (stage === 'invoked') {
-            if (priorStage !== 'prepared') {
-              throw new JournalIntegrityError('closed-turn planner invocation requires its committed preparation');
-            }
-            const prepared = priorStages.find((candidate) => readPayload(candidate)?.record.stage === 'prepared');
-            if (prepared && readPayload(prepared)?.record.invocationId !== record.invocationId) {
-              throw new JournalIntegrityError('closed-turn planner invocation does not match its prepared invocation id');
-            }
-          }
-          if (stage === 'returned') {
-            if (priorStage !== 'invoked') {
-              throw new JournalIntegrityError('closed-turn planner return requires its committed invocation');
-            }
-            const invoked = priorStages.find((candidate) => readPayload(candidate)?.record.stage === 'invoked');
-            if (invoked && readPayload(invoked)?.record.invocationId !== record.invocationId) {
-              throw new JournalIntegrityError('closed-turn planner return does not match its invoked invocation id');
-            }
-          }
-          return { kind: 'append' as const, commitId, scope };
-        },
-        async (plan, appendRecord) => {
-          if (plan.kind === 'existing') return receipt(plan.record);
-          const appended = await appendRecord({
-            commitId: plan.commitId,
-            kind: 'event',
-            scope: plan.scope,
-            payload: {
-              type: CLOSED_TURN_PLANNER_CALL_PAYLOAD,
-              schemaVersion: CLOSED_TURN_PLANNER_CALL_SCHEMA_VERSION,
-              record,
-            },
-          });
-          return receipt(appended);
-        },
-      );
+    const prior = matchingRecords(await table.verifiedRecords(), scope, dutyKey);
+    const existing = prior.find((c) => c.commitId === commitId);
+    if (existing) {
+      const payload = readPayload(existing);
+      if (!payload || !sameRecord(payload.record, record)) throw new JournalCommitConflictError(commitId, existing);
+      return receipt(existing);
+    }
+    assertSingleDuty(prior, dutyKey);
+    const slots = committedStages(prior);
+    if (stage === 'prepared' && (slots.prepared || slots.invoked || slots.returned)) throw new JournalCommitConflictError(commitId, prior[0]!);
+    if (stage === 'invoked' && (!slots.prepared || slots.invoked || slots.returned || slots.prepared.record.invocationId !== invocationId)) {
+      throw new JournalIntegrityError('closed-turn planner invocation requires matching committed preparation');
+    }
+    if (stage === 'returned' && (!slots.invoked || slots.returned || slots.invoked.record.invocationId !== invocationId)) {
+      throw new JournalIntegrityError('closed-turn planner return requires matching committed invocation');
+    }
+    await table.appendIdempotent({
+      scope, commitId, item: record, sameItem: sameRecord, conflictMessage: commitId,
+    });
+    const found = await table.findByCommitId(commitId);
+    if (!found) throw new JournalIntegrityError(`missing committed planner call ${commitId}`);
+    return receipt(found.record);
   }
 
   return { append, read, readTaskDuties };

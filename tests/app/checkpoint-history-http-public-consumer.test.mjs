@@ -16,7 +16,6 @@ import { ImmutableAssetStore, evidenceReference } from '../../dist/app/adapters/
 import { MemoryCoordinator } from '../../dist/app/runtime/src/memory/index.js';
 import { ActiveTurnContext } from '../../dist/app/runtime/src/context/active-turn-context.js';
 import { adoptedChildAdoptionCommitIdV1, adoptedChildDeliveryCommitIdV1, contextViewIdentityV1, projectAdmittedTurnIdentityV1 } from '../../dist/app/runtime/src/context/semantic-history.js';
-import { commitSemanticContextViewV1, commitSemanticHistoryPublicationV1 } from '../../dist/app/runtime/src/checkpoints/semantic-history.js';
 import { DeterministicMemoryBackend } from '../../dist/app/adapters/memory/src/index.js';
 import { admitTaskGrantBusiness } from '../../dist/app/runtime/src/admission/task-grant.js';
 import { durableContextDigest, produceContextHistory } from '../../dist/app/runtime/src/checkpoints/coordinator.js';
@@ -231,12 +230,12 @@ export async function fixture({ cold = false, controlCase = false, principalOwne
   const semantic = createJsonlSemanticHistoryJournal({ filePath, journal, artifactsRoot,
     activeTurnJournal, rawContent: { read: async ({ content }) => assets.readEvidence(content.ref) }, timeAuthority });
   const semantics = { goal: 'read exact history', actions: 'inspect Journal', result: 'A remains current', nextStep: 'inspect A' };
-  const view = await commitSemanticContextViewV1({ port: semantic, accepted: { version: 1,
+  const view = await semantic.commitContextView({ ownerId: principalOwner, accepted: { version: 1,
     admittedTurn: turn, checkpoint: nativeA, acceptance: { ownerId: principalOwner, acceptanceRef: 'c3-semantic-accepted',
       sourceEvidenceRefs: [evidence('semantic-accepted')] }, semantics,
       adoptedChildren: crossSource === undefined ? adoptedSources : [...adoptedSources, crossSource],
     recovery: { recoveryStateRef: turn.recoveryStateRef, recoveryResponsibilityRef: principalOwner, unresolvedOperationRefs: [], laterErrorRefs: [] } } });
-  const publication = await commitSemanticHistoryPublicationV1({ port: semantic, ownerId: principalOwner, turn: turnIdentity,
+  const publication = await semantic.commitHistoryPublication({ ownerId: principalOwner, turn: turnIdentity,
     checkpoint: nativeA, contextView: { identity: await contextViewIdentityV1({ turn: turnIdentity, checkpoint: a }), receipt: view } });
   const b = checkpoint(2, a);
   await checkpoints.commitNativeCheckpoint({ ownerId: principalOwner, checkpoint: b, timeAuthority });

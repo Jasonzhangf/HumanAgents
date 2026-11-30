@@ -16,14 +16,12 @@ import {
   type MilestoneReviewResultRecord,
   type I2JournalPort,
 } from '../../packages/contracts/src/index.js';
-import { activeTurnSegmentCommitId, originalBusinessTurnRefFromBinding } from '../../packages/contracts/src/active-turn-segments.js';
 import { JsonlOrganJournal } from '../../packages/adapters/jsonl/src/index.js';
 import {
   activeTurnCommitId,
 } from '../../packages/runtime/src/context/active-turn-journal.js';
 import {
   createJsonlActiveTurnJournal,
-  createJsonlActiveTurnSegmentJournal,
 } from '../../packages/adapters/jsonl/src/active-turn.js';
 import {
   JsonlTaskGrantJournal,
@@ -217,33 +215,6 @@ async function createControlJournal(journalPath: string, withResumedSegment: boo
   );
   const authorityCommitRef = (await grantJournal.readTaskGrant(taskId)).commit;
   if (authorityCommitRef === null) throw new Error('grant readback is missing its commit');
-
-  const segmentJournal = createJsonlActiveTurnSegmentJournal({ journal, businessTurnId: turnId });
-  const anchor = await segmentJournal.readInitialOpenAnchor();
-  const bindingCommitRef = await segmentJournal.readInitialBindingCommit();
-  if (anchor === null) throw new Error('initial-open anchor is missing');
-  const businessTurnRef = originalBusinessTurnRefFromBinding(bindingCommitRef, binding);
-  const incarnation = incarnationFor(3);
-  await segmentJournal.appendSegmentOpened({
-    commitId: activeTurnSegmentCommitId(segmentId, 'segment-opened'),
-    record: {
-      kind: 'segment-opened',
-      segmentId,
-      businessTurnRef,
-      predecessor: { segmentId: turnId, initialOpen: anchor },
-      binding: {
-        businessTurnRef,
-        assignment,
-        execution: { runtimeId: incarnation.runtimeId, executionEpoch: incarnation.executionEpoch },
-        incarnation,
-        scope,
-      },
-      authorityCommitRef,
-      businessRegistrationCommitRef,
-      requestRef,
-      inputIdentity: { requestRef, digest: intentDigest },
-    },
-  });
   await commitTurnClosure(journal, journalPath);
   return journal;
 }
@@ -405,15 +376,6 @@ test('high-level reader retains child instances and original review commits acro
     } });
     });
   try {
-    const segmentId = 'resumed-orchestration-1';
-    const segment = createJsonlActiveTurnSegmentJournal({ journal: value.controlJournal, businessTurnId: turnId });
-    await segment.appendSegmentRecord({ businessTurnId: turnId, segmentId,
-      commitId: activeTurnSegmentCommitId(segmentId, 'invocation:segment-review'), record: {
-        kind: 'child-invocation', record: { invocationId: 'segment-review', childTurnId: 'review-turn',
-          checkpointReceiptRef: 'pre-review-only', binding: { kind: 'review', assignment: reviewAssignment },
-          incarnation: { ...childInstance, runtimeId: 'review-runtime', agentInstanceId: 'review-instance',
-            assignmentId: reviewAssignment.assignmentId } },
-      } });
     const journal = createJsonlI2JournalPort({ filePath: join(value.root, 'task-control.jsonl'), journal: value.controlJournal });
     const milestone = (milestoneId: string, reviewed: ReviewAssignment): MilestoneReviewResultRecord => ({
       kind: 'milestone-review-result', schemaVersion: 1, milestoneId, cycleId,
@@ -467,10 +429,6 @@ test('high-level reader retains child instances and original review commits acro
     assert.equal(review?.objective, childAssignment.objective);
     assert.equal(review?.instance.kind, 'incarnation');
     if (review?.instance.kind === 'incarnation') assert.equal(review.instance.agentInstanceId, 'reviewer-exact-target');
-    const segmentChild = records.find((entry) => entry.sourceKind === 'child-invocation'
-      && entry.assignmentId === reviewAssignment.assignmentId);
-    assert.equal(segmentChild?.commitRefs[0]?.commitId, activeTurnSegmentCommitId(segmentId, 'invocation:segment-review'));
-    assert.ok(read.value.unknown.includes(segmentChild!), 'pre-call checkpoint must not prove child completion');
     assert.ok(read.value.unavailableSources.some((entry) => entry.sourceId === 'child-invocation:missing-review'));
     assert.ok(records.some((entry) => entry.sourceKind === 'runtime-pool-lease' && entry.objective === childAssignment.objective));
     assert.ok(read.value.unavailableSources.some((entry) => entry.sourceId === 'runtime-pool-lease:unknown-lease'));
@@ -583,32 +541,14 @@ test('core source assembly keeps original identity and physical epoch 3, and bin
     if (!assembled.ok) return;
     assert.equal(assembled.value.nativeAllocations.length, 1);
     assert.equal(assembled.value.activeTurns.length, 1);
-    assert.equal(assembled.value.resumedSegments.length, 1);
     assert.equal(assembled.value.unavailableSources.length, 0);
 
     const native = assembled.value.nativeAllocations[0];
     const active = assembled.value.activeTurns[0];
-    const resumed = assembled.value.resumedSegments[0];
 
     // The later task.updated must not rewrite an older allocation objective.
     assert.equal(native.objective, 'read the original task assignment');
     assert.equal(active.binding.assignment.objective, 'read the original task assignment');
-    assert.equal(resumed.opened.binding.assignment.objective, 'read the original task assignment');
-
-    assert.equal(resumed.opened.binding.assignment.executionEpoch, 1);
-    assert.equal(resumed.opened.binding.incarnation.executionEpoch, 3);
-    assert.equal(resumed.opened.binding.incarnation.taskId.value, taskId.value);
-    assert.equal(resumed.opened.binding.incarnation.assignmentId, assignmentId);
-    assert.equal(resumed.opened.binding.incarnation.agentInstanceId, 'd5b33ff4-ee6a-4b5b-bbff-bd5fe0eb0715');
-    assert.equal(
-      resumed.openedCommitRef.commitId,
-      activeTurnSegmentCommitId('resumed-orchestration-1', 'segment-opened'),
-    );
-    assert.ok(resumed.openedCommitRef.journalSeq > 0);
-    assert.equal(
-      resumed.openedCommitRef.recordDigest,
-      (await value.controlJournal.findByCommitId(resumed.openedCommitRef.commitId))?.recordDigest,
-    );
 
     // The canonical terminal fact is the real business-turn closure, not the
     // resumed physical epoch and not a generic checkpoint.
@@ -628,7 +568,6 @@ test('core source assembly keeps original identity and physical epoch 3, and bin
     };
     assert.deepEqual(native.terminalCommitRefs, [turnClosureRef]);
     assert.deepEqual(active.terminalCommitRefs, [turnClosureRef]);
-    assert.deepEqual(resumed.terminalCommitRefs, [turnClosureRef]);
 
     const query = decodeTaskAgentActivitySelectionQuery(new URLSearchParams(), taskId);
     assert.equal(query.ok, true);

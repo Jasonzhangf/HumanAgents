@@ -67,7 +67,6 @@ import type { RefinedDeliveryStore } from '../../../runtime/src/ui-runtime/coord
 import {
   RuntimeActiveTurnError,
   type ActiveTurnContext,
-  type ActiveTurnSegmentContext,
 } from '../../../runtime/src/context/active-turn-context.js';
 import type {
   InspectionBoundaryPort,
@@ -380,7 +379,7 @@ export type AppChildOperationAdmissionPort = (
 
 export interface AppChildProducerInput {
   readonly manager: Pick<OrchestrationManager, 'callChild'>;
-  readonly parent: ActiveTurnContext | ActiveTurnSegmentContext;
+  readonly parent: ActiveTurnContext;
   readonly parentAssignment: WorkAssignment;
   readonly onChildLifecycle?: RuntimeChildLifecycleObserver;
   readonly checkpoints: AppChildCheckpointPort;
@@ -1625,151 +1624,119 @@ async function runConfiguredChild(input: ConfiguredChildRunInput): Promise<RunRe
  * incarnation handle and performs no Provider request; `execute` binds this
  * child's own run and runs the real delivery loop.
  */
+function runConfiguredChildAgent<TInput extends { readonly scope: ScopeRef; readonly signal?: AbortSignal }>(
+  input: ConfiguredChildAgentInput,
+  kind: 'execution' | 'review',
+  buildRun: (arg: TInput, incarnation: TaskRuntimeIncarnation, scope: ScopeRef, operationId: OperationId) => {
+    readonly prompt: string;
+    readonly request: { readonly kind: 'execution'; readonly input: ExecutionAgentInput; readonly initialInputText: string }
+      | { readonly kind: 'review'; readonly input: ReviewAgentInput; readonly initialInputText: string };
+    readonly assignment: WorkAssignment;
+    readonly reviewAssignment?: ReviewAssignment;
+    readonly agentId: string;
+    readonly inputRefs: readonly string[];
+  },
+) {
+  return (create: { readonly incarnation: TaskRuntimeIncarnation }) => {
+    assertAdmittedOperation(input);
+    const closer = createCompositionCloser();
+    return {
+      incarnation: create.incarnation,
+      async release() { await closer.close(); },
+      async dispose() { await closer.close(); },
+      async run(arg: TInput) {
+        const composition = await input.prepareAgentProvider({
+          roleId: input.selected.roleId,
+          configuredAgentId: input.selected.agentId,
+        });
+        closer.hold(composition);
+        const operationId = childOperationId(input.call.invocationId);
+        const scope: ScopeRef = { ...arg.scope, operationId };
+        const built = buildRun(arg, create.incarnation, scope, operationId);
+        const run = await input.bindChildRun({
+          call: input.call, operation: input.operation, incarnation: create.incarnation, scope, request: built.request,
+        });
+        return await runConfiguredChild({
+          input, composition, closer, state: {}, run, kind,
+          ...(kind === 'execution' && input.inspection !== undefined ? { inspection: input.inspection } : {}),
+          scope, operationId, incarnation: create.incarnation, assignmentId: create.incarnation.assignmentId,
+          assignment: built.assignment,
+          ...(built.reviewAssignment === undefined ? {} : { reviewAssignment: built.reviewAssignment }),
+          agentId: built.agentId, invocationId: input.call.invocationId,
+          inputRefs: built.inputRefs, prompt: built.prompt, signal: arg.signal ?? new AbortController().signal,
+        });
+      },
+    };
+  };
+}
+
 export function createConfiguredExecutionAgent(input: ConfiguredChildAgentInput): ExecutionAgentPort {
-  const prepare = async (): Promise<AgentProviderComposition> => input.prepareAgentProvider({
-    roleId: input.selected.roleId,
-    configuredAgentId: input.selected.agentId,
+  const create = runConfiguredChildAgent<ExecutionAgentInput>(input, 'execution', (execution) => {
+    const prompt = executionPrompt(execution.assignment, input.inspection);
+    return {
+      prompt,
+      request: { kind: 'execution', input: execution, initialInputText: prompt },
+      assignment: execution.assignment,
+      agentId: execution.agentId,
+      inputRefs: [...execution.assignment.targetRefs, `child:${input.call.invocationId}`],
+    };
   });
   return {
     roleId: input.selected.roleId,
-    createInstance(create) {
-      assertAdmittedOperation(input);
-      const closer = createCompositionCloser();
+    createInstance(spec) {
+      const base = create(spec);
       return {
-        incarnation: create.incarnation,
-        async release() { await closer.close(); },
-        async dispose() { await closer.close(); },
+        incarnation: base.incarnation, release: base.release, dispose: base.dispose,
         async execute(execution: ExecutionAgentInput) {
-          const composition = await prepare();
-          closer.hold(composition);
-          const operationId = childOperationId(input.call.invocationId);
-          const scope: ScopeRef = { ...execution.scope, operationId };
-          const prompt = executionPrompt(execution.assignment, input.inspection);
-          const run = await input.bindChildRun({
-            call: input.call,
-            operation: input.operation,
-            incarnation: create.incarnation,
-            scope,
-            request: { kind: 'execution', input: execution, initialInputText: prompt },
-          });
-          const resolved = await runConfiguredChild({
-            input,
-            composition,
-            closer,
-            state: {},
-            run,
-            kind: 'execution',
-            ...(input.inspection === undefined ? {} : { inspection: input.inspection }),
-            scope,
-            operationId,
-            incarnation: create.incarnation,
-            assignmentId: create.incarnation.assignmentId,
-            assignment: execution.assignment,
-            agentId: execution.agentId,
-            invocationId: input.call.invocationId,
-            inputRefs: [...execution.assignment.targetRefs, `child:${input.call.invocationId}`],
-            prompt,
-            signal: execution.signal ?? new AbortController().signal,
-          });
+          const resolved = await base.run(execution);
           if (resolved.state === 'blocked') {
             const toolCallNotClosed = resolved.reason.startsWith('stream/tool-call-not-closed:');
-            const conditionRef = toolCallNotClosed
-              ? 'stream/tool-call-not-closed'
-              : `child:${execution.assignment.assignmentId}:no-delivery`;
+            const conditionRef = toolCallNotClosed ? 'stream/tool-call-not-closed' : `child:${execution.assignment.assignmentId}:no-delivery`;
             return {
-              taskId: execution.assignment.taskId,
-              pipelineNodeId: execution.assignment.pipelineNodeId,
-              agentId: execution.agentId,
-              assignmentId: execution.assignment.assignmentId,
-              attempt: execution.assignment.attempt,
-              executionEpoch: execution.assignment.executionEpoch,
-              inputRevision: execution.assignment.inputRevision,
-              summary: boundedSummary(resolved.reason),
-              evidenceRefs: [],
-              nextAction: 'wait',
-              producedArtifactRefs: [],
-              status: 'blocked',
-              outputRefs: [],
-              conditionRef,
-              failureRef: toolCallNotClosed ? resolved.reason : conditionRef,
+              taskId: execution.assignment.taskId, pipelineNodeId: execution.assignment.pipelineNodeId,
+              agentId: execution.agentId, assignmentId: execution.assignment.assignmentId,
+              attempt: execution.assignment.attempt, executionEpoch: execution.assignment.executionEpoch,
+              inputRevision: execution.assignment.inputRevision, summary: boundedSummary(resolved.reason),
+              evidenceRefs: [], nextAction: 'wait', producedArtifactRefs: [], status: 'blocked',
+              outputRefs: [], conditionRef, failureRef: toolCallNotClosed ? resolved.reason : conditionRef,
             };
           }
           return resolved.inspectionDelivery === undefined
             ? resolved.result as WorkResult
-            : {
-                result: resolved.result as WorkResult,
-                inspectionDelivery: resolved.inspectionDelivery,
-              };
+            : { result: resolved.result as WorkResult, inspectionDelivery: resolved.inspectionDelivery };
         },
       };
     },
-    async execute() {
-      throw new Error('configured child execution must run through its acquired instance handle');
-    },
+    async execute() { throw new Error('configured child execution must run through its acquired instance handle'); },
   };
 }
 
-/**
- * Configured review creator. It reads the real, complete subject bodies and
- * criteria, runs on the selected independent context and model, and requires
- * the same legal delivery and standard end before any review result exists.
- */
 export function createConfiguredReviewAgent(input: ConfiguredChildAgentInput): ReviewAgentPort {
-  const prepare = async (): Promise<AgentProviderComposition> => input.prepareAgentProvider({
-    roleId: input.selected.roleId,
-    configuredAgentId: input.selected.agentId,
+  const create = runConfiguredChildAgent<ReviewAgentInput>(input, 'review', (review, incarnation) => {
+    const prompt = reviewPrompt(review.reviewAssignment, assertReviewMaterial(review.reviewMaterial));
+    return {
+      prompt,
+      request: { kind: 'review', input: review, initialInputText: prompt },
+      assignment: review.workerAssignment,
+      reviewAssignment: review.reviewAssignment,
+      agentId: incarnation.agentInstanceId,
+      inputRefs: [...review.reviewAssignment.subjectRefs, `child:${input.call.invocationId}`],
+    };
   });
   return {
     roleId: input.selected.roleId,
-    createInstance(create) {
-      assertAdmittedOperation(input);
-      const closer = createCompositionCloser();
+    createInstance(spec) {
+      const base = create(spec);
       return {
-        incarnation: create.incarnation,
-        async release() { await closer.close(); },
-        async dispose() { await closer.close(); },
+        incarnation: base.incarnation, release: base.release, dispose: base.dispose,
         async review(review: ReviewAgentInput): Promise<ReviewAgentDelivery> {
-          const composition = await prepare();
-          closer.hold(composition);
-          const operationId = childOperationId(input.call.invocationId);
-          const scope: ScopeRef = { ...review.scope, operationId };
-          const prompt = reviewPrompt(review.reviewAssignment, assertReviewMaterial(review.reviewMaterial));
-          const run = await input.bindChildRun({
-            call: input.call,
-            operation: input.operation,
-            incarnation: create.incarnation,
-            scope,
-            request: { kind: 'review', input: review, initialInputText: prompt },
-          });
-          const resolved = await runConfiguredChild({
-            input,
-            composition,
-            closer,
-            state: {},
-            run,
-            kind: 'review',
-            scope,
-            operationId,
-            incarnation: create.incarnation,
-            assignmentId: create.incarnation.assignmentId,
-            assignment: review.workerAssignment,
-            reviewAssignment: review.reviewAssignment,
-            agentId: create.incarnation.agentInstanceId,
-            invocationId: input.call.invocationId,
-            inputRefs: [...review.reviewAssignment.subjectRefs, `child:${input.call.invocationId}`],
-            prompt,
-            signal: review.signal ?? new AbortController().signal,
-          });
-          if (resolved.state === 'blocked') {
-            throw new Error(resolved.reason);
-          }
+          const resolved = await base.run(review);
+          if (resolved.state === 'blocked') throw new Error(resolved.reason);
           return resolved.result as ReviewAgentDelivery;
         },
       };
     },
-    async review() {
-      throw new Error('configured child review must run through its acquired instance handle');
-    },
+    async review() { throw new Error('configured child review must run through its acquired instance handle'); },
   };
 }
 
@@ -1814,9 +1781,8 @@ interface AppChildParent {
   childInvocations(): readonly ChildInvocationRecord[];
 }
 
-function parentTurnId(parent: ActiveTurnContext | ActiveTurnSegmentContext): string {
-  if ('admittedTurn' in parent) return parent.admittedTurn.turnId;
-  return parent.segmentOpened.businessTurnRef.businessTurnId;
+function parentTurnId(parent: ActiveTurnContext): string {
+  return parent.admittedTurn.turnId;
 }
 
 function findDelivery(parent: AppChildParent, invocationId: string): AcceptedChildDelivery | undefined {

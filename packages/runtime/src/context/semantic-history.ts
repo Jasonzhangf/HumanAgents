@@ -15,7 +15,6 @@ import {
   type RecoveryHoldFacts,
   type ScopeRef,
 } from '../../../contracts/src/index.js';
-import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import { activeTurnCommitId } from './active-turn-journal.js';
 
 /**
@@ -101,15 +100,6 @@ export interface AdoptedChildSourceV1 {
   readonly postReviewCheckpointRef?: string;
 }
 
-/**
- * Resumed-segment child adoption. It reuses the v1 durable delivery/adoption
- * selectors and adds the exact segment selector the child record lives in. It
- * never copies the child raw or creates a second adoption store.
- */
-export interface AdoptedChildSourceV2 extends AdoptedChildSourceV1 {
-  readonly segmentId: string;
-}
-
 export interface AcceptedSemanticViewInputV1 {
   readonly version: 1;
   readonly admittedTurn: AdmittedTurn;
@@ -120,23 +110,7 @@ export interface AcceptedSemanticViewInputV1 {
   readonly recovery: SemanticHistoryRecoveryV1;
 }
 
-/**
- * Accepted view for a resumed execution segment. It keeps the original
- * immutable admission inside the segment source and binds the current
- * segment's checkpoint. The current recovery facts are read from the segment
- * source; they are not required to equal the original admission recovery state.
- */
-export interface AcceptedSemanticViewInputV2 {
-  readonly version: 2;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly acceptance: SemanticViewAcceptanceV1;
-  readonly semantics: FourPartSemanticViewV1;
-  readonly adoptedChildren: readonly AdoptedChildSourceV2[];
-  readonly recovery: SemanticHistoryRecoveryV1;
-}
-
-export type AcceptedSemanticViewInput = AcceptedSemanticViewInputV1 | AcceptedSemanticViewInputV2;
+export type AcceptedSemanticViewInput = AcceptedSemanticViewInputV1;
 
 export interface SemanticHistoryKeyInputV1 {
   readonly turn: AdmittedTurnIdentity;
@@ -159,16 +133,6 @@ export interface SemanticContextViewIntentInputV1 {
   readonly recovery: SemanticHistoryRecoveryV1;
 }
 
-export interface SemanticContextViewIntentInputV2 {
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly acceptance: SemanticViewAcceptanceV1;
-  readonly semanticAsset: SemanticAssetDescriptorV1;
-  readonly adoptedChildren: readonly AdoptedChildSourceV2[];
-  readonly evidenceRefs: readonly EvidenceRef[];
-  readonly recovery: SemanticHistoryRecoveryV1;
-}
-
 export interface SemanticContextViewBodyV1 {
   readonly kind: 'native-semantic-context-view';
   readonly version: 1;
@@ -185,34 +149,10 @@ export interface SemanticContextViewBodyV1 {
   readonly recovery: SemanticHistoryRecoveryV1;
 }
 
-export interface SemanticContextViewBodyV2 {
-  readonly kind: 'native-semantic-context-view';
-  readonly version: 2;
-  readonly identity: SemanticContextViewIdentityV1;
-  readonly intentDigest: SemanticHistoryDigestV1;
-  readonly committedAt: CanonicalUtcInstant;
-  readonly timeAuthority: CheckpointTimeAuthorityMetadata;
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly acceptance: SemanticViewAcceptanceV1;
-  readonly semanticAsset: SemanticAssetDescriptorV1;
-  readonly adoptedChildren: readonly AdoptedChildSourceV2[];
-  readonly evidenceRefs: readonly EvidenceRef[];
-  readonly recovery: SemanticHistoryRecoveryV1;
-}
-
-export type SemanticContextViewBody = SemanticContextViewBodyV1 | SemanticContextViewBodyV2;
+export type SemanticContextViewBody = SemanticContextViewBodyV1;
 
 export interface SemanticContextViewBodyInputV1 {
   readonly accepted: AcceptedSemanticViewInputV1;
-  readonly semanticAsset: SemanticAssetDescriptorV1;
-  readonly committedAt: CanonicalUtcInstant;
-  readonly timeAuthority: CheckpointTimeAuthorityMetadata;
-}
-
-export interface SemanticContextViewBodyInputV2 {
-  readonly accepted: AcceptedSemanticViewInputV2;
   readonly semanticAsset: SemanticAssetDescriptorV1;
   readonly committedAt: CanonicalUtcInstant;
   readonly timeAuthority: CheckpointTimeAuthorityMetadata;
@@ -237,16 +177,6 @@ export interface SemanticHistoryPublicationIntentInputV1 {
   };
 }
 
-export interface SemanticHistoryPublicationIntentInputV2 {
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly contextView: {
-    readonly identity: SemanticContextViewIdentityV1;
-    readonly receipt: SemanticPhaseReceiptV1;
-  };
-}
-
 export interface SemanticHistoryPublicationBodyV1 {
   readonly kind: 'native-semantic-history-publication';
   readonly version: 1;
@@ -262,38 +192,10 @@ export interface SemanticHistoryPublicationBodyV1 {
   };
 }
 
-export interface SemanticHistoryPublicationBodyV2 {
-  readonly kind: 'native-semantic-history-publication';
-  readonly version: 2;
-  readonly identity: SemanticHistoryPublicationIdentityV1;
-  readonly intentDigest: SemanticHistoryDigestV1;
-  readonly committedAt: CanonicalUtcInstant;
-  readonly timeAuthority: CheckpointTimeAuthorityMetadata;
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly contextView: {
-    readonly identity: SemanticContextViewIdentityV1;
-    readonly receipt: SemanticPhaseReceiptV1;
-  };
-}
-
-export type SemanticHistoryPublicationBody = SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2;
+export type SemanticHistoryPublicationBody = SemanticHistoryPublicationBodyV1;
 
 export interface SemanticHistoryPublicationBodyInputV1 {
   readonly turn: AdmittedTurnIdentity;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly contextView: {
-    readonly identity: SemanticContextViewIdentityV1;
-    readonly receipt: SemanticPhaseReceiptV1;
-  };
-  readonly committedAt: CanonicalUtcInstant;
-  readonly timeAuthority: CheckpointTimeAuthorityMetadata;
-}
-
-export interface SemanticHistoryPublicationBodyInputV2 {
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
   readonly checkpoint: CheckpointReceiptRelationshipV1;
   readonly contextView: {
     readonly identity: SemanticContextViewIdentityV1;
@@ -327,26 +229,7 @@ export interface CommittedSemanticCheckpointV1 {
   readonly recovery: SemanticHistoryRecoveryV1;
 }
 
-export interface CommittedSemanticCheckpointV2 {
-  readonly version: 2;
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly scope: ScopeRef;
-  readonly nativeCommitIdentity: CheckpointCommitIdentityV2;
-  readonly time: CanonicalUtcInstant;
-  readonly description: string;
-  readonly semantics: FourPartSemanticViewV1;
-  readonly save: {
-    readonly checkpoint: CheckpointReceiptRelationshipV1;
-    readonly contextView: SemanticPhaseReceiptV1;
-    readonly historyPublication: SemanticPhaseReceiptV1;
-  };
-  readonly evidenceRefs: readonly EvidenceRef[];
-  readonly adoptedChildren: readonly AdoptedChildSourceV2[];
-  readonly recovery: SemanticHistoryRecoveryV1;
-}
-
-export type CommittedSemanticCheckpoint = CommittedSemanticCheckpointV1 | CommittedSemanticCheckpointV2;
+export type CommittedSemanticCheckpoint = CommittedSemanticCheckpointV1;
 
 export interface CommittedSemanticCheckpointInputV1 {
   readonly turn: AdmittedTurnIdentity;
@@ -356,18 +239,6 @@ export interface CommittedSemanticCheckpointInputV1 {
   readonly semantics: FourPartSemanticViewV1;
   readonly evidenceRefs: readonly EvidenceRef[];
   readonly adoptedChildren: readonly AdoptedChildSourceV1[];
-  readonly recovery: SemanticHistoryRecoveryV1;
-}
-
-export interface CommittedSemanticCheckpointInputV2 {
-  readonly turn: AdmittedTurnIdentity;
-  readonly segment: NativeSegmentSaveSourceV2;
-  readonly checkpoint: CheckpointReceiptRelationshipV1;
-  readonly contextView: SemanticPhaseReceiptV1;
-  readonly historyPublication: SemanticPhaseReceiptV1;
-  readonly semantics: FourPartSemanticViewV1;
-  readonly evidenceRefs: readonly EvidenceRef[];
-  readonly adoptedChildren: readonly AdoptedChildSourceV2[];
   readonly recovery: SemanticHistoryRecoveryV1;
 }
 
@@ -474,37 +345,6 @@ export async function historyPublicationIntentDigestV1(
   }));
 }
 
-export async function contextViewIntentDigestV2(
-  input: SemanticContextViewIntentInputV2,
-): Promise<SemanticHistoryDigestV1> {
-  const turn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
-  const key = await semanticHistoryKeyV1({ turn, checkpoint: input.checkpoint.checkpoint });
-  return sha256Digest(canonicalJsonStringify({
-    domain: 'humanagent.semantic-context-view-intent.v2',
-    key,
-    segment: input.segment,
-    acceptance: input.acceptance,
-    semanticAsset: input.semanticAsset,
-    checkpoint: input.checkpoint,
-    adoptedChildren: input.adoptedChildren,
-    evidenceRefs: input.evidenceRefs,
-    recovery: input.recovery,
-  }));
-}
-
-export async function historyPublicationIntentDigestV2(
-  input: SemanticHistoryPublicationIntentInputV2,
-): Promise<SemanticHistoryDigestV1> {
-  const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
-  return sha256Digest(canonicalJsonStringify({
-    domain: 'humanagent.semantic-history-publication-intent.v2',
-    key,
-    segment: input.segment,
-    checkpoint: input.checkpoint,
-    contextView: input.contextView,
-  }));
-}
-
 function commonViewFields(
   accepted: AcceptedSemanticViewInput,
   semanticAsset: SemanticAssetDescriptorV1,
@@ -594,61 +434,7 @@ export async function buildSemanticHistoryPublicationBodyV1(
   };
 }
 
-export async function buildSemanticContextViewBodyV2(
-  input: SemanticContextViewBodyInputV2,
-): Promise<SemanticContextViewBodyV2> {
-  const turn = projectAdmittedTurnIdentityV1(input.accepted.segment.originalAdmittedTurn);
-  const identity = await contextViewIdentityV1({ turn, checkpoint: input.accepted.checkpoint.checkpoint });
-  const intentDigest = await contextViewIntentDigestV2({
-    segment: input.accepted.segment,
-    checkpoint: input.accepted.checkpoint,
-    acceptance: input.accepted.acceptance,
-    semanticAsset: input.semanticAsset,
-    adoptedChildren: input.accepted.adoptedChildren,
-    evidenceRefs: input.accepted.acceptance.sourceEvidenceRefs,
-    recovery: input.accepted.recovery,
-  });
-  return {
-    ...commonViewFields(input.accepted, input.semanticAsset, input.committedAt, input.timeAuthority, turn, identity, intentDigest),
-    version: 2,
-    segment: input.accepted.segment,
-    adoptedChildren: [...input.accepted.adoptedChildren],
-  };
-}
-
-export async function buildSemanticHistoryPublicationBodyV2(
-  input: SemanticHistoryPublicationBodyInputV2,
-): Promise<SemanticHistoryPublicationBodyV2> {
-  const identity = await historyPublicationIdentityV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
-  const intentDigest = await historyPublicationIntentDigestV2({
-    turn: input.turn,
-    segment: input.segment,
-    checkpoint: input.checkpoint,
-    contextView: input.contextView,
-  });
-  return {
-    kind: 'native-semantic-history-publication',
-    version: 2,
-    identity,
-    intentDigest,
-    committedAt: input.committedAt,
-    timeAuthority: {
-      source: input.timeAuthority.source,
-      owner: input.timeAuthority.owner,
-      authorityRef: input.timeAuthority.authorityRef,
-    },
-    turn: input.turn,
-    segment: input.segment,
-    checkpoint: input.checkpoint,
-    contextView: {
-      identity: input.contextView.identity,
-      receipt: { ...input.contextView.receipt, timeAuthority: { ...input.contextView.receipt.timeAuthority } },
-    },
-  };
-}
-
-
-function commonCommittedFields(input: CommittedSemanticCheckpointInputV1 | CommittedSemanticCheckpointInputV2) {
+function commonCommittedFields(input: CommittedSemanticCheckpointInputV1) {
   if (input.contextView.journalReceiptRef === input.historyPublication.journalReceiptRef
     || input.contextView.journalSeq === input.historyPublication.journalSeq) {
     fail('semantic-history.phase.shared-receipt', 'context-view and history-publication must be different durable records');
@@ -687,17 +473,6 @@ export async function projectCommittedSemanticCheckpointV1(
   return {
     ...commonCommittedFields(input),
     version: 1,
-    adoptedChildren: [...input.adoptedChildren],
-  };
-}
-
-export async function projectCommittedSemanticCheckpointV2(
-  input: CommittedSemanticCheckpointInputV2,
-): Promise<CommittedSemanticCheckpointV2> {
-  return {
-    ...commonCommittedFields(input),
-    version: 2,
-    segment: input.segment,
     adoptedChildren: [...input.adoptedChildren],
   };
 }

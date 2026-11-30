@@ -26,12 +26,12 @@ import { PreparedExecutionStop, type PreparedExecutionStopPreparationLease } fro
 import { TASK_EXECUTION_ACTION_ID, TASK_EXECUTION_CAPABILITY } from './task-control.js';
 import { ImmutableAssetStore } from '../../../adapters/filesystem/src/index.js';
 import { filesystemProviderEvidenceSink, providerRawContentReader } from '../../../adapters/provider/src/evidence.js';
-import { createJsonlActiveTurnJournal, createJsonlActiveTurnSegmentJournal } from '../../../adapters/jsonl/src/active-turn.js';
-import { ActiveTurnContext, ActiveTurnSegmentContext } from '../../../runtime/src/context/active-turn-context.js';
+import { createJsonlActiveTurnJournal } from '../../../adapters/jsonl/src/active-turn.js';
+import { ActiveTurnContext } from '../../../runtime/src/context/active-turn-context.js';
 import { produceAcceptedTurnPlanBinding, produceAdmittedTurn, newActiveTurnId } from '../../../runtime/src/admission/admitted-turn.js';
 import { AgentLoopRuntime, type HistoricalTurnBinding, type RecoverTurnResult } from '../../../runtime/src/agent-loop/runtime.js';
 import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal, createJsonlContextHistoryPort,
-  createJsonlSemanticHistoryJournal, readCommittedNativeSegmentSource } from '../checkpoint-journal.js';
+  createJsonlSemanticHistoryJournal } from '../checkpoint-journal.js';
 import { createNativeRecoveryAssets } from '../native-recovery-assets.js';
 import { createNativeExecution } from './native-execution.js';
 import { APP_CHILD_CALL_TOOL, APP_CHILD_TOOLS, appChildTools, createAppChildProducer } from './child-producer.js';
@@ -59,9 +59,7 @@ import { canCiteDeliveryMaterial, createResponsesFileToolExecutor } from '../pro
 import { projectAdmittedTurnIdentityV1 } from '../../../runtime/src/context/semantic-history.js';
 import type { SemanticHistoryExactLookupV1 } from '../../../runtime/src/context/semantic-history.js';
 import { checkpointCommitId } from '../../../runtime/src/checkpoints/coordinator.js';
-import type { NativeSaveIntent, NativeSaveIntentV1, NativeSegmentSaveIntentV2 } from '../../../runtime/src/checkpoints/native-save-contract.js';
-import type { ActiveTurnInitialSegmentSource, NativeSegmentSaveSourceV2, ResumedTurnSegmentOpened } from '../../../contracts/src/active-turn-segments.js';
-import { activeTurnSegmentCommitId } from '../../../contracts/src/active-turn-segments.js';
+import type { NativeSaveIntent, NativeSaveIntentV1 } from '../../../runtime/src/checkpoints/native-save-contract.js';
 import type { ColdCurrentFacts } from '../../../runtime/src/ui-runtime/cold-current.js';
 import {
   readColdExecutionSource as readColdSource,
@@ -76,7 +74,6 @@ import type {
   RuntimeColdTurnPreparation,
 } from '../../../runtime/src/ui-runtime/cold-execution-resume.js';
 import type { RetryCycleJournalPort } from '../../../runtime/src/orchestration/retry-cycle.js';
-import type { ResumeActiveTurnSegmentInput } from '../../../runtime/src/context/active-turn-segments.js';
 import {
   executeConfirmedTaskCheckpointReentry,
   executeConfirmedTaskContextCorrection,
@@ -111,10 +108,6 @@ export function projectTurnCloseSummary(summary: StandardTurnEndSummary): TurnCl
   };
 }
 
-function initialBindingOf(initial: ActiveTurnInitialSegmentSource) {
-  return initial.kind === 'captured' ? initial.body.binding : initial.binding;
-}
-
 /**
  * The active-lineage enumerator keeps the exact committed Checkpoint payload so
  * callers can compare bindings, but the public exact-lookup contract accepts
@@ -129,10 +122,6 @@ function exactCompletedTurnLookups(
     checkpoint: { id: lookup.checkpoint.id, scope: lookup.checkpoint.scope },
     publicationReceiptRef: lookup.publicationReceiptRef,
   }));
-}
-
-function initialInputOf(initial: ActiveTurnInitialSegmentSource) {
-  return initial.kind === 'captured' ? initial.body.initialInput : initial.initialInput;
 }
 
 function currentContextOf(current: ColdCurrentFacts) {
@@ -222,7 +211,6 @@ type NativeStandardTurnLifecycle = StandardTurnLifecycle & {
 };
 type HistoricalRestoreBinding = {
   readonly binding: HistoricalTurnBinding;
-  readonly segmentSource?: NativeSegmentSaveSourceV2;
   readonly execution: { readonly runtimeId: string; readonly executionEpoch: number };
 };
 /**
@@ -473,31 +461,6 @@ export function createDefaultExecutionComposition(input: {
       principalOwner: input.principalOwner,
     }, inputArgs);
   }
-  const admitSegment = async (
-    intent: Parameters<ResumeActiveTurnSegmentInput['admit']>[0],
-    assertBeforeWrite?: () => void,
-  ): ReturnType<ResumeActiveTurnSegmentInput['admit']> => {
-    try {
-      const admitted = await owner(intent.binding.assignment.taskId);
-      assertBeforeWrite?.();
-      const requestRef = `segment-open:${intent.businessTurnRef.businessTurnId}:${intent.segmentId}`;
-      const inputIdentity = { requestRef, digest: requestRef };
-      const request = { requestRef, taskId: intent.binding.assignment.taskId,
-        owner: input.principalOwner, capability: { actionId: TASK_EXECUTION_ACTION_ID,
-          capabilities: [TASK_EXECUTION_CAPABILITY], scope: { organId: intent.binding.scope.organId, taskId: intent.binding.assignment.taskId } },
-        inputIdentity };
-      return await admitted.admitNewBusiness({ request, register: async (authority, registration) => {
-        assertBeforeWrite?.();
-        return {
-          authorized: true as const, authorityCommitRef: authority.commit,
-          businessRegistrationCommitRef: await registration.registerBusiness({ ...request, owner: authority.owner,
-            grantRevision: authority.grant.revision }), requestRef, inputIdentity };
-      } });
-    } catch (error) {
-      if (error instanceof TaskGrantDeniedError) return { authorized: false, reason: error.message };
-      throw error;
-    }
-  };
   async function readIncarnationBinding(source: RuntimeColdExecutionSource): Promise<{
     readonly request: Parameters<typeof AgentLoopRuntime.resumeIncarnation>[0]; readonly contextHistory: typeof context;
   }> {
@@ -510,14 +473,13 @@ export function createDefaultExecutionComposition(input: {
     const selected = await input.prepareAgentProvider({ roleId: source.allocation.role ?? 'execution',
       ...(source.allocation.configuredAgentId === undefined ? {} : { configuredAgentId: source.allocation.configuredAgentId }) });
     try {
-      const initialBinding = initialBindingOf(source.initial);
       return { contextHistory: context, request: { role: 'execution', mode: 'observation',
         profiles: [{ profileId: 'task-execution-context', role: 'execution', mode: 'observation',
           observationScopes: ['task'], observationCapabilities: ['read-task'], orchestrationScope: 'local',
           orchestrationCapabilities: [] }],
         budget: { maxModeTransitions: 4, maxObservationScopes: 4, maxContextReplacements: 4, maxDeferredEvents: 4 },
         permissionRevision: String(grant.grant.revision), observationStreamId: currentContext.loopControl.inboxStreamId,
-        now: input.now, turn: { identity: projectAdmittedTurnIdentityV1(initialBinding.admittedTurn),
+        now: input.now, turn: { identity: projectAdmittedTurnIdentityV1(source.binding.admittedTurn),
           cycleId: source.allocation.scope.cycleId!, directiveRevision: source.allocation.directiveRevision,
           ownerId: source.allocation.ownerId, journal: nativeCheckpoints, closurePort: closures } } };
     } finally { await closeAgentProvider(selected); }
@@ -541,11 +503,11 @@ export function createDefaultExecutionComposition(input: {
   }
   async function createResumedExecutionDriver(value: {
     readonly source: RuntimeColdExecutionSource; readonly allocation: RuntimeExecutionAllocation;
-    readonly segment: ResumedTurnSegmentOpened; readonly loop: AgentLoopRuntime;
+    readonly incarnation: import('../../../contracts/src/index.js').TaskRuntimeIncarnation; readonly loop: AgentLoopRuntime;
   }): Promise<RuntimeExecutionDriver & { readonly standardTurn: StandardTurnLifecycle }> {
     if (value.source.allocation.operationId.value !== value.allocation.operationId.value) missing('cold source allocation conflicts');
-    const execution = await prepareExecution({ ...value.allocation, attemptExecutionEpoch: value.segment.binding.execution.executionEpoch,
-      attemptBindingId: value.segment.segmentId }, { source: value.source, loop: value.loop, segment: value.segment });
+    const execution = await prepareExecution({ ...value.allocation, attemptExecutionEpoch: value.incarnation.executionEpoch,
+      attemptBindingId: value.incarnation.agentInstanceId }, { source: value.source, loop: value.loop });
     if ('finishBoundary' in execution) missing('generation-ready preparation unexpectedly resolved a boundary lifecycle');
     if (!execution.standardTurn) missing('resumed generation driver has no standard-turn port');
     return execution as RuntimeExecutionDriver & { readonly standardTurn: StandardTurnLifecycle };
@@ -553,24 +515,11 @@ export function createDefaultExecutionComposition(input: {
   /** Select the real physical binding that owns one historical execution epoch. */
   async function readHistoricalRestoreBinding(source: RuntimeColdExecutionSource, identity: AdmittedTurnIdentity,
     executionEpoch: number): Promise<HistoricalRestoreBinding | null> {
-    const matching = source.segments.filter((segment) => segment.binding.execution.executionEpoch === executionEpoch);
-    if (matching.length > 1) return null;
-    const initialBinding = initialBindingOf(source.initial);
-    if (matching.length === 1) {
-      const segmentSource = await readCommittedNativeSegmentSource({ journal: input.journal,
-        originalAdmittedTurn: initialBinding.admittedTurn, opened: matching[0]! });
-      return { binding: { kind: 'segment', segment: matching[0]! }, segmentSource,
-        execution: segmentSource.opened.binding.execution };
-    }
     if (executionEpoch !== identity.executionEpoch) return null;
-    if (source.initial.kind === 'initial-open') {
-      return {
-        binding: { kind: 'initial-open', initial: source.initial } as unknown as HistoricalTurnBinding,
-        execution: source.initial.binding.execution,
-      };
-    }
-    return { binding: { kind: 'initial', initial: source.initial },
-      execution: source.initial.body.binding.execution };
+    return {
+      binding: { bindingCommitRef: source.bindingCommitRef, binding: source.binding },
+      execution: source.binding.execution,
+    };
   }
   /**
    * Read-only exact reconstruction of the original durable turn. The physical
@@ -612,8 +561,7 @@ export function createDefaultExecutionComposition(input: {
   }
   async function recoverOriginalTurn(value: { readonly source: RuntimeColdExecutionSource }): Promise<RuntimeColdTurnPreparation> {
     const source = value.source;
-    const initialBinding = initialBindingOf(source.initial);
-    const identity = projectAdmittedTurnIdentityV1(initialBinding.admittedTurn);
+    const identity = projectAdmittedTurnIdentityV1(source.binding.admittedTurn);
     const retained = await closures.read(frozenTurnCloseRef(identity));
     const verification = await input.journal.verify();
     if (!verification.valid) missing(verification.error ?? 'exact recovery Journal verification failed');
@@ -654,28 +602,20 @@ export function createDefaultExecutionComposition(input: {
     if (!frozen.bound || !(await readCheckpointClosurePreparation(closures, frozen.checkpoint))) {
       return { kind: 'unknown-held', turnId: identity.turnId, reason: 'exact original bound closure preparation is absent', recovery };
     }
-    const segmentSource = historical.segmentSource;
-    if (frozen.checkpoint.executionEpoch !== identity.executionEpoch && !segmentSource) {
+    if (frozen.checkpoint.executionEpoch !== identity.executionEpoch) {
       return { kind: 'unknown-held', turnId: identity.turnId, reason: 'exact historical segment execution is unavailable', recovery };
     }
-    const boundaryId = segmentSource ? `segment-close:${segmentSource.opened.segmentId}` : `execution-close:${source.allocation.operationId.value}`;
-    const key = { turn: identity, boundaryId, checkpoint: { id: frozen.checkpoint.id, scope: frozen.checkpoint.scope },
-      ...(segmentSource === undefined ? {} : { version: 2 as const,
-        segment: { segmentId: segmentSource.opened.segmentId, openedCommitRef: segmentSource.openedCommitRef } }) };
+    const boundaryId = `execution-close:${source.allocation.operationId.value}`;
+    const key = { turn: identity, boundaryId, checkpoint: { id: frozen.checkpoint.id, scope: frozen.checkpoint.scope } };
     const complete = await readNativeSaveIntentExact(input.journal, key);
     if (complete.state !== 'found') return { kind: 'unknown-held', turnId: identity.turnId, reason: `exact immutable native intent is ${complete.state}`, recovery };
     if (complete.intent.checkpoint.checkpoint.id.value !== frozen.checkpoint.id.value
       || complete.intent.checkpoint.checkpoint.executionEpoch !== frozen.checkpoint.executionEpoch) {
       return { kind: 'unknown-held', turnId: identity.turnId, reason: 'exact native intent conflicts with the frozen close candidate', recovery };
     }
-    if (segmentSource && (!('source' in complete.intent)
-      || complete.intent.source.opened.segmentId !== segmentSource.opened.segmentId
-      || complete.intent.source.openedCommitRef.commitId !== segmentSource.openedCommitRef.commitId)) {
-      return { kind: 'unknown-held', turnId: identity.turnId, reason: 'immutable native intent does not bind the exact historical physical segment', recovery };
-    }
     const lifecycle = await prepareExecution({ ...source.allocation,
       attemptExecutionEpoch: frozen.checkpoint.executionEpoch, attemptBindingId: boundaryId },
-      { source, loop, ...(segmentSource === undefined ? {} : { segment: segmentSource.opened }), retainedIntent: complete.intent });
+      { source, loop, retainedIntent: complete.intent });
     if (!('finishBoundary' in lifecycle)) missing('boundary preparation resolved a generation driver');
     const execution = { runtimeId: historical.execution.runtimeId,
       executionEpoch: frozen.checkpoint.executionEpoch };
@@ -689,22 +629,16 @@ export function createDefaultExecutionComposition(input: {
   }
   async function prepareExecution(allocation: RuntimeExecutionPreparationInput, resume?: {
     readonly source: RuntimeColdExecutionSource; readonly loop: AgentLoopRuntime;
-    readonly segment?: ResumedTurnSegmentOpened; readonly retainedIntent?: NativeSaveIntent;
+    readonly retainedIntent?: NativeSaveIntent;
   }, taskPreparation?: {
     readonly lease: PreparedExecutionStopPreparationLease;
     readonly prepareProvider: NonNullable<typeof input.prepareTaskAgentProvider>;
   }): Promise<RuntimeExecutionDriver | StandardTurnBoundaryLifecycle> {
     const { attemptExecutionEpoch: _attemptEpoch, attemptBindingId: _attemptBinding, ...identity } = allocation;
     const retainedIntent = resume?.retainedIntent;
-    const segment = resume?.segment;
     const admitted = await owner(allocation.taskId);
-    const segmentSource: NativeSegmentSaveSourceV2 | undefined = retainedIntent
-      ? 'source' in retainedIntent ? retainedIntent.source : undefined : segment === undefined ? undefined
-      : await readCommittedNativeSegmentSource({ journal: input.journal,
-        originalAdmittedTurn: initialBindingOf(resume!.source.initial).admittedTurn, opened: segment });
-    const physical = segmentSource?.opened.binding.execution ?? { runtimeId: allocation.runtimeId, executionEpoch: allocation.attemptExecutionEpoch };
-    const binding = segmentSource && !retainedIntent ? await admitted.bindCommittedSegment(identity, segmentSource, input.now().toISOString())
-      : await admitted.bindingFor(allocation);
+    const physical = { runtimeId: allocation.runtimeId, executionEpoch: allocation.attemptExecutionEpoch };
+    const binding = await admitted.bindingFor(allocation);
     const prepared = admitted.preparedInput(identity);
     if (resume && prepared.input.prompt !== resume.source.preparedInput.input.prompt) {
       missing('cold source input differs from the exact retained prepared input');
@@ -737,18 +671,7 @@ export function createDefaultExecutionComposition(input: {
           currentTaskGrantPort: admitted.permissions,
           principalOwner: input.principalOwner,
           resourceBoundary: input.resourceBoundary,
-          bindingFor: async (request) => {
-            const parent = resolveToolParentAllocation(request);
-            if (segment === undefined) return admitted.bindingFor(parent);
-            if (parent.taskId.value !== identity.taskId.value
-              || parent.operationId?.value !== identity.operationId?.value
-              || parent.runtimeId !== identity.runtimeId
-              || request.execution.runtimeId !== physical.runtimeId || request.execution.executionEpoch !== physical.executionEpoch
-              || !(await resume!.source.segmentJournal.readSegmentRecords({ businessTurnId: segment.businessTurnRef.businessTurnId,
-                segmentId: segment.segmentId })).some((entry) => entry.kind === 'request'
-                  && entry.record.request.requestId === request.requestId)) missing('new tool request lacks its exact segment request registration');
-            return binding;
-          },
+          bindingFor: async (request) => admitted.bindingFor(resolveToolParentAllocation(request)),
           admitToolOperation: admitted.admitToolOperation,
           now: input.now,
         },
@@ -766,7 +689,7 @@ export function createDefaultExecutionComposition(input: {
         inputRevision: allocation.inputRevision, ...criteria, targetRefs: allocation.inputRefs,
         expectedOutputRefs: [`operation://${allocation.operationId.value}/output`],
         requiredCapabilities: grant.grant.capability.capabilities, mergeGate: 'not-required' };
-      const initialBinding = resume ? initialBindingOf(resume.source.initial) : undefined;
+      const initialBinding = resume?.source.binding;
       const turnId = initialBinding?.admittedTurn.turnId ?? newActiveTurnId(allocation.operationId.value);
       const currentTurnRef = `active-turn://${turnId}`;
       const recoveryStateRef = admitted.evidence(allocation, binding.admissionCommitRef.commitId);
@@ -798,7 +721,7 @@ export function createDefaultExecutionComposition(input: {
       });
       // A boundary-only continuation owns no live Provider and opens no new
       // active-turn/segment context; only generation installs one.
-      const acceptedPlan = retainedIntent === undefined && segment === undefined ? await (async () => {
+      const acceptedPlan = retainedIntent === undefined ? await (async () => {
         const taskScope = { organId: allocation.scope.organId, taskId: allocation.taskId };
         const current = await input.currentState.read(taskScope);
         if (current.state !== 'known' || current.value.currentPlan === undefined) return undefined;
@@ -806,31 +729,20 @@ export function createDefaultExecutionComposition(input: {
         if (!identity) missing('a new turn requires the actual confirmed Task identity for its accepted plan');
         return produceAcceptedTurnPlanBinding({ plans, identity, currentPlan: current.value.currentPlan });
       })() : undefined;
-      const active = retainedIntent !== undefined ? undefined : segment !== undefined
-        ? await ActiveTurnSegmentContext.open({ port: resume!.source.segmentJournal, segment,
-          initialInput: initialInputOf(resume!.source.initial) })
+      const active = retainedIntent !== undefined ? undefined
         : await ActiveTurnContext.open({ journal: activeTurnJournal, currentTurnRef,
           binding: { admittedTurn, assignment, execution: { runtimeId: allocation.runtimeId,
             executionEpoch: allocation.attemptExecutionEpoch }, scope: allocation.scope,
             ...(acceptedPlan === undefined ? {} : { acceptedPlan }) } });
       const recovery = createNativeRecoveryAssets({ journalPath: input.filePath, journal: input.journal, assetRoot: input.artifactsRoot });
-      if (active instanceof ActiveTurnContext) await active.registerInitialInput(await recovery.writeInitialInput({ scope: allocation.scope, turnId, rawInput: objective }));
-      const nativeAdmission = active === undefined ? undefined : active instanceof ActiveTurnContext ? { version: 1 as const, activeTurn: active }
-        : { version: 2 as const, activeTurn: active, segmentJournal: resume!.source.segmentJournal, source: segmentSource! };
+      if (active) await active.registerInitialInput(await recovery.writeInitialInput({ scope: allocation.scope, turnId, rawInput: objective }));
+      const nativeAdmission = active === undefined ? undefined : { version: 1 as const, activeTurn: active };
       const readLivePrefix = () => active === undefined ? missing('a boundary-only continuation has no live prefix')
-        : active instanceof ActiveTurnContext ? active.readLivePrefix(currentTurnRef) : active.readLivePrefix();
-      // Real delivery sources: the immutable exact captures retain the original
-      // and successor accepted facts plus their committed completion lookups;
-      // the live prefix adds the current epoch's accepted facts. Both keep
-      // their own physical scope, so a foreign namespace is never relabelled.
+        : active.readLivePrefix(currentTurnRef);
       const currentEntries = async (): Promise<readonly AcceptedRawFact[]> => {
         const liveEntries = active === undefined ? undefined : (await readLivePrefix()).entries;
         const captured = resume === undefined ? []
-          : [
-              ...resume.source.captures.flatMap((capture) => capture.source.prepared.body.entries),
-              ...resume.source.interruptedSegments.flatMap((read) => read.prefix.entries),
-              ...(resume.source.initialOpenPrefix?.prefix.entries ?? []),
-            ];
+          : resume.source.captures.flatMap((capture) => capture.source.prepared.body.entries);
         const seen = new Set<string>();
         const entries: AcceptedRawFact[] = [];
         if (liveEntries === undefined && captured.length === 0) missing('delivery has no immutable or live accepted source');
@@ -906,13 +818,10 @@ export function createDefaultExecutionComposition(input: {
       const activeTurnJournalFor = (businessTurnId: string) => createJsonlActiveTurnJournal({
         filePath: input.filePath, journal: input.journal, turnId: businessTurnId,
       });
-      const segmentJournalFor = (businessTurnId: string) =>
-        createJsonlActiveTurnSegmentJournal({ journal: input.journal, businessTurnId });
       const history = createJsonlSemanticHistoryJournal({ filePath: input.filePath, journal: input.journal,
         artifactsRoot: input.artifactsRoot, rawContent, timeAuthority,
         activeTurnJournal,
-        activeTurnJournalFor,
-        segmentJournalFor });
+        activeTurnJournalFor });
       // The active seed and the source context come from the canonical committed
       // position, read before the loop installs its own root context. The
       // canonical position is the only source; a failed read is an explicit
@@ -959,20 +868,6 @@ export function createDefaultExecutionComposition(input: {
             || execution.operationId.value !== allocation.operationId.value) return null;
           return projectAdmittedTurnIdentityV1(admittedTurn);
         },
-        ...(segmentSource === undefined ? {} : { async resolveSegmentBinding({ requestId, call }: Parameters<NonNullable<StandardTurnEndOwnerPort['resolveSegmentBinding']>>[0]) {
-          const records = await resume!.source.segmentJournal.readSegmentRecords({ businessTurnId: turnId,
-            segmentId: segmentSource.opened.segmentId });
-          const record = records.find((entry) => entry.kind === 'request'
-            && entry.record.request.requestId === requestId);
-          if (record?.kind !== 'request') return null;
-          const acceptedEndCall = records.find((entry) => entry.kind === 'accepted-fact'
-            && entry.entry.envelope.request.requestId === record.record.request.requestId
-            && entry.entry.envelope.fact.kind === 'tool-call'
-            && entry.entry.envelope.fact.call.callId === call.callId
-            && isStandardTurnEndCall(entry.entry.envelope.fact.call.toolId));
-          return acceptedEndCall?.kind === 'accepted-fact'
-            ? { source: segmentSource!, request: record.record, acceptedEndCall: acceptedEndCall.entry } : null;
-        } }),
         async resolveDelivery({ deliveryRefs, requireDeliveryMaterial }) {
           // Delivery references are the model's claims; they only count when they
           // resolve to real evidence scoped to this admitted turn. The admission
@@ -1202,7 +1097,7 @@ export function createDefaultExecutionComposition(input: {
               },
             } satisfies ProviderToolExecutionPort,
           };
-      const boundaryId = retainedIntent?.key.boundaryId ?? (segment ? `segment-close:${segment.segmentId}` : `execution-close:${allocation.operationId.value}`);
+      const boundaryId = retainedIntent?.key.boundaryId ?? `execution-close:${allocation.operationId.value}`;
       let saveIntent: NativeSaveIntent | undefined = retainedIntent;
       let closingCheckpoint: import('../../../contracts/src/index.js').Checkpoint | undefined = retainedIntent?.checkpoint.checkpoint;
       let closingInput: import('../../../runtime/src/agent-loop/runtime.js').CloseTurnInput | undefined;
@@ -1224,12 +1119,11 @@ export function createDefaultExecutionComposition(input: {
       if (retainedIntent === undefined && activeContextCommitRef === null) {
         missing('the started execution loop installed no root context receipt');
       }
-      native = retainedIntent ? createNativeBoundaryContinuation({ intent: retainedIntent, segmentJournal: resume!.source.segmentJournal,
+      native = retainedIntent ? createNativeBoundaryContinuation({ intent: retainedIntent,
         journal: input.journal, filePath: input.filePath, artifactsRoot: input.artifactsRoot, activeTurnJournal,
         rawContent, timeAuthority, completionJournal: completion }) : createNativeExecution({ admitted: nativeAdmission!,
         journal: input.journal, filePath: input.filePath, artifactsRoot: input.artifactsRoot, activeTurnJournal,
         activeTurnJournalFor,
-        segmentJournalFor,
         rawEvidence, rawContent, fullContext: context, completionJournal: completion, now: input.now, rules: [],
         priorCompletedTurns: exactCompletedTurnLookups(activeLineage?.priorCompletedTurns ?? []), timeAuthority,
         ...(activeContextCommitRef === null ? {} : { activeContextCommitRef }),
@@ -1314,8 +1208,7 @@ export function createDefaultExecutionComposition(input: {
         const facts = captured.prepared.recovery;
         if (!acceptedEnd) missing('native semantic view has no accepted four-part turn end');
         const adoptedChildren: AdoptedChildSourceV1[] = [];
-        const childRecords = segment ? await resume!.source.segmentJournal.readSegmentRecords({ businessTurnId: turnId,
-          segmentId: segment.segmentId }) : await activeTurnJournalFor(turnId).replay();
+        const childRecords = await activeTurnJournalFor(turnId).replay();
         for (const entry of captured.prepared.body.entries) {
           if ('envelope' in entry) continue;
           const invocation = captured.prepared.body.childInvocations.find((item) => item.invocationId === entry.invocationId
@@ -1323,13 +1216,11 @@ export function createDefaultExecutionComposition(input: {
           if (!invocation) missing('native save child refinement has no actual adopted invocation');
           const source: AdoptedChildSourceV1 = { parentTurn: turn, invocationId: entry.invocationId,
             childTurnId: invocation.childTurnId, deliverySeq: entry.seq, kind: entry.kind,
-            adoptionCommitId: segment ? activeTurnSegmentCommitId(segment.segmentId, `adopted:${entry.invocationId}`)
-              : activeTurnCommitId(turn.turnId, `adopted:${entry.invocationId}`),
-            deliveryCommitId: segment ? activeTurnSegmentCommitId(segment.segmentId, `delivery:${entry.invocationId}`)
-              : activeTurnCommitId(turn.turnId, `delivery:${entry.invocationId}`),
+            adoptionCommitId: activeTurnCommitId(turn.turnId, `adopted:${entry.invocationId}`),
+            deliveryCommitId: activeTurnCommitId(turn.turnId, `delivery:${entry.invocationId}`),
             refinedDelivery: entry.refinedDelivery, preCallCheckpointRef: invocation.checkpointReceiptRef,
             ...(invocation.postReviewCheckpointRef === undefined ? {} : { postReviewCheckpointRef: invocation.postReviewCheckpointRef }) };
-          if (!segment) await materializeAdoptedChildSource({ source, records: childRecords, rawContent });
+          await materializeAdoptedChildSource({ source, records: childRecords, rawContent });
           adoptedChildren.push(source);
         }
         const intent: NativeSaveIntentV1 = {
@@ -1352,20 +1243,7 @@ export function createDefaultExecutionComposition(input: {
           historyPublication: { key: semanticKey, exactLookup: { scope: allocation.scope, checkpoint: key.checkpoint,
             publicationReceiptRef: `history:${checkpoint.id.value}` } },
         };
-        if (segmentSource) {
-          const segmentIntent: NativeSegmentSaveIntentV2 = { key: { ...key, version: 2,
-              segment: { segmentId: segmentSource.opened.segmentId, openedCommitRef: segmentSource.openedCommitRef } },
-            source: segmentSource, ownerId: intent.ownerId, inputIntentDigest: intent.inputIntentDigest,
-            recoveryResponsibilityRef: intent.recoveryResponsibilityRef, unresolvedOperationRefs: intent.unresolvedOperationRefs,
-            rawTurnRefs: intent.rawTurnRefs, laterErrorRefs: intent.laterErrorRefs,
-            recoveryAssets: { source: segmentSource, boundaryId, captureRef: captured.captureRef },
-            checkpoint: intent.checkpoint, closure: intent.closure,
-            contextView: { source: segmentSource, acceptance: intent.contextView.accepted.acceptance,
-              semantics: intent.contextView.accepted.semantics,
-              adoptedChildren: adoptedChildren.map((child) => ({ ...child, segmentId: segmentSource.opened.segmentId })),
-              recovery: intent.contextView.accepted.recovery } };
-          saveIntent = segmentIntent;
-        } else saveIntent = intent;
+        saveIntent = intent;
         const saved = await native.save(saveIntent);
         if (saved.state !== 'complete') throw new AppLifecycleError('execution.native-save.pending',
           `native save is ${saved.state}: ${canonicalJsonStringify(saved)}`,
@@ -1476,8 +1354,7 @@ export function createDefaultExecutionComposition(input: {
             ...(identity.taskFlow === undefined ? {} : { taskFlow: identity.taskFlow }), refinedResults,
             allocation: { operationId: allocation.operationId, cycleId: allocation.scope.cycleId!,
               executionEpoch: allocation.executionEpoch },
-            capabilityScope: declaredCapabilityScope,
-            ...(segmentSource === undefined ? {} : { segmentSource }) });
+            capabilityScope: declaredCapabilityScope });
         }
         // Resolve an already returned duty before selecting another Provider.
         // The Runtime duty itself enforces no duplicate unknown invocation.
@@ -1933,7 +1810,7 @@ export function createDefaultExecutionComposition(input: {
   }
   // The Runtime cold producer is the exact five-port binding; this annotation
   // keeps the App composition from drifting from `RuntimeColdExecutionProducer`.
-  const coldProducer: RuntimeColdExecutionProducer = { readColdExecutionSource, admitSegment,
+  const coldProducer: RuntimeColdExecutionProducer = { readColdExecutionSource,
     readIncarnationBinding, recoverOriginalTurn, createResumedExecutionDriver };
   return { currentStateFacts, admitExecution, createExecutionDriver, preparedExecutionStop,
     closeRetainedTransientRetryProvider: async (allocation: RuntimeExecutionAllocation) => {

@@ -1,7 +1,7 @@
 import {
   assertSameScope, canonicalJsonStringify, id, type AdmittedTurn, type Checkpoint, type EvidenceRef, type WorkAssignment,
 } from '../../../contracts/src/index.js';
-import type { ActiveTurnContext, ActiveTurnSegmentContext } from '../../../runtime/src/context/active-turn-context.js';
+import type { ActiveTurnContext } from '../../../runtime/src/context/active-turn-context.js';
 import { completeCheckpoint, recallCheckpoint, sameCheckpoint } from '../../../runtime/src/checkpoints/coordinator.js';
 import type { CheckpointJournalPort, CommittedCheckpointRecord } from '../../../runtime/src/checkpoints/ports.js';
 import type { RegisteredParentChildCall } from '../../../runtime/src/orchestration/types.js';
@@ -9,7 +9,7 @@ import type { AppChildCheckpointPort } from './child-producer.js';
 
 export interface AppChildCheckpointAdapterInput {
   readonly store: CheckpointJournalPort;
-  readonly parent: ActiveTurnContext | ActiveTurnSegmentContext;
+  readonly parent: ActiveTurnContext;
   readonly originalAdmittedTurn: AdmittedTurn;
   readonly recoveryStateRef: EvidenceRef;
 }

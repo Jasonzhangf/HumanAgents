@@ -230,14 +230,8 @@ function sameAllocation(left: RuntimeExecutionAllocation, right: RuntimeExecutio
 function factOf(record: JournalRecord): PreparedExecutionStopFact | null {
   if (record.kind !== 'event' || record.payload?.kind !== PAYLOAD_KIND) return null;
   const fact = record.payload.fact;
-  if (fact === null || typeof fact !== 'object' || Array.isArray(fact)
-    || typeof (fact as { readonly kind?: unknown }).kind !== 'string') {
-    throw stopError(
-      'prepared-execution-stop.record-corrupt',
-      'a prepared-stop record has no typed fact payload',
-      'preserve the Organ Journal and reconcile the corrupt prepared-stop fact',
-    );
-  }
+  assertStop(fact !== null && typeof fact === 'object' && !Array.isArray(fact) && typeof (fact as { readonly kind?: unknown }).kind === 'string',
+    'prepared-execution-stop.record-corrupt', 'a prepared-stop record has no typed fact payload', 'preserve the Organ Journal and reconcile the corrupt prepared-stop fact');
   return fact as PreparedExecutionStopFact;
 }
 
@@ -246,64 +240,39 @@ function factEntry(record: JournalRecord): FactEntry | null {
   return fact === null ? null : { record, ref: commitRef(record), fact };
 }
 
-function findRequestedBySelector(
+type RequestedEntry = FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>>;
+
+function findRequested(
   records: readonly JournalRecord[],
-  selector: PreparedExecutionStopSelector,
-): FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>> | null {
+  predicate: (entry: RequestedEntry) => boolean,
+  conflictMessage = 'the Organ Journal contains more than one prepared-stop request for the same execution',
+): RequestedEntry | null {
   const matches = records
     .map(factEntry)
-    .filter((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>> =>
-      entry?.fact.kind === 'requested'
-      && sameScopedId(entry.fact.allocation.taskId, selector.taskId)
-      && sameScopedId(entry.fact.allocation.operationId, selector.operationId)
-      && entry.fact.allocation.executionEpoch === selector.executionEpoch);
-  if (matches.length > 1) {
-    throw stopError(
-      'prepared-execution-stop.request-conflict',
-      'the Organ Journal contains more than one prepared-stop request for the same execution',
-      'reconcile the duplicate request before reading or settling it',
-    );
-  }
+    .filter((entry): entry is RequestedEntry => entry?.fact.kind === 'requested')
+    .filter(predicate);
+  assertStop(matches.length <= 1, 'prepared-execution-stop.request-conflict', conflictMessage, 'reconcile the duplicate request before reading or settling it');
   return matches[0] ?? null;
 }
 
-function findRequestedByCommit(
-  records: readonly JournalRecord[],
-  ref: JournalCommitRef,
-): FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>> | null {
+const findRequestedBySelector = (records: readonly JournalRecord[], selector: PreparedExecutionStopSelector): RequestedEntry | null =>
+  findRequested(records, (e) => sameScopedId(e.fact.allocation.taskId, selector.taskId)
+    && sameScopedId(e.fact.allocation.operationId, selector.operationId)
+    && e.fact.allocation.executionEpoch === selector.executionEpoch);
+
+function findRequestedByCommit(records: readonly JournalRecord[], ref: JournalCommitRef): RequestedEntry | null {
   const record = records.find((candidate) => candidate.commitId === ref.commitId);
   if (record === undefined) return null;
   const entry = factEntry(record);
-  if (entry === null || entry.fact.kind !== 'requested' || !sameRef(entry.ref, ref)) {
-    throw stopError(
-      'prepared-execution-stop.request-mismatch',
-      'the prepared-stop request reference does not resolve to its committed request fact',
-      'read the original request from the Organ Journal before continuing',
-    );
-  }
-  return entry as FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>>;
+  assertStop(entry !== null && entry.fact.kind === 'requested' && sameRef(entry.ref, ref),
+    'prepared-execution-stop.request-mismatch', 'the prepared-stop request reference does not resolve to its committed request fact',
+    'read the original request from the Organ Journal before continuing');
+  return entry as RequestedEntry;
 }
 
-function findRequestedByOperation(
-  records: readonly JournalRecord[],
-  taskId: TaskId,
-  operationId: OperationId,
-): FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>> | null {
-  const matches = records
-    .map(factEntry)
-    .filter((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>> =>
-      entry?.fact.kind === 'requested'
-      && sameScopedId(entry.fact.allocation.taskId, taskId)
-      && sameScopedId(entry.fact.allocation.operationId, operationId));
-  if (matches.length > 1) {
-    throw stopError(
-      'prepared-execution-stop.request-conflict',
-      'the Organ Journal contains more than one prepared-stop request for the same parent operation',
-      'reconcile the duplicate request before settling it',
-    );
-  }
-  return matches[0] ?? null;
-}
+const findRequestedByOperation = (records: readonly JournalRecord[], taskId: TaskId, operationId: OperationId): RequestedEntry | null =>
+  findRequested(records, (e) => sameScopedId(e.fact.allocation.taskId, taskId) && sameScopedId(e.fact.allocation.operationId, operationId),
+    'the Organ Journal contains more than one prepared-stop request for the same parent operation');
 
 function collectBundle(
   records: readonly JournalRecord[],
@@ -947,29 +916,25 @@ export class PreparedExecutionStop {
     return receipt;
   }
 
+  private async appendFact(scope: ScopeRef, commitId: string, fact: PreparedExecutionStopFact): Promise<JournalCommitRef> {
+    return await this.journal.transaction(
+      () => ({ commitId }),
+      async (plan, append) => commitRef(await append({
+        commitId: plan.commitId, kind: 'event', scope,
+        payload: { kind: PAYLOAD_KIND, fact } satisfies { readonly kind: typeof PAYLOAD_KIND; readonly fact: PreparedExecutionStopFact },
+      })),
+    );
+  }
+
   private async commitAcquisition(
     lease: PreparedExecutionStopPreparationLease,
     commitId: string,
     custody: ProviderCustody,
   ): Promise<JournalCommitRef> {
-    const ref = await this.journal.transaction(
-      () => ({ commitId }),
-      async (plan, append) => {
-        const record = await append({
-          commitId: plan.commitId,
-          kind: 'event',
-          scope: lease.allocation.scope,
-          payload: {
-            kind: PAYLOAD_KIND,
-            fact: {
-              kind: 'resource-acquired',
-              resource: { preparation: lease.preparation, binding: custody.composition.binding },
-            } satisfies PreparedExecutionStopFact,
-          },
-        });
-        return commitRef(record);
-      },
-    );
+    const ref = await this.appendFact(lease.allocation.scope, commitId, {
+      kind: 'resource-acquired',
+      resource: { preparation: lease.preparation, binding: custody.composition.binding },
+    });
     custody.acquisition = ref;
     return ref;
   }
@@ -979,24 +944,10 @@ export class PreparedExecutionStop {
     acquisition: JournalCommitRef,
     custody: ProviderCustody,
   ): Promise<JournalCommitRef> {
-    const closedCommitId = commitIdFor(lease.allocation, `resource-closed:${acquisition.commitId}`);
     const receipt = await this.closePhysical(custody);
-    const ref = await this.journal.transaction(
-      () => ({ commitId: closedCommitId }),
-      async (plan, append) => {
-        const record = await append({
-          commitId: plan.commitId,
-          kind: 'event',
-          scope: lease.allocation.scope,
-          payload: {
-            kind: PAYLOAD_KIND,
-            fact: { kind: 'resource-closed', acquisition, receipt } satisfies PreparedExecutionStopFact,
-          },
-        });
-        return commitRef(record);
-      },
-    );
-    return ref;
+    return await this.appendFact(lease.allocation.scope, commitIdFor(lease.allocation, `resource-closed:${acquisition.commitId}`), {
+      kind: 'resource-closed', acquisition, receipt,
+    });
   }
 
   private async commitLeft(
@@ -1009,27 +960,19 @@ export class PreparedExecutionStop {
         const existing = records.find((record) => record.commitId === commitId);
         if (existing === undefined) return { kind: 'append' as const, commitId };
         const entry = factEntry(existing);
-        if (entry?.fact.kind !== 'preparation-left'
-          || !sameRef(entry.fact.preparation, lease.preparation)
-          || (entry.fact.outcome !== 'prepared' && entry.fact.outcome !== 'failed')) {
-          throw stopError('prepared-execution-stop.preparation-mismatch',
-            'the existing preparation-left does not resolve to this exact preparation',
-            'reconcile the durable preparation before releasing its lease');
-        }
-        // A prior successful append can lose its acknowledgement. Preserve its
-        // actual outcome instead of replacing a prepared fact with failed.
+        assertStop(entry?.fact.kind === 'preparation-left'
+          && sameRef(entry.fact.preparation, lease.preparation)
+          && (entry.fact.outcome === 'prepared' || entry.fact.outcome === 'failed'),
+          'prepared-execution-stop.preparation-mismatch',
+          'the existing preparation-left does not resolve to this exact preparation',
+          'reconcile the durable preparation before releasing its lease');
         return { kind: 'existing' as const };
       },
       async (plan, append) => {
         if (plan.kind === 'existing') return;
         await append({
-          commitId: plan.commitId,
-          kind: 'event',
-          scope: lease.allocation.scope,
-          payload: {
-            kind: PAYLOAD_KIND,
-            fact: { kind: 'preparation-left', preparation: lease.preparation, outcome } satisfies PreparedExecutionStopFact,
-          },
+          commitId: plan.commitId, kind: 'event', scope: lease.allocation.scope,
+          payload: { kind: PAYLOAD_KIND, fact: { kind: 'preparation-left', preparation: lease.preparation, outcome } satisfies PreparedExecutionStopFact },
         });
       },
     );
