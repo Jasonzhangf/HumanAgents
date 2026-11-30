@@ -30,6 +30,7 @@ import type { RequirementEnvelope } from '../../../contracts/src/index.js';
 import type { ExplicitIntake, RejectDraftInput } from '../intake/explicit-intake.js';
 import type { RequirementInbox } from '../intake/requirement-inbox.js';
 import { stableIdentity } from './idempotency.js';
+import { executionPolicyHash } from '../../../core/src/subscription.js';
 
 export class ExplicitBrainRouterError extends Error {
   readonly code:
@@ -1084,7 +1085,7 @@ export interface CompiledExecutionPolicy {
 }
 
 function policyContentHash(definition: ExecutionPolicyDefinition): string {
-  return canonicalJsonStringify(definition);
+  return executionPolicyHash(definition);
 }
 
 /**

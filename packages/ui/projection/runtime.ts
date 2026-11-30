@@ -387,7 +387,7 @@ export function sanitizeUserVisibleOutput(value: string): string {
     .map((line) => {
       return /^证据[：:]\s*$/u.test(line.trim()) ? '' : line;
     });
-  return lines.join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  return lines.join('\n').replace(/\n{3,}/gu, '\n\n');
 }
 
 function toRow(source: RuntimeTaskSnapshotInput): RuntimeTaskRowProjection {

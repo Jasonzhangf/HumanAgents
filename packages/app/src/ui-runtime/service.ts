@@ -10154,7 +10154,7 @@ export class UiRuntimeService {
         const message = error instanceof Error ? error.message : String(error);
         const beforeFailure = this.explicitIntake.exportState();
         try {
-          const cleanSummary = sanitizeUserVisibleOutput(message);
+          const cleanSummary = sanitizeUserVisibleOutput(message).trim();
           this.explicitIntake.recordFailure(snapshot.interactionId, {
             code,
             message,
