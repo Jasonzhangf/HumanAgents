@@ -83,9 +83,7 @@ test('a changed scoped reader cannot retain another scope report for the same ev
   assert.match(text(host), /PROJECT-B/)
 })
 
-// Real relay output repeated the question, internal action and impact in both
-// the task card and the question UI. Keep the completed control call compact.
-test('a completed turn end stays lifecycle-only and creates no tool card', () => {
+test('a completed turn end renders as a semantic tool card', () => {
   const host = new Node('main')
   const toolId = 'humanagent_turn_end'
   const args = { outcome: 'input-required', inputRequest: { question: '选择预发环境？' }, summary: {
@@ -95,8 +93,9 @@ test('a completed turn end stays lifecycle-only and creates no tool card', () =>
     { ...call('end'), toolId, arguments: args },
     { ...result('end'), toolId, outputRef: undefined, outputDigest: undefined },
   ])
-  assert.equal(host.children.length, 0)
-  assert.doesNotMatch(text(host), /已提交待答问题|选择预发环境|内部执行记录|执行成功/)
+  assert.equal(host.children.length, 1)
+  assert.match(text(host), /提交本轮结果与后续安排/)
+  assert.match(text(host), /核对配置文件/)
 })
 
 // Failure mode: the card stays generic after a real report, or a viewport read
@@ -580,5 +579,277 @@ test('mixed operation prose/tool events and multi-request explicit steps stay in
     detail.dispose()
   } finally {
     globalThis.document = prevDoc
+  }
+})
+
+test('toolPresentations preserves all internal and turn-end tools without filtering', async () => {
+  const { toolPresentations } = await import('../../docs/ui/tool-presentation.js')
+  const base = {
+    taskId: { scope: 'interaction', value: 'i-all' },
+    operationId: 'op-all',
+    executionEpoch: 1,
+    turnId: 'turn-all',
+    requestId: 'req-all',
+  }
+  const rows = toolPresentations([
+    { ...base, kind: 'provider.tool', seq: 1, callId: 'c-skills', toolId: 'humanagent.internal.select-skills' },
+    { ...base, kind: 'provider.tool', seq: 2, callId: 'c-diag', toolId: 'humanagent.internal.diagnose-task' },
+    { ...base, kind: 'provider.tool', seq: 3, callId: 'c-submit', toolId: 'humanagent.internal.submit-turn' },
+    { ...base, kind: 'provider.tool', seq: 4, callId: 'c-end', toolId: 'humanagent.turn.end' },
+  ])
+  assert.deepEqual(rows.map((r) => r.call?.toolId), [
+    'humanagent.internal.select-skills',
+    'humanagent.internal.diagnose-task',
+    'humanagent.internal.submit-turn',
+    'humanagent.turn.end',
+  ])
+})
+
+test('renderMainTopic renders full multi-line markdown reply in history summary without truncation', async () => {
+  const prevDoc = globalThis.document
+  const prevHTMLElement = globalThis.HTMLElement
+  const prevWindow = globalThis.window
+  class MockNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase()
+      this.children = []
+      this.dataset = {}
+      this.style = {}
+      this.classList = {
+        add: (...names) => {
+          const cur = new Set(String(this.className || '').split(/\s+/).filter(Boolean))
+          for (const n of names) cur.add(n)
+          this.className = [...cur].join(' ')
+        },
+        remove: (...names) => {
+          const cur = new Set(String(this.className || '').split(/\s+/).filter(Boolean))
+          for (const n of names) cur.delete(n)
+          this.className = [...cur].join(' ')
+        },
+        contains: (name) => String(this.className || '').split(/\s+/).includes(name),
+      }
+      this._text = ''
+    }
+    get textContent() {
+      return this.children.length > 0 ? this.children.map((c) => c.textContent).join('') : this._text
+    }
+    set textContent(v) {
+      this.children = []
+      this._text = String(v ?? '')
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n.remove === 'function') n.remove()
+        n.parentElement = this
+        this.children.push(n)
+      }
+    }
+    prepend(...nodes) {
+      for (const n of [...nodes].reverse()) {
+        if (typeof n.remove === 'function') n.remove()
+        n.parentElement = this
+        this.children.unshift(n)
+      }
+    }
+    insertBefore(n, before) {
+      if (typeof n.remove === 'function') n.remove()
+      n.parentElement = this
+      const idx = before ? this.children.indexOf(before) : -1
+      if (idx === -1) this.children.push(n)
+      else this.children.splice(idx, 0, n)
+    }
+    after(...nodes) {
+      if (!this.parentElement) return
+      const idx = this.parentElement.children.indexOf(this)
+      for (let i = 0; i < nodes.length; i += 1) {
+        const n = nodes[i]
+        if (typeof n.remove === 'function') n.remove()
+        n.parentElement = this.parentElement
+        this.parentElement.children.splice(idx + 1 + i, 0, n)
+      }
+    }
+    replaceWith(n) {
+      if (!this.parentElement) return
+      const idx = this.parentElement.children.indexOf(this)
+      if (idx !== -1) {
+        n.parentElement = this.parentElement
+        this.parentElement.children[idx] = n
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = []
+      this.append(...nodes)
+    }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx !== -1) this.parentElement.children.splice(idx, 1)
+      }
+      this.parentElement = undefined
+    }
+    setAttribute(k, v) { this[k] = v }
+    addEventListener() {}
+    removeEventListener() {}
+    get childElementCount() { return this.children.length }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    closest() { return null }
+    contains(other) {
+      if (other === this) return true
+      return this.children.some((c) => typeof c.contains === 'function' && c.contains(other))
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    querySelectorAll(sel) {
+      const classes = sel.match(/\.[A-Za-z0-9_-]+/g)?.map((s) => s.slice(1)) ?? []
+      const attrMatch = /\[data-([a-z-]+)\]/.exec(sel)
+      const out = []
+      const visit = (node) => {
+        for (const c of node.children) {
+          const okClasses = classes.every((cls) => String(c.className || '').split(/\s+/).includes(cls))
+          const okAttr = !attrMatch || c.dataset?.[attrMatch[1].replace(/-([a-z])/g, (_, l) => l.toUpperCase())] !== undefined
+          if (classes.length > 0 && okClasses && okAttr) out.push(c)
+          visit(c)
+        }
+      }
+      visit(this)
+      return out
+    }
+  }
+  globalThis.HTMLElement = MockNode
+  globalThis.window = { setInterval: () => 1, clearInterval() {} }
+  globalThis.document = {
+    createElement: (tag) => new MockNode(tag),
+    createTextNode: (text) => {
+      const n = new MockNode('#text')
+      n.textContent = text
+      return n
+    },
+    activeElement: null,
+  }
+  try {
+    const { renderMainTopic, disposeMainTopic } = await import('../../docs/ui/main-topic.js')
+    const host = new MockNode('div')
+    const longTail = 'END_OF_FULL_MARKDOWN_REPLY'
+    const fullMarkdown = [
+      '已检查：**任务已经执行完成**。',
+      '',
+      '## 核验结论',
+      '- 状态：`succeeded`',
+      '  - 子项：**嵌套明细**',
+      `- 详情：${'正文补充说明 '.repeat(30)}${longTail}`,
+      '',
+      '| 指标 | 结果 |',
+      '| --- | --- |',
+      '| 执行 | `ok` |',
+    ].join('\n')
+    renderMainTopic(host, {
+      surface: 'main-topic',
+      projectKey: 'alex',
+      projectName: 'Alex',
+      workspaceCwd: '/tmp',
+      agentName: 'Alex',
+      topicName: '主话题',
+      mode: 'rcc',
+      turns: [
+        { turnId: 'user:i1', role: 'user', kind: 'message', text: '检查任务', interactionId: 'i1' },
+        { turnId: 'reply:i1', role: 'jenny', kind: 'message', text: fullMarkdown, interactionId: 'i1' },
+      ],
+      rounds: [{
+        roundKey: 'interaction:i1',
+        interactionId: 'i1',
+        lane: 'history',
+        removable: true,
+        userText: '检查任务',
+        summary: { text: '已检查：任务已经执行完成。 核验结论…', source: 'answer-excerpt', sourceRef: 'reply:i1' },
+        checkpoint: { outcome: 'status-only', summary: '已检查：任务已经执行完成。 核验结论…', ref: 'explicit-journal:i1:1' },
+        messageRefs: ['user:i1', 'reply:i1'],
+      }],
+      tasks: [],
+    })
+    const summaryEl = host.querySelector('.mt-history-summary')
+    assert.ok(summaryEl)
+    assert.ok(summaryEl.textContent.includes(longTail), 'history summary must preserve full untruncated reply')
+    assert.ok(summaryEl.children.some((c) => c.tagName === 'H4' && c.textContent.includes('核验结论')), 'heading must render as heading node')
+    assert.ok(summaryEl.children.some((c) => c.tagName === 'UL' && c.children.some((li) => li.children.some((sub) => sub.tagName === 'UL'))), 'nested list must preserve hierarchy')
+    assert.ok(summaryEl.children.some((c) => c.tagName === 'TABLE' && c.children.some((part) => part.tagName === 'TBODY')), 'table must render as <table>')
+    assert.equal(summaryEl.textContent.includes('**'), false, 'raw markdown markers must not leak literally')
+    assert.equal(summaryEl.textContent.includes('## '), false, 'raw heading markers must not leak literally')
+
+    // Link-prefixed long reply keeps full untruncated link and body via summary.sourceRef
+    const linkLongTail = 'LINK_TAIL_FULL_BODY'
+    const linkMarkdown = `[文档说明](https://example.com/spec) 补充：${'长正文段落 '.repeat(35)}${linkLongTail}`
+    renderMainTopic(host, {
+      surface: 'main-topic',
+      projectKey: 'alex',
+      projectName: 'Alex',
+      workspaceCwd: '/tmp',
+      agentName: 'Alex',
+      topicName: '主话题',
+      mode: 'rcc',
+      turns: [
+        { turnId: 'user:i2', role: 'user', kind: 'message', text: '看文档', interactionId: 'i2' },
+        { turnId: 'reply:i2', role: 'jenny', kind: 'message', text: linkMarkdown, interactionId: 'i2' },
+      ],
+      rounds: [{
+        roundKey: 'interaction:i2',
+        interactionId: 'i2',
+        lane: 'history',
+        removable: true,
+        userText: '看文档',
+        summary: { text: '文档说明 补充：长正文段落…', source: 'answer-excerpt', sourceRef: 'reply:i2' },
+        messageRefs: ['user:i2', 'reply:i2'],
+      }],
+      tasks: [],
+    })
+    const linkSummaryEl = host.querySelector('.mt-history-summary')
+    assert.ok(linkSummaryEl.textContent.includes(linkLongTail), 'link-prefixed reply must render full body via sourceRef')
+    assert.equal(linkSummaryEl.children.some((c) => c.children?.some((child) => child.tagName === 'A')), false, 'summary button must not nest interactive <a> elements')
+    assert.ok(linkSummaryEl.children.some((c) => c.children?.some((child) => child.tagName === 'SPAN' && child.className === 'mt-md-link')), 'summary button still styles link label cleanly')
+
+    // recorded-summary from task: ref must not be overwritten by an unrelated status/reply turn
+    renderMainTopic(host, {
+      surface: 'main-topic',
+      projectKey: 'alex',
+      projectName: 'Alex',
+      workspaceCwd: '/tmp',
+      agentName: 'Alex',
+      topicName: '主话题',
+      mode: 'rcc',
+      turns: [
+        { turnId: 'user:i3', role: 'user', kind: 'message', text: '任务检查', interactionId: 'i3' },
+        { turnId: 'status:i3', role: 'jenny', kind: 'status', text: 'UNRELATED_STATUS_TURN', interactionId: 'i3' },
+      ],
+      rounds: [{
+        roundKey: 'interaction:i3',
+        interactionId: 'i3',
+        lane: 'history',
+        removable: true,
+        userText: '任务检查',
+        summary: { text: 'RECORDED_CHECKPOINT_SUMMARY', source: 'recorded-summary', sourceRef: 'task:scheduled-task-1' },
+        messageRefs: ['user:i3', 'status:i3'],
+      }],
+      tasks: [],
+    })
+    const recordedEl = host.querySelector('.mt-history-summary')
+    assert.ok(recordedEl.textContent.includes('RECORDED_CHECKPOINT_SUMMARY'))
+    assert.equal(recordedEl.textContent.includes('UNRELATED_STATUS_TURN'), false)
+
+    // Tool-owned timeline prose containing Markdown must render formatted DOM elements instead of literal **
+    const proseHost = new MockNode('div')
+    renderToolBody(proseHost, [], undefined, {
+      finished: true,
+      textEvents: [{ key: 'step:text', seq: 1, text: '## 结论\n已确认：**执行完成**，输出 `ok`。' }],
+    })
+    const liveProse = proseHost.querySelector('.mt-live-prose')
+    assert.ok(liveProse)
+    assert.equal(liveProse.tagName, 'DIV')
+    assert.equal(liveProse.textContent.includes('**'), false)
+    assert.ok(liveProse.children.some((c) => c.tagName === 'H4' && c.textContent.includes('结论')))
+    assert.ok(liveProse.children.some((c) => c.children?.some((child) => child.tagName === 'STRONG' && child.textContent === '执行完成')))
+    disposeToolBody(proseHost)
+    disposeMainTopic(host)
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.HTMLElement = prevHTMLElement
+    globalThis.window = prevWindow
   }
 })

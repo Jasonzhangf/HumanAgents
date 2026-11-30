@@ -194,8 +194,8 @@ try {
   await page.locator('[data-turn-id="turn-live"]').waitFor({ timeout: 8000 })
   const requestMetadata = await page.locator('.mt-request-metadata').innerText()
   assert.match(requestMetadata, /任务接单/)
-  assert.equal(await page.locator('.tool-card[data-tool-id="select-skills"]').count(), 0,
-    'skill selection is request preparation, not a business tool card')
+  assert.equal(await page.locator('.tool-card[data-tool-id="humanagent.internal.select-skills"]').count(), 1,
+    'skill selection renders as a visible tool card alongside request metadata')
 
   const sameInput = '确认项目发布条件'
   await page.locator('textarea[name=rawInput]').fill(sameInput)
@@ -217,7 +217,7 @@ try {
   await firstBashCard.waitFor({ timeout: 8000 })
   assert.equal(await firstBashCard.getAttribute('data-status'), 'pending')
   await page.locator('.mt-stream .mt-live-prose', { hasText: '正在检查项目发布条件并核对配置。' }).waitFor({ timeout: 8000 })
-  assert.match(await page.locator('.mt-stream .tool-card[data-tool-class="internal-helper"]').innerText(), /读取任务结果.*预算任务/s)
+  assert.match(await page.locator('.mt-stream .tool-card[data-tool-id="humanagent.internal.read-task-result"]').innerText(), /读取任务结果.*预算任务/s)
   assert.equal(await page.locator('textarea[name=rawInput]').isEnabled(), true,
     'a running first input does not lock the composer')
   assert.equal(await page.locator('#entry-form button[type="submit"]').isEnabled(), true)

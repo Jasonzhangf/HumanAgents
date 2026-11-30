@@ -1,4 +1,5 @@
 import { api, appendPairingEntry, clearNode, element, formatTime, taskControlHref } from './runtime-shell.js'
+import { renderMarkdown } from './markdown.js'
 import { conversationStatus, createConversationStatusClock } from './conversation-status.js'
 import * as callUsageFooter from './call-usage-footer.js'
 import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
@@ -487,7 +488,19 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
   else if (previousQuote) previousQuote.remove()
   else if (quote) bubble.prepend(quote)
   const text = bubble.querySelector('.mt-text')
-  if (text.textContent !== turn.text) text.textContent = turn.text
+  const rawTurnText = typeof turn.text === 'string' ? turn.text : ''
+  if (turn.role !== 'user' && turn.kind !== 'dispatch') {
+    if (text.dataset.markdownSource !== rawTurnText || !text.classList.contains('mt-markdown')) {
+      text.dataset.markdownSource = rawTurnText
+      text.classList.add('mt-markdown')
+      if (rawTurnText === '') clearNode(text)
+      else renderMarkdown(text, rawTurnText, { prefix: 'mt-md' })
+    }
+  } else {
+    delete text.dataset.markdownSource
+    text.classList.remove('mt-markdown')
+    if (text.textContent !== rawTurnText) text.textContent = rawTurnText
+  }
   bubble.querySelector('.mt-task-document')?.remove()
   if (turn.documentText && !turn.dispatchTask) {
     const documentDetail = element('details', undefined, 'mt-task-document')
@@ -627,7 +640,7 @@ function updateTurn(article, turn, project, onAnswer, host, answeredRequestIds, 
     control.form.remove()
     answerControls.delete(article)
   }
-  text.hidden = text.textContent === ''
+  text.hidden = rawTurnText === ''
   bubble.hidden = text.hidden && bubble.childElementCount === 1
   return article
 }
@@ -680,7 +693,33 @@ function renderHistoryRound(round, turns, topicState, scope, previous) {
     row.append(button)
   }
   button.dataset.roundKey = round.roundKey
-  button.querySelector('.mt-history-summary').textContent = round.summary?.text || '本轮已结束，未记录可展示的摘要'
+  const rawSummaryText = round.summary?.text
+  const hasSourceRef = typeof round.summary?.sourceRef === 'string' && round.summary.sourceRef.trim() !== ''
+  const sourceMatchedTurn = hasSourceRef
+    ? turns.find(turn => turn.turnId === round.summary.sourceRef && typeof turn.text === 'string' && turn.text.trim() !== '')
+    : undefined
+  const unreferencedReplyTurn = hasSourceRef
+    ? undefined
+    : ([...turns].reverse().find(turn =>
+      turn.role !== 'user' && turn.kind !== 'draft' && typeof turn.text === 'string' && turn.text.trim() !== '')
+      || [...turns].reverse().find(turn => turn.role !== 'user' && typeof turn.text === 'string' && turn.text.trim() !== ''))
+  const cleanPrefix = (rawSummaryText ?? '').replace(/[*_`#>\s…-]+/g, '').slice(0, 24)
+  const cleanReply = (unreferencedReplyTurn?.text ?? '').replace(/[*_`#>\s\[\]]+/g, '')
+  const useUnreferencedReply = unreferencedReplyTurn !== undefined && (
+    !rawSummaryText
+    || (cleanPrefix !== '' && cleanReply.startsWith(cleanPrefix))
+    || unreferencedReplyTurn.text.trim().replace(/\s+/g, ' ').includes((rawSummaryText ?? '').replace(/…$/, '').slice(0, 40))
+  )
+  const displayReply = sourceMatchedTurn?.text
+    ?? (useUnreferencedReply ? unreferencedReplyTurn.text : undefined)
+    ?? rawSummaryText
+    ?? '本轮已结束，未记录可展示的摘要'
+  const summaryNode = button.querySelector('.mt-history-summary')
+  if (summaryNode.dataset.markdownSource !== displayReply || !summaryNode.classList.contains('mt-markdown')) {
+    summaryNode.dataset.markdownSource = displayReply
+    summaryNode.classList.add('mt-markdown')
+    renderMarkdown(summaryNode, displayReply, { prefix: 'mt-md', interactiveLinks: false })
+  }
   button.onclick = () => {
     topicState.detail = { scope, roundKey: round.roundKey, trigger: button }
     topicState.onOpenHistoryDetail?.(button, round, turns)

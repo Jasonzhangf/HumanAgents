@@ -5,7 +5,7 @@ import type { MainTopicProjection } from '../../packages/ui/projection/main-topi
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { ensureCanonicalProjectInteractionRoot, resolveLegacyExplicitOwner } from '../../packages/app/src/cli.js'
 import { createUiRuntimeRequestDispatcher } from '../../packages/app/src/ui-runtime/server.js'
 import { FakeReplayExecutionRuntimePort, FileCheckpointStore, UiRuntimeJournal, UiRuntimeService } from '../../packages/app/src/ui-runtime/index.js'
@@ -703,5 +703,173 @@ test('canonical project interaction root refuses unverified legacy seed when own
     await assert.rejects(() => readFile(join(rootBRestart, 'sessions', 'explicit-brain.jsonl'), 'utf8'))
   } finally {
     await rm(controlRoot, { recursive: true, force: true })
+  }
+})
+
+test('HTTP scoped task lifecycle routes /diagnose, /resolve-blocker, and /close respect scope=system and scope=project', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-scoped-mgr-http-'))
+  const binding: ProviderBinding = {
+    bindingId: 'binding-scoped-mgr',
+    providerId: 'provider-scoped-mgr',
+    protocol: 'responses',
+    endpointRef: 'http://recorded.test',
+    modelRef: 'model-scoped-mgr',
+    configDigest: 'sha256:scoped-mgr-config',
+    capabilityDigest: 'sha256:scoped-mgr-cap',
+  }
+  const organId = id('organ', 'organ-scoped-mgr')
+  function makeService(name: string) {
+    const journal = new UiRuntimeJournal(join(root, name, 'journal.jsonl'))
+    return new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      ...(name === 'alex' ? {} : { projectKey: name }),
+      binding,
+      port: new FakeReplayExecutionRuntimePort({ binding }),
+      providerState: 'ready',
+      journal,
+      closurePort: journal,
+      checkpointStoreFor: (_taskId, _cycleId) => new FileCheckpointStore(join(root, name, 'checkpoint.jsonl')),
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true } },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true } },
+      },
+      memory: { coordinator: new MemoryCoordinator(), backend: new DeterministicMemoryBackend(), projectKey: name },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          return { kind: 'answer', answer: `${name}:${input.rawInput}`, normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [] }
+        },
+      },
+    })
+  }
+  try {
+    const alexService = makeService('alex')
+    const projectService = makeService('project-a')
+    const alexTask = await alexService.createTask({ title: 'Alex 系统任务', directive: 'diagnose and close in system scope' })
+    const projectTask = await projectService.createTask({ title: 'Project A 任务', directive: 'close in project scope' })
+    const backend = new ScopedConversationBackend({
+      descriptors: [
+        { scope: { kind: 'alex' }, scopeKey: 'alex', canonicalAddress: 'machine.CEO', agentId: 'alex-agent', role: 'ceo' },
+        { scope: { kind: 'project', projectKey: 'project-a' }, scopeKey: 'project:project-a', canonicalAddress: 'machine.project-a.Jenny', agentId: 'jenny-agent', role: 'project-lead', projectKey: 'project-a', workspaceCwd: '/tmp/project-a' },
+      ],
+      sessions: new Map([['alex', scopedSessionFromUiRuntime(alexService)], ['project:project-a', scopedSessionFromUiRuntime(projectService)]]),
+      stateRoot: join(root, 'scope-state'),
+      legacyBinding: CONFIRMED_LEGACY_ALEX_BINDING,
+    })
+    const dispatcher = memoryDispatcher(backend)
+    const call = (path: string, method = 'GET', body?: string) => memoryCall(dispatcher, path, method, body)
+    const unbackedDispatcher = createUiRuntimeRequestDispatcher({
+      service: alexService,
+      accessControl: {
+        readProductPrincipalOwner: () => 'test-principal',
+        verifySession: async () => ({ state: 'valid', session: { sessionId: 'test-session', sessionGeneration: 1, issuedAt: Date.now(), expiresAt: Date.now() + 60_000 } }),
+        readPersistedGeneration: async () => 1,
+        isExpired: () => false,
+        nextExpiryDelayMs: () => undefined,
+      } as never,
+      productRoot: join(root, 'unbacked-product'),
+      uiRoot: join(root, 'unbacked-ui'),
+      isClosing: () => false,
+    })
+    const unbackedServer = createServer(unbackedDispatcher.listener)
+    const liveServer = createServer(dispatcher.listener)
+    await new Promise<void>((resolve) => unbackedServer.listen(0, '127.0.0.1', () => resolve()))
+    await new Promise<void>((resolve) => liveServer.listen(0, '127.0.0.1', () => resolve()))
+    const unbackedAddr = unbackedServer.address() as { port: number }
+    const liveAddr = liveServer.address() as { port: number }
+    const unbackedBase = `http://127.0.0.1:${unbackedAddr.port}`
+    const liveBase = `http://127.0.0.1:${liveAddr.port}`
+    const authHeaders = { 'content-type': 'application/json', cookie: 'humanagent_session=test' }
+    try {
+      const unbackedProjectClose = await fetch(`${unbackedBase}/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/close?projectKey=project-a`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ outcome: 'cancelled', reason: 'must reject absent backend' }),
+      })
+      assert.equal(unbackedProjectClose.status, 503)
+      const unbackedBody = await unbackedProjectClose.json() as { error?: { code?: string } }
+      assert.equal(unbackedBody.error?.code, 'conversation.scope.unavailable')
+
+      const unbackedEmptyKey = await fetch(`${unbackedBase}/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/diagnose?projectKey=`, {
+        headers: { cookie: 'humanagent_session=test' },
+      })
+      assert.equal(unbackedEmptyKey.status, 400)
+
+      const dupScope = await call(`/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/diagnose?scope=project&scope=alex&projectKey=project-a`)
+      assert.equal(dupScope.status, 400)
+      assert.equal((dupScope.body.error as { code?: string }).code, 'conversation.scope.invalid')
+
+      const dupProjectKey = await call(`/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/close?scope=project&projectKey=project-a&projectKey=project-b`, 'POST', '{}')
+      assert.equal(dupProjectKey.status, 400)
+      assert.equal((dupProjectKey.body.error as { code?: string }).code, 'conversation.scope.invalid')
+
+      const diagWrongMethod = await call(`/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/diagnose?scope=system`, 'POST', '{}')
+      assert.equal(diagWrongMethod.status, 501)
+      assert.equal((diagWrongMethod.body.error as { code?: string }).code, 'conversation.scope.unsupported')
+
+      const closeWrongMethod = await call(`/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/close?scope=system`, 'GET')
+      assert.equal(closeWrongMethod.status, 501)
+      assert.equal((closeWrongMethod.body.error as { code?: string }).code, 'conversation.scope.unsupported')
+
+      const crossScopeDiag = await call(`/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/diagnose?scope=project&projectKey=project-a`)
+      assert.equal(crossScopeDiag.status, 404)
+
+      const crossScopeResolve = await call(
+        `/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/resolve-blocker?scope=project&projectKey=project-a`,
+        'POST',
+        JSON.stringify({ resolution: 'cross scope resolve' }),
+      )
+      assert.equal(crossScopeResolve.status, 404)
+
+      const crossScopeClose = await call(
+        `/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/close?scope=project&projectKey=project-a`,
+        'POST',
+        JSON.stringify({ outcome: 'cancelled', reason: 'cross scope close' }),
+      )
+      assert.equal(crossScopeClose.status, 404)
+
+      const diagAlexRes = await fetch(`${liveBase}/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/diagnose?scope=system`, {
+        headers: { cookie: 'humanagent_session=test' },
+      })
+      assert.equal(diagAlexRes.status, 200)
+      const diagAlexJson = await diagAlexRes.json() as { blockerCategory?: string }
+      assert.equal(diagAlexJson.blockerCategory, 'none')
+
+      const resolveWrongMethod = await call(`/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/resolve-blocker?scope=system`, 'GET')
+      assert.equal(resolveWrongMethod.status, 501)
+
+      const resolveAlexRes = await fetch(`${liveBase}/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/resolve-blocker?scope=system`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ resolution: 'verified in system scope' }),
+      })
+      assert.equal(resolveAlexRes.status, 200)
+
+      const closeAlexRes = await fetch(`${liveBase}/api/tasks/${encodeURIComponent(alexTask.taskId.value)}/close?scope=system`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ outcome: 'cancelled', reason: 'system scope close verification' }),
+      })
+      assert.equal(closeAlexRes.status, 200)
+      const closeAlexJson = await closeAlexRes.json() as { outcome?: string; snapshot?: { state?: string } }
+      assert.equal(closeAlexJson.outcome, 'cancelled')
+      assert.equal(closeAlexJson.snapshot?.state, 'cancelled')
+
+      const closeProject = await call(
+        `/api/tasks/${encodeURIComponent(projectTask.taskId.value)}/close?scope=project&projectKey=project-a`,
+        'POST',
+        JSON.stringify({ outcome: 'cancelled', reason: 'project scope close verification' }),
+      )
+      assert.equal(closeProject.status, 200)
+      assert.equal(closeProject.body.outcome, 'cancelled')
+      assert.equal((closeProject.body.snapshot as { state?: string }).state, 'cancelled')
+    } finally {
+      unbackedServer.closeIdleConnections?.()
+      liveServer.closeIdleConnections?.()
+      await new Promise<void>((resolve) => unbackedServer.close(() => resolve()))
+      await new Promise<void>((resolve) => liveServer.close(() => resolve()))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

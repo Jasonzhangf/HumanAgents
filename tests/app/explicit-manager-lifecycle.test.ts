@@ -567,16 +567,62 @@ test('authorization accepts Chinese manager/continuation inputs while rejecting 
     await service.hydrate();
 
     const svcAny = service as unknown as {
-      isExplicitTaskContinuationAuthorized(interaction: { readonly rawInput: string }): boolean;
+      isExplicitTaskContinuationAuthorized(
+        interaction: { readonly rawInput: string },
+        resolvedTask?: unknown,
+        resolvedExecution?: unknown,
+        allTasks?: unknown,
+        childExecutionsByParentId?: unknown,
+      ): boolean;
       isExplicitTaskManagerActionAuthorized(
         interaction: { readonly rawInput: string },
         resolvedTask?: unknown,
         resolvedExecution?: unknown,
         allTasks?: unknown,
         action?: 'organize' | 'dispatch' | 'resolve_blocker' | 'close' | 'remove',
+        childExecutionsByParentId?: unknown,
       ): boolean;
     };
     assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '继续执行本任务，汇报结果' }), true);
+    const condInput = { rawInput: '你需要检查任务是否已经被执行,没有的话要重新执行' };
+    const unexecutedSnap = { taskId: id('task', 'unexecuted-cond'), title: '未执行检查任务', state: 'created', events: [] };
+    const diagBlocked = service.diagnoseTask(blockedTaskId);
+    const executedBlockedSnap = {
+      taskId: blockedTaskId,
+      title: diagBlocked.title,
+      state: diagBlocked.state,
+      operationId: opId.value,
+      events: diagBlocked.recentEvents,
+    };
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized(condInput, undefined, unexecutedSnap, [unexecutedSnap]), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(condInput, undefined, unexecutedSnap, [unexecutedSnap], 'resolve_blocker'), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(condInput, undefined, unexecutedSnap, [unexecutedSnap], 'dispatch'), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(condInput, undefined, unexecutedSnap, [unexecutedSnap], 'close'), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized(condInput, undefined, executedBlockedSnap, [executedBlockedSnap]), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(condInput, undefined, executedBlockedSnap, [executedBlockedSnap], 'resolve_blocker'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(condInput, undefined, executedBlockedSnap, [executedBlockedSnap], 'dispatch'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(condInput, undefined, { taskId: blockedTaskId, title: diagBlocked.title, state: 'succeeded', events: [] }, [unexecutedSnap], 'resolve_blocker'), false);
+    const targetedExecutedCond = { rawInput: `检查任务 ${blockedTaskId.value} 是否已经被执行，没有的话要继续执行` };
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized(targetedExecutedCond, undefined, undefined, [executedBlockedSnap, unexecutedSnap]), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(targetedExecutedCond, undefined, undefined, [executedBlockedSnap, unexecutedSnap], 'dispatch'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(targetedExecutedCond, undefined, executedBlockedSnap, [executedBlockedSnap, unexecutedSnap], 'dispatch'), false);
+    const targetedUnexecutedCond = { rawInput: `检查任务 ${unexecutedSnap.taskId.value} 是否已经被执行，没有的话要继续执行` };
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(targetedUnexecutedCond, undefined, undefined, [executedBlockedSnap, unexecutedSnap], 'dispatch'), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(targetedUnexecutedCond, undefined, unexecutedSnap, [executedBlockedSnap, unexecutedSnap], 'dispatch'), true);
+    const parentId = id('task', 'parent-draft-only');
+    const parentSnap = { taskId: parentId, title: '父草稿任务', state: 'created', events: [] };
+    const parentCond = { rawInput: `检查任务 ${parentId.value} 是否已经被执行，没有的话要继续执行` };
+    const childMap = new Map([[parentId.value, [executedBlockedSnap]]]);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized(parentCond, undefined, undefined, [parentSnap, executedBlockedSnap], childMap), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(parentCond, undefined, undefined, [parentSnap, executedBlockedSnap], 'dispatch', childMap), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized(parentCond, undefined, undefined, [parentSnap, executedBlockedSnap], 'resolve_blocker', childMap), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '不需要重新执行这个任务' }), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '任务为什么没有重新执行？' }), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '请告诉我为什么还没重新执行任务。' }), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '请告诉我为什么还没重新执行任务。' }, undefined, undefined, undefined, 'resolve_blocker'), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '请说明任务没执行的话要重新执行的原因。' }), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '请说明任务没执行的话要重新执行的原因。' }, undefined, undefined, undefined, 'resolve_blocker'), false);
+    assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '如果没有执行，就重新执行' }), false);
     // Scoped authority check: continuation authorizes resolve/dispatch, NEVER destructive remove or cancel-close!
     assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '继续执行本任务，汇报结果' }, undefined, undefined, undefined, 'remove'), false);
     assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '继续执行本任务，汇报结果' }, undefined, undefined, undefined, 'close'), false);
@@ -670,6 +716,62 @@ test('authorization accepts Chinese manager/continuation inputs while rejecting 
         reason: 'unauthorized cancel',
       }),
       (err: unknown) => err instanceof Error && (err as { readonly code?: string }).code === 'task.manage.unauthorized',
+    );
+
+    // Targetless conditional continuation:
+    // 1) arbitrary conditionals ('失败的话'/'如果失败了') must remain unauthorized;
+    // 2) preflight with an unexecuted candidate + unrelated succeeded task allows inspection/continuation;
+    // 3) execution check inspects BOTH resolvedTask (plus child siblings) and resolvedExecution.
+    const svcAuthCheck = removeCheckService as unknown as {
+      isExplicitTaskContinuationAuthorized(
+        interaction: { readonly rawInput: string },
+        resolvedTask?: unknown,
+        resolvedExecution?: unknown,
+        allTasks?: unknown,
+        childExecutionsByParentId?: unknown,
+      ): boolean;
+    };
+    const succeededOther = { taskId: id('task', 'succeeded-unrelated'), title: '已完结任务', state: 'succeeded', events: [] };
+    const unexecutedSnap2 = { taskId: waitingCreated.taskId, title: waitingCreated.title, state: waitingCreated.state, events: [] };
+    const blockedSnap2 = {
+      taskId: blockedCoordTask,
+      title: '阻断删除验证任务',
+      state: 'blocked',
+      operationId: 'blocked-remove-op',
+      events: [],
+    };
+    const mixedAllTasks = [succeededOther, unexecutedSnap2];
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '失败的话，继续执行任务' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '检查任务是否有审批，没有的话要重新执行' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '检查任务是否执行，没有的话要重新执行，审批通过才执行' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '任务未执行的话就继续执行，审批通过了才执行。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '他说“任务未执行的话就继续执行”。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '禁止任务未执行的话就继续执行。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '不得让任务未执行的话就继续执行。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '不允许任务未执行的话就继续执行。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '他说任务未执行的话就继续执行。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '任务未执行的话就继续执行是不对的。' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '他说，继续执行任务。' }, undefined, undefined, [unexecutedSnap2]), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '这种做法，继续执行任务，是错误的。' }, undefined, undefined, [unexecutedSnap2]), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '检查人员说，继续执行任务。' }, undefined, undefined, [unexecutedSnap2]), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '检查结果表明，继续执行任务。' }, undefined, undefined, [unexecutedSnap2]), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '检查阻塞，然后继续执行任务。' }, undefined, undefined, [unexecutedSnap2]), true);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '如果失败了，继续执行任务' }, undefined, undefined, mixedAllTasks), false);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '你需要检查任务是否已经被执行，没有的话要重新执行' }, undefined, undefined, mixedAllTasks), true);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '你需要检查任务是否已经被执行，没有的话要重新执行' }, blockedSnap2, unexecutedSnap2, [blockedSnap2, unexecutedSnap2]), false);
+    const executedSiblingMap = new Map([[unexecutedSnap2.taskId.value, [blockedSnap2]]]);
+    assert.equal(svcAuthCheck.isExplicitTaskContinuationAuthorized({ rawInput: '你需要检查任务是否已经被执行，没有的话要重新执行' }, unexecutedSnap2, unexecutedSnap2, [unexecutedSnap2], executedSiblingMap), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '任务未执行的话，就继续执行任务，并关闭任务' }, blockedSnap2, blockedSnap2, [blockedSnap2], 'close'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '任务未执行的话，就继续执行任务，并关闭任务' }, blockedSnap2, blockedSnap2, [blockedSnap2], 'continue' as never), false);
+    const shortExecutedTask = { taskId: id('task', 'ab'), title: '短标识已执行任务', state: 'succeeded', events: [] };
+    assert.equal(
+      svcAuthCheck.isExplicitTaskContinuationAuthorized(
+        { rawInput: '检查任务 ab 是否执行，没有的话要重新执行' },
+        undefined,
+        undefined,
+        [shortExecutedTask, unexecutedSnap2],
+      ),
+      false,
     );
 
     // Also verify HTTP routes /diagnose, /resolve-blocker, /close directly via startUiRuntime.

@@ -1079,10 +1079,18 @@ async function handleRequest(
     // Recovery opts into conversation routing only with an explicit selector.
     // Bare task control retains the existing bound project service.
     const scopedTaskRecovery = (
-      (/^\/api\/tasks\/[^/]+\/(resume|recover|continue)$/.test(path)
+      (/^\/api\/tasks\/[^/]+\/(resume|recover|continue|resolve-blocker|close)$/.test(path)
         && (url.searchParams.has('scope') || url.searchParams.has('projectKey')))
       || (/^\/api\/tasks\/[^/]+\/stop$/.test(path)
         && (url.searchParams.has('scope') || (url.searchParams.has('projectKey') && !url.searchParams.has('mode'))))
+    );
+    const scopedTaskDiagnosis = (
+      /^\/api\/tasks\/[^/]+\/diagnose$/.test(path)
+      && (url.searchParams.has('scope') || url.searchParams.has('projectKey'))
+    );
+    const scopedTaskLifecycle = (
+      /^\/api\/tasks\/[^/]+\/(diagnose|resolve-blocker|close)$/.test(path)
+      && (url.searchParams.has('scope') || url.searchParams.has('projectKey'))
     );
     const hasScopeParams = url.searchParams.has('scope') || url.searchParams.has('projectKey');
     const conversationScopedRoute = path === '/api/main-topic'
@@ -1090,11 +1098,24 @@ async function handleRequest(
       || (hasScopeParams && (
         path === '/api/tasks'
         || scopedTaskRecovery
+        || scopedTaskDiagnosis
         || path.startsWith('/api/explicit/')
         || /^\/api\/executions\/[^/]+\/events$/.test(path)
         || /^\/api\/tasks\/[^/]+\/events$/.test(path)
         || /^\/api\/tasks\/[^/]+\/operations\/[^/]+\/executions\/\d+\/events\/\d+\/tool-output$/.test(path)
       ));
+    if (
+      conversationScopedRoute
+      && (url.searchParams.getAll('scope').length > 1 || url.searchParams.getAll('projectKey').length > 1)
+    ) {
+      throw new UiRuntimeApiError(
+        'conversation.scope.invalid',
+        APP_OWNER,
+        'duplicate scope or projectKey parameters are not allowed',
+        'send at most one scope and one projectKey parameter',
+        400,
+      );
+    }
     const scopedKind = conversationScopedRoute ? url.searchParams.get('scope') : null;
     const scopedProjectKey = conversationScopedRoute ? url.searchParams.get('projectKey')?.trim() : undefined;
     // `system` is the existing navigation spelling for the no-project CEO
@@ -1109,7 +1130,13 @@ async function handleRequest(
       // conversation routes select the no-project CEO.
       requestedScope = scopedConversationBackend === undefined ? undefined : { kind: 'alex' };
     } else if (conversationScopedRoute && scopedKind === null && scopedProjectKey !== undefined) {
+      if (scopedProjectKey.length === 0) {
+        throw new UiRuntimeApiError('conversation.scope.invalid', APP_OWNER, 'projectKey must be non-empty', 'send a declared projectKey or scope=alex', 400);
+      }
       if (scopedConversationBackend === undefined) {
+        if (scopedTaskLifecycle) {
+          throw new UiRuntimeApiError('conversation.scope.unavailable', APP_OWNER, 'this server has no scoped conversation backend', 'start the server with the config-owned scope registry', 503);
+        }
         requestedScope = undefined;
       } else {
         try {
@@ -1141,6 +1168,7 @@ async function handleRequest(
       || (path === '/api/main-topic/history/remove' && method === 'POST')
       || (path === '/api/tasks' && method === 'GET')
       || (scopedTaskRecovery && method === 'POST')
+      || (scopedTaskDiagnosis && method === 'GET')
       || (/^\/api\/executions\/[^/]+\/events$/.test(path) && method === 'GET')
       || (/^\/api\/tasks\/[^/]+\/events$/.test(path) && method === 'GET')
       || (/^\/api\/tasks\/[^/]+\/operations\/[^/]+\/executions\/\d+\/events\/\d+\/tool-output$/.test(path) && method === 'GET')

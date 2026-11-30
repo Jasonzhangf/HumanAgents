@@ -257,4 +257,10 @@ test('explicit manager internal lifecycle tools render readable Chinese task exp
   })
   assert.equal(close.title, '关闭任务')
   assert.match(text(close), /关闭结果.*已完成/)
+
+  const skills = taskSemantics('humanagent.internal.select-skills', {
+    skills: ['task-follow-through', 'project-management'],
+  })
+  assert.equal(skills.title, '加载本轮技能')
+  assert.equal(skills.subject, '任务跟进、项目管理')
 })

@@ -198,7 +198,15 @@ const CLOSED_INTERACTION_STATES = new Set(['answered', 'status-only', 'closed', 
 export const REMOVABLE_INTERACTION_STATES = new Set([...CLOSED_INTERACTION_STATES, 'rejected'])
 
 function excerpt(text: string): string {
-  const normalized = sanitizeSummaryOutput(text).trim().replace(/\s+/g, ' ')
+  const plain = sanitizeSummaryOutput(text)
+    .replace(/```[A-Za-z0-9_-]*\n?/g, ' ')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+  const normalized = plain.trim().replace(/\s+/g, ' ')
   if (normalized.length <= 180) return normalized
   const sentenceEnd = Math.max(normalized.lastIndexOf('。', 180), normalized.lastIndexOf('！', 180),
     normalized.lastIndexOf('？', 180), normalized.lastIndexOf('；', 180))

@@ -284,16 +284,44 @@
   font: bold 12px/1 Georgia, serif;
 }
 
-.mt-history-summary,
+.mt-history-summary {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .mt-history-user {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .mt-history-open { color: var(--accent, #315c43); }
-.mt-history-summary-button:hover .mt-history-summary { text-decoration: underline; text-underline-offset: 3px; }
+.mt-history-summary-button:hover .mt-history-open { text-decoration: underline; text-underline-offset: 3px; }
 .mt-history-summary-button:focus-visible { outline: 2px solid var(--accent, #315c43); outline-offset: -2px; }
 .mt-conversation-divider { width: 100%; margin: 8px 0; border: 0; border-top: 1px solid var(--line); }
+
+.mt-markdown {
+  white-space: normal;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+.mt-markdown > :first-child { margin-top: 0; }
+.mt-markdown > :last-child { margin-bottom: 0; }
+.mt-md-heading { margin: 0.7em 0 0.35em; font-size: 1em; font-weight: 700; line-height: 1.4; }
+.mt-md-paragraph { margin: 0 0 0.55em; white-space: pre-wrap; min-width: 0; }
+.mt-md-list { margin: 0 0 0.55em; padding-inline-start: 20px; min-width: 0; }
+.mt-md-list > li + li { margin-top: 0.25em; }
+.mt-md-list .mt-md-list { margin: 0.25em 0 0; }
+.mt-md-table { width: 100%; border-collapse: collapse; margin: 0.5em 0; font-size: 0.92em; }
+.mt-md-table th, .mt-md-table td { border: 1px solid var(--line, #d8e0d5); padding: 4px 8px; text-align: left; }
+.mt-md-table th { background: rgba(49, 92, 67, 0.06); font-weight: 600; }
+.mt-md-blockquote { margin: 0.45em 0; padding: 2px 10px; border-inline-start: 3px solid var(--accent, #315c43); color: var(--muted, #586273); white-space: pre-wrap; }
+.mt-md-hr { margin: 0.7em 0; border: 0; border-top: 1px solid var(--line); }
+.mt-md-code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-soft, #f4f6f4); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+.mt-md-pre { overflow: auto; margin: 0.5em 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft, #f4f6f4); min-width: 0; }
+.mt-md-code-block { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre; }
+.mt-md-link { color: var(--accent, #315c43); text-decoration: underline; }
+.mt-md-unsafe { color: var(--danger, #a52b27); text-decoration: underline dotted; }
 
 .mt-empty {
   margin: 0;

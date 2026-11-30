@@ -141,6 +141,20 @@ export function taskSemantics(toolId, args, report) {
       }
       explained = report !== undefined
     }
+  } else if (toolId === 'humanagent.internal.select-skills') {
+    title = '加载本轮技能'
+    const skillLabels = {
+      'task-intake': '任务接单',
+      'task-follow-through': '任务跟进',
+      'project-management': '项目管理',
+      'agent-addressing': 'Agent 寻址',
+      'agent-communication': 'Agent 通信',
+    }
+    if (Array.isArray(input.skills) && input.skills.length > 0) {
+      const text = input.skills.map((skill) => ownLabel(skillLabels, skill, skill)).filter(Boolean).join('、')
+      if (text) subject = text
+    }
+    explained = Object.keys(input).length > 0
   } else if (toolId === 'humanagent.internal.read-task-result') {
     title = '读取任务结果'
     field('任务', input.title)

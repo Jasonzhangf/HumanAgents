@@ -1,4 +1,5 @@
 import { api, element } from './runtime-shell.js'
+import { renderMarkdown } from './markdown.js'
 import { renderToolBody, disposeToolBody, turnTextEvents } from './tool-presentation.js'
 import { mainTopicActorLabel } from './main-topic.js'
 import { explicitRequestMetadata, explicitStepsWithToolEvents, explicitToolActivityFinished } from './explicit-tool-activity.js'
@@ -27,17 +28,24 @@ export function renderMainTopicHistoryDetail(round, turns, { readOutput = api.re
     if (turn.quote) bubble.append(element('blockquote', turn.quote, 'mt-quote'))
     const explicitSteps = turn.explicitSteps?.length ? turn.explicitSteps : turn.statusFacts?.steps
     const metadata = explicitRequestMetadata(explicitSteps)
-    const endTools = new Set(['humanagent.turn.end', 'humanagent_turn_end', 'humanagent.internal.submit-turn'])
     const allTools = [
       ...(turn.toolEvents ?? []),
       ...explicitStepsWithToolEvents(explicitSteps, turn.interactionId ?? round.interactionId),
-    ].filter(event => !endTools.has(event?.toolId))
+    ]
     const textEvents = turnTextEvents(turn)
     const joinedTimeline = textEvents.map(item => item.text).join('').trim()
     const timelineOwnsText = (allTools.length > 0 || textEvents.length > 1)
       && typeof turn.text === 'string' && turn.text.trim() !== ''
       && (joinedTimeline === turn.text.trim() || textEvents.some(item => item.text.trim() === turn.text.trim()))
-    if (!timelineOwnsText) bubble.append(element('p', turn.text, 'mt-text'))
+    if (!timelineOwnsText) {
+      if (turn.role !== 'user' && turn.text) {
+        const textNode = element('div', undefined, 'mt-text mt-markdown')
+        renderMarkdown(textNode, turn.text, { prefix: 'mt-md' })
+        bubble.append(textNode)
+      } else {
+        bubble.append(element('p', turn.text, 'mt-text'))
+      }
+    }
     if (turn.detailReadError) bubble.append(element('p', turn.detailReadError.message, 'conversation-status-error'))
     const statusRows = turn.statusFacts === undefined
       ? []

@@ -1,4 +1,5 @@
 import { element } from './runtime-api.js'
+import { renderMarkdown } from './markdown.js'
 import { fileSemantics } from './tool-file-semantics.js'
 import { shellSemantics } from './tool-shell-semantics.js'
 import { taskSemantics } from './tool-task-semantics.js'
@@ -43,8 +44,7 @@ export function toolPresentations(events = []) {
     else row.result = event
     rows.set(key, row)
   }
-  return [...rows.values()].filter((row) =>
-    !TURN_END_TOOLS.has(row.call?.toolId) && !TURN_END_TOOLS.has(row.result?.toolId)).map((row) => {
+  return [...rows.values()].map((row) => {
     const result = row.result
     return {
       ...row,
@@ -482,9 +482,29 @@ export function turnTextEvents(turn = {}) {
     .map(({ lastSeq: _lastSeq, ...item }) => item)
 }
 
+function hasMarkdownSyntax(text) {
+  if (typeof text !== 'string' || text.length === 0) return false
+  return /^\s*(?:#{1,6}\s|```|[-*+]\s+|\d+\.\s+|>\s)/m.test(text)
+    || /^\s*\|?.+\|.+\n\s*\|?\s*:?-{3,}:?\s*\|/m.test(text)
+    || /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/.test(text)
+}
+
 function proseCard(entry, previous) {
-  const node = previous?.node ?? element('p', '', 'mt-live-prose')
-  if (node.textContent !== entry.text) node.textContent = entry.text
+  const wantMarkdown = hasMarkdownSyntax(entry.text)
+  const expectedTag = wantMarkdown ? 'div' : 'p'
+  const reusable = previous?.node && (previous.node.tagName ?? '').toLowerCase() === expectedTag
+  if (!reusable && previous?.node) previous.dispose()
+  const node = reusable
+    ? previous.node
+    : element(expectedTag, '', wantMarkdown ? 'mt-live-prose mt-markdown' : 'mt-live-prose')
+  if (wantMarkdown) {
+    if (node.dataset?.markdownSource !== entry.text) {
+      renderMarkdown(node, entry.text, { prefix: 'mt-md' })
+      if (node.dataset) node.dataset.markdownSource = entry.text
+    }
+  } else if (node.textContent !== entry.text) {
+    node.textContent = entry.text
+  }
   return { node, dispose() { node.remove() } }
 }
 

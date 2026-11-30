@@ -49,6 +49,7 @@ export function explicitRequestMetadata(steps = []) {
 
 export function explicitStepsWithToolEvents(steps = [], interactionId) {
   const internalToolIds = {
+    'select-skills': 'humanagent.internal.select-skills',
     'read-task-result': 'humanagent.internal.read-task-result',
     'diagnose-task': 'humanagent.internal.diagnose-task',
     'organize-task': 'humanagent.internal.organize-task',
@@ -64,7 +65,10 @@ export function explicitStepsWithToolEvents(steps = [], interactionId) {
     if (step.kind !== 'tool.started' && step.kind !== 'tool.finished') return []
     const tool = step.tool
     const toolId = internalToolIds[tool?.kind]
-    if (!toolId || !tool.callId || !step.turnId || !step.requestId) return []
+      ?? tool?.toolId
+      ?? (typeof tool?.kind === 'string' && tool.kind.trim() !== '' ? `humanagent.internal.${tool.kind.trim()}` : undefined)
+    const requestId = step.requestId ?? step.operationId
+    if (!toolId || !tool?.callId || !step.turnId || !requestId) return []
     return [{
       eventId: `explicit-step-${step.seq}`,
       kind: step.kind === 'tool.started' ? 'provider.tool' : 'provider.tool-result',
@@ -72,9 +76,9 @@ export function explicitStepsWithToolEvents(steps = [], interactionId) {
       occurredAt: step.occurredAt,
       callId: tool.callId,
       turnId: step.turnId,
-      requestId: step.requestId,
+      requestId,
       taskId: { scope: 'interaction', value: interactionId },
-      operationId: step.operationId ?? step.requestId ?? 'explicit-intake',
+      operationId: step.operationId ?? requestId ?? 'explicit-intake',
       executionEpoch: 1,
       toolId,
       toolClass: 'internal-helper',
@@ -89,8 +93,8 @@ export function explicitToolRows(steps = [], finished = false) {
   const rows = new Map()
   for (const step of steps) {
     const tool = step.tool
-    if (tool?.kind === 'select-skills' || tool?.kind === 'submit-turn') continue
     const action = explicitToolLabel(tool?.kind)
+      ?? (typeof tool?.kind === 'string' && tool.kind.trim() !== '' ? `调用工具：${tool.kind.trim()}` : undefined)
     if (!step.turnId || !step.requestId || !tool?.callId || !action) continue
     const key = JSON.stringify([step.turnId, step.requestId, tool.callId])
     const row = rows.get(key) || { label: action, result: 'pending' }

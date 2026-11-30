@@ -37,20 +37,30 @@ test('project snapshots are rendered as scoped project reads in the live tool ca
   assert.equal(row.running, true)
 })
 
-test('skill selection stays request metadata and internal reads become typed semantic tool events', () => {
+test('all tool calls including skill selection, submit-turn, and unknown internal tools render in live tool cards and events', () => {
   const selection = step('tool.started', 1, 'request', 'skills', { kind: 'select-skills' })
   const selected = step('tool.finished', 2, 'request', 'skills', { kind: 'select-skills', status: 'succeeded', detail: { kind: 'skills', skills: ['task-intake'] } })
   const read = step('tool.started', 3, 'request', 'read', { kind: 'read-task-result', detail: { kind: 'task-result', title: '预算任务', taskState: 'running', publicationState: 'pending' } })
   const end = step('tool.started', 4, 'request', 'end', { kind: 'submit-turn' })
-  assert.deepEqual(explicitToolRows([selection, selected, read, end], false).map(row => row.label), ['读取任务结果'])
+  const custom = step('tool.started', 5, 'request', 'custom', { kind: 'custom-probe' })
+  assert.deepEqual(explicitToolRows([selection, selected, read, end, custom], false).map(row => row.label), [
+    '加载本轮技能',
+    '读取任务结果',
+    '提交本轮结果',
+    '调用工具：custom-probe',
+  ])
   assert.equal(explicitRequestMetadata([selection])?.label, '正在加载本轮技能')
   assert.match(explicitRequestMetadata([selection, selected])?.label, /任务接单/)
-  const [call] = explicitStepsWithToolEvents([read], 'interaction-1')
-  assert.equal(call.kind, 'provider.tool')
-  assert.equal(call.toolId, 'humanagent.internal.read-task-result')
-  assert.deepEqual(call.taskId, { scope: 'interaction', value: 'interaction-1' })
-  const [submit] = explicitStepsWithToolEvents([end], 'interaction-1')
-  assert.equal(submit.toolId, 'humanagent.internal.submit-turn')
+  const allConverted = explicitStepsWithToolEvents([selection, selected, read, end, custom], 'interaction-1')
+  assert.deepEqual(allConverted.map(item => item.toolId), [
+    'humanagent.internal.select-skills',
+    'humanagent.internal.select-skills',
+    'humanagent.internal.read-task-result',
+    'humanagent.internal.submit-turn',
+    'humanagent.internal.custom-probe',
+  ])
+  assert.equal(allConverted[2].kind, 'provider.tool')
+  assert.deepEqual(allConverted[2].taskId, { scope: 'interaction', value: 'interaction-1' })
 })
 
 test('continuation distinguishes the runtime blocker from a published result and a real release', () => {

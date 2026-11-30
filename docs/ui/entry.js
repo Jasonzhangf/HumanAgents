@@ -458,8 +458,7 @@ export function mergeLiveExplicitToolEvents(recorded = [], live = []) {
 
 export function liveToolEvent(step, interactionId) {
   if (step.kind !== 'tool.started' && step.kind !== 'tool.finished') return undefined
-  if (step.tool?.kind === 'select-skills') return undefined
-  const toolId = step.tool?.kind ? `humanagent.internal.${step.tool.kind}` : undefined
+  const toolId = step.tool?.toolId || (step.tool?.kind ? `humanagent.internal.${step.tool.kind}` : undefined)
   if (!toolId || !step.tool?.callId) return undefined
   return {
     eventId: `explicit-step-${step.seq}`,
