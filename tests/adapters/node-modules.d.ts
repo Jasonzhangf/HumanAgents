@@ -136,6 +136,7 @@ declare module "node:zlib" {
 
 declare module "node:os" {
   export function tmpdir(): string;
+  export function homedir(): string;
 }
 
 declare module "node:path" {

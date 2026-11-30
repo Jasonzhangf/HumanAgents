@@ -310,7 +310,8 @@ export function createNativeExecution(input: NativeExecutionInput) {
           : { version: 2 as const, assets: await recovery.readSegmentRecoveryAssetsExact(ref), source: admitted.source };
       } } satisfies
       import('../../../runtime/src/agent-loop/reviewed-milestone-boundary.js').ReviewedBoundaryRecoveryAssetsPort),
-    savePorts: saveOwner.ports, saveProgress: saveOwner.progress,
+    readHistoryPublicationExact: saveOwner.readHistoryPublicationExact,
+    readBoundaryReceipts: saveOwner.readBoundaryReceipts,
     async readSaveStageFacts(): Promise<import('../../../runtime/src/ui-runtime/current-state.js').RuntimeTaskStageFacts> {
       if (saveIntent === undefined) return { state: 'known', stages: NATIVE_SAVE_PHASES.map((phase) => ({
         stageId: phase, state: 'not-executed', blockedByStage: 'turn-close',
@@ -319,17 +320,14 @@ export function createNativeExecution(input: NativeExecutionInput) {
         recoveryRef: admitted.version === 1 ? admitted.activeTurn.activeBinding.admittedTurn.recoveryStateRef
           : `active-turn-segment://${admitted.activeTurn.segmentOpened.segmentId}`,
       })) };
-      const progress = await saveOwner.progress.readExact(saveIntent.key);
-      if (progress.state !== 'found') return { state: 'unknown', reason: 'started native save has no exact progress readback' };
-      if (progress.progress.phases.some((phase) => phase.state === 'unknown' || phase.state === 'failed')) {
-        return { state: 'unknown', reason: `native save retains failed or unknown phase: ${progress.progress.firstErrorRef ?? saveIntent.recoveryAssets.captureRef}` };
-      }
-      return { state: 'known', stages: progress.progress.phases.map((phase) => phase.state === 'committed'
-        ? { stageId: phase.phase, state: 'succeeded' as const, value: phase, evidenceRefs: [phase.receiptRef] }
-        : { stageId: phase.phase, state: 'not-executed' as const, blockedByStage: phase.phase,
-            causeRef: progress.progress.firstErrorRef ?? saveIntent!.recoveryAssets.captureRef,
-            recoveryRef: saveIntent!.recoveryAssets.captureRef,
-            ...(progress.progress.firstErrorRef === undefined ? {} : { firstErrorRef: progress.progress.firstErrorRef }) }) };
+      const stages = await Promise.all(NATIVE_SAVE_PHASES.map(async (phase) => {
+        const receipt = await saveOwner.readExact(phase, saveIntent!);
+        return receipt !== null
+          ? { stageId: phase, state: 'succeeded' as const, value: { phase, state: 'committed' as const, receiptRef: receipt.journalReceiptRef }, evidenceRefs: [receipt.journalReceiptRef] }
+          : { stageId: phase, state: 'not-executed' as const, blockedByStage: phase,
+              causeRef: saveIntent!.recoveryAssets.captureRef, recoveryRef: saveIntent!.recoveryAssets.captureRef };
+      }));
+      return { state: 'known', stages };
     },
     continueCurrentTurn(input: { readonly instructions: RequestScopedInstructions }): Promise<ProviderSubmitResult> {
       return driver.continueCurrentTurn(input);
@@ -358,7 +356,7 @@ export function createNativeExecution(input: NativeExecutionInput) {
         throw new Error('native save retry changed the retained immutable intent');
       }
       saveIntent ??= intent;
-      return saveOwner.controller.run(saveIntent);
+      return saveOwner.save(saveIntent);
     },
   };
 }

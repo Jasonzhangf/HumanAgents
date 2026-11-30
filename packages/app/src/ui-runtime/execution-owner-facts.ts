@@ -16,9 +16,6 @@ import type { ContextHistoryPort } from '../../../runtime/src/checkpoints/ports.
 import {
   NATIVE_SAVE_PHASES,
   type NativeSaveIntent,
-  type NativeSaveKey,
-  type NativeSavePorts,
-  type NativeSaveProgressPort,
 } from '../../../runtime/src/checkpoints/native-save-contract.js';
 import type { TaskGrantPort } from '../../../runtime/src/admission/task-grant.js';
 import type { RuntimeTaskCurrentStatePort } from '../../../runtime/src/ui-runtime/current-state.js';
@@ -58,14 +55,10 @@ export interface ExecutionOwnerFactsInput {
   readonly control: ExecutionOwnerControlPort;
   /** Actual completion owner over the same shared Journal. */
   readonly completion: OperationCompletionJournalPort;
-  /** Exact native-save progress owner for this boundary's key. */
-  readonly progress: NativeSaveProgressPort;
-  /** Exact save key this reader resolves progress through, or undefined before a standard closing checkpoint candidate exists. */
-  readonly saveKey: NativeSaveKey | undefined | (() => NativeSaveKey | undefined);
-  /** Exact native save intent the committed phase receipts are keyed by. */
+  /** Exact native save intent the committed receipts are keyed by. */
   readonly saveIntent: NativeSaveIntent | (() => NativeSaveIntent | undefined);
-  /** The five exact native phase owners; committed receipts resolve through them. */
-  readonly savePorts: NativeSavePorts;
+  /** Reads committed boundary receipt refs without a separate progress ledger. */
+  readonly readBoundaryReceipts?: (intent: NativeSaveIntent) => Promise<readonly string[]>;
   /** Exact committed checkpoint read for the capture checkpoint path. */
   readonly checkpoints: ExecutionOwnerCheckpointPort;
   /** Full I5 context owner used to bind the closure context relation. */
@@ -269,50 +262,17 @@ export function createExecutionOwnerReaders(input: ExecutionOwnerFactsInput): Na
       for (const operation of control.operations) {
         if (!operation.result) unresolvedOperationRefs.push(operation.intent.operationId.value);
       }
-      const saveKey = typeof input.saveKey === 'function' ? input.saveKey() : input.saveKey;
       const saveIntent = typeof input.saveIntent === 'function' ? input.saveIntent() : input.saveIntent;
-      let durablePhases: readonly DurablePhaseOutcome[];
-      let durableReceiptRefs: string[] = [];
-      let firstErrorRef: string | undefined;
-      let laterErrorRefs: readonly string[];
-      if (saveKey === undefined) {
-        if (saveIntent !== undefined) {
-          throw new ExecutionOwnerFactsError('native capture has a save intent without an actual closing checkpoint key');
-        }
-        durablePhases = notExecutedPhases();
-        firstErrorRef = current.processing.firstErrorRef;
-        laterErrorRefs = current.processing.laterErrorRefs;
-      } else {
-        const progress = await input.progress.readExact(saveKey);
-        if (progress.state === 'unknown') {
-          throw new ExecutionOwnerFactsError(`native save progress is unknown: ${progress.recoveryRef}`);
-        }
-        durablePhases = progress.state === 'found' ? progress.progress.phases : notExecutedPhases();
-        // A committed phase receipt is resolved through its own exact phase owner,
-        // never copied from the progress projection. Verified exact absence stays
-        // `not-executed`; a committed phase whose exact receipt is missing is an
-        // explicit unknown that holds the capture.
-        if (progress.state === 'found') {
-          for (const phase of progress.progress.phases) {
-            if (phase.state !== 'committed') continue;
-            if (!saveIntent) throw new ExecutionOwnerFactsError('committed native progress has no retained save intent');
-            const receipt = await input.savePorts[phase.phase].readExact(saveIntent);
-            if (!receipt) {
-              throw new ExecutionOwnerFactsError(
-                `committed native save phase ${phase.phase} has no exact owner receipt`,
-              );
-            }
-            if (receipt.phase !== phase.phase) {
-              throw new ExecutionOwnerFactsError(
-                `native save phase ${phase.phase} resolved a ${receipt.phase} receipt`,
-              );
-            }
-            durableReceiptRefs.push(receipt.journalReceiptRef);
-          }
-        }
-        firstErrorRef = progress.state === 'found' ? progress.progress.firstErrorRef : current.processing.firstErrorRef;
-        laterErrorRefs = progress.state === 'found' ? progress.progress.laterErrorRefs : current.processing.laterErrorRefs;
-      }
+      const durableReceiptRefs = saveIntent && input.readBoundaryReceipts
+        ? [...(await input.readBoundaryReceipts(saveIntent))]
+        : [];
+      const durablePhases: readonly DurablePhaseOutcome[] = durableReceiptRefs.length > 0
+        ? NATIVE_SAVE_PHASES.map((phase, index) => durableReceiptRefs[index] !== undefined
+          ? { phase, state: 'committed' as const, receiptRef: durableReceiptRefs[index]! }
+          : { phase, state: 'not-executed' as const })
+        : notExecutedPhases();
+      const firstErrorRef = current.processing.firstErrorRef;
+      const laterErrorRefs = current.processing.laterErrorRefs;
       const head = await input.checkpoints.readLatest(binding.scope);
       const recovery: RecoveryHoldFacts = {
         commitIdentity: liveBindingRef(input),

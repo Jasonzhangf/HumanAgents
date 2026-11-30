@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto';
-import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
-import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
 import {
+  NATIVE_SAVE_PHASES,
   isNativeSegmentSaveIntentV2,
+  nativeSegmentSaveIntentDigestV2,
+  nativeSegmentSaveKeyDigestV2,
   type NativeSaveIntent,
-  type NativeSaveIntentV1,
+  type NativeSaveKey,
   type NativeSavePhase,
   type NativeSavePhaseReceipt,
-  type NativeSavePorts,
-  type NativeSegmentSaveIntentV2,
 } from '../../runtime/src/checkpoints/native-save-contract.js';
+import type { NativeBoundarySaveResult } from '../../runtime/src/checkpoints/boundary-save.js';
 import type { CheckpointClosureRecord } from '../../runtime/src/checkpoints/closure.js';
 import type {
   ActiveTurnJournalPort,
@@ -84,6 +84,31 @@ function closureJournalRecord(
   });
 }
 
+async function saveKeyDigest(key: NativeSaveKey): Promise<string> {
+  return 'version' in key && key.version === 2
+    ? nativeSegmentSaveKeyDigestV2(key)
+    : canonicalJsonStringify({ domain: 'humanagent.native-save-key.v1', value: key });
+}
+
+export async function readNativeSaveIntentExact(journal: JsonlOrganJournal, key: NativeSaveKey): Promise<
+  | { readonly state: 'found'; readonly intent: NativeSaveIntent }
+  | { readonly state: 'absent' }
+  | { readonly state: 'unknown'; readonly recoveryRef: string }
+> {
+  try {
+    const locator = await saveKeyDigest(key);
+    const records = await journal.readRecords();
+    const record = records.find((r) => r.kind === 'event' && r.payload?.type === 'native-save-intent'
+      && (r.payload?.intent as { readonly keyDigest?: string } | undefined)?.keyDigest === locator);
+    if (!record) return { state: 'absent' };
+    const stored = record.payload?.intent as { readonly completeIntent?: NativeSaveIntent } | undefined;
+    if (!stored?.completeIntent) return { state: 'unknown', recoveryRef: 'native-save:legacy-intent-incomplete' };
+    return { state: 'found', intent: stored.completeIntent };
+  } catch (error) {
+    return { state: 'unknown', recoveryRef: `native-save:unknown:${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 /**
  * Unified App composition for native boundary saves (V1 original turn and V2 resumed segment).
  */
@@ -124,7 +149,6 @@ export function createJsonlNativeTurnSave(input: {
     rawContent: input.rawContent,
     timeAuthority: input.timeAuthority,
   });
-  const progress = createJsonlNativeSaveProgressPort({ journal });
 
   async function verifiedRecords(): Promise<readonly JournalRecord[]> {
     return journal.readRecords();
@@ -358,15 +382,117 @@ export function createJsonlNativeTurnSave(input: {
     return actual;
   }
 
-  const ports = Object.fromEntries(
-    (['recovery-assets', 'checkpoint', 'closure', 'context-view', 'history-publication'] as const)
-      .map((phase) => [phase, { commit: (intent: NativeSaveIntent) => commit(phase, intent), readExact: (intent: NativeSaveIntent) => exact(phase, intent) }]),
-  ) as unknown as NativeSavePorts;
-  const controller = createNativeBoundarySaveController(progress, ports);
+  async function saveTurnCheckpoint(intent: NativeSaveIntent): Promise<NativeBoundarySaveResult> {
+    const locator = await saveKeyDigest(intent.key);
+    const fingerprint = isNativeSegmentSaveIntentV2(intent)
+      ? await nativeSegmentSaveIntentDigestV2(intent)
+      : canonicalJsonStringify({ domain: 'humanagent.native-save-input.v1', value: intent });
+    const commitId = `native-save-intent:v1:${locator.slice(7)}`;
+    await journal.transaction(
+      ({ records }) => {
+        const existing = records.find((r) => r.commitId === commitId);
+        if (existing) {
+          const stored = existing.payload?.intent as { readonly inputFingerprint?: string } | undefined;
+          if (stored?.inputFingerprint !== fingerprint) throw new Error(`native save intent conflict for boundary ${intent.key.boundaryId}`);
+          return true;
+        }
+        return false;
+      },
+      async (exists, append) => {
+        if (exists) return;
+        await append({
+          commitId,
+          kind: 'event',
+          scope: intent.key.turn.scopeRef,
+          payload: {
+            type: 'native-save-intent',
+            intent: { version: 1, keyDigest: locator, inputFingerprint: fingerprint, completeIntent: intent },
+          },
+        });
+      },
+    );
+    const receipts = {} as Record<NativeSavePhase, NativeSavePhaseReceipt>;
+    for (const phase of NATIVE_SAVE_PHASES) {
+      try {
+        receipts[phase] = await exact(phase, intent) ?? await commit(phase, intent);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const firstErrorRef = `native-save:${phase}:${message}`;
+        const durablePhases = NATIVE_SAVE_PHASES.map((p) =>
+          receipts[p] !== undefined
+            ? { phase: p, state: 'committed' as const, receiptRef: receipts[p].journalReceiptRef }
+            : p === phase
+              ? { phase: p, state: 'failed' as const }
+              : { phase: p, state: 'not-executed' as const });
+        return {
+          state: 'hold',
+          reason: 'save-incomplete',
+          key: intent.key,
+          firstErrorRef,
+          recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
+          durablePhases,
+        };
+      }
+    }
+    const durablePhases = NATIVE_SAVE_PHASES.map((phase) => ({
+      phase,
+      state: 'committed' as const,
+      receiptRef: receipts[phase].journalReceiptRef,
+    }));
+    const cp = receipts.checkpoint;
+    const holdsRecovery = intent.firstErrorRef !== undefined
+      || intent.laterErrorRefs.length > 0
+      || intent.unresolvedOperationRefs.length > 0;
+    return {
+      state: 'complete',
+      key: intent.key,
+      outcome: {
+        commitIdentity: cp.commitIdentity,
+        stages: durablePhases.map((p) => ({ stageId: p.phase, state: 'succeeded' as const, value: p.receiptRef, evidenceRefs: [p.receiptRef] })),
+        durablePhases,
+        checkpointReceipt: {
+          commitIdentity: cp.commitIdentity,
+          checkpointRef: cp.journalReceiptRef,
+          journalReceiptRef: cp.journalReceiptRef,
+          committedAt: cp.committedAt,
+          timeAuthority: cp.timeAuthority,
+        },
+        closureReceiptRef: receipts.closure.journalReceiptRef,
+        contextViewReceiptRef: receipts['context-view'].journalReceiptRef,
+        historyReceiptRef: receipts['history-publication'].journalReceiptRef,
+        ...(intent.firstErrorRef === undefined ? {} : { firstErrorRef: intent.firstErrorRef }),
+        ...(holdsRecovery ? { recoveryRef: intent.recoveryResponsibilityRef } : {}),
+        laterErrorRefs: intent.laterErrorRefs,
+        unresolvedOperationRefs: intent.unresolvedOperationRefs,
+        rawTurnRefs: intent.rawTurnRefs,
+      },
+      durablePhases,
+      recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
+      receiptRefs: {
+        recoveryAssets: receipts['recovery-assets'].journalReceiptRef,
+        checkpoint: cp.journalReceiptRef,
+        closure: receipts.closure.journalReceiptRef,
+        contextView: receipts['context-view'].journalReceiptRef,
+        historyPublication: receipts['history-publication'].journalReceiptRef,
+      },
+      readiness: 'pending-owner-facts',
+    };
+  }
+
+  async function readBoundaryReceipts(intent: NativeSaveIntent): Promise<readonly string[]> {
+    const refs: string[] = [];
+    for (const phase of NATIVE_SAVE_PHASES) {
+      const r = await exact(phase, intent);
+      if (r !== null) refs.push(r.journalReceiptRef);
+    }
+    return refs;
+  }
+
   return {
-    ports,
-    progress,
+    save: saveTurnCheckpoint,
+    readExact: exact,
+    readHistoryPublicationExact: (intent: NativeSaveIntent) => exact('history-publication', intent),
+    readBoundaryReceipts,
     semantic,
-    controller,
   };
 }

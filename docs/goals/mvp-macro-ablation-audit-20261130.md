@@ -7,7 +7,7 @@
 
 ## 一、全仓 7 大消融模块与进度 Checklist
 
-- [ ] **第 1 刀：五阶段 Checkpoint + Segment 续跑 + Semantic History 折叠**（基线 **24,761 行 / 54 文件** → Phase 1+2+2b+3+3b 累计净减 **-3,355 行**，当前 `packages/` **180,404 行**；剩余约 15k 行五阶段/V1-V2 契约彻底移除需与第 2 刀 `ui-runtime` 联动收敛）
+- [ ] **第 1 刀：五阶段 Checkpoint + Segment 续跑 + Semantic History 折叠**（基线 **24,761 行 / 54 文件** → Phase 1-4 累计净减 **-3,746 行**，五阶段 `NativeSavePorts`/`native-save-progress.ts`/`createNativeBoundarySaveController` 已彻底移除并收敛为 `saveTurnCheckpoint`，当前 `packages/` **178,114 行**；剩余 V1/V2 物理分片与 Semantic History/Reentry 完整替换仍待续做）
   - Phase 1 已完成（`001534fc5`）：裁撤 `semantic-history.ts` 内部反射校验器、`conditional-reentry.ts` 内部校验器、统一 `createJsonlNativeTurnSave`（删除重复 `createJsonlNativeSegmentSave`）、消除 `native-save-contract.ts` / `checkpoint-journal.ts` 同进程整树 `canonicalJsonStringify` 自比对（`-1,095 行`）。
   - Phase 2 已完成（`0c03b4447`）：裁撤 `contracts/active-turn-segments.ts` 与 `contracts/active-turn-context.ts` 内部反射校验器、`adapters/jsonl/active-turn.ts` 内部校验器、合并 `native-recovery-assets.ts` V1/V2 编解码、折叠 `semantic-history.ts` V1/V2 构造器、清理 `reentry-current-facts.ts` 与 `native-save-progress.ts` `JSON.stringify`/自校验冗余（`-1,180 行`）。
   - Phase 2b 已完成（`60e54fb91`）：移除 `checkpoint-journal.ts` `assertClosureRecord` 与未使用导入、移除 `native-save-contract.ts` `nativeSegmentSavePhaseSlotV2`（`-77 行`）。
@@ -43,4 +43,5 @@
 | 第 1 刀（Phase 3） | `45fe5a1f7` | 181,407 | 180,831 | -576 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/release/context-events/agent-templates/operations/memory/provider/ui/hand` + `checkpoint-history-public-consumer` + `native-boundary-save-public-consumer` + `build:app` + `appsdk verify .` |
 | 第 1 刀（Phase 3b） | `326d220d4` | 180,831 | 180,404 | -427 | `typecheck` + `test:core/explicit-brain/journal/checkpoint/context/runtime/release` + `build:app` + `appsdk verify .` |
 | 第 1 刀（Phase 3c） | `99394363e` | 180,404 | 180,343 | -61 | `typecheck` + `test:checkpoint/runtime/release` + `native-boundary-save-public-consumer` + `build:app` + `appsdk verify .` |
-| 第 1+2 刀（本轮收拢） | _待合入_ | 180,343 | 178,505 | -1,838 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
+| 第 1+2 刀（Phase 1） | `dd55ebe09` | 180,343 | 178,505 | -1,838 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
+| 第 1 刀（五阶段移除） | _本轮合入_ | 178,505 | 178,114 | -391 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |

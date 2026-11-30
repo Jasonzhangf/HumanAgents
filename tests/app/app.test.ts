@@ -31,7 +31,6 @@ import { TaskIdentityConsumer } from '../../packages/runtime/src/orchestration/t
 import { JsonlTaskIdentityJournal } from '../../packages/adapters/jsonl/src/task-identities.js';
 import { JsonlTaskGrantJournal } from '../../packages/adapters/jsonl/src/task-grants.js';
 import { createJsonlRuntimeTaskCurrentStateJournal } from '../../packages/app/src/runtime-current-state-journal.js';
-import { createJsonlNativeSaveProgressPort } from '../../packages/adapters/jsonl/src/native-save-progress.js';
 import { createJsonlClosedTurnPlannerCallJournal } from '../../packages/app/src/ui-runtime/planner-call-journal.js';
 import { readDaemonLease } from '../../packages/app/src/supervisor/index.js';
 
@@ -878,16 +877,15 @@ test('native CLI preparation control input', async () => {
     assert.equal(readback.checkpoint.outcome, 'succeeded', 'the clean live standard-turn closing checkpoint commits succeeded');
     const native = await checkpoints.readNativeCheckpoint({ checkpoint: readback.checkpoint });
     assert.ok(native, 'the same checkpoint has its native save relationship');
-    const save = [...(await fixture.journal.verify()).records].reverse().map((record) =>
-      record.payload?.['progress'] as { readonly progress?: {
-        readonly key: { readonly checkpoint: { readonly id: { readonly value: string } } };
-        readonly phases: readonly { readonly phase?: string; readonly state?: string }[] } } | undefined)
-      .find((entry) => entry?.progress !== undefined)?.progress;
-    assert.ok(save, 'the native save progress record is committed');
-    assert.equal(save!.key.checkpoint.id.value, checkpointId, 'the native save binds the same checkpoint identity');
-    assert.deepEqual([...save!.phases.filter((phase) => phase.state === 'committed').map((phase) => phase.phase)].sort(),
-      ['checkpoint', 'closure', 'context-view', 'history-publication', 'recovery-assets'],
-      'every one of the five native save phases must commit for this checkpoint');
+    const records = (await fixture.journal.verify()).records;
+    const saveIntent = [...records].reverse().map((record) =>
+      record.payload?.['intent'] as { readonly completeIntent?: {
+        readonly key: { readonly checkpoint: { readonly id: { readonly value: string } } } } } | undefined)
+      .find((entry) => entry?.completeIntent !== undefined)?.completeIntent;
+    assert.ok(saveIntent, 'the native save intent record is committed');
+    assert.equal(saveIntent!.key.checkpoint.id.value, checkpointId, 'the native save binds the same checkpoint identity');
+    assert.ok(records.some((record) => record.payload?.['kind'] === 'native-semantic-history-publication'),
+      'semantic history publication must commit for this checkpoint');
 
     // The same post-close independent Planner returned and published, and the
     // duty's exact plan revision is the one current state carries.

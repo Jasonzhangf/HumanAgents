@@ -52,7 +52,9 @@ export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInpu
       ? (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared
       : (await recovery.readRecoveryAssetsExact(ref)).prepared,
   });
-  return { prepareCapture, prepareTurnClosure, savePorts: owner.ports, saveProgress: owner.progress,
+  return { prepareCapture, prepareTurnClosure,
+    readHistoryPublicationExact: owner.readHistoryPublicationExact,
+    readBoundaryReceipts: owner.readBoundaryReceipts,
     recoveryAssetsReader: { readRecoveryAssetsExact: recovery.readRecoveryAssetsExact,
       async readBoundaryRecoveryAssetsExact(ref: string) {
         return isNativeSegmentSaveIntentV2(intent)
@@ -69,20 +71,17 @@ export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInpu
       if (!binding || binding.turnRecoveryRef !== intent.recoveryAssets.captureRef) {
         throw new Error('historical native save has no exact bound capture relationship');
       }
-      return owner.controller.run(intent);
+      return owner.save(intent);
     },
     async readSaveStageFacts(): Promise<import('../../../runtime/src/ui-runtime/current-state.js').RuntimeTaskStageFacts> {
-      const progress = await owner.progress.readExact(intent.key);
-      if (progress.state !== 'found') return { state: 'unknown', reason: 'historical native progress is not exact-readable' };
-      if (progress.progress.phases.some((phase) => phase.state === 'failed' || phase.state === 'unknown')) {
-        return { state: 'unknown', reason: progress.progress.firstErrorRef ?? 'historical native phase is unresolved' };
-      }
-      return { state: 'known', stages: NATIVE_SAVE_PHASES.map((stageId) => {
-        const phase = progress.progress.phases.find((item) => item.phase === stageId)!;
-        return phase.state === 'committed' ? { stageId, state: 'succeeded' as const, value: phase, evidenceRefs: [phase.receiptRef] }
-          : { stageId, state: 'not-executed' as const, blockedByStage: stageId, causeRef: intent.recoveryAssets.captureRef,
+      const stages = await Promise.all(NATIVE_SAVE_PHASES.map(async (phase) => {
+        const receipt = await owner.readExact(phase, intent);
+        return receipt !== null
+          ? { stageId: phase, state: 'succeeded' as const, value: { phase, state: 'committed' as const, receiptRef: receipt.journalReceiptRef }, evidenceRefs: [receipt.journalReceiptRef] }
+          : { stageId: phase, state: 'not-executed' as const, blockedByStage: phase, causeRef: intent.recoveryAssets.captureRef,
               recoveryRef: intent.recoveryAssets.captureRef };
-      }) };
+      }));
+      return { state: 'known', stages };
     },
   };
 }

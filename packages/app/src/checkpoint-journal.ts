@@ -9,7 +9,6 @@ import {
   type NativeSaveIntent,
   type NativeSavePhase,
   type NativeSavePhaseReceipt,
-  type NativeSavePorts,
   type NativeSegmentSaveIntentV2,
 } from '../../runtime/src/checkpoints/native-save-contract.js';
 import { activeTurnSegmentCommitId, type ResumedTurnSegmentOpened,
@@ -479,6 +478,17 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
     };
   }
 
+  async function readSemanticByIdentity<T extends { readonly identity: string }>(
+    request: { readonly scope: ScopeRef; readonly identity: string },
+    expectedKind: string,
+    label: string,
+  ): Promise<T | null> {
+    const record = (await verifiedRecords()).find((entry) => entry.commitId === request.identity);
+    if (!record) return null;
+    if (!sameScope(record.scope, request.scope)) throw new Error(`${label} identity scope mismatch`);
+    return semanticBody<T>(record, expectedKind, label);
+  }
+
   const port = {
     listCompletedTurnLookups,
     selectActiveReasoningLineage,
@@ -609,17 +619,13 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
     },
 
     async readContextViewByIdentity(request: { readonly scope: ScopeRef; readonly identity: string }) {
-      const record = (await verifiedRecords()).find((record) => record.commitId === request.identity);
-      if (!record) return null;
-      if (!sameScope(record.scope, request.scope)) throw new Error('context view identity scope mismatch');
-      return semanticBody<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(record, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
+      return readSemanticByIdentity<SemanticContextViewBodyV1 | SemanticContextViewBodyV2>(
+        request, SEMANTIC_HISTORY_CONTEXT_VIEW_KIND, 'context-view');
     },
 
     async readHistoryPublicationByIdentity(request: { readonly scope: ScopeRef; readonly identity: string }) {
-      const record = (await verifiedRecords()).find((record) => record.commitId === request.identity);
-      if (!record) return null;
-      if (!sameScope(record.scope, request.scope)) throw new Error('history publication identity scope mismatch');
-      return semanticBody<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2>(record, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
+      return readSemanticByIdentity<SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2>(
+        request, SEMANTIC_HISTORY_PUBLICATION_KIND, 'history-publication');
     },
 
     async readContextView(request: {

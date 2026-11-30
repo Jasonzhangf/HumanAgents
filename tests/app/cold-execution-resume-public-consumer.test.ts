@@ -109,7 +109,7 @@ import { JsonlTaskIdentityJournal, JsonlTaskPlanRevisionJournal } from '../../pa
 import { TaskPlanRevisionConsumer, readCurrentTaskPlan } from '../../packages/runtime/src/orchestration/task-plan-revisions.js';
 import { ExplicitIntake, MemoryCoordinator, RequirementInbox, type AttentionPort } from '../../packages/runtime/src/index.js';
 import { ConfirmationLedger, RequirementSubmissionOwner } from '../../packages/runtime/src/explicit-brain/router.js';
-import { createJsonlNativeSaveProgressPort } from '../../packages/adapters/jsonl/src/native-save-progress.js';
+import { readNativeSaveIntentExact } from '../../packages/app/src/native-default-composition.js';
 import {
   NATIVE_SAVE_PHASES,
   isNativeSegmentSaveIntentV2,
@@ -3098,8 +3098,7 @@ async function runResumeAssertions(fixture: ColdFixture, model: string): Promise
       const committed = progress.phases.filter((phase) => phase.state === 'committed').map((phase) => phase.phase);
       assert.deepEqual([...committed].sort(), [...NATIVE_SAVE_PHASES].sort(),
         'every one of the five native save phases must commit for the resumed turn');
-      const intentRead = await createJsonlNativeSaveProgressPort({ journal: fixture.journal })
-        .readIntentExact?.(progress.key);
+      const intentRead = await readNativeSaveIntentExact(fixture.journal, progress.key);
       assert.equal(intentRead?.state, 'found', 'the resumed native save must retain its exact immutable intent');
       if (intentRead?.state === 'found') {
         assert.ok(isNativeSegmentSaveIntentV2(intentRead.intent),
@@ -4067,8 +4066,7 @@ function registerPublicConsumers(): void {
         assert.deepEqual(progress.phases.filter((phase) => phase.state === 'committed')
           .map((phase) => phase.phase).sort(), [...NATIVE_SAVE_PHASES].sort(),
         'every one of the five native save phases must commit for the successor turn');
-        const intentRead = await createJsonlNativeSaveProgressPort({ journal: fixture.journal })
-          .readIntentExact?.(progress.key);
+        const intentRead = await readNativeSaveIntentExact(fixture.journal, progress.key);
         assert.equal(intentRead?.state, 'found',
           'the successor native save must retain its exact immutable intent');
         if (intentRead?.state === 'found' && isNativeSegmentSaveIntentV2(intentRead.intent)) {

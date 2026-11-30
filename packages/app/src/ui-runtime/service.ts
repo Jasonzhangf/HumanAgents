@@ -2028,6 +2028,18 @@ function apiError(error: unknown): UiRuntimeApiError {
     error instanceof Error ? error.cause : undefined);
 }
 
+function failApi(
+  code: string,
+  message: string,
+  nextAction: string,
+  httpStatus = 400,
+  ownerId = APP_OWNER,
+  evidenceRefs?: readonly EvidenceRef[],
+  cause?: unknown,
+): never {
+  throw new UiRuntimeApiError(code, ownerId, message, nextAction, httpStatus, evidenceRefs, cause);
+}
+
 function interactionClosurePersistenceError(error: unknown): UiRuntimeApiError {
   return new UiRuntimeApiError(
     'interaction-closure.persistence-failed',

@@ -187,30 +187,6 @@ export interface NativeSaveProgress {
   readonly unresolvedOperationRefs: readonly string[];
 }
 
-export type NativeSaveProgressReadback =
-  | { readonly state: 'found'; readonly progress: NativeSaveProgress }
-  | { readonly state: 'absent'; readonly verifiedThrough: JournalCommitRef | null }
-  | { readonly state: 'unknown'; readonly recoveryRef: string };
-
-/**
- * Progress persistence boundary. `absent` must be a verified exact absence;
- * an unreadable or corrupt progress record is `unknown`.
- */
-export interface NativeSaveProgressPort {
-  begin(intent: NativeSaveIntent): Promise<JournalCommitRef>;
-
-  /** Legacy records without the complete immutable input remain held. */
-  readIntentExact?(key: NativeSaveKey): Promise<
-    | { readonly state: 'found'; readonly intent: NativeSaveIntent; readonly commitRef: JournalCommitRef }
-    | { readonly state: 'absent'; readonly verifiedThrough: JournalCommitRef | null }
-    | { readonly state: 'unknown'; readonly recoveryRef: string }
-  >;
-
-  readExact(key: NativeSaveKey): Promise<NativeSaveProgressReadback>;
-
-  recordProgress(progress: NativeSaveProgress): Promise<JournalCommitRef>;
-}
-
 export interface NativeSavePhaseReceipt {
   readonly phase: NativeSavePhase;
   readonly commitIdentity: string;
@@ -221,19 +197,6 @@ export interface NativeSavePhaseReceipt {
   readonly intentDigest: string;
   readonly timeAuthority: CheckpointTimeAuthorityMetadata;
 }
-
-/**
- * One typed phase endpoint. Each stage owner implements commit and an exact
- * readback keyed by the same native save intent; a readback must never fall
- * back to the latest record.
- */
-export interface NativeSaveStagePort {
-  commit(input: NativeSaveIntent): Promise<NativeSavePhaseReceipt>;
-
-  readExact(input: NativeSaveIntent): Promise<NativeSavePhaseReceipt | null>;
-}
-
-export type NativeSavePorts = { readonly [Phase in NativeSavePhase]: NativeSaveStagePort };
 
 async function sha256Hex(value: string): Promise<string> {
   return value;

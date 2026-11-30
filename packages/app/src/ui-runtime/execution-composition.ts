@@ -46,7 +46,7 @@ import { createAppChildCheckpointAdapter } from './child-checkpoint-adapter.js';
 import { createChildRunComposition } from './child-run-composition.js';
 import { createFilesystemRefinedDeliveryStore } from './refined-delivery-store.js';
 import { createNativeBoundaryContinuation } from './native-boundary-continuation.js';
-import { createJsonlNativeSaveProgressPort } from '../../../adapters/jsonl/src/native-save-progress.js';
+import { readNativeSaveIntentExact } from '../native-default-composition.js';
 import { frozenTurnCloseRef, readCheckpointClosurePreparation } from '../../../runtime/src/checkpoints/closure.js';
 import { closeAgentProvider, type AgentProviderComposition } from '../agent-driver-composition.js';
 import type { RuntimeChildLifecycleObserver, RuntimeExecutionDriver, RuntimeExecutionPreparationInput } from '../../../runtime/src/ui-runtime/coordinator.js';
@@ -662,7 +662,7 @@ export function createDefaultExecutionComposition(input: {
     const key = { turn: identity, boundaryId, checkpoint: { id: frozen.checkpoint.id, scope: frozen.checkpoint.scope },
       ...(segmentSource === undefined ? {} : { version: 2 as const,
         segment: { segmentId: segmentSource.opened.segmentId, openedCommitRef: segmentSource.openedCommitRef } }) };
-    const complete = await createJsonlNativeSaveProgressPort({ journal: input.journal }).readIntentExact!(key);
+    const complete = await readNativeSaveIntentExact(input.journal, key);
     if (complete.state !== 'found') return { kind: 'unknown-held', turnId: identity.turnId, reason: `exact immutable native intent is ${complete.state}`, recovery };
     if (complete.intent.checkpoint.checkpoint.id.value !== frozen.checkpoint.id.value
       || complete.intent.checkpoint.checkpoint.executionEpoch !== frozen.checkpoint.executionEpoch) {
@@ -1218,20 +1218,8 @@ export function createDefaultExecutionComposition(input: {
         execution: { ...physical, taskId: allocation.taskId, operationId: allocation.operationId },
         boundaryId, journal: input.journal, currentState: input.currentState, grants, control: admitted.gateway,
         completion, checkpoints, fullContext: context,
-        progress: { readExact: (key) => native.saveProgress.readExact(key),
-          begin: (value) => native.saveProgress.begin(value),
-          recordProgress: (value) => native.saveProgress.recordProgress(value) },
-        saveKey: () => {
-          if (!closingCheckpoint) return undefined;
-          return { turn: projectAdmittedTurnIdentityV1(admittedTurn), boundaryId,
-            checkpoint: { scope: closingCheckpoint.scope, id: closingCheckpoint.id },
-            ...(segmentSource === undefined ? {} : { version: 2 as const,
-              segment: { segmentId: segmentSource.opened.segmentId, openedCommitRef: segmentSource.openedCommitRef } }) };
-        }, saveIntent: () => saveIntent,
-        savePorts: Object.fromEntries(['recovery-assets', 'checkpoint', 'closure', 'context-view', 'history-publication'].map((phase) => [phase, {
-          readExact: (intent: import('../../../runtime/src/checkpoints/native-save-contract.js').NativeSaveIntent) => native.savePorts[phase as keyof typeof native.savePorts].readExact(intent),
-          commit: (intent: import('../../../runtime/src/checkpoints/native-save-contract.js').NativeSaveIntent) => native.savePorts[phase as keyof typeof native.savePorts].commit(intent),
-        }])) as import('../../../runtime/src/checkpoints/native-save-contract.js').NativeSavePorts,
+        saveIntent: () => saveIntent,
+        readBoundaryReceipts: (intent) => native.readBoundaryReceipts(intent),
       });
       if (retainedIntent === undefined && activeContextCommitRef === null) {
         missing('the started execution loop installed no root context receipt');
@@ -1637,7 +1625,7 @@ export function createDefaultExecutionComposition(input: {
           throw error;
         }
         if (!saveIntent) missing('aligned turn has no retained immutable native save intent');
-        const publication = await native.savePorts['history-publication'].readExact(saveIntent);
+        const publication = await native.readHistoryPublicationExact(saveIntent);
         if (!publication) missing('next-turn context has no actual native history publication');
         const advance = loop.advanceTurn();
         return advance;
