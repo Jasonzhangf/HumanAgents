@@ -2518,7 +2518,18 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         );
         await superSvc.startExecution(superTask.taskId, { prompt: 'run B epoch 1' });
         await waitFor(() => superSvc.taskDashboard(superTask.taskId).state === 'blocked', 'op B epoch 1 settled');
-        const opB = await superSvc.startExecution(superTask.taskId, { prompt: 'run C epoch 2' });
+        // While newer epoch 2 execution is prepared (awaiting admission/release), rejected stale retry A must NOT overwrite originalInput
+        const preparedEpoch2 = superSvcAny.coordinator.prepareExecution(superTask.taskId, { prompt: 'run C epoch 2' });
+        assert.throws(
+          () => superSvcAny.coordinator.prepareExecution(superTask.taskId, { prompt: 'run A', operationId: opA }),
+          (err: unknown) => (err as { code?: string }).code === 'operation.identity.conflict',
+        );
+        const superTasksMap = (superSvcAny.coordinator as unknown as {
+          tasks: Map<string, { originalInput?: string; input: string }>;
+        }).tasks;
+        assert.equal(superTasksMap.get(superTask.taskId.value)?.originalInput, 'run C epoch 2');
+        await superSvcAny.coordinator.releaseExecution(superTask.taskId, preparedEpoch2.operationId);
+        const opB = preparedEpoch2;
         await waitFor(() => superSvc.taskDashboard(superTask.taskId).state === 'blocked', 'op C epoch 2 settled');
         assert.throws(
           () => superSvcAny.coordinator.prepareExecution(superTask.taskId, { prompt: 'run A', operationId: opA }),

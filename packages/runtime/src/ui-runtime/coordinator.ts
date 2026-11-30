@@ -3396,7 +3396,6 @@ export class RuntimeTaskCoordinator {
     const record = this.requireTask(taskId);
     const prompt = input.prompt.trim();
     if (!prompt) throw new RuntimeTaskControlError('execution.input.required', RUNTIME_OWNER, 'execution input is required', 'provide a non-empty prompt');
-    record.originalInput = input.prompt;
     if (input.orchestrate === true && !this.options.createTaskAssembly) {
       throw new RuntimeTaskControlError(
         'orchestration.unavailable',
@@ -3571,6 +3570,7 @@ export class RuntimeTaskCoordinator {
       record.orchestrated = operation.orchestrated;
     }
 
+    record.originalInput = input.prompt;
     record.release = { state: 'prepared' };
     record.releasePending = undefined;
     record.runtime = undefined;
