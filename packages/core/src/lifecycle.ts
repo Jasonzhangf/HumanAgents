@@ -100,17 +100,17 @@ export function classifyTaskBlocker(input: {
     || input.errorCode?.startsWith('inspection.stop-settlement') === true) {
     return 'stop-cleanup-pending';
   }
+  if (input.currentState === '进程已重启或缺少终态 checkpoint'
+    || input.errorCode === 'execution.context-commit-hook.blocked'
+    || input.postCommitRecoveryPending === true) {
+    return 'restart-recovery-required';
+  }
   if (input.errorCode === 'orchestration.dispatch.failed' && input.errorMessage?.includes('review gate')) {
     return 'review-gate-waiting';
   }
   if (input.errorCode?.startsWith('orchestration.') === true || input.errorCode?.startsWith('review-') === true
     || input.errorCode?.startsWith('merge-') === true) {
     return 'orchestration-blocked';
-  }
-  if (input.currentState === '进程已重启或缺少终态 checkpoint'
-    || input.errorCode === 'execution.context-commit-hook.blocked'
-    || input.postCommitRecoveryPending === true) {
-    return 'restart-recovery-required';
   }
   if (input.state === 'blocked' || input.state === 'failed' || input.state === 'unknown') {
     return input.errorCode ? 'execution-failed' : 'unknown-blocker';

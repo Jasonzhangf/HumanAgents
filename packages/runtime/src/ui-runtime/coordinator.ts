@@ -3448,13 +3448,14 @@ export class RuntimeTaskCoordinator {
     }
     if (initialDiagnosis.blockerCategory === 'review-gate-waiting'
       || initialDiagnosis.blockerCategory === 'orchestration-blocked') {
-      if (record.checkpoint === undefined) {
+      const settled = record.checkpoint !== undefined && settledBlockedAllowedActions(record).includes('start');
+      if (!settled) {
         return {
           snapshot: this.snapshot(record),
           diagnosis: initialDiagnosis,
           resolved: false,
-          actionTaken: 'orchestration-gate-uncheckpointed',
-          message: '缺少已提交 checkpoint，编排门禁阻塞无法直接解除为可重跑状态，请以 stopped/cancelled 关闭任务。',
+          actionTaken: 'orchestration-gate-unsettled',
+          message: '编排门禁阻塞缺少已收拢的终态 checkpoint 与终态事件证据，无法直接解除为可重跑状态，请以 stopped/cancelled 关闭任务。',
         };
       }
     }
