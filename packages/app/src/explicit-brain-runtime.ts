@@ -199,7 +199,6 @@ const TASK_RESOLVE_BLOCKER_TOOL: ProviderToolDefinition = {
     properties: {
       taskId: NONEMPTY_STRING_SCHEMA,
       resolution: NONEMPTY_STRING_SCHEMA,
-      confirmUnknownEffectsHandled: { type: 'boolean' },
     },
   },
 };
@@ -531,7 +530,6 @@ export interface ExplicitBrainInterpretationInput {
   readonly resolveTaskBlocker?: (input: {
     readonly taskId: string;
     readonly resolution?: string;
-    readonly confirmUnknownEffectsHandled?: boolean;
   }) => Promise<unknown>;
   readonly resumeTask?: (taskId: string) => Promise<unknown>;
   readonly closeTask?: (input: {
@@ -1862,7 +1860,7 @@ export function createProviderExplicitBrainInterpreter(input: {
                   [TASK_DIAGNOSE_TOOL.toolId]: ['taskId'],
                   [TASK_ORGANIZE_TOOL.toolId]: ['taskId', 'title', 'directive'],
                   [TASK_DISPATCH_TOOL.toolId]: ['taskId', 'prompt'],
-                  [TASK_RESOLVE_BLOCKER_TOOL.toolId]: ['taskId', 'resolution', 'confirmUnknownEffectsHandled'],
+                  [TASK_RESOLVE_BLOCKER_TOOL.toolId]: ['taskId', 'resolution'],
                   [TASK_RESUME_TOOL.toolId]: ['taskId'],
                   [TASK_CLOSE_TOOL.toolId]: ['taskId', 'outcome', 'reason'],
                   [TASK_REMOVE_TOOL.toolId]: ['taskId'],
@@ -1898,11 +1896,9 @@ export function createProviderExplicitBrainInterpreter(input: {
                     return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, 'updating a task with task.organize requires title or directive');
                   }
                 }
-                const requirePriorInspection = call.toolId === TASK_RESUME_TOOL.toolId
-                  || call.toolId === TASK_RESOLVE_BLOCKER_TOOL.toolId
-                  || call.toolId === TASK_DISPATCH_TOOL.toolId
-                  || call.toolId === TASK_CLOSE_TOOL.toolId
-                  || call.toolId === TASK_REMOVE_TOOL.toolId;
+                const requirePriorInspection = call.toolId !== TASK_RESULT_READ_TOOL.toolId
+                  && call.toolId !== TASK_DIAGNOSE_TOOL.toolId
+                  && !(call.toolId === TASK_ORGANIZE_TOOL.toolId && taskIdArg === undefined);
                 if (requirePriorInspection && isNonEmpty(taskIdArg) && !readTaskResultIds.has(taskIdArg)) {
                   const errCode = call.toolId === TASK_RESUME_TOOL.toolId ? 'task.resume.read-required' : `${call.toolId}.read-required`;
                   return rejectExplicitToolCall(
@@ -1949,9 +1945,6 @@ export function createProviderExplicitBrainInterpreter(input: {
                     value = await request.resolveTaskBlocker!({
                       taskId: taskIdArg as string,
                       ...(isNonEmpty(recordArgs.resolution) ? { resolution: recordArgs.resolution } : {}),
-                      ...(typeof recordArgs.confirmUnknownEffectsHandled === 'boolean'
-                        ? { confirmUnknownEffectsHandled: recordArgs.confirmUnknownEffectsHandled }
-                        : {}),
                     });
                   } else if (call.toolId === TASK_RESUME_TOOL.toolId) {
                     managerAction = 'resume';
@@ -1980,7 +1973,7 @@ export function createProviderExplicitBrainInterpreter(input: {
                     if (error.code === 'task.not.found') {
                       return rejectExplicitToolCall(call, `${call.toolId}.task-not-found`, 'No such task in the current host scope; select an available taskId or ask for clarification');
                     }
-                    if (['task.busy', 'task.close.invalid', 'task.close.reason.required', 'task.not.startable'].includes(error.code)) {
+                    if (['task.busy', 'task.close.invalid', 'task.close.reason.required', 'task.not.startable', 'task.remove.requires-resolution-or-close'].includes(error.code)) {
                       return rejectExplicitToolCall(call, error.code, error.message);
                     }
                   }

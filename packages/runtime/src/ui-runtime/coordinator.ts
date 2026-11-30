@@ -1615,8 +1615,8 @@ function applyBlockerResolutionProjection(
     record.state = 'stopped';
     record.currentState = '阻塞已解除';
     record.nextStep = taskHasVerifiedDeliverable(record)
-      ? '已核对完成产物，可关闭任务或重新调度执行'
-      : '阻塞已解决，可恢复调度或关闭任务';
+      ? '阻塞已解除且已有成功产出，可确认关闭为完成或重新派发执行'
+      : '阻塞已解除（已停靠为 stopped），可重新派发执行或明确关闭任务';
     record.allowedActions = ['start'];
     record.updatedAt = resolved.resolvedAt;
   }
@@ -3305,16 +3305,18 @@ export class RuntimeTaskCoordinator {
     return buildTaskDiagnosis(this.requireTask(taskId));
   }
 
-  /** Diagnose and resolve a non-active blocker so a wedged task can resume or close cleanly. */
+  /** Diagnose and resolve a non-active blocker after verifying underlying settlement/effect invariants. */
   async resolveTaskBlocker(
     taskId: TaskId,
     input: {
       readonly resolution?: string;
-      readonly confirmUnknownEffectsHandled?: boolean;
     } = {},
   ): Promise<RuntimeTaskResolveBlockerResult> {
     const record = this.requireTask(taskId);
-    if (record.release?.state === 'prepared' || record.stopping || record.running
+    const hasLivePreparedRelease = record.release?.state === 'prepared'
+      && (record.releasePending !== undefined || record.advancingTurn === true || record.activeTurn !== undefined);
+    if (hasLivePreparedRelease || record.stopping || record.running
+      || record.activeTurn !== undefined || (record.childTurns !== undefined && record.childTurns.size > 0)
       || record.state === 'admitted' || record.state === 'running' || record.state === 'settling') {
       throw new RuntimeTaskControlError(
         'task.busy',
@@ -3330,7 +3332,7 @@ export class RuntimeTaskCoordinator {
         diagnosis: initialDiagnosis,
         resolved: false,
         actionTaken: 'awaiting-user-input',
-        message: '任务正在等待用户补充输入，请先收集并回传用户答案或关闭任务。',
+        message: '任务正在等待用户补充输入，请先收集并回传用户答案或明确关闭任务。',
       };
     }
     if (initialDiagnosis.blockerCategory === 'effect-unknown-hold') {
@@ -3341,19 +3343,18 @@ export class RuntimeTaskCoordinator {
         reconcileError = failure instanceof Error ? failure.message : String(failure);
       }
       const afterRecover = buildTaskDiagnosis(record);
-      if ((afterRecover.hasUnknownMutatingEffect || reconcileError !== undefined)
-        && input.confirmUnknownEffectsHandled !== true) {
+      if (afterRecover.hasUnknownMutatingEffect || reconcileError !== undefined) {
         return {
           snapshot: this.snapshot(record),
           diagnosis: afterRecover,
           resolved: false,
-          actionTaken: reconcileError ? 'reconcile-unavailable-requires-confirmation' : 'reconcile-attempted-requires-confirmation',
+          actionTaken: reconcileError ? 'reconcile-unavailable-requires-ledger' : 'reconcile-held-unknown-effects',
           message: reconcileError
-            ? `无法自动核销未知副作用（${reconcileError}），需确认外部副作用状态或以 stopped/cancelled 关闭任务。`
-            : '存在未确认副作用的恢复挂起（recovery-hold-effect-unknown），需确认外部副作用状态或以 stopped/cancelled 关闭任务。',
+            ? `无法通过副作用账本核销（${reconcileError}），未知外部副作用不能直接解除；仅允许核销账本或显式关闭为 stopped/cancelled。`
+            : '存在未核销的未知外部副作用（recovery-hold-effect-unknown），禁止直接解锁重启；需核销账本或显式关闭为 stopped/cancelled。',
         };
       }
-      const resolution = input.resolution?.trim() || '通过副作用账本核销解阻';
+      const resolution = input.resolution?.trim() || '通过副作用账本完成核销并解除阻塞';
       const resolvedAt = this.now().toISOString();
       const journalRecord: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.blocker-resolved' }> = {
         kind: 'task.blocker-resolved',
@@ -3371,21 +3372,62 @@ export class RuntimeTaskCoordinator {
         snapshot: this.snapshot(record),
         diagnosis: buildTaskDiagnosis(record),
         resolved: true,
-        actionTaken: afterRecover.hasUnknownMutatingEffect ? 'confirmed-unknown-effects-resolved' : 'reconciled-effect-ledger',
+        actionTaken: 'reconciled-effect-ledger',
         message: resolution,
       };
     }
-    if (initialDiagnosis.blockerCategory === 'stop-cleanup-pending' && record.allowedActions.includes('retry-stop')) {
-      try {
-        await this.retryStop(taskId);
-      } catch (failure) {
+    if (initialDiagnosis.blockerCategory === 'stop-cleanup-pending') {
+      if (record.allowedActions.includes('retry-stop')) {
+        try {
+          await this.retryStop(taskId);
+        } catch (failure) {
+          return {
+            snapshot: this.snapshot(record),
+            diagnosis: buildTaskDiagnosis(record),
+            resolved: false,
+            actionTaken: 'retry-stop-failed',
+            message: failure instanceof Error ? failure.message : String(failure),
+          };
+        }
+      }
+      if (record.state !== 'stopped' && record.error?.code?.startsWith('inspection.stop-settlement') === true) {
         return {
           snapshot: this.snapshot(record),
           diagnosis: buildTaskDiagnosis(record),
           resolved: false,
-          actionTaken: 'retry-stop-failed',
-          message: failure instanceof Error ? failure.message : String(failure),
+          actionTaken: 'stop-settlement-incomplete',
+          message: '检查停止结算尚未收拢完成，无法直接跳过结算，请先重试收拢或显式关闭。',
         };
+      }
+    }
+    if (initialDiagnosis.blockerCategory === 'restart-recovery-required') {
+      if (record.postCommitRecoveryPending === true || record.error?.code === 'execution.context-commit-hook.blocked') {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: initialDiagnosis,
+          resolved: false,
+          actionTaken: 'post-commit-recovery-pending',
+          message: '上下文提交后恢复义务尚未完成，请先恢复或以非完成态关闭任务。',
+        };
+      }
+      if (this.options.currentStateFacts !== undefined && record.operationId !== undefined) {
+        const factsRead = await this.options.currentStateFacts.read({
+          taskId,
+          scope: this.taskScopeFor(record),
+          ...(record.executionEpoch === undefined ? {} : { executionEpoch: record.executionEpoch }),
+        });
+        if (factsRead.state === 'known'
+          && (factsRead.value.turn.phase === 'open'
+            || factsRead.value.turn.phase === 'recovering'
+            || factsRead.value.turn.unresolvedOperationRefs.length > 0)) {
+          return {
+            snapshot: this.snapshot(record),
+            diagnosis: initialDiagnosis,
+            resolved: false,
+            actionTaken: 'turn-recovery-still-open',
+            message: `底层执行轮次仍处于 ${factsRead.value.turn.phase} 状态（未收拢操作 ${factsRead.value.turn.unresolvedOperationRefs.length} 个），不能直接解除重启阻塞。`,
+          };
+        }
       }
     }
     if (initialDiagnosis.blockerCategory === 'none'
@@ -3402,10 +3444,10 @@ export class RuntimeTaskCoordinator {
     const resolvedAt = this.now().toISOString();
     const resolution = input.resolution?.trim()
       || (initialDiagnosis.blockerCategory === 'review-gate-waiting'
-        ? '已核实评审阻塞状态并解除未放行卡点'
+        ? '已清理受阻门禁与挂起状态，可按已核实产出关闭或重新派发执行'
         : initialDiagnosis.blockerCategory === 'restart-recovery-required'
-          ? '已核实进程重启恢复状态并释放执行槽位'
-          : `已处理阻塞类型 ${initialDiagnosis.blockerCategory}`);
+          ? '已核实无活动进程并释放重启挂起槽位'
+          : `已核实并解除阻塞类型 ${initialDiagnosis.blockerCategory}`);
     const journalRecord: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.blocker-resolved' }> = {
       kind: 'task.blocker-resolved',
       taskId,

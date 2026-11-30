@@ -2710,14 +2710,8 @@ async function handleRequest(
       const resolution = typeof body.resolution === 'string' && body.resolution.trim().length > 0
         ? body.resolution.trim()
         : undefined;
-      const confirmUnknownEffectsHandled = typeof body.confirmUnknownEffectsHandled === 'boolean'
-        ? body.confirmUnknownEffectsHandled
-        : undefined;
       const taskId = id('task', decodeURIComponent(taskResolveBlocker[1]!));
-      const options = {
-        ...(resolution === undefined ? {} : { resolution }),
-        ...(confirmUnknownEffectsHandled === undefined ? {} : { confirmUnknownEffectsHandled }),
-      };
+      const options = resolution === undefined ? {} : { resolution };
       const resolved = requestedScope === undefined
         ? await service.resolveTaskBlocker(taskId, options)
         : await scopedConversationBackend!.resolveTaskBlocker(requestedScope, taskId, options);

@@ -535,24 +535,37 @@ test('authorization accepts Chinese manager/continuation inputs while rejecting 
 
     const svcAny = service as unknown as {
       isExplicitTaskContinuationAuthorized(interaction: { readonly rawInput: string }): boolean;
-      isExplicitTaskManagerActionAuthorized(interaction: { readonly rawInput: string }): boolean;
+      isExplicitTaskManagerActionAuthorized(
+        interaction: { readonly rawInput: string },
+        resolvedTask?: unknown,
+        resolvedExecution?: unknown,
+        allTasks?: unknown,
+        action?: 'organize' | 'dispatch' | 'resolve_blocker' | 'close' | 'remove',
+      ): boolean;
     };
     assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '继续执行本任务，汇报结果' }), true);
+    // Scoped authority check: continuation authorizes resolve/dispatch, NEVER destructive remove or cancel-close!
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '继续执行本任务，汇报结果' }, undefined, undefined, undefined, 'remove'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '继续执行本任务，汇报结果' }, undefined, undefined, undefined, 'close'), false);
     assert.equal(
       svcAny.isExplicitTaskContinuationAuthorized({
         rawInput: '你重新进行本任务的执行：你检查下~/code/humanagent 这个项目的目录结构和层次划分是否合理，有什么建议？',
       }),
       true,
     );
-    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '把这个阻塞任务解阻并关闭' }), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '把这个阻塞任务解阻并关闭' }, undefined, undefined, undefined, 'resolve_blocker'), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '把这个阻塞任务解阻并关闭' }, undefined, undefined, undefined, 'close'), true);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '把这个阻塞任务解阻并关闭' }, undefined, undefined, undefined, 'remove'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '移除已关闭的任务 mgr-flow-1' }, undefined, undefined, undefined, 'remove'), true);
     assert.equal(svcAny.isExplicitTaskContinuationAuthorized({ rawInput: '今天天气如何' }), false);
     assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '今天天气如何' }), false);
-    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '不要关闭这个任务' }), false);
-    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: 'Should I close the billing task?' }), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: '不要关闭这个任务' }, undefined, undefined, undefined, 'close'), false);
+    assert.equal(svcAny.isExplicitTaskManagerActionAuthorized({ rawInput: 'Should I close the billing task?' }, undefined, undefined, undefined, 'close'), false);
 
+    // Continuation request runs diagnose -> resolve_blocker, and refuses non-succeeded close without explicit close authority.
     const receivedId = await service.receiveExplicitInput({
       sourceRef: 'ui:mgr-test',
-      rawInput: '继续执行本任务，汇报结果',
+      rawInput: '解阻并关闭任务 mgr-flow-1',
       channel: 'business',
     });
     const steps: ExplicitInteractionStep[] = [];
@@ -567,6 +580,45 @@ test('authorization accepts Chinese manager/continuation inputs while rejecting 
     assert.equal(steps.some((step) => step.tool?.kind === 'diagnose-task'), true);
     assert.equal(steps.some((step) => step.tool?.kind === 'resolve-blocker'), true);
     assert.equal(steps.some((step) => step.tool?.kind === 'close-task'), true);
+
+    // Direct regression checks for P1 hardening:
+    // remove refuses unresolved blocked tasks and succeeds after explicit close.
+    const blockedCoordTask = id('task', 'blocked-remove-check');
+    serviceJournal.append({
+      kind: 'task.created',
+      taskId: blockedCoordTask,
+      taskCounter: 99,
+      title: '阻断删除验证任务',
+      directive: 'blocked before remove',
+      directiveRevision: 1,
+      createdAt: '2026-11-30T03:00:00.000Z',
+    });
+    serviceJournal.append({
+      kind: 'operation.started',
+      taskId: blockedCoordTask,
+      operationId: id('operation', 'blocked-remove-op'),
+      cycleId: id('cycle', 'ui-cycle-99'),
+      scope: { organId, taskId: blockedCoordTask, cycleId: id('cycle', 'ui-cycle-99'), operationId: id('operation', 'blocked-remove-op') },
+      executionEpoch: 1,
+      operationCounter: 99,
+      cycleCounter: 99,
+      startedAt: '2026-11-30T03:00:01.000Z',
+      input: 'blocked before remove',
+    });
+    const removeCheckService = createTestService(root, new FakeReplayExecutionRuntimePort({ binding: localBinding }));
+    await removeCheckService.hydrate();
+    const svcRemoveCheck = removeCheckService as unknown as {
+      explicitTaskRemover(interaction: { readonly rawInput: string }): (taskId: string) => Promise<unknown>;
+    };
+    const remover = svcRemoveCheck.explicitTaskRemover({ rawInput: `移除任务 ${blockedCoordTask.value}` });
+    await assert.rejects(
+      () => remover(blockedCoordTask.value),
+      (err: unknown) => err instanceof Error
+        && /task\.remove\.requires-resolution-or-close|未解阻或未关闭/.test(`${(err as { code?: string }).code ?? ''} ${err.message}`),
+    );
+    await removeCheckService.closeTask(blockedCoordTask, { outcome: 'stopped', reason: 'close before remove' });
+    const removedClosed = await remover(blockedCoordTask.value) as { readonly deleted?: boolean };
+    assert.equal(removedClosed.deleted, true);
 
     // Also verify HTTP routes /diagnose, /resolve-blocker, /close directly via startUiRuntime.
     const httpRoot = join(root, 'http-server');

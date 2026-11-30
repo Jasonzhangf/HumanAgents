@@ -5448,14 +5448,23 @@ export class UiRuntimeService {
     taskId: TaskId,
     options?: {
       readonly resolution?: string;
-      readonly confirmUnknownEffectsHandled?: boolean;
     },
   ): Promise<RuntimeTaskResolveBlockerResult> {
+    const preDiagnosis = this.diagnoseTask(taskId);
+    const planSnapshot = preDiagnosis.blockerCategory === 'review-gate-waiting'
+      || preDiagnosis.blockerCategory === 'orchestration-blocked'
+      ? await this.executionPlanSnapshotForTask(taskId)
+      : undefined;
+    let resolved: RuntimeTaskResolveBlockerResult;
     try {
-      return await this.coordinator.resolveTaskBlocker(taskId, options);
+      resolved = await this.coordinator.resolveTaskBlocker(taskId, options);
     } catch (error) {
       throw apiError(error);
     }
+    if (resolved.resolved && planSnapshot !== undefined) {
+      await this.cancelOrphanedExecutionPlan(taskId, planSnapshot);
+    }
+    return resolved;
   }
 
   async closeTask(
@@ -7000,12 +7009,13 @@ export class UiRuntimeService {
     resolvedTask?: RuntimeTaskSnapshot,
     resolvedExecution?: RuntimeTaskSnapshot,
     allTasks: readonly RuntimeTaskSnapshot[] = this.coordinator.taskSnapshots(),
+    action: 'organize' | 'dispatch' | 'resolve_blocker' | 'close' | 'remove' = 'resolve_blocker',
   ): boolean {
-    return this.isExplicitTaskCommandAuthorized('manage', interaction, resolvedTask, resolvedExecution, allTasks);
+    return this.isExplicitTaskCommandAuthorized(action, interaction, resolvedTask, resolvedExecution, allTasks);
   }
 
   private isExplicitTaskCommandAuthorized(
-    mode: 'continue' | 'manage',
+    mode: 'continue' | 'organize' | 'dispatch' | 'resolve_blocker' | 'close' | 'remove',
     interaction: ExplicitInteractionSnapshot,
     resolvedTask?: RuntimeTaskSnapshot,
     resolvedExecution?: RuntimeTaskSnapshot,
@@ -7153,9 +7163,9 @@ export class UiRuntimeService {
     }
 
     if (!sawExplicitTarget) {
-      const targetPool = mode === 'manage'
-        ? allTasks.filter((candidate) => candidate.state !== 'running' && candidate.state !== 'settling' && candidate.state !== 'admitted')
-        : allTasks.filter((candidate) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
+      const targetPool = mode === 'continue'
+        ? allTasks.filter((candidate) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state))
+        : allTasks.filter((candidate) => candidate.state !== 'running' && candidate.state !== 'settling' && candidate.state !== 'admitted');
       if (resolvedIds !== undefined) {
         const continuableOnly = allTasks.filter((candidate) =>
           ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
@@ -7163,7 +7173,7 @@ export class UiRuntimeService {
           && mode === 'continue') {
           return false;
         }
-        if (mode === 'manage' && targetPool.some((candidate) => !resolvedIds.has(candidate.taskId.value))
+        if (mode !== 'continue' && targetPool.some((candidate) => !resolvedIds.has(candidate.taskId.value))
           && targetPool.length > 1) {
           return false;
         }
@@ -7176,24 +7186,47 @@ export class UiRuntimeService {
     const directedZh = /^(?:你|我(?:现在)?|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|重新(?:进行|执行|跑)|再(?:次|重新)?(?:进行|执行|跑))(?:执行|处理|进行)?(?:之前|刚才|上次|本|该|这(?:个|条)|那(?:个|条)|原|旧|未完成|阻塞|失败|停止|中断)?(?:的)?(?:任务|执行|评估|工作|流程)|^(?:请|麻烦|帮我)?(?:让|把)(?:它|本任务|旧(?:的)?任务|之前(?:的)?任务|这(?:个|条)任务)(?:继续|恢复|重新)(?:执行|跑)?/;
     const bareEn = /^(?:please\s+)?(?:continue|resume)(?:\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped)\s+)*(?:task|job|run|execution|it))?(?:\s*(?:,|and)\s*(?:report|return|summarize)\s+(?:the\s+)?(?:result|results|outcome))?[!.\s]*$/i;
     const directedEn = /^(?:please\s+)?(?:continue|resume|re-?run|restart)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\b/i;
-    if (bareCommand.test(latestUtterance) || bareEn.test(latestCommand)) return true;
-    if (directedZh.test(latestUtterance) || directedEn.test(latestCommand)) return true;
-    if ((sawExplicitTaskIdMention || /\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/.test(utterances.join(' ')))
-      && (/^(?:你|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|重新(?:执行|跑))/i.test(latestUtterance)
-        || /^(?:please\s+)?(?:continue|resume|re-?run|restart)\b/i.test(latestCommand))) {
-      return true;
+    const hasTaskIdRef = sawExplicitTaskIdMention || /\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/.test(utterances.join(' '));
+    const hasContinueIntent = bareCommand.test(latestUtterance) || bareEn.test(latestCommand)
+      || directedZh.test(latestUtterance) || directedEn.test(latestCommand)
+      || (hasTaskIdRef && (/^(?:你|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|重新(?:执行|跑))/i.test(latestUtterance)
+        || /^(?:please\s+)?(?:continue|resume|re-?run|restart)\b/i.test(latestCommand)));
+    if (mode === 'continue') return hasContinueIntent;
+
+    const targetRefZh = '(?:之前|刚才|上次|本|该|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:已?(?:阻塞|关闭|完成|失败)(?:的)?)?(?:任务|执行|流程)';
+    const objectRefZh = `(?:它|${targetRefZh})`;
+    const resolveZh = new RegExp(`(?:解阻|解决(?:一下)?阻塞|解除阻塞|排查(?:阻塞|原因)?并?(?:恢复|解决)|处理阻塞|恢复并?(?:执行|关闭|重新))\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:解阻|解除阻塞|恢复)`);
+    const resolveEn = /\b(?:unblock|resolve(?:\s+the)?\s+blocker|diagnose\s+and\s+(?:recover|resume|resolve))\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed)\s+)*(?:task|job|run|execution)\b/i;
+    const dispatchZh = new RegExp(`(?:派发|重新派发|启动)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:派发|重新派发|启动)`);
+    const dispatchEn = /\b(?:dispatch|re-?dispatch)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|created)\s+)*(?:task|job|run|execution)\b/i;
+    const organizeZh = new RegExp(`(?:整理|拆分|调整|修改)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:整理|拆分|调整|修改)`);
+    const organizeEn = /\b(?:organize|re-?organize|refine|split)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|created)\s+)*(?:task|job|run|execution)\b/i;
+    const closeZh = new RegExp(`(?:关闭|关掉|结项|收口|取消|停止)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:解阻(?:并|后)|解除阻塞(?:并|后)|恢复(?:并|后))?(?:关闭|关掉|结项|收口|取消|停止)`);
+    const closeEn = /\b(?:close|cancel|stop)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed)\s+)*(?:task|job|run|execution)\b/i;
+    const removeZh = new RegExp(`(?:移除|删除|删掉|清理)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:移除|删除|删掉|清理)`);
+    const removeEn = /\b(?:remove|delete)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed|closed|cancelled)\s+)*(?:task|job|run|execution)\b/i;
+
+    if (mode === 'resolve_blocker') {
+      return hasContinueIntent
+        || resolveZh.test(latestUtterance) || resolveEn.test(latestCommand)
+        || closeZh.test(latestUtterance) || closeEn.test(latestCommand)
+        || (hasTaskIdRef && (/(?:解阻|解除|排查阻塞|恢复并)/.test(latestUtterance) || /\b(?:unblock|resolve)\b/i.test(latestCommand)));
     }
-    if (mode === 'manage') {
-      const manageZh = /(?:解阻|解决(?:一下)?阻塞|解除阻塞|排查(?:阻塞|原因)?并?(?:恢复|解决)|处理阻塞|恢复并?关闭|整理并?派发|重新派发|关闭|关掉|结项|收口|取消|停止|移除|删除|删掉)\s*(?:之前|刚才|上次|本|该|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:已?阻塞(?:的)?)?(?:任务|执行|流程)|^(?:请|麻烦|帮我)?(?:把|将)(?:它|(?:本|该|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:已?阻塞(?:的)?)?任务)(?:解阻|恢复|关闭|取消|移除|删除|重新派发)/;
-      const manageEn = /\b(?:unblock|resolve(?:\s+the)?\s+blocker|diagnose\s+and\s+(?:recover|close|resume)|close|cancel|remove|delete|dispatch|re-?dispatch)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed)\s+)*(?:task|job|run|execution)\b/i;
-      if (manageZh.test(latestUtterance) || manageEn.test(latestCommand)) return true;
-      if ((sawExplicitTaskIdMention || /\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/.test(utterances.join(' ')))
-        && (/(?:解阻|解除|关闭|取消|移除|删除|派发|整理)/.test(latestUtterance)
-          || /\b(?:unblock|resolve|close|cancel|remove|delete|dispatch|organize)\b/i.test(latestCommand))) {
-        return true;
-      }
+    if (mode === 'dispatch') {
+      return hasContinueIntent
+        || dispatchZh.test(latestUtterance) || dispatchEn.test(latestCommand)
+        || (hasTaskIdRef && (/(?:派发|重新派发|重跑|继续|恢复)/.test(latestUtterance) || /\b(?:dispatch|re-?dispatch|resume|continue)\b/i.test(latestCommand)));
     }
-    return false;
+    if (mode === 'organize') {
+      return organizeZh.test(latestUtterance) || organizeEn.test(latestCommand)
+        || (hasTaskIdRef && (/(?:整理|拆分|调整|修改)/.test(latestUtterance) || /\b(?:organize|refine|split)\b/i.test(latestCommand)));
+    }
+    if (mode === 'close') {
+      return closeZh.test(latestUtterance) || closeEn.test(latestCommand)
+        || (hasTaskIdRef && (/(?:关闭|关掉|结项|收口|取消|停止)/.test(latestUtterance) || /\b(?:close|cancel|stop)\b/i.test(latestCommand)));
+    }
+    return removeZh.test(latestUtterance) || removeEn.test(latestCommand)
+      || (hasTaskIdRef && (/(?:移除|删除|删掉|清理)/.test(latestUtterance) || /\b(?:remove|delete)\b/i.test(latestCommand)));
   }
 
   private explicitTaskResumer(
@@ -7347,11 +7380,12 @@ export class UiRuntimeService {
   }
 
   private async resolveAuthorizedExplicitExecution(
-    mode: 'continue' | 'manage',
+    mode: 'continue' | 'organize' | 'dispatch' | 'resolve_blocker' | 'close' | 'remove',
     interaction: ExplicitInteractionSnapshot,
     rawTaskId: string,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
     allowTurnCreated = false,
+    allowContinueVerifiedClose = false,
   ): Promise<
     | { readonly kind: 'ambiguous'; readonly response: Record<string, unknown> }
     | { readonly kind: 'stale'; readonly response: Record<string, unknown> }
@@ -7385,12 +7419,18 @@ export class UiRuntimeService {
     const turnCreated = allowTurnCreated && readSelectors?.has(execution.taskId.value) === true
       && readSelectors.get(execution.taskId.value)?.expectedOperationId === undefined
       && execution.operationId === undefined;
-    if (!turnCreated && !this.isExplicitTaskCommandAuthorized(mode, interaction, task, execution, this.coordinator.taskSnapshots())) {
+    const allTasks = this.coordinator.taskSnapshots();
+    const authorized = turnCreated
+      || this.isExplicitTaskCommandAuthorized(mode, interaction, task, execution, allTasks)
+      || (allowContinueVerifiedClose
+        && this.isExplicitTaskCommandAuthorized('continue', interaction, task, execution, allTasks)
+        && this.coordinator.diagnoseTask(execution.taskId).hasVerifiedDeliverable);
+    if (!authorized) {
       throw new UiRuntimeApiError(
         mode === 'continue' ? 'task.continue.unauthorized' : 'task.manage.unauthorized',
         RUNTIME_OWNER,
-        mode === 'continue' ? '当前请求未授权恢复或继续执行该任务。' : '当前请求未授权变更或关闭该任务。',
-        '请先明确确认目标任务及管理操作后重试',
+        mode === 'continue' ? '当前请求未授权恢复或继续执行该任务。' : `当前请求未授权执行 ${mode} 操作。`,
+        '请先明确确认目标任务及对应管理操作后重试',
         403,
       );
     }
@@ -7425,7 +7465,7 @@ export class UiRuntimeService {
   ): (input: { readonly taskId?: string; readonly title?: string; readonly directive?: string }) => Promise<unknown> {
     return async (input) => {
       if (input.taskId !== undefined) {
-        const resolved = await this.resolveAuthorizedExplicitExecution('manage', interaction, input.taskId, readSelectors, true);
+        const resolved = await this.resolveAuthorizedExplicitExecution('organize', interaction, input.taskId, readSelectors, true);
         if (resolved.kind !== 'ready') return resolved.response;
         const updated = this.updateTask(resolved.execution.taskId, {
           ...(input.title === undefined ? {} : { title: input.title }),
@@ -7441,7 +7481,7 @@ export class UiRuntimeService {
           actionTaken: 'updated',
         };
       }
-      if (!this.isExplicitTaskManagerActionAuthorized(interaction, undefined, undefined, this.coordinator.taskSnapshots())) {
+      if (!this.isExplicitTaskCommandAuthorized('organize', interaction, undefined, undefined, this.coordinator.taskSnapshots())) {
         throw new UiRuntimeApiError(
           'task.manage.unauthorized',
           RUNTIME_OWNER,
@@ -7470,15 +7510,12 @@ export class UiRuntimeService {
   private explicitTaskBlockerResolver(
     interaction: ExplicitInteractionSnapshot,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
-  ): (input: { readonly taskId: string; readonly resolution?: string; readonly confirmUnknownEffectsHandled?: boolean }) => Promise<unknown> {
+  ): (input: { readonly taskId: string; readonly resolution?: string }) => Promise<unknown> {
     return async (input) => {
-      const resolved = await this.resolveAuthorizedExplicitExecution('manage', interaction, input.taskId, readSelectors);
+      const resolved = await this.resolveAuthorizedExplicitExecution('resolve_blocker', interaction, input.taskId, readSelectors);
       if (resolved.kind !== 'ready') return resolved.response;
       const outcome = await this.resolveTaskBlocker(resolved.execution.taskId, {
         ...(input.resolution === undefined ? {} : { resolution: input.resolution }),
-        ...(input.confirmUnknownEffectsHandled === undefined
-          ? {}
-          : { confirmUnknownEffectsHandled: input.confirmUnknownEffectsHandled }),
       });
       readSelectors?.set(input.taskId, {
         executionTaskId: resolved.execution.taskId.value,
@@ -7511,7 +7548,7 @@ export class UiRuntimeService {
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
   ): (input: { readonly taskId: string; readonly prompt?: string }) => Promise<unknown> {
     return async (input) => {
-      const resolved = await this.resolveAuthorizedExplicitExecution('manage', interaction, input.taskId, readSelectors, true);
+      const resolved = await this.resolveAuthorizedExplicitExecution('dispatch', interaction, input.taskId, readSelectors, true);
       if (resolved.kind !== 'ready') return resolved.response;
       const { task, execution, selector } = resolved;
       if (['running', 'settling', 'admitted'].includes(execution.state)) {
@@ -7560,7 +7597,14 @@ export class UiRuntimeService {
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
   ): (input: { readonly taskId: string; readonly outcome: TaskCloseOutcome; readonly reason: string }) => Promise<unknown> {
     return async (input) => {
-      const resolved = await this.resolveAuthorizedExplicitExecution('manage', interaction, input.taskId, readSelectors, true);
+      const resolved = await this.resolveAuthorizedExplicitExecution(
+        'close',
+        interaction,
+        input.taskId,
+        readSelectors,
+        true,
+        input.outcome === 'succeeded',
+      );
       if (resolved.kind !== 'ready') return resolved.response;
       const closed = await this.closeTask(resolved.execution.taskId, {
         outcome: input.outcome,
@@ -7586,8 +7630,20 @@ export class UiRuntimeService {
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
   ): (taskId: string) => Promise<unknown> {
     return async (rawTaskId) => {
-      const resolved = await this.resolveAuthorizedExplicitExecution('manage', interaction, rawTaskId, readSelectors, true);
+      const resolved = await this.resolveAuthorizedExplicitExecution('remove', interaction, rawTaskId, readSelectors, true);
       if (resolved.kind !== 'ready') return resolved.response;
+      const diagnosis = this.diagnoseTask(resolved.execution.taskId);
+      if (diagnosis.hasUnknownMutatingEffect
+        || diagnosis.state === 'blocked'
+        || diagnosis.state === 'unknown'
+        || ['admitted', 'running', 'settling'].includes(diagnosis.state)) {
+        throw new RuntimeTaskControlError(
+          'task.remove.requires-resolution-or-close',
+          RUNTIME_OWNER,
+          `任务当前处于 ${diagnosis.state}（${diagnosis.blockerCategory}），未解阻或未关闭前不能直接移除`,
+          '先调用 task.resolve_blocker 解除阻塞或调用 task.close 关闭任务后再移除',
+        );
+      }
       const deleted = await this.deleteTask(resolved.execution.taskId);
       return {
         taskId: rawTaskId,
@@ -10726,8 +10782,13 @@ export class UiRuntimeService {
       || requestCandidateContext.candidates.some((c) => c.taskId !== undefined);
     const allowsContinuation = hasContinuableCandidate
       && this.isExplicitTaskContinuationAuthorized(snapshot, undefined, undefined, taskSnapshots);
-    const allowsManage = allowsContinuation
-      || this.isExplicitTaskManagerActionAuthorized(snapshot, undefined, undefined, taskSnapshots);
+    const allowsOrganize = this.isExplicitTaskCommandAuthorized('organize', snapshot, undefined, undefined, taskSnapshots);
+    const allowsResolve = this.isExplicitTaskCommandAuthorized('resolve_blocker', snapshot, undefined, undefined, taskSnapshots);
+    const allowsDispatch = (hasContinuableCandidate || taskCandidates.some((c) => c.status === 'created'))
+      && this.isExplicitTaskCommandAuthorized('dispatch', snapshot, undefined, undefined, taskSnapshots);
+    const allowsClose = allowsContinuation
+      || this.isExplicitTaskCommandAuthorized('close', snapshot, undefined, undefined, taskSnapshots);
+    const allowsRemove = this.isExplicitTaskCommandAuthorized('remove', snapshot, undefined, undefined, taskSnapshots);
     const readSelectors = new Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>();
     if (snapshot.failure !== undefined && this.explicitIntake.clearActiveFailure(snapshot.interactionId)) {
       const beforeClear = snapshot.failure;
@@ -10748,13 +10809,11 @@ export class UiRuntimeService {
       requestCandidates: requestCandidateContext.candidates,
       readTaskResult: this.explicitTaskResultReader(snapshot, readSelectors),
       diagnoseTask: this.explicitTaskDiagnoser(snapshot, readSelectors),
-      ...(allowsManage ? {
-        organizeTask: this.explicitTaskOrganizer(snapshot, readSelectors),
-        dispatchTask: this.explicitTaskDispatcher(snapshot, readSelectors),
-        resolveTaskBlocker: this.explicitTaskBlockerResolver(snapshot, readSelectors),
-        closeTask: this.explicitTaskCloser(snapshot, readSelectors),
-        removeTask: this.explicitTaskRemover(snapshot, readSelectors),
-      } : {}),
+      ...(allowsOrganize ? { organizeTask: this.explicitTaskOrganizer(snapshot, readSelectors) } : {}),
+      ...(allowsDispatch ? { dispatchTask: this.explicitTaskDispatcher(snapshot, readSelectors) } : {}),
+      ...(allowsResolve ? { resolveTaskBlocker: this.explicitTaskBlockerResolver(snapshot, readSelectors) } : {}),
+      ...(allowsClose ? { closeTask: this.explicitTaskCloser(snapshot, readSelectors) } : {}),
+      ...(allowsRemove ? { removeTask: this.explicitTaskRemover(snapshot, readSelectors) } : {}),
       ...(allowsContinuation ? { resumeTask: this.explicitTaskResumer(snapshot, readSelectors) } : {}),
       readProjectSnapshot: this.explicitProjectSnapshotReader(snapshot),
       onStep: (step: ExplicitInteractionStepInput) => this.recordExplicitStep(snapshot.interactionId, step),

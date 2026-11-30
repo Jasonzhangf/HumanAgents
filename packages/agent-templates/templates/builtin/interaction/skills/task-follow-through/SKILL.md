@@ -33,11 +33,11 @@ Use only advertised tools. First inspect the exact task with `task.diagnose` and
   `task.resolve_blocker` when `blockerCategory` is non-active, then call `task.resume` (or
   `task.dispatch`) on that exact `taskId`.
 - If `blockerCategory === "effect-unknown-hold"` (`recovery-hold-effect-unknown`), first call
-  `task.resolve_blocker` without forcing confirmation so the effect ledger can reconcile; if unknown
-  mutating tool calls remain unconfirmed, report exact `heldUnknownCalls` and ask the user whether
-  external side effects succeeded or to close as `stopped`/`cancelled`.
+  `task.resolve_blocker` so the runtime reconciles through the authoritative effect ledger; if
+  unknown mutating tool calls remain unconfirmed, report exact `heldUnknownCalls` and either ask
+  the user to confirm reconciliation or close explicitly as `stopped`/`cancelled` (never `succeeded`).
 - When closing an unwanted or finished task, call `task.close` with explicit terminal outcome
   (`succeeded`, `failed`, `cancelled`, or `stopped`) and clear `reason`, then `task.remove` only
-  when removal from the active board is requested.
+  after resolution/closure and when removal from the active board is requested.
 A recovery refusal or unresolved `awaiting-user-input` / `effect-unknown-hold` is evidence. Never
 fabricate a completed result or bypass unknown side-effect confirmation.
