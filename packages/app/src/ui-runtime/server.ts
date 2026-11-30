@@ -21,6 +21,7 @@ import {
   type ScopedConversationResponse,
 } from '../conversation-scope-backend.js';
 import { boundedErrorCause, UiRuntimeApiError } from './errors.js';
+import { sanitizeSummaryOutput } from '../../../ui/projection/runtime.js';
 import type { ProductSessionReadScope, UiRuntimeService } from './service.js';
 import type { ProductBoardScope } from './product-session-read.js';
 import { decodeTaskAgentActivitySelectionQuery } from './agent-activity-read.js';
@@ -402,6 +403,23 @@ function adoptedChildSelector(invocationId: string, childTurnId: string, deliver
   return { kind: 'adopted-child', invocationId, childTurnId, deliverySeq: deliverySequence };
 }
 
+function sanitizeHttpErrorMessage(value: string): string {
+  return /<think/iu.test(value) ? (sanitizeSummaryOutput(value).trim() || '请求执行出现异常') : value;
+}
+
+function sanitizeHttpErrorBody<T extends { readonly message: string; readonly cause?: { readonly code?: string; readonly ownerId?: string; readonly message: string } }>(body: T): T {
+  const message = sanitizeHttpErrorMessage(body.message);
+  const cause = body.cause === undefined
+    ? undefined
+    : { ...body.cause, message: sanitizeHttpErrorMessage(body.cause.message) };
+  if (message === body.message && cause?.message === body.cause?.message) return body;
+  return {
+    ...body,
+    message,
+    ...(cause === undefined ? {} : { cause }),
+  };
+}
+
 function writeError(response: ServerResponse, error: unknown): void {
   if (error instanceof ScopedConversationBackendError) {
     const httpStatus = error.code === 'scope.unknown' ? 404
@@ -410,7 +428,7 @@ function writeError(response: ServerResponse, error: unknown): void {
         : error.code === 'scope.engine-unavailable' ? 503
           : 501;
     writeJson(response, httpStatus, {
-      error: {
+      error: sanitizeHttpErrorBody({
         code: error.code,
         ownerId: APP_OWNER,
         message: error.message,
@@ -419,47 +437,47 @@ function writeError(response: ServerResponse, error: unknown): void {
           : error.code === 'scope.engine-unavailable'
             ? 'configure the conversation engine for this scope and retry'
             : 'use an operation supported by the selected conversation scope',
-      },
+      }),
     });
     return;
   }
   if (isAccessControlError(error)) {
     writeJson(response, error.httpStatus, {
-      error: {
+      error: sanitizeHttpErrorBody({
         code: error.code,
         ownerId: error.ownerId,
         message: error.message,
         nextAction: error.nextAction,
-      },
+      }),
     });
     return;
   }
   if (error instanceof UiRuntimeApiError) {
-    writeJson(response, error.httpStatus, { error: error.toBody() });
+    writeJson(response, error.httpStatus, { error: sanitizeHttpErrorBody(error.toBody()) });
     return;
   }
   if (error instanceof AppLifecycleError) {
     const cause = boundedErrorCause(error.cause);
     writeJson(response, 409, {
-      error: {
+      error: sanitizeHttpErrorBody({
         code: error.code,
         ownerId: error.ownerId,
         message: error.message,
         nextAction: error.nextAction,
         ...(cause === undefined ? {} : { cause }),
-      },
+      }),
     });
     return;
   }
   const cause = boundedErrorCause(error instanceof Error ? error.cause : undefined);
   writeJson(response, 500, {
-    error: {
+    error: sanitizeHttpErrorBody({
       code: 'ui-runtime.unexpected',
       ownerId: APP_OWNER,
       message: error instanceof Error ? error.message : String(error),
       nextAction: 'inspect the runtime error and retry from a new operation',
       ...(cause === undefined ? {} : { cause }),
-    },
+    }),
   });
 }
 

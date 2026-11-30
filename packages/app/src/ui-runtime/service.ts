@@ -6847,7 +6847,7 @@ export class UiRuntimeService {
     const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
     if (negativeOrMeta.test(latestUtterance)) return false;
     const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
-    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening)|this\s+(?:evening|afternoon)|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold\s+off|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
+    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold\s+off|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
     if (conditionalOrDeferred.test(unquotedLatest)) return false;
     const unparsedAfterQuote = /["”」]\s+(?!(?:please|pls|now|immediately|today|asap)\b)[A-Za-z\u4e00-\u9fff]/i;
     if (unparsedAfterQuote.test(latestUtterance)) return false;
@@ -9555,25 +9555,28 @@ export class UiRuntimeService {
         );
       }
       const executionId = resolved.executionTaskId;
-      if (executionId.value !== taskId.value
-        && options?.expectedOperationId === undefined
-        && options?.expectedExecutionEpoch === undefined) {
-        const preTarget = preAsyncSnapshots.get(taskId.value);
-        if (preTarget !== undefined) {
-          const currentTarget = this.coordinatorOrQueuedTaskSnapshot(taskId);
-          if (currentTarget.operationId !== preTarget.operationId
-            || currentTarget.executionEpoch !== preTarget.executionEpoch
-            || currentTarget.state !== preTarget.state) {
-            throw new UiRuntimeApiError(
-              'task.continue.stale-source',
-              RUNTIME_OWNER,
-              '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
-              '刷新任务状态后再试',
-              409,
-            );
+      const assertPreAsyncParentUnchanged = (): void => {
+        if (executionId.value !== taskId.value
+          && options?.expectedOperationId === undefined
+          && options?.expectedExecutionEpoch === undefined) {
+          const preTarget = preAsyncSnapshots.get(taskId.value);
+          if (preTarget !== undefined) {
+            const currentTarget = this.coordinatorOrQueuedTaskSnapshot(taskId);
+            if (currentTarget.operationId !== preTarget.operationId
+              || currentTarget.executionEpoch !== preTarget.executionEpoch
+              || currentTarget.state !== preTarget.state) {
+              throw new UiRuntimeApiError(
+                'task.continue.stale-source',
+                RUNTIME_OWNER,
+                '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+                '刷新任务状态后再试',
+                409,
+              );
+            }
           }
         }
-      }
+      };
+      assertPreAsyncParentUnchanged();
       const source = this.boundProjectSource();
       if (source !== undefined) {
         await this.verifyControllableTaskTarget(executionId, source.projectKey, this.mode);
@@ -9611,6 +9614,7 @@ export class UiRuntimeService {
           readonly dashboard: ReturnType<UiRuntimeService['taskDashboard']>;
           readonly executionSnapshot: RuntimeTaskSnapshot;
         } => {
+          assertPreAsyncParentUnchanged();
           const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
           const dashboard = this.taskDashboard(executionId);
           if (dashboard.state === 'succeeded') {
@@ -10240,12 +10244,12 @@ export class UiRuntimeService {
       if (code === 'explicit-brain.interaction-scope-busy') {
         throw error;
       }
+      const message = error instanceof Error ? error.message : String(error);
+      const cleanSummary = sanitizeSummaryOutput(message).trim();
       const current = await this.explicitIntake.inspect(snapshot.interactionId).catch(() => snapshot);
       if (current.state === 'matching') {
-        const message = error instanceof Error ? error.message : String(error);
         const beforeFailure = this.explicitIntake.exportState();
         try {
-          const cleanSummary = sanitizeSummaryOutput(message).trim();
           this.explicitIntake.recordFailure(snapshot.interactionId, {
             code,
             message: cleanSummary || '请求执行出现异常',
@@ -10264,6 +10268,25 @@ export class UiRuntimeService {
         } catch {
           this.explicitIntake.restoreState(beforeFailure);
         }
+      }
+      if (cleanSummary !== message.trim()) {
+        const visibleMessage = cleanSummary || '请求执行出现异常';
+        if (error instanceof UiRuntimeApiError) {
+          throw new UiRuntimeApiError(
+            error.code,
+            error.ownerId,
+            visibleMessage,
+            error.nextAction,
+            error.httpStatus,
+            error.evidenceRefs,
+            error.causeBody,
+          );
+        }
+        const sanitized = new Error(visibleMessage);
+        if (error instanceof Error && typeof (error as { code?: unknown }).code === 'string') {
+          Object.assign(sanitized, { code: (error as { code?: string }).code });
+        }
+        throw sanitized;
       }
       throw error;
     }

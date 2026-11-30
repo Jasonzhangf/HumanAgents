@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
 import type { RuntimePaths, LoadedConfiguration } from '../../config/src/index.js';
 import type {
@@ -668,7 +668,7 @@ async function persistPendingExplicitSubmission(input: {
     assertMatchingPendingExplicitSubmission(existing, input.pending);
     return existing;
   }
-  const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   const handle = await open(temp, 'wx');
   try {
     await handle.writeFile(`${JSON.stringify(input.pending)}\n`, 'utf8');

@@ -1778,6 +1778,24 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       false,
     );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-5', rawInput: 'Resume task-123 at 5 pm.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-6', rawInput: 'Resume task-123 on Monday.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
 
     // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
     const parentRaced = service.createTask({ title: 'Parent Zero Op Race', directive: 'parent run' });
@@ -1848,9 +1866,15 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       `child-${createHash('sha256').update(childInvocation).digest('hex')}`,
     );
 
-    // 4. Failure summary strips internal markers AND <thinking> private content
+    // 4. Failure summary strips internal markers AND <thinking> private content (including thrown error body)
     const failInteract = await service.receiveExplicitInput({ sourceRef: 'ui:marker-fail', rawInput: 'trigger-marker-failure', channel: 'business' });
-    await assert.rejects(() => service.interpretExplicitInput({ interactionId: failInteract }));
+    await assert.rejects(
+      () => service.interpretExplicitInput({ interactionId: failInteract }),
+      (error: unknown) => {
+        const text = error instanceof Error ? error.message : String(error);
+        return !text.includes('PRIVATE') && !text.includes('inner') && !text.includes('<thinking>') && text.includes('boom');
+      },
+    );
     const failedTopic = await service.readMainTopic();
     const failRound = failedTopic.rounds.find((r) => r.roundKey === `interaction:${failInteract}`);
     const summaryText = failRound?.summary?.text ?? '';
