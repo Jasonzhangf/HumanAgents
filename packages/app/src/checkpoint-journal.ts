@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { ImmutableAssetStore } from '../../adapters/filesystem/src/index.js';
 import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
 import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
@@ -1772,7 +1771,7 @@ function contextHistoryCommitId(record: ContextHistoryRecord): string {
     replacementId: record.replacement?.replacementId ?? null,
     predecessor: record.previousContextCommitRef?.commitId ?? null,
   });
-  return `context-history:${createHash('sha256').update(identity).digest('hex')}`;
+  return `context-history:${identity}`;
 }
 
 function latestContextRecord(
@@ -2229,7 +2228,7 @@ function identityOfClosure(closure: ClosureRecord): string {
 function closureJournalCommitId(identity: string): string {
   // Closure identities remain canonical evidence refs; the journal commit key
   // is a bounded idempotency key and may need to represent longer identities.
-  return `journal-closure:${createHash('sha256').update(identity).digest('hex')}`;
+  return `journal-closure:${identity}`;
 }
 
 function assertClosureRecord(closure: ClosureRecord): void {

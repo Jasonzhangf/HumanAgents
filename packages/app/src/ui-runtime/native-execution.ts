@@ -256,7 +256,7 @@ export function createNativeExecution(input: NativeExecutionInput) {
       throw new Error('native capture owner mismatch');
     })();
     const attempt = captured;
-    try { return structuredClone(await attempt); }
+    try { return await attempt; }
     catch (error) {
       // The segment capture owner retains its immutable cut and drain. Only
       // persistence may retry; clearing this acknowledgement never recaptures.

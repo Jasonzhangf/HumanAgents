@@ -436,7 +436,7 @@ export class AgentIoRequestCoordinator {
     readonly sourceRef: string;
     readonly cursor?: string;
   }): Promise<AgentIoClosure> {
-    if (this.closed) return structuredClone(this.closure ?? this.incompleteClosure());
+    if (this.closed) return this.closure ?? this.incompleteClosure();
     this.assertOpenRunning();
     this.lastActivityAtMs = this.nowMs();
     this.latestSourceRef = input.sourceRef;

@@ -929,7 +929,7 @@ function readOnlyActiveTurnPort(
       throw new JournalIntegrityError('active turn exact read is read-only');
     },
     async replay(): Promise<readonly ActiveTurnJournalRecord[]> {
-      return structuredClone([...decoded]);
+      return [...decoded];
     },
   };
 }

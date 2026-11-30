@@ -1117,7 +1117,7 @@ export class ExplicitIntake {
     }
     // Own the nested task identity before it becomes durable intake state;
     // callers may mutate their original DraftIntent after confirmation.
-    const matchedTasks = structuredClone(intent.matchedTasks ?? []);
+    const matchedTasks = [...(intent.matchedTasks ?? [])];
     const revision = createDraftRevision({
       draftId: `draft-${this.nextDraftSeq}`,
       inputRevision: interaction.inputRevision,

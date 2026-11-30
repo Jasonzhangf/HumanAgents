@@ -538,7 +538,7 @@ export class AgentRuntime {
 
   recordStopSettlement(operationId: OperationId, settlement: StopSettlementInput, checkpointCommitted = false): void {
     this.assertStopControlOwner(operationId);
-    this.stopSettlement = structuredClone({ ...settlement, checkpointCommitted });
+    this.stopSettlement = { ...settlement, checkpointCommitted };
   }
 
   pendingStopSettlement(operationId: OperationId): PendingStopSettlement | undefined {

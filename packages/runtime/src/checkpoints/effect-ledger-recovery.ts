@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   decideTurnSegmentRecovery,
@@ -132,7 +131,7 @@ export interface ReconcileHeldTurnEffectsInput {
 const DEFAULT_EFFECT_RECOVERY_OWNER = 'humanagent.runtime.effect-ledger-recovery';
 
 function sha256Hex(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+  return value;
 }
 
 export function deriveToolEffectPolicy(

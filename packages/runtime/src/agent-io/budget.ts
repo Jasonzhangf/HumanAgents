@@ -4,7 +4,7 @@ export function createMemoryRestartBudgetStore(): AgentIoRestartBudgetStore {
   const records = new Map<string, AgentIoBudgetRecord>();
   return {
     async read(requestId) {
-      return records.get(requestId) ? structuredClone(records.get(requestId)!) : null;
+      return records.get(requestId) ?? null;
     },
     async write(requestId, record) {
       records.set(requestId, record);

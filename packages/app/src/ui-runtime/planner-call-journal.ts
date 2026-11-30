@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   JournalCommitConflictError,
   JournalIntegrityError,
@@ -134,8 +133,7 @@ function sameRecord(left: ClosedTurnPlannerCallRecord, right: ClosedTurnPlannerC
 }
 
 function commitIdFor(dutyKey: string, stage: ClosedTurnPlannerCallStage): string {
-  const identity = `${dutyKey}\0${stage}`;
-  return `closed-turn-planner-call:${createHash('sha256').update(identity).digest('hex')}`;
+  return `closed-turn-planner-call:${dutyKey}:${stage}`;
 }
 
 function matchingRecords(records: readonly JournalRecord[], scope: ScopeRef, dutyKey: string): readonly JournalRecord[] {

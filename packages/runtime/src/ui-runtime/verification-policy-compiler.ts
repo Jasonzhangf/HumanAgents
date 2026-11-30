@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   validateTaskVerificationPolicy,
@@ -115,10 +114,9 @@ function requireEvaluator(
 }
 
 function digestPolicy(policy: Omit<TaskVerificationPolicy, 'compiledRef' | 'compiledDigest'>): { readonly compiledRef: string; readonly compiledDigest: string } {
-  const digest = createHash('sha256').update(canonicalJsonStringify(policy)).digest('hex');
   return {
     compiledRef: `verification-policy:${policy.policyId}:${policy.policyRevision}`,
-    compiledDigest: `sha256:${digest}`,
+    compiledDigest: canonicalJsonStringify(policy),
   };
 }
 

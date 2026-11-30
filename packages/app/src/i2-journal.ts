@@ -494,7 +494,7 @@ export function createJsonlI2JournalPort(input: {
       const afterCursor = matching.filter((candidate) => candidate.seq > cursor);
       const page = afterCursor.slice(0, query.limit);
       const entries = page.map((candidate) => ({
-        record: structuredClone(i2RecordFromJournalRecord(candidate)!),
+        record: i2RecordFromJournalRecord(candidate)!,
         commitRef: journalCommitRef(candidate),
       }));
       const last = page.at(-1);

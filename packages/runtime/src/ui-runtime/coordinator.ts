@@ -3324,7 +3324,7 @@ export class RuntimeTaskCoordinator {
       const operationId = input.operationId ?? id('operation', `ui-operation-${operationCounter}`);
       const cycleId = id('cycle', `ui-cycle-${cycleCounter}`);
       const executionEpoch = expectedExecutionEpoch;
-      const execScope: ScopeRef = Object.freeze({ organId: this.options.organId, taskId, cycleId, operationId });
+      const execScope: ScopeRef = { organId: this.options.organId, taskId, cycleId, operationId };
       scope = execScope;
       const startedAt = this.now().toISOString();
       operation = {
@@ -3346,7 +3346,7 @@ export class RuntimeTaskCoordinator {
         executionEpoch,
         assignmentId: `assignment-${operationId.value}`,
         scope: execScope,
-        inputRefs: Object.freeze([`task://${taskId.value}/input/${operationCounter}`]),
+        inputRefs: [`task://${taskId.value}/input/${operationCounter}`],
         ownerId: RUNTIME_OWNER,
         directiveRevision: record.directiveRevision,
         inputRevision: record.inputRevisionState?.revisions.at(-1)?.inputRevision ?? record.directiveRevision,

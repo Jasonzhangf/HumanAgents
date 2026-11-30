@@ -1587,7 +1587,7 @@ export class AgentLoopRuntime {
     let closureRef: string;
     try {
       if (pending.bound && !pending.prepared) {
-        pending.prepared = structuredClone(await input.prepareCheckpointClosure!(checkpoint));
+        pending.prepared = await input.prepareCheckpointClosure!(checkpoint);
       }
       const submitted = await submitCheckpoint({
         source: frozen.source,
@@ -1943,7 +1943,7 @@ export class AgentLoopRuntime {
   retainedTurnClose() {
     if (!this.pendingClose) return null;
     const { checkpoint, previous, inputs, reviewCommitRefs, bound } = this.pendingClose;
-    return structuredClone({ checkpoint, previous, inputs, reviewCommitRefs, bound });
+    return { checkpoint, previous, inputs, reviewCommitRefs, bound };
   }
 
   private async resolveTurnRecoveryStage(turn: AgentLoopTurnConfig, exact?: { readonly checkpointId: Checkpoint['id'] | null }): Promise<ResolvedTurnRecoveryStage> {

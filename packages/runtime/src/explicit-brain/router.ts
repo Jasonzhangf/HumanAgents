@@ -701,7 +701,7 @@ export class RequirementSubmissionOwner {
       revisionKey: entry.revisionKey,
       requestDigest: entry.requestDigest,
       requestIdentity: this.finalSubmissionIdentities.get(entry.revisionKey)!,
-      requirement: structuredClone(this.finalSubmissions.get(entry.revisionKey)!),
+      requirement: this.finalSubmissions.get(entry.revisionKey)!,
     }));
   }
 
