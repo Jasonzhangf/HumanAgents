@@ -1862,6 +1862,24 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       true,
     );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-14', rawInput: 'After all, resume task-123.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      true,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-15', rawInput: 'After all approvals, resume task-123.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
 
     // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
     // even when caller supplies child's expectedOperationId and expectedExecutionEpoch.
@@ -2297,8 +2315,9 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       await waitFor(() => coordSvc.taskDashboard(siblingTask.taskId).state === 'blocked', 'sibling settled');
       await waitFor(() => coordSvc.taskDashboard(failTask.taskId).state === 'blocked', 'retried failTask settled');
 
-      // 4a-3b. Stale parent during async recovery reads aborts BEFORE writing any recovery fact or checkpoint
+      // 4a-3b. Stale parent during async recovery reads (both verify AND readCommitted inside commitIdempotentCheckpoint) aborts BEFORE writing any fact or checkpoint
       let recoverStale = false;
+      let flipOnReadCommitted = false;
       const recoverWrites: string[] = [];
       let recoveredStored: { readonly checkpoint: Checkpoint; readonly commitRef: { readonly commitId: string }; readonly previous: null } | null = null;
       const raceCoord = new RuntimeTaskCoordinator({
@@ -2316,11 +2335,15 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         checkpointStoreFor: () => ({
           async verify() {
             await Promise.resolve();
-            recoverStale = true;
+            if (!flipOnReadCommitted) recoverStale = true;
             return { valid: true };
           },
           readLatest: async () => null,
-          readCommitted: async () => recoveredStored,
+          async readCommitted() {
+            await Promise.resolve();
+            if (flipOnReadCommitted) recoverStale = true;
+            return recoveredStored;
+          },
           append: async ({ checkpoint, commitId }: { readonly checkpoint: Checkpoint; readonly commitId: string }) => {
             recoverWrites.push(`checkpoint:${checkpoint.outcome}`);
             recoveredStored = { checkpoint, commitRef: { commitId }, previous: null };
@@ -2344,6 +2367,64 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         /stale-parent-during-recover/,
       );
       assert.deepEqual(recoverWrites, [], 'stale parent invalidated during async recovery reads must abort before writing fact or checkpoint');
+
+      recoverStale = false;
+      flipOnReadCommitted = true;
+      await assert.rejects(
+        () => raceCoord.recoverTask(heldRaceTask.taskId, {
+          providerSettlements: [],
+          assertBeforeRecoveryCommit: () => {
+            if (recoverStale) throw new Error('stale-parent-during-commit-read');
+          },
+        }),
+        /stale-parent-during-commit-read/,
+      );
+      assert.equal(recoverWrites.some((w) => w.startsWith('checkpoint:')), false, 'stale parent during commitIdempotentCheckpoint readCommitted must abort before appending checkpoint');
+
+      // 4a-3c. First execution operation.started append failure + cold hydrate restores startable state and allows exact operationId retry without task.busy
+      const firstFailRoot = await mkdtemp(join(tmpdir(), 'humanagent-first-start-fail-'));
+      try {
+        const firstSvc = createTestService(
+          firstFailRoot,
+          new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 5 }),
+        );
+        const firstSvcAny = firstSvc as unknown as { coordinator: RuntimeTaskCoordinator };
+        const firstTask = firstSvc.createTask({ title: 'First Start Append Fail', directive: 'first run' });
+        const firstJournal = (firstSvcAny.coordinator as unknown as { journal: UiRuntimeJournal }).journal;
+        const origFirstAppend = firstJournal.append.bind(firstJournal);
+        let failFirstOpStart = true;
+        (firstJournal as unknown as { append: (rec: { readonly kind: string }) => void }).append = (rec) => {
+          if (failFirstOpStart && rec.kind === 'operation.started') {
+            failFirstOpStart = false;
+            throw new Error('disk full on first operation.started');
+          }
+          return origFirstAppend(rec as never);
+        };
+        const firstOpId = id('operation', 'first-start-fail-op-1');
+        assert.throws(
+          () => firstSvcAny.coordinator.prepareExecution(firstTask.taskId, { prompt: 'first run', operationId: firstOpId }),
+          /disk full on first operation\.started/,
+        );
+        const coldFirst = createTestService(
+          firstFailRoot,
+          new FakeReplayExecutionRuntimePort({ binding, stepDelayMs: 5 }),
+        );
+        await coldFirst.hydrate();
+        const coldFirstCoord = (coldFirst as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator;
+        const coldFirstSnap = coldFirstCoord.taskSnapshot(firstTask.taskId);
+        assert.equal(coldFirstSnap.operationId, firstOpId.value);
+        assert.equal(coldFirstSnap.executionRelease, undefined);
+        assert.equal(coldFirstSnap.state, 'blocked');
+        assert.deepEqual(coldFirstSnap.allowedActions, ['start']);
+        assert.equal(coldFirstCoord.hasOperationStarted(firstOpId), false);
+        const retriedAlloc = coldFirstCoord.prepareExecution(firstTask.taskId, { prompt: 'first run', operationId: firstOpId });
+        assert.equal(retriedAlloc.operationId.value, firstOpId.value);
+        assert.equal(coldFirstCoord.hasOperationStarted(firstOpId), true);
+        await coldFirstCoord.releaseExecution(firstTask.taskId, firstOpId);
+        await waitFor(() => coldFirst.taskDashboard(firstTask.taskId).state === 'succeeded', 'retried first execution succeeded');
+      } finally {
+        await rm(firstFailRoot, { recursive: true, force: true });
+      }
     } finally {
       await rm(coordFailRoot, { recursive: true, force: true });
     }

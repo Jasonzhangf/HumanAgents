@@ -601,29 +601,34 @@ export async function evaluateAndPersistTurnRecovery(
       outcome: recoveryOutcome,
       recoveryCheckpointRef,
     };
-    validateTurnSegmentRecoveryFact(fact);
-    if (input.assertBeforeWrite) {
+    const assertBeforeWriteSafe = (): void => {
+      if (!input.assertBeforeWrite) return;
       try {
         input.assertBeforeWrite();
       } catch (guardError) {
         throw new PreRecoveryWriteAbortedError(guardError);
       }
-    }
+    };
+    const guardedCheckpointStore: CheckpointJournalPort = input.assertBeforeWrite
+      ? {
+          ...input.checkpointStore,
+          append: async (appendInput) => {
+            assertBeforeWriteSafe();
+            return input.checkpointStore.append(appendInput);
+          },
+        }
+      : input.checkpointStore;
+    validateTurnSegmentRecoveryFact(fact);
+    assertBeforeWriteSafe();
     await input.ledger.appendTurnSegmentRecoveryFact({
       scope: input.scope,
       fact,
     });
 
-    if (input.assertBeforeWrite) {
-      try {
-        input.assertBeforeWrite();
-      } catch (guardError) {
-        throw new PreRecoveryWriteAbortedError(guardError);
-      }
-    }
+    assertBeforeWriteSafe();
     const isAutoResume = recoveryOutcome === 'recovery-auto-resumed';
     const committed = await commitIdempotentCheckpoint({
-      checkpointStore: input.checkpointStore,
+      checkpointStore: guardedCheckpointStore,
       ownerId,
       scope: input.scope,
       checkpointIdValue,
@@ -657,8 +662,17 @@ export async function evaluateAndPersistTurnRecovery(
     if (input.scope.cycleId) {
       try {
         const corruptToken = sha256Hex(`${input.turnId}:corrupt:${message}`).slice(0, 24);
+        const guardedCorruptStore: CheckpointJournalPort = input.assertBeforeWrite
+          ? {
+              ...input.checkpointStore,
+              append: async (appendInput) => {
+                input.assertBeforeWrite?.();
+                return input.checkpointStore.append(appendInput);
+              },
+            }
+          : input.checkpointStore;
         blockedCheckpoint = await commitIdempotentCheckpoint({
-          checkpointStore: input.checkpointStore,
+          checkpointStore: guardedCorruptStore,
           ownerId,
           scope: input.scope,
           checkpointIdValue: `recovery-corrupt-${corruptToken}`,

@@ -1141,6 +1141,10 @@ export interface TaskRecord {
     readonly originalInput?: string;
     readonly orchestrated: boolean;
     readonly release?: RuntimeExecutionRelease;
+    readonly state: LifecycleState;
+    readonly currentState: string;
+    readonly nextStep: string;
+    readonly allowedActions: readonly string[];
   };
   releasePending?: Promise<RuntimeExecutionRelease>;
   coldBoundaryPending?: boolean;
@@ -1637,7 +1641,7 @@ export function replayTaskJournalRecords(
         state.scopes.set(operation.operationId.value, record.allocation.scope);
         const task = state.tasks.get(record.allocation.taskId.value);
         if (task) {
-          if (task.operationId !== undefined && task.unstartedPreparedRestore === undefined) {
+          if (task.unstartedPreparedRestore === undefined) {
             task.unstartedPreparedRestore = {
               allocation: task.allocation,
               operationId: task.operationId,
@@ -1648,6 +1652,10 @@ export function replayTaskJournalRecords(
               originalInput: task.originalInput,
               orchestrated: task.orchestrated,
               release: task.release,
+              state: task.state,
+              currentState: task.currentState,
+              nextStep: task.nextStep,
+              allowedActions: [...task.allowedActions],
             };
           }
           task.allocation = record.allocation;
@@ -1787,6 +1795,7 @@ export function replayTaskJournalRecords(
     const currentOp = task.operationId ? state.operations.get(task.operationId.value) : undefined;
     if (
       task.unstartedPreparedRestore !== undefined
+      && task.unstartedPreparedRestore.operationId !== undefined
       && currentOp
       && currentOp.startedRecorded === false
       && currentOp.events.length === 0
@@ -1801,6 +1810,10 @@ export function replayTaskJournalRecords(
       task.originalInput = restore.originalInput;
       task.orchestrated = restore.orchestrated;
       task.release = restore.release;
+      task.state = restore.state;
+      task.currentState = restore.currentState;
+      task.nextStep = restore.nextStep;
+      task.allowedActions = [...restore.allowedActions];
       delete task.unstartedPreparedRestore;
     }
   }
@@ -3440,7 +3453,7 @@ export class RuntimeTaskCoordinator {
       if (operation.startedRecorded !== false) {
         return allocation;
       }
-      if (record.running || record.release?.state === 'prepared') {
+      if (record.running || (record.release?.state === 'prepared' && record.operationId?.value !== operation.operationId.value)) {
         throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
       }
       if (!record.allowedActions.includes('start')) {
@@ -9082,7 +9095,7 @@ export class RuntimeTaskCoordinator {
           this.scopes.set(operation.operationId.value, record.allocation.scope);
           const task = this.tasks.get(record.allocation.taskId.value);
           if (task) {
-            if (task.operationId !== undefined && task.unstartedPreparedRestore === undefined) {
+            if (task.unstartedPreparedRestore === undefined) {
               task.unstartedPreparedRestore = {
                 allocation: task.allocation,
                 operationId: task.operationId,
@@ -9093,6 +9106,10 @@ export class RuntimeTaskCoordinator {
                 originalInput: task.originalInput,
                 orchestrated: task.orchestrated,
                 release: task.release,
+                state: task.state,
+                currentState: task.currentState,
+                nextStep: task.nextStep,
+                allowedActions: [...task.allowedActions],
               };
             }
             task.allocation = record.allocation;
@@ -9253,6 +9270,8 @@ export class RuntimeTaskCoordinator {
       if (!task.operationId) continue;
       let operation = this.operations.get(task.operationId.value);
       let scope = this.scopes.get(task.operationId.value);
+      let prefetchedSource: RuntimeTaskHydrateReadSource | undefined;
+      let hasPrefetchedSource = false;
       if (
         task.unstartedPreparedRestore !== undefined
         && operation
@@ -9269,7 +9288,13 @@ export class RuntimeTaskCoordinator {
               executionEpoch: alloc.executionEpoch,
             })).state !== 'absent'
           : false;
-        if (!hasPreparedStop) {
+        let unreleasedPrepared = false;
+        if (!hasPreparedStop && preparedStop && scope?.cycleId && this.options.hydrateReadFor) {
+          prefetchedSource = await this.options.hydrateReadFor(scope);
+          hasPrefetchedSource = true;
+          unreleasedPrepared = await this.isUnreleasedPreparedExecution(task, operation, scope, prefetchedSource);
+        }
+        if (!hasPreparedStop && !unreleasedPrepared && task.unstartedPreparedRestore.operationId !== undefined) {
           const restore = task.unstartedPreparedRestore;
           task.allocation = restore.allocation;
           task.operationId = restore.operationId;
@@ -9280,10 +9305,16 @@ export class RuntimeTaskCoordinator {
           task.originalInput = restore.originalInput;
           task.orchestrated = restore.orchestrated;
           task.release = restore.release;
+          task.state = restore.state;
+          task.currentState = restore.currentState;
+          task.nextStep = restore.nextStep;
+          task.allowedActions = [...restore.allowedActions];
           delete task.unstartedPreparedRestore;
           if (!task.operationId) continue;
           operation = this.operations.get(task.operationId.value);
           scope = this.scopes.get(task.operationId.value);
+          prefetchedSource = undefined;
+          hasPrefetchedSource = false;
         }
       }
       if (operation?.zeroEffectAdmissionDenial === true && task.executionEpoch === operation.executionEpoch) {
@@ -9299,7 +9330,7 @@ export class RuntimeTaskCoordinator {
         continue;
       }
       try {
-        const source = await this.options.hydrateReadFor?.(scope);
+        const source = hasPrefetchedSource ? prefetchedSource : await this.options.hydrateReadFor?.(scope);
         const store = source ? source.checkpoint : this.options.checkpointStoreFor(task.taskId, scope.cycleId);
         const businessScope: ScopeRef = {
           organId: this.options.organId,
@@ -9490,6 +9521,10 @@ export class RuntimeTaskCoordinator {
           await this.hydratePublicOutput(task, scope);
           if (await this.isUnreleasedPreparedExecution(task, operation, scope, source)) {
             this.markPreparedExecutionWaiting(task, operation);
+          } else if (operation.startedRecorded === false && operation.events.length === 0) {
+            this.markRecoveryRequired(task);
+            task.release = undefined;
+            task.allowedActions = ['start'];
           } else {
             this.markRecoveryRequired(task);
           }

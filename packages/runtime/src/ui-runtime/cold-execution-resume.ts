@@ -73,7 +73,10 @@ export interface RuntimeColdExecutionProducer {
     readonly allocation: RuntimeExecutionAllocation;
     readonly request: RuntimeColdExecutionResumeRequest;
   }): Promise<RuntimeColdExecutionFacts>;
-  readonly admitSegment: ResumeActiveTurnSegmentInput['admit'];
+  admitSegment(
+    intent: Parameters<ResumeActiveTurnSegmentInput['admit']>[0],
+    assertBeforeWrite?: () => void,
+  ): ReturnType<ResumeActiveTurnSegmentInput['admit']>;
   readIncarnationBinding(source: RuntimeColdExecutionFacts): Promise<{
     readonly request: Parameters<typeof AgentLoopRuntime.resumeIncarnation>[0];
     readonly contextHistory: ContextHistoryPort;
@@ -346,17 +349,29 @@ export async function resumeColdExecution(
   let transferred = false;
   let preparationError: unknown;
   try {
+    const guardedSegmentPorts = {
+      read: source.segmentJournal,
+      append: operatorRecovery?.assertBeforeAdmit
+        ? {
+            ...source.segmentJournal,
+            appendSegmentOpened: (appendInput: Parameters<typeof source.segmentJournal.appendSegmentOpened>[0]) => {
+              operatorRecovery.assertBeforeAdmit?.();
+              return source.segmentJournal.appendSegmentOpened(appendInput);
+            },
+          }
+        : source.segmentJournal,
+    };
     const resumed = await resumeActiveTurnSegment({
       businessTurnId: request.businessTurnId,
       segmentId: `${request.businessTurnId}:instance:${acquired.incarnation.agentInstanceId}`,
       assignment: source.assignment, scope: source.scope, incarnation: acquired.incarnation,
-      ports: { read: source.segmentJournal, append: source.segmentJournal },
+      ports: guardedSegmentPorts,
       admit: (intent) => {
         if (!same(intent.predecessor, request.predecessor)) {
           hold('cold-execution.predecessor-changed', 'segment intent no longer names the selected exact predecessor');
         }
         operatorRecovery?.assertBeforeAdmit?.();
-        return producer.admitSegment(intent);
+        return producer.admitSegment(intent, operatorRecovery?.assertBeforeAdmit);
       },
     });
     if (resumed.status !== 'resumed') {

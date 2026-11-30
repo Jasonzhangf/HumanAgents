@@ -6986,12 +6986,12 @@ export class UiRuntimeService {
     }
     const bareCommand = /^(?:请|麻烦|帮我)?(?:继续|恢复|接续|重跑|继续执行)(?:吧|一下|它|原(?:来|先)?的?任务|旧(?:的)?任务|之前(?:的)?任务|刚才(?:的)?任务)?[。！!.\s]*$/i;
     const directedZh = /^(?:我(?:现在)?|请|麻烦|帮我)?(?:继续|恢复|接续|重跑)(?:执行|处理)?(?:之前|刚才|上次|该|这(?:个|条)|那(?:个|条)|原|旧|未完成|阻塞|失败|停止|中断)?(?:的)?(?:任务|执行|评估|工作|流程)|^(?:请|麻烦|帮我)?(?:让|把)(?:它|旧(?:的)?任务|之前(?:的)?任务|这(?:个|条)任务)(?:继续|恢复)(?:执行|跑)?/;
-    const bareEn = /^(?:please\s+)?(?:continue|resume)(?:\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped)\s+)*(?:task|job|run|execution|it))?[!.\s]*$/i;
-    const directedEn = /^(?:please\s+)?(?:continue|resume)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\b/i;
+    const bareEn = /^(?:after\s+all,\s+)?(?:please\s+)?(?:continue|resume)(?:\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped)\s+)*(?:task|job|run|execution|it))?[!.\s]*$/i;
+    const directedEn = /^(?:after\s+all,\s+)?(?:please\s+)?(?:continue|resume)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\b/i;
     if (bareCommand.test(latestUtterance) || bareEn.test(latestUtterance)) return true;
     if (directedZh.test(latestUtterance) || directedEn.test(latestUtterance)) return true;
     if ((sawExplicitTaskIdMention || /\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/.test(utterances.join(' ')))
-      && /^(?:please\s+|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|\bcontinue\b|\bresume\b)/i.test(latestUtterance)) {
+      && /^(?:after\s+all,\s+)?(?:please\s+|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|\bcontinue\b|\bresume\b)/i.test(latestUtterance)) {
       return true;
     }
     return false;
