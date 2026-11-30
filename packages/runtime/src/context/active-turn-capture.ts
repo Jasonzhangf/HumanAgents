@@ -118,7 +118,7 @@ export class ActiveTurnSegmentRecoveryCapture {
     }
     this.boundaryId = boundaryId;
     this.prepared ??= this.prepareOnce(boundaryId);
-    return structuredClone(await this.prepared);
+    return await this.prepared;
   }
 
   private async prepareOnce(boundaryId: string): Promise<PreparedActiveTurnSegmentCaptureV2> {

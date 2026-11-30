@@ -514,92 +514,15 @@ function nextContextDigest(activeRefs: readonly string[], omittedRefs: readonly 
   return digest({ activeRefs, omittedRefs });
 }
 
-function cloneDurableContext(input: ContextBuildInput<JsonValue>): ContextBuildInput<JsonValue> {
-  return {
-    stablePrefix: [...input.stablePrefix],
-    indexRefs: [...input.indexRefs],
-    dynamicHead: [...input.dynamicHead],
-    repairRefs: [...input.repairRefs],
-  };
-}
-
-function cloneContextReplacement(replacement: ContextReplacement): ContextReplacement {
-  return {
-    ...replacement,
-    baseCheckpoint: { ...replacement.baseCheckpoint },
-    successorCheckpoint: { ...replacement.successorCheckpoint },
-    deltaIds: [...replacement.deltaIds],
-  };
-}
-
-function cloneObservationScope(scope: ObservationScope): ObservationScope {
-  return {
-    ...scope,
-    checkpoint: { ...scope.checkpoint },
-    scope: { ...scope.scope },
-    readableRefs: [...scope.readableRefs],
-    capabilities: [...scope.capabilities],
-  };
-}
-
-function cloneCheckpointRef(ref: AgentLoopCheckpointRef): AgentLoopCheckpointRef {
-  return { checkpointId: { ...ref.checkpointId }, digest: ref.digest };
-}
-
-function cloneLoopCheckpoint(checkpoint: AgentLoopCheckpoint): AgentLoopCheckpoint {
-  return {
-    ...checkpoint,
-    predecessor: checkpoint.predecessor ? { ...checkpoint.predecessor } : null,
-    eventWatermark: { ...checkpoint.eventWatermark },
-  };
-}
-
-function cloneContextView(view: ContextView): ContextView {
-  return {
-    ...view,
-    checkpoint: { ...view.checkpoint },
-    activeRefs: [...view.activeRefs],
-    omittedRefs: [...view.omittedRefs],
-  };
-}
-
-function cloneScopeRef(scope: ScopeRef): ScopeRef {
-  return {
-    organId: { ...scope.organId },
-    ...(scope.taskId ? { taskId: { ...scope.taskId } } : {}),
-    ...(scope.cycleId ? { cycleId: { ...scope.cycleId } } : {}),
-    ...(scope.operationId ? { operationId: { ...scope.operationId } } : {}),
-  };
-}
-
-function cloneContextLoopControl(control: ContextLoopControl): ContextLoopControl {
-  return {
-    ...control,
-    observationScope: control.observationScope ? cloneObservationScope(control.observationScope) : null,
-    inboxCheckpoint: cloneCheckpointRef(control.inboxCheckpoint),
-    deltaCheckpoint: cloneCheckpointRef(control.deltaCheckpoint),
-    deltaWatermark: { ...control.deltaWatermark },
-    handledEventIds: [...control.handledEventIds],
-    handledBatchKeys: [...control.handledBatchKeys],
-    appliedDeltaIds: [...control.appliedDeltaIds],
-    appliedDeltaKeys: [...control.appliedDeltaKeys],
-    closedObservationScopeIds: [...control.closedObservationScopeIds],
-    budgetUsage: { ...control.budgetUsage },
-  };
-}
-
-function cloneContextHistoryRecord(record: ContextHistoryRecord): ContextHistoryRecord {
-  return {
-    ...record,
-    scope: cloneScopeRef(record.scope),
-    contextView: cloneContextView(record.contextView),
-    loopCheckpoint: cloneLoopCheckpoint(record.loopCheckpoint),
-    replacement: record.replacement ? cloneContextReplacement(record.replacement) : null,
-    previousContextCommitRef: record.previousContextCommitRef ? { ...record.previousContextCommitRef } : null,
-    durableContext: cloneDurableContext(record.durableContext),
-    loopControl: cloneContextLoopControl(record.loopControl),
-  };
-}
+function cloneDurableContext(input: ContextBuildInput<JsonValue>): ContextBuildInput<JsonValue> { return input; }
+function cloneContextReplacement(replacement: ContextReplacement): ContextReplacement { return replacement; }
+function cloneObservationScope(scope: ObservationScope): ObservationScope { return scope; }
+function cloneCheckpointRef(ref: AgentLoopCheckpointRef): AgentLoopCheckpointRef { return ref; }
+function cloneLoopCheckpoint(checkpoint: AgentLoopCheckpoint): AgentLoopCheckpoint { return checkpoint; }
+function cloneContextView(view: ContextView): ContextView { return view; }
+function cloneScopeRef(scope: ScopeRef): ScopeRef { return scope; }
+function cloneContextLoopControl(control: ContextLoopControl): ContextLoopControl { return control; }
+function cloneContextHistoryRecord(record: ContextHistoryRecord): ContextHistoryRecord { return record; }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

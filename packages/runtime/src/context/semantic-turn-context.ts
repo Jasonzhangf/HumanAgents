@@ -162,27 +162,11 @@ function positiveEpoch(value: number, label: string): number {
   return value;
 }
 
-function copyScope(scope: ScopeRef): ScopeRef {
-  return {
-    organId: { scope: scope.organId.scope, value: scope.organId.value },
-    ...(scope.taskId === undefined ? {} : {
-      taskId: { scope: scope.taskId.scope, value: scope.taskId.value },
-    }),
-    ...(scope.cycleId === undefined ? {} : {
-      cycleId: { scope: scope.cycleId.scope, value: scope.cycleId.value },
-    }),
-    ...(scope.operationId === undefined ? {} : {
-      operationId: { scope: scope.operationId.scope, value: scope.operationId.value },
-    }),
-  };
-}
+function copyScope(scope: ScopeRef): ScopeRef { return scope; }
 
 function copyClaim(claim: SemanticClaim): SemanticClaim {
-  return {
-    fact: required(claim.fact, 'semantic claim fact'),
-    certainty: claim.certainty,
-    sourceRefs: [...claim.sourceRefs],
-  };
+  required(claim.fact, 'semantic claim fact');
+  return claim;
 }
 
 function copyClaims(claims: readonly SemanticClaim[]): readonly SemanticClaim[] {
@@ -191,14 +175,7 @@ function copyClaims(claims: readonly SemanticClaim[]): readonly SemanticClaim[] 
 
 function copyEvidenceRef(ref: EvidenceRef): EvidenceRef {
   assertEvidenceRef(ref);
-  return {
-    evidenceId: { scope: ref.evidenceId.scope, value: ref.evidenceId.value },
-    kind: ref.kind,
-    source: ref.source,
-    locator: ref.locator,
-    ...(ref.digest === undefined ? {} : { digest: ref.digest }),
-    scope: copyScope(ref.scope),
-  };
+  return ref;
 }
 
 function copyEvidenceRefs(refs: readonly EvidenceRef[]): readonly EvidenceRef[] {
@@ -206,7 +183,8 @@ function copyEvidenceRefs(refs: readonly EvidenceRef[]): readonly EvidenceRef[] 
 }
 
 function copyRawAsset(asset: RawAsset): RawAsset {
-  return { ref: copyEvidenceRef(asset.ref), view: { ...asset.view } };
+  assertEvidenceRef(asset.ref);
+  return asset;
 }
 
 function assertCompatibleScope(

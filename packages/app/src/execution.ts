@@ -31,7 +31,7 @@ export function bindExecutionRuntime(input: RuntimeExecutionBinding): RuntimeExe
       'execution-runtime',
     );
   }
-  return Object.freeze({ binding: input.binding, port: input.port });
+  return { binding: input.binding, port: input.port };
 }
 
 export async function probeExecutionRuntime(runtime: RuntimeExecutionBinding): Promise<ProviderReadiness> {

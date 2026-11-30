@@ -31,5 +31,5 @@ export function readPreparedExecutionInput(journal: RuntimeTaskJournalPort, allo
     missing('retained prepared allocation does not match the release identity');
   }
   return { inputRevision: allocation.inputRevision, inputRefs: allocation.inputRefs,
-    input: Object.freeze({ prompt: prepared.input }) };
+    input: { prompt: prepared.input } };
 }

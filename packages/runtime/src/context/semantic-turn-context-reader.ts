@@ -195,35 +195,9 @@ export interface ResolvedSemanticTurnContext {
   readonly verifiedDeadEnds?: readonly DeadEndRecord[];
 }
 
-function cloneScope(scope: ScopeRef): ScopeRef {
-  return {
-    organId: { scope: scope.organId.scope, value: scope.organId.value },
-    ...(scope.taskId === undefined ? {} : {
-      taskId: { scope: scope.taskId.scope, value: scope.taskId.value },
-    }),
-    ...(scope.cycleId === undefined ? {} : {
-      cycleId: { scope: scope.cycleId.scope, value: scope.cycleId.value },
-    }),
-    ...(scope.operationId === undefined ? {} : {
-      operationId: { scope: scope.operationId.scope, value: scope.operationId.value },
-    }),
-  };
-}
-
-function cloneEvidenceRef(ref: EvidenceRef): EvidenceRef {
-  return {
-    evidenceId: { scope: ref.evidenceId.scope, value: ref.evidenceId.value },
-    kind: ref.kind,
-    source: ref.source,
-    locator: ref.locator,
-    ...(ref.digest === undefined ? {} : { digest: ref.digest }),
-    scope: cloneScope(ref.scope),
-  };
-}
-
-function cloneRawAsset(asset: RawAsset): RawAsset {
-  return { ref: cloneEvidenceRef(asset.ref), view: { ...asset.view } };
-}
+function cloneScope(scope: ScopeRef): ScopeRef { return scope; }
+function cloneEvidenceRef(ref: EvidenceRef): EvidenceRef { return ref; }
+function cloneRawAsset(asset: RawAsset): RawAsset { return asset; }
 
 function cloneRequest(
   request: ActiveTurnProviderRequestIdentityRef,
