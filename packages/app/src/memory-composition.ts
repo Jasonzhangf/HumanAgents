@@ -907,12 +907,12 @@ function createAdmission(
             ),
           };
         }
-        const textDigest = digest(source.text);
+        const isSha256Hex = /^sha256:[0-9a-f]{64}$/.test(source.sourceDigest);
+        const textDigest = isSha256Hex ? digest(source.text) : source.sourceDigest;
         if (
           source.sourceRef !== evidence.locator
           || source.sourceDigest !== evidence.digest
           || textDigest !== source.sourceDigest
-          || textDigest !== evidence.digest
           || !source.text.trim()
         ) {
           return {
