@@ -3453,11 +3453,8 @@ export class RuntimeTaskCoordinator {
       if (operation.startedRecorded !== false) {
         return allocation;
       }
-      if (record.running || (record.release?.state === 'prepared' && record.operationId?.value !== operation.operationId.value)) {
+      if (record.running || record.stopping || (record.release?.state === 'prepared' && record.operationId?.value !== operation.operationId.value)) {
         throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
-      }
-      if (!record.allowedActions.includes('start')) {
-        throw new RuntimeTaskControlError('task.not.startable', RUNTIME_OWNER, 'task is not in a state that allows starting an execution', record.nextStep);
       }
       const retryCycleId = scope.cycleId ?? id('cycle', `ui-cycle-${operation.cycleCounter ?? this.cycleCounter}`);
       const retryOperationCounter = operation.operationCounter ?? this.operationCounter;
@@ -3662,6 +3659,20 @@ export class RuntimeTaskCoordinator {
 
   hasOperationStarted(operationId: OperationId): boolean {
     return this.operations.get(operationId.value)?.startedRecorded !== false;
+  }
+
+  hasStartedTaskExecution(taskId: TaskId): boolean {
+    const record = this.tasks.get(taskId.value);
+    if (!record) return true;
+    if (record.error !== undefined || record.checkpoint !== undefined || record.running || record.stopping || record.events.length > 0) {
+      return true;
+    }
+    if (record.operationId !== undefined) {
+      const op = this.operations.get(record.operationId.value);
+      if (op && op.startedRecorded === false && op.events.length === 0) return false;
+      return true;
+    }
+    return false;
   }
 
   private resumeColdExecutionInternal(

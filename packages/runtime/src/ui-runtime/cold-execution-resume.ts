@@ -353,11 +353,11 @@ export async function resumeColdExecution(
       read: source.segmentJournal,
       append: operatorRecovery?.assertBeforeAdmit
         ? {
-            ...source.segmentJournal,
-            appendSegmentOpened: (appendInput: Parameters<typeof source.segmentJournal.appendSegmentOpened>[0]) => {
-              operatorRecovery.assertBeforeAdmit?.();
-              return source.segmentJournal.appendSegmentOpened(appendInput);
-            },
+            appendSegmentOpened: (appendInput: Parameters<typeof source.segmentJournal.appendSegmentOpened>[0]) =>
+              source.segmentJournal.appendSegmentOpened({
+                ...appendInput,
+                assertBeforeWrite: operatorRecovery.assertBeforeAdmit,
+              }),
           }
         : source.segmentJournal,
     };

@@ -609,15 +609,29 @@ export async function evaluateAndPersistTurnRecovery(
         throw new PreRecoveryWriteAbortedError(guardError);
       }
     };
-    const guardedCheckpointStore: CheckpointJournalPort = input.assertBeforeWrite
-      ? {
-          ...input.checkpointStore,
-          append: async (appendInput) => {
-            assertBeforeWriteSafe();
-            return input.checkpointStore.append(appendInput);
-          },
-        }
-      : input.checkpointStore;
+    const guardCheckpointStore = (
+      store: CheckpointJournalPort,
+      onBeforeAppend?: () => void,
+    ): CheckpointJournalPort => {
+      if (!onBeforeAppend) return store;
+      return {
+        verify: (scope) => store.verify(scope),
+        readLatest: (scope) => store.readLatest(scope),
+        readCommitted: (scope, checkpointId) => store.readCommitted(scope, checkpointId),
+        listCommitted: (query) => store.listCommitted(query),
+        readExecutionPosition: (taskScope) => store.readExecutionPosition(taskScope),
+        readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
+          store.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
+        append: async (appendInput) => {
+          onBeforeAppend();
+          return store.append(appendInput);
+        },
+      };
+    };
+    const guardedCheckpointStore = guardCheckpointStore(
+      input.checkpointStore,
+      input.assertBeforeWrite ? assertBeforeWriteSafe : undefined,
+    );
     validateTurnSegmentRecoveryFact(fact);
     assertBeforeWriteSafe();
     await input.ledger.appendTurnSegmentRecoveryFact({
@@ -662,15 +676,22 @@ export async function evaluateAndPersistTurnRecovery(
     if (input.scope.cycleId) {
       try {
         const corruptToken = sha256Hex(`${input.turnId}:corrupt:${message}`).slice(0, 24);
+        const rawCorruptStore = input.checkpointStore;
         const guardedCorruptStore: CheckpointJournalPort = input.assertBeforeWrite
           ? {
-              ...input.checkpointStore,
+              verify: (scope) => rawCorruptStore.verify(scope),
+              readLatest: (scope) => rawCorruptStore.readLatest(scope),
+              readCommitted: (scope, checkpointId) => rawCorruptStore.readCommitted(scope, checkpointId),
+              listCommitted: (query) => rawCorruptStore.listCommitted(query),
+              readExecutionPosition: (taskScope) => rawCorruptStore.readExecutionPosition(taskScope),
+              readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
+                rawCorruptStore.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
               append: async (appendInput) => {
                 input.assertBeforeWrite?.();
-                return input.checkpointStore.append(appendInput);
+                return rawCorruptStore.append(appendInput);
               },
             }
-          : input.checkpointStore;
+          : rawCorruptStore;
         blockedCheckpoint = await commitIdempotentCheckpoint({
           checkpointStore: guardedCorruptStore,
           ownerId,

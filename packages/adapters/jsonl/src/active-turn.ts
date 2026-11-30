@@ -1187,6 +1187,7 @@ export class JsonlActiveTurnSegmentJournal {
       },
       async (plan, append) => {
         if (plan.kind === 'existing') return plan.commit;
+        (input as { readonly assertBeforeWrite?: () => void }).assertBeforeWrite?.();
         const journalRecord = await append({
           commitId: plan.commitId,
           kind: 'event',

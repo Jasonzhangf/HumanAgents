@@ -1880,6 +1880,15 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       false,
     );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-16', rawInput: 'After all, resume the task Quarterly cleanup.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
 
     // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
     // even when caller supplies child's expectedOperationId and expectedExecutionEpoch.
@@ -2380,6 +2389,62 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         /stale-parent-during-commit-read/,
       );
       assert.equal(recoverWrites.some((w) => w.startsWith('checkpoint:')), false, 'stale parent during commitIdempotentCheckpoint readCommitted must abort before appending checkpoint');
+
+      // Prototype-based CheckpointStore retains readCommitted/verify methods through guardCheckpointStore wrapper
+      class ProtoCheckpointStore {
+        private stored: { readonly checkpoint: Checkpoint; readonly commitRef: { readonly commitId: string }; readonly previous: null } | null = null;
+        async verify() { return { valid: true as const }; }
+        async readLatest() { return null; }
+        async readCommitted() { return this.stored; }
+        async listCommitted() { return { checkpoints: [] }; }
+        async readExecutionPosition() { return null; }
+        async readCheckpointRecoveryBinding() { return null; }
+        async append({ checkpoint, commitId }: { readonly checkpoint: Checkpoint; readonly commitId: string }) {
+          recoverWrites.push(`proto:${checkpoint.outcome}`);
+          this.stored = { checkpoint, commitRef: { commitId }, previous: null };
+          return { checkpointId: checkpoint.id, seq: checkpoint.seq };
+        }
+      }
+      const protoStore = new ProtoCheckpointStore();
+      const protoCoord = new RuntimeTaskCoordinator({
+        organId,
+        createDriver: async () => { throw new Error('unused'); },
+        attentionPort: {
+          async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+          async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+        },
+        effectLedgerFor: () => ({
+          readToolEffectLedgerEntries: async () => [{
+            entry: {
+              callId: 'mut-1',
+              boundPlanStepId: 'step-1',
+              toolName: 'write_file',
+              effectPolicy: 'mutating',
+              idempotencyKey: 'mut-1',
+              argsDigest: 'sha256:mut',
+              state: 'dispatched-effect-unknown',
+              outputArtifactRef: null,
+            },
+          }],
+          appendTurnSegmentRecoveryFact: async () => { recoverWrites.push('proto-fact'); },
+          readLatestTurnSegmentRecoveryFact: async () => null,
+        }) as never,
+        checkpointStoreFor: () => protoStore as never,
+      });
+      const protoTask = protoCoord.createTask({ title: 'Proto Store Recover', directive: 'recover' });
+      protoCoord.prepareExecution(protoTask.taskId, { prompt: 'recover' });
+      const protoTaskRec = (protoCoord as unknown as {
+        tasks: Map<string, { state: string; release: unknown; allowedActions: string[] }>;
+      }).tasks.get(protoTask.taskId.value)!;
+      Object.assign(protoTaskRec, { state: 'blocked', release: undefined, allowedActions: ['recover', 'stop'] });
+      recoverStale = false;
+      const protoRes = await protoCoord.recoverTask(protoTask.taskId, {
+        providerSettlements: [],
+        assertBeforeRecoveryCommit: () => { if (recoverStale) throw new Error('stale'); },
+      });
+      assert.equal(protoRes.state, 'blocked');
+      assert.equal(protoRes.checkpoint?.recoveryOutcome, 'recovery-hold-effect-unknown');
+      assert.equal(recoverWrites.includes('proto:blocked'), true);
 
       // 4a-3c. First execution operation.started append failure + cold hydrate restores startable state and allows exact operationId retry without task.busy
       const firstFailRoot = await mkdtemp(join(tmpdir(), 'humanagent-first-start-fail-'));
