@@ -248,7 +248,7 @@ function scopedId(value: unknown, kind: 'organ' | 'task' | 'cycle' | 'operation'
   const input = record(value, label);
   exactKeys(input, ['scope', 'value'], [], label);
   if (input.scope !== kind) throw new ContractError(`${label} must use ${kind} scope`);
-  if (typeof input.value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.value)) {
+  if (typeof input.value !== 'string' || input.value.trim() === '' || /[\r\n]/.test(input.value)) {
     throw new ContractError(`${label} value is invalid`);
   }
 }

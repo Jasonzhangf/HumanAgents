@@ -245,7 +245,9 @@ function assertScopeRef(scope: ScopeRef): void {
 }
 
 function assertScopedId(value: { readonly scope: string; readonly value: string }, expected: string): void {
-  if (value.scope !== expected || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.value)) throw new JournalIntegrityError('invalid journal scope');
+  if (value.scope !== expected || typeof value.value !== 'string' || value.value.trim() === '' || /[\r\n]/.test(value.value)) {
+    throw new JournalIntegrityError('invalid journal scope');
+  }
 }
 
 function parse(content: string): JournalVerification {
