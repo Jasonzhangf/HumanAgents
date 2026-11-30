@@ -684,6 +684,14 @@ test('legacy canonical-JSON claim policyHash normalizes identically across list,
       assert.equal(firstClaim.operationId.value.includes('::'), false, 'claim() returns normalized operationId');
       const retryClaim = await colonPort.claim(colonInput);
       assert.deepEqual(retryClaim, firstClaim, 'identical retry matches normalized persisted claim');
+      await assert.rejects(
+        () => colonPort.claim(claim({
+          subscriptionId: 'sub-colon-1',
+          taskId: { scope: 'task' as const, value: 'scheduled-task-wrong::1::1' },
+          operationId: { scope: 'operation' as const, value: 'scheduled-operation-sub-colon-1::1::1' },
+        })),
+        (err: unknown) => err instanceof SubscriptionSchedulerError && err.code === 'invalid-occurrence',
+      );
       const colonExecJournal = new JsonlOrganJournal(join(dirname(colonFile), 'colon-claim-exec.jsonl'));
       let directReceipt: ServeTaskTerminalReceipt | undefined;
       const directPort = new SubscriptionControlPort(new JsonlOrganJournal(colonFile), scope, colonFile, {

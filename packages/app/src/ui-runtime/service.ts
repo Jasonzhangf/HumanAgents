@@ -6851,7 +6851,7 @@ export class UiRuntimeService {
     const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
     if (negativeOrMeta.test(latestUtterance)) return false;
     const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
-    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|must\s+(?:approve|sign|review|confirm)|sign[\s-]+off|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
+    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|must\s+(?:approve|sign|review|confirm)|sign[\s-]+off|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|afterwards|after\s+(?!all\b)\S+|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
     if (conditionalOrDeferred.test(unquotedLatest)) return false;
     const unparsedAfterQuote = /(?:["”」]|['’](?!(?:[stmd]|ll|re|ve)\b))[\s,;:.!?，。；：、]+(?!(?:please|pls|now|immediately|today|asap)(?:[\s,.!?。！？]*$))[A-Za-z\u4e00-\u9fff]/i;
     if (unparsedAfterQuote.test(latestUtterance)) return false;
@@ -9524,8 +9524,12 @@ export class UiRuntimeService {
     },
   ): Promise<RuntimeTaskSnapshotInput> {
     try {
+      this.activeContinuationParentGuards.get(taskId.value)?.();
       this.assertExpectedContinuationSource(taskId, options);
-      const recovered = await this.coordinator.recoverTask(taskId, options);
+      const recovered = await this.coordinator.recoverTask(taskId, {
+        ...options,
+        assertBeforeRecoveryCommit: () => this.activeContinuationParentGuards.get(taskId.value)?.(),
+      });
       return toRuntimeTaskSnapshotInput(recovered);
     } catch (error) {
       throw apiError(error);
@@ -9586,22 +9590,29 @@ export class UiRuntimeService {
         );
       }
       const executionId = resolved.executionTaskId;
+      let resolvedParentIdForGuard: TaskId | undefined = options?.parentTaskId?.trim()
+        ? id('task', options.parentTaskId.trim())
+        : undefined;
       const assertPreAsyncParentUnchanged = (): void => {
-        if (executionId.value !== taskId.value) {
-          const preTarget = preAsyncSnapshots.get(taskId.value);
-          if (preTarget !== undefined) {
-            const currentTarget = this.coordinatorOrQueuedTaskSnapshot(taskId);
-            if (currentTarget.operationId !== preTarget.operationId
-              || currentTarget.executionEpoch !== preTarget.executionEpoch
-              || currentTarget.state !== preTarget.state) {
-              throw new UiRuntimeApiError(
-                'task.continue.stale-source',
-                RUNTIME_OWNER,
-                '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
-                '刷新任务状态后再试',
-                409,
-              );
-            }
+        const watchedParents = new Map<string, TaskId>();
+        if (executionId.value !== taskId.value) watchedParents.set(taskId.value, taskId);
+        if (resolvedParentIdForGuard !== undefined && resolvedParentIdForGuard.value !== executionId.value) {
+          watchedParents.set(resolvedParentIdForGuard.value, resolvedParentIdForGuard);
+        }
+        for (const [parentKey, parentTaskId] of watchedParents) {
+          const preTarget = preAsyncSnapshots.get(parentKey);
+          if (preTarget === undefined) continue;
+          const currentTarget = this.coordinatorOrQueuedTaskSnapshot(parentTaskId);
+          if (currentTarget.operationId !== preTarget.operationId
+            || currentTarget.executionEpoch !== preTarget.executionEpoch
+            || currentTarget.state !== preTarget.state) {
+            throw new UiRuntimeApiError(
+              'task.continue.stale-source',
+              RUNTIME_OWNER,
+              '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+              '刷新任务状态后再试',
+              409,
+            );
           }
         }
       };
@@ -9611,6 +9622,8 @@ export class UiRuntimeService {
         await this.verifyControllableTaskTarget(executionId, source.projectKey, this.mode);
       }
       const resolvedParentId = await this.resolveContinuationParentTaskId(taskId, executionId, options?.parentTaskId);
+      resolvedParentIdForGuard = resolvedParentId;
+      assertPreAsyncParentUnchanged();
       while (true) {
         const pending = this.inFlightTaskContinuations.get(executionId.value);
         if (pending === undefined) break;
@@ -10167,7 +10180,7 @@ export class UiRuntimeService {
         }
         if (snapshot.state === 'received') {
           const beforeBegin = this.explicitIntake.snapshotInteractionRecord(input.interactionId);
-          await this.explicitIntake.beginMatching(input.interactionId);
+          this.explicitIntake.beginMatchingSync(input.interactionId);
           try {
             this.persistExplicitBrainState();
           } catch (persistError) {
@@ -10335,7 +10348,11 @@ export class UiRuntimeService {
             error.causeBody,
           );
         }
-        const sanitized = new Error(visibleMessage);
+        if (error instanceof AppLifecycleError) {
+          throw new AppLifecycleError(error.code, visibleMessage, error.nextAction, error.ownerId, error.cause);
+        }
+        const cause = error instanceof Error ? error.cause : undefined;
+        const sanitized = new Error(visibleMessage, cause === undefined ? undefined : { cause });
         if (error instanceof Error && typeof (error as { code?: unknown }).code === 'string') {
           Object.assign(sanitized, { code: (error as { code?: string }).code });
         }

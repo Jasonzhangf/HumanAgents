@@ -207,4 +207,8 @@ test('runtime projection preserves significant output whitespace while removing 
     sanitizeUserVisibleText('<thinking>outer <thinking>inner</thinking>PRIVATE</thinking>Provider unavailable'),
     'Provider unavailable',
   )
+  assert.equal(
+    sanitizeUserVisibleText('<think/>after1 <thinking/>after2 <think class="trace" />after3'),
+    'after1 after2 after3',
+  )
 })

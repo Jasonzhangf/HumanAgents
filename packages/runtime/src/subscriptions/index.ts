@@ -555,7 +555,14 @@ export class SubscriptionControlPort {
         if (current.leaseId !== input.leaseId || current.schedulerInstanceId !== input.schedulerInstanceId) {
           throw new SubscriptionSchedulerError('lease-generation', 'claim lease identity is stale');
         }
-        const expectedIds = normalizedClaimIds(occurrenceId, input.taskId, input.operationId);
+        const expectedIds = current.taskId.value === input.taskId.value && current.operationId.value === input.operationId.value
+          ? { taskId: input.taskId, operationId: input.operationId }
+          : (
+              input.taskId.value === `scheduled-task-${occurrenceId}`
+              && input.operationId.value === `scheduled-operation-${occurrenceId}`
+            )
+            ? normalizedClaimIds(occurrenceId, input.taskId, input.operationId)
+            : { taskId: input.taskId, operationId: input.operationId };
         if (current.taskId.scope !== expectedIds.taskId.scope
           || current.taskId.value !== expectedIds.taskId.value
           || current.operationId.scope !== expectedIds.operationId.scope

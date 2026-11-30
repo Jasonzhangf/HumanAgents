@@ -2568,6 +2568,9 @@ async function executeSubmission(attempt, clarificationAnswer, expectedClarifica
   }
   attempt.snapshot = snapshot
   paintSubmission()
+  if (clarificationAnswer && snapshot.state !== 'awaiting-clarification') {
+    throw new Error('澄清问题已处理或状态已更新，请刷新查看最新结果')
+  }
   if (snapshot.state === 'awaiting-clarification') {
     if (!clarificationAnswer) return snapshot
     const currentClarificationIndex = (snapshot.clarifications?.length ?? 0) > 0

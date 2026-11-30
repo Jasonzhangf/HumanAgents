@@ -371,13 +371,13 @@ function isFailed(state: LifecycleState): boolean {
   return state === 'failed' || state === 'cancelled' || state === 'unknown';
 }
 
-const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?:\s[^>]*)?>/giu;
+const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?=(?:\s|\/|>))(?:\s[^>]*)?\/?>/giu;
 const TOOL_RESULT_ID_PATTERN = /\bprovider-[a-z0-9]+-tool-result-output-provider-tool-result-call-[a-z0-9-]+\b/giu;
 const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s·]*)?/giu;
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu;
 
 function stripThinkingBlocks(value: string): string {
-  const tagPattern = /<(\/)?think(?:ing)?(?:\s[^>]*)?>/giu;
+  const tagPattern = /<(\/)?think(?:ing)?(?=(?:\s|\/|>))(?:\s[^>]*)?\/?>/giu;
   let result = '';
   let lastIndex = 0;
   let depth = 0;

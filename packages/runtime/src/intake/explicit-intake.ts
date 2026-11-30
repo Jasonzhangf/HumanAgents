@@ -735,12 +735,16 @@ export class ExplicitIntake {
     return this.requireInteraction(input).inputRevision;
   }
 
-  async beginMatching(input: InteractionId): Promise<void> {
+  beginMatchingSync(input: InteractionId): void {
     const interaction = this.requireState(input, ['received'], 'begin matching');
     this.transition(interaction, 'matching', 'explicit-intake', 'inspect-candidates', 'task-match-available', (candidate) => {
       candidate.failure = undefined;
       candidate.roundCheckpointRef = undefined;
     });
+  }
+
+  async beginMatching(input: InteractionId): Promise<void> {
+    this.beginMatchingSync(input);
   }
 
   recordMatch(input: InteractionId, result: MatchResult): void {

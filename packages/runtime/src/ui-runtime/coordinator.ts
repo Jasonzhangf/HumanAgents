@@ -3442,7 +3442,6 @@ export class RuntimeTaskCoordinator {
       record.lastExecutionSeq = nextMutationSeq;
       record.input = prompt;
       record.orchestrated = operation.orchestrated;
-      record.release = { state: 'prepared' };
       this.journal?.append({
         kind: 'operation.started',
         operationId,
@@ -3591,6 +3590,7 @@ export class RuntimeTaskCoordinator {
     options?: {
       readonly operatorNote?: string;
       readonly providerSettlements?: readonly ProviderSettleReceipt[];
+      readonly assertBeforeRecoveryCommit?: () => void;
     },
   ): Promise<RuntimeTaskSnapshot> {
     const record = this.requireTask(taskId);
@@ -3694,6 +3694,7 @@ export class RuntimeTaskCoordinator {
           : nativeSettlement?.state === 'verified'
             ? nativeSettlement.receipts
             : operatorInterruptedSettlements ?? [];
+        options?.assertBeforeRecoveryCommit?.();
         const decision = await reconcileHeldTurnEffectsForRecover({
           ledger,
           checkpointStore,
@@ -3718,7 +3719,13 @@ export class RuntimeTaskCoordinator {
           record.state = 'waiting';
           record.currentState = '已对账安全副作用，自动恢复中';
           record.nextStep = '在同一业务 Turn 继续执行';
-          await this.resumeInterruptedTaskTurn(record, operation, scope, operatorInterruptedSettlements);
+          await this.resumeInterruptedTaskTurn(
+            record,
+            operation,
+            scope,
+            operatorInterruptedSettlements,
+            options?.assertBeforeRecoveryCommit,
+          );
         } else if (decision.outcome === 'recovery-hold-effect-unknown') {
           record.state = 'blocked';
           record.running = false;
@@ -3742,11 +3749,13 @@ export class RuntimeTaskCoordinator {
     operation: OperationRecord,
     scope: ScopeRef,
     operatorInterruptedSettlements?: readonly ProviderSettleReceipt[],
+    assertBeforeResume?: () => void,
   ): Promise<void> {
     if (record.running || record.releasePending) return;
     const cold = this.options.coldExecution;
     if (cold?.resolveColdExecutionResumeRequest) {
       const request = await cold.resolveColdExecutionResumeRequest({ taskId: record.taskId, operationId: operation.operationId });
+      assertBeforeResume?.();
       await this.resumeColdExecutionInternal(
         record.taskId,
         operation.operationId,
