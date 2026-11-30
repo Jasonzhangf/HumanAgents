@@ -1835,6 +1835,33 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       false,
     );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-11', rawInput: 'Resume task-123 after all approvals.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      false,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-12', rawInput: 'Resume task-123 after all.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      true,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-13', rawInput: 'Resume task-123, after all.' },
+        task123Snap,
+        task123Snap,
+        [task123Snap],
+      ),
+      true,
+    );
 
     // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
     // even when caller supplies child's expectedOperationId and expectedExecutionEpoch.
@@ -2104,6 +2131,7 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
 
     // 4a-2. Un-stubbed interpret HTTP error response preserves & sanitizes deep nested cause chains
     const httpErrRoot = await mkdtemp(join(tmpdir(), 'humanagent-http-cause-sanitize-'));
+    let throwTypedCause = false;
     const runtimeHttpSanitize = await startUiRuntime({
       mode: 'fake',
       organId,
@@ -2120,6 +2148,18 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         async interpret() {
           const deepCause = new Error('<thinking>DEEP_SECRET</thinking>deep visible');
           const midCause = new Error('<think>MID_SECRET</think>mid visible', { cause: deepCause });
+          if (throwTypedCause) {
+            const { UiRuntimeApiError } = await import('../../packages/app/src/ui-runtime/errors.js');
+            throw new UiRuntimeApiError(
+              'explicit-brain.typed-fail',
+              'explicit-brain',
+              '<think>TYPED_SECRET</think>typed top visible',
+              'retry later',
+              502,
+              undefined,
+              midCause,
+            );
+          }
           throw new Error('<think>TOP_SECRET</think>top visible', { cause: midCause });
         },
       },
@@ -2151,6 +2191,28 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       assert.equal(errBody.error.message, 'top visible');
       assert.equal(errBody.error.cause?.message, 'mid visible');
       assert.equal(errBody.error.cause?.cause?.message, 'deep visible');
+
+      throwTypedCause = true;
+      const typedInputRes = await fetch(`${runtimeHttpSanitize.server.url}/api/explicit/inputs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sourceRef: 'ui:http-typed-cause', rawInput: 'trigger typed deep cause', channel: 'business' }),
+      });
+      assert.equal(typedInputRes.status, 201);
+      const { interactionId: typedInteractId } = await typedInputRes.json() as { readonly interactionId: string };
+      const typedInterpretRes = await fetch(`${runtimeHttpSanitize.server.url}/api/explicit/interactions/${encodeURIComponent(typedInteractId)}/interpret`, {
+        method: 'POST',
+      });
+      assert.equal(typedInterpretRes.status, 502);
+      const typedErrBody = await typedInterpretRes.json() as {
+        readonly error: {
+          readonly message: string;
+          readonly cause?: { readonly message: string; readonly cause?: { readonly message: string } };
+        };
+      };
+      assert.equal(typedErrBody.error.message, 'typed top visible');
+      assert.equal(typedErrBody.error.cause?.message, 'mid visible');
+      assert.equal(typedErrBody.error.cause?.cause?.message, 'deep visible');
     } finally {
       await runtimeHttpSanitize.server.close();
       await rm(httpErrRoot, { recursive: true, force: true });
@@ -2206,6 +2268,26 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
           rec.kind === 'operation.prepared' && rec.allocation.taskId.value === failTask.taskId.value)
         .at(-1)?.allocation.operationId.value;
       assert.ok(failedStartedOpId && failedStartedOpId !== beforeFailSnap.operationId);
+      if (!failedStartedOpId) throw new Error('expected failedStartedOpId');
+      // Cold hydrate after operation.started append failure keeps prior epoch-1 startable state AND lets failedStartedOpId complete on retry
+      const coldAfterStartedFail = createTestService(
+        coordFailRoot,
+        new FakeReplayExecutionRuntimePort({
+          binding,
+          stepDelayMs: 5,
+          replay: [{ kind: 'terminal', state: 'blocked', summary: 'v1 blocked', terminalState: 'blocked' }],
+        }),
+      );
+      await coldAfterStartedFail.hydrate();
+      const coldFailSnap = (coldAfterStartedFail as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.taskSnapshot(failTask.taskId);
+      assert.equal(coldFailSnap.operationId, beforeFailSnap.operationId);
+      assert.equal(coldFailSnap.state, 'blocked');
+      assert.deepEqual(coldFailSnap.allowedActions, ['start']);
+      assert.equal(
+        (coldAfterStartedFail as unknown as { coordinator: RuntimeTaskCoordinator }).coordinator.hasOperationStarted(id('operation', failedStartedOpId)),
+        false,
+      );
+
       failKind = undefined;
       const siblingReceipt = await coordSvc.startExecution(siblingTask.taskId, { prompt: 'sibling' });
       assert.equal(siblingReceipt.operationId.value !== failedStartedOpId, true);
@@ -2214,6 +2296,54 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       assert.equal(retryFailTaskReceipt.operationId.value !== siblingReceipt.operationId.value, true);
       await waitFor(() => coordSvc.taskDashboard(siblingTask.taskId).state === 'blocked', 'sibling settled');
       await waitFor(() => coordSvc.taskDashboard(failTask.taskId).state === 'blocked', 'retried failTask settled');
+
+      // 4a-3b. Stale parent during async recovery reads aborts BEFORE writing any recovery fact or checkpoint
+      let recoverStale = false;
+      const recoverWrites: string[] = [];
+      let recoveredStored: { readonly checkpoint: Checkpoint; readonly commitRef: { readonly commitId: string }; readonly previous: null } | null = null;
+      const raceCoord = new RuntimeTaskCoordinator({
+        organId,
+        createDriver: async () => { throw new Error('unused'); },
+        attentionPort: {
+          async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+          async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+        },
+        effectLedgerFor: () => ({
+          readToolEffectLedgerEntries: async () => [],
+          appendTurnSegmentRecoveryFact: async () => { recoverWrites.push('fact'); },
+          readLatestTurnSegmentRecoveryFact: async () => null,
+        }) as never,
+        checkpointStoreFor: () => ({
+          async verify() {
+            await Promise.resolve();
+            recoverStale = true;
+            return { valid: true };
+          },
+          readLatest: async () => null,
+          readCommitted: async () => recoveredStored,
+          append: async ({ checkpoint, commitId }: { readonly checkpoint: Checkpoint; readonly commitId: string }) => {
+            recoverWrites.push(`checkpoint:${checkpoint.outcome}`);
+            recoveredStored = { checkpoint, commitRef: { commitId }, previous: null };
+            return { checkpointId: checkpoint.id, seq: checkpoint.seq };
+          },
+        }) as never,
+      });
+      const heldRaceTask = raceCoord.createTask({ title: 'Held Recover Race', directive: 'recover' });
+      raceCoord.prepareExecution(heldRaceTask.taskId, { prompt: 'recover' });
+      const raceTaskRec = (raceCoord as unknown as {
+        tasks: Map<string, { state: string; release: unknown; allowedActions: string[]; operationId: { scope: string; value: string }; executionEpoch: number }>;
+      }).tasks.get(heldRaceTask.taskId.value)!;
+      Object.assign(raceTaskRec, { state: 'blocked', release: undefined, allowedActions: ['recover', 'stop'] });
+      await assert.rejects(
+        () => raceCoord.recoverTask(heldRaceTask.taskId, {
+          providerSettlements: [],
+          assertBeforeRecoveryCommit: () => {
+            if (recoverStale) throw new Error('stale-parent-during-recover');
+          },
+        }),
+        /stale-parent-during-recover/,
+      );
+      assert.deepEqual(recoverWrites, [], 'stale parent invalidated during async recovery reads must abort before writing fact or checkpoint');
     } finally {
       await rm(coordFailRoot, { recursive: true, force: true });
     }

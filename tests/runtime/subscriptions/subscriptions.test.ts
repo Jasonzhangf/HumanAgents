@@ -711,6 +711,27 @@ test('legacy canonical-JSON claim policyHash normalizes identically across list,
       const consumedDirect = await directPort.consumeExecution(firstClaim.occurrenceId, firstClaim);
       assert.ok(directReceipt);
       assert.deepEqual(consumedDirect, directReceipt);
+
+      // Mixed colon taskId + clean operationId creates consistently, retries idempotently, and rejects mismatch
+      await colonPort.create(subscription({ subscriptionId: 'sub-mixed-1' }), p2);
+      const mixedInput = claim({
+        subscriptionId: 'sub-mixed-1',
+        taskId: { scope: 'task' as const, value: 'custom:task' },
+        operationId: { scope: 'operation' as const, value: 'operation-a' },
+      });
+      const mixedCreated = await colonPort.claim(mixedInput);
+      assert.equal(mixedCreated.taskId.value.includes(':'), false);
+      assert.equal(mixedCreated.operationId.value, 'operation-a');
+      const mixedRetry = await colonPort.claim(mixedInput);
+      assert.deepEqual(mixedRetry, mixedCreated);
+      await assert.rejects(
+        () => colonPort.claim(claim({
+          subscriptionId: 'sub-mixed-1',
+          taskId: { scope: 'task' as const, value: 'wrong:task' },
+          operationId: { scope: 'operation' as const, value: 'operation-a' },
+        })),
+        (err: unknown) => err instanceof SubscriptionSchedulerError && err.code === 'invalid-occurrence',
+      );
     });
   });
 });

@@ -2563,6 +2563,11 @@ async function executeSubmission(attempt, clarificationAnswer, expectedClarifica
   const interactionId = attempt.interactionId
 
   let snapshot = await api.inspectExplicitInteraction(interactionId)
+  if (clarificationAnswer && snapshot.state !== 'awaiting-clarification') {
+    attempt.snapshot = snapshot
+    paintSubmission()
+    throw new Error('澄清问题已处理或状态已更新，请刷新查看最新结果')
+  }
   if (snapshot.state === 'partial' && snapshot.partial?.partialRef) {
     snapshot = await api.continueExplicitPartial(interactionId, snapshot.partial.partialRef)
   }

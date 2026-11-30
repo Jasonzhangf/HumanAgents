@@ -104,6 +104,7 @@ export interface EvaluateAndPersistTurnRecoveryInput {
   readonly recoveryStateRef: EvidenceRef;
   readonly providerSettlements?: readonly ProviderSettleReceipt[];
   readonly stopped?: boolean;
+  readonly assertBeforeWrite?: () => void;
 }
 
 export interface EvaluatedTurnRecoveryDecision {
@@ -126,6 +127,15 @@ export interface ReconcileHeldTurnEffectsInput {
   readonly recoveryStateRef: EvidenceRef;
   readonly providerSettlements?: readonly ProviderSettleReceipt[];
   readonly operatorNote?: string;
+  readonly assertBeforeWrite?: () => void;
+}
+
+class PreRecoveryWriteAbortedError extends Error {
+  readonly original: unknown;
+  constructor(original: unknown) {
+    super(original instanceof Error ? original.message : String(original));
+    this.original = original;
+  }
 }
 
 const DEFAULT_EFFECT_RECOVERY_OWNER = 'humanagent.runtime.effect-ledger-recovery';
@@ -592,11 +602,25 @@ export async function evaluateAndPersistTurnRecovery(
       recoveryCheckpointRef,
     };
     validateTurnSegmentRecoveryFact(fact);
+    if (input.assertBeforeWrite) {
+      try {
+        input.assertBeforeWrite();
+      } catch (guardError) {
+        throw new PreRecoveryWriteAbortedError(guardError);
+      }
+    }
     await input.ledger.appendTurnSegmentRecoveryFact({
       scope: input.scope,
       fact,
     });
 
+    if (input.assertBeforeWrite) {
+      try {
+        input.assertBeforeWrite();
+      } catch (guardError) {
+        throw new PreRecoveryWriteAbortedError(guardError);
+      }
+    }
     const isAutoResume = recoveryOutcome === 'recovery-auto-resumed';
     const committed = await commitIdempotentCheckpoint({
       checkpointStore: input.checkpointStore,
@@ -627,6 +651,7 @@ export async function evaluateAndPersistTurnRecovery(
       ownerId,
     };
   } catch (error) {
+    if (error instanceof PreRecoveryWriteAbortedError) throw error.original;
     const message = error instanceof Error ? error.message : String(error);
     let blockedCheckpoint: CommittedCheckpointRecord | undefined;
     if (input.scope.cycleId) {
@@ -678,5 +703,6 @@ export async function reconcileHeldTurnEffectsForRecover(
     recoveryStateRef: input.recoveryStateRef,
     providerSettlements: input.providerSettlements,
     stopped: false,
+    ...(input.assertBeforeWrite === undefined ? {} : { assertBeforeWrite: input.assertBeforeWrite }),
   });
 }

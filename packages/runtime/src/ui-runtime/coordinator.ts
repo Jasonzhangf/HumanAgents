@@ -1131,6 +1131,17 @@ export interface TaskRecord {
    */
   allocation?: RuntimeExecutionAllocation;
   release?: RuntimeExecutionRelease;
+  unstartedPreparedRestore?: {
+    readonly allocation?: RuntimeExecutionAllocation;
+    readonly operationId?: OperationId;
+    readonly executionEpoch?: number;
+    readonly lastExecutionSeq?: number;
+    readonly cycleId?: CycleId;
+    readonly input: string;
+    readonly originalInput?: string;
+    readonly orchestrated: boolean;
+    readonly release?: RuntimeExecutionRelease;
+  };
   releasePending?: Promise<RuntimeExecutionRelease>;
   coldBoundaryPending?: boolean;
   advancingTurn?: boolean;
@@ -1615,15 +1626,30 @@ export function replayTaskJournalRecords(
           executionEpoch: record.allocation.executionEpoch,
           input: record.input,
           orchestrated: record.allocation.orchestrated,
+          startedRecorded: false,
           events: [],
           seq: 0,
           allocation: record.allocation,
         };
         operation.allocation = record.allocation;
+        if (operation.startedRecorded === undefined) operation.startedRecorded = false;
         state.operations.set(operation.operationId.value, operation);
         state.scopes.set(operation.operationId.value, record.allocation.scope);
         const task = state.tasks.get(record.allocation.taskId.value);
         if (task) {
+          if (task.operationId !== undefined && task.unstartedPreparedRestore === undefined) {
+            task.unstartedPreparedRestore = {
+              allocation: task.allocation,
+              operationId: task.operationId,
+              executionEpoch: task.executionEpoch,
+              lastExecutionSeq: task.lastExecutionSeq,
+              cycleId: task.cycleId,
+              input: task.input,
+              originalInput: task.originalInput,
+              orchestrated: task.orchestrated,
+              release: task.release,
+            };
+          }
           task.allocation = record.allocation;
           task.operationId = operation.operationId;
           task.executionEpoch = operation.executionEpoch;
@@ -1658,9 +1684,11 @@ export function replayTaskJournalRecords(
           executionEpoch: record.executionEpoch,
           input: record.input,
           orchestrated: record.orchestrated === true,
+          startedRecorded: true,
           events: [],
           seq: 0,
         };
+        operation.startedRecorded = true;
         state.operations.set(record.operationId.value, operation);
         state.scopes.set(record.operationId.value, record.scope);
         const startedTask = state.tasks.get(record.taskId.value);
@@ -1668,6 +1696,7 @@ export function replayTaskJournalRecords(
           startedTask.cycleId = record.scope.cycleId;
           if (!existing?.allocation) startedTask.lastExecutionSeq = nextSeq();
           attachReplayedOperationIdentity(startedTask, operation);
+          delete startedTask.unstartedPreparedRestore;
         }
         break;
       }
@@ -1680,6 +1709,11 @@ export function replayTaskJournalRecords(
             `journal event ${record.event.eventId} references unknown operation ${record.operationId.value}`,
             'repair or discard the UI runtime journal before restarting',
           );
+        }
+        operation.startedRecorded = true;
+        const eventTask = state.tasks.get(operation.taskId.value);
+        if (eventTask?.operationId?.value === operation.operationId.value) {
+          delete eventTask.unstartedPreparedRestore;
         }
         if (
           record.event.operationId !== record.operationId.value
@@ -1747,6 +1781,27 @@ export function replayTaskJournalRecords(
       case 'explicit-brain.state': {
         break;
       }
+    }
+  }
+  for (const task of state.tasks.values()) {
+    const currentOp = task.operationId ? state.operations.get(task.operationId.value) : undefined;
+    if (
+      task.unstartedPreparedRestore !== undefined
+      && currentOp
+      && currentOp.startedRecorded === false
+      && currentOp.events.length === 0
+    ) {
+      const restore = task.unstartedPreparedRestore;
+      task.allocation = restore.allocation;
+      task.operationId = restore.operationId;
+      task.executionEpoch = restore.executionEpoch;
+      task.lastExecutionSeq = restore.lastExecutionSeq;
+      task.cycleId = restore.cycleId;
+      task.input = restore.input;
+      task.originalInput = restore.originalInput;
+      task.orchestrated = restore.orchestrated;
+      task.release = restore.release;
+      delete task.unstartedPreparedRestore;
     }
   }
 }
@@ -3592,12 +3647,17 @@ export class RuntimeTaskCoordinator {
     return this.resumeColdExecutionInternal(taskId, operationId, request);
   }
 
+  hasOperationStarted(operationId: OperationId): boolean {
+    return this.operations.get(operationId.value)?.startedRecorded !== false;
+  }
+
   private resumeColdExecutionInternal(
     taskId: RuntimeExecutionAllocation['taskId'],
     operationId: RuntimeExecutionAllocation['operationId'],
     request: RuntimeColdExecutionResumeRequest,
     operatorRecovery?: {
       readonly settlements: readonly ProviderSettleReceipt[];
+      readonly assertBeforeAdmit?: () => void;
     },
   ): Promise<RuntimeExecutionRelease> {
     return resumeColdExecution({
@@ -3742,6 +3802,9 @@ export class RuntimeTaskCoordinator {
           recoveryStateRef,
           providerSettlements,
           operatorNote: options?.operatorNote,
+          ...(options?.assertBeforeRecoveryCommit === undefined
+            ? {}
+            : { assertBeforeWrite: options.assertBeforeRecoveryCommit }),
         });
         if (decision.checkpoint) {
           record.checkpoint = decision.checkpoint.checkpoint;
@@ -3752,6 +3815,7 @@ export class RuntimeTaskCoordinator {
           }
         }
         if (decision.outcome === 'recovery-auto-resumed') {
+          options?.assertBeforeRecoveryCommit?.();
           record.state = 'waiting';
           record.currentState = '已对账安全副作用，自动恢复中';
           record.nextStep = '在同一业务 Turn 继续执行';
@@ -3796,7 +3860,12 @@ export class RuntimeTaskCoordinator {
         record.taskId,
         operation.operationId,
         request,
-        operatorInterruptedSettlements === undefined ? undefined : { settlements: operatorInterruptedSettlements },
+        operatorInterruptedSettlements === undefined && assertBeforeResume === undefined
+          ? undefined
+          : {
+              settlements: operatorInterruptedSettlements ?? [],
+              ...(assertBeforeResume === undefined ? {} : { assertBeforeAdmit: assertBeforeResume }),
+            },
       );
       return;
     }
@@ -9002,15 +9071,30 @@ export class RuntimeTaskCoordinator {
             executionEpoch: record.allocation.executionEpoch,
             input: record.input,
             orchestrated: record.allocation.orchestrated,
+            startedRecorded: false,
             events: [],
             seq: 0,
             allocation: record.allocation,
           };
           operation.allocation = record.allocation;
+          if (operation.startedRecorded === undefined) operation.startedRecorded = false;
           this.operations.set(operation.operationId.value, operation);
           this.scopes.set(operation.operationId.value, record.allocation.scope);
           const task = this.tasks.get(record.allocation.taskId.value);
           if (task) {
+            if (task.operationId !== undefined && task.unstartedPreparedRestore === undefined) {
+              task.unstartedPreparedRestore = {
+                allocation: task.allocation,
+                operationId: task.operationId,
+                executionEpoch: task.executionEpoch,
+                lastExecutionSeq: task.lastExecutionSeq,
+                cycleId: task.cycleId,
+                input: task.input,
+                originalInput: task.originalInput,
+                orchestrated: task.orchestrated,
+                release: task.release,
+              };
+            }
             task.allocation = record.allocation;
             task.operationId = operation.operationId;
             task.executionEpoch = operation.executionEpoch;
@@ -9047,9 +9131,11 @@ export class RuntimeTaskCoordinator {
             executionEpoch: record.executionEpoch,
             input: record.input,
             orchestrated: record.orchestrated === true,
+            startedRecorded: true,
             events: [],
             seq: 0,
           };
+          operation.startedRecorded = true;
           this.operations.set(record.operationId.value, operation);
           this.scopes.set(record.operationId.value, record.scope);
           const task = this.tasks.get(record.taskId.value);
@@ -9057,6 +9143,7 @@ export class RuntimeTaskCoordinator {
             task.cycleId = record.scope.cycleId;
             if (!existing?.allocation) task.lastExecutionSeq = ++this.mutationSeq;
             attachReplayedOperationIdentity(task, operation);
+            delete task.unstartedPreparedRestore;
           }
           break;
         }
@@ -9070,6 +9157,7 @@ export class RuntimeTaskCoordinator {
               'repair or discard the UI runtime journal before restarting',
             );
           }
+          operation.startedRecorded = true;
           if (
             record.event.operationId !== record.operationId.value
             || record.event.taskId.value !== operation.taskId.value
@@ -9095,6 +9183,9 @@ export class RuntimeTaskCoordinator {
           operation.events.push(record.event);
           operation.seq = Math.max(operation.seq, record.event.seq);
           task.events.push(record.event);
+          if (task.operationId?.value === operation.operationId.value) {
+            delete task.unstartedPreparedRestore;
+          }
           task.updatedAt = record.event.occurredAt;
           if (record.event.kind === 'execution.started') {
             attachReplayedOperationIdentity(task, operation, { state: 'released' });
@@ -9160,8 +9251,41 @@ export class RuntimeTaskCoordinator {
   async hydrate(): Promise<void> {
     for (const task of this.tasks.values()) {
       if (!task.operationId) continue;
-      const operation = this.operations.get(task.operationId.value);
-      const scope = this.scopes.get(task.operationId.value);
+      let operation = this.operations.get(task.operationId.value);
+      let scope = this.scopes.get(task.operationId.value);
+      if (
+        task.unstartedPreparedRestore !== undefined
+        && operation
+        && operation.startedRecorded === false
+        && operation.events.length === 0
+      ) {
+        const preparedStop = this.options.preparedExecutionStop;
+        const alloc = operation.allocation;
+        const hasPreparedStop = preparedStop && alloc && scope?.cycleId
+          ? (await preparedStop.hasPreparedExecutionHistory(alloc))
+            || (await preparedStop.read({
+              taskId: task.taskId,
+              operationId: alloc.operationId,
+              executionEpoch: alloc.executionEpoch,
+            })).state !== 'absent'
+          : false;
+        if (!hasPreparedStop) {
+          const restore = task.unstartedPreparedRestore;
+          task.allocation = restore.allocation;
+          task.operationId = restore.operationId;
+          task.executionEpoch = restore.executionEpoch;
+          task.lastExecutionSeq = restore.lastExecutionSeq;
+          task.cycleId = restore.cycleId;
+          task.input = restore.input;
+          task.originalInput = restore.originalInput;
+          task.orchestrated = restore.orchestrated;
+          task.release = restore.release;
+          delete task.unstartedPreparedRestore;
+          if (!task.operationId) continue;
+          operation = this.operations.get(task.operationId.value);
+          scope = this.scopes.get(task.operationId.value);
+        }
+      }
       if (operation?.zeroEffectAdmissionDenial === true && task.executionEpoch === operation.executionEpoch) {
         applyZeroEffectAdmissionDenial(task);
         continue;

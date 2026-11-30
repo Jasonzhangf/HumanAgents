@@ -195,6 +195,7 @@ export async function resumeColdExecution(
   request: RuntimeColdExecutionResumeRequest,
   operatorRecovery?: {
     readonly settlements: readonly ProviderSettleReceipt[];
+    readonly assertBeforeAdmit?: () => void;
   },
 ): Promise<RuntimeExecutionRelease> {
   const record = owner.tasks.get(taskId.value);
@@ -295,6 +296,9 @@ export async function resumeColdExecution(
       ...(owner.nativeProviderSettlement === undefined ? {} : {
         providerSettlements: resolvedProviderSettlements,
       }),
+      ...(operatorRecovery?.assertBeforeAdmit === undefined ? {} : {
+        assertBeforeWrite: operatorRecovery.assertBeforeAdmit,
+      }),
     });
     if (recoveryDecision.checkpoint) {
       record.checkpoint = recoveryDecision.checkpoint.checkpoint;
@@ -329,6 +333,7 @@ export async function resumeColdExecution(
     return lifecycle.releaseToLifecycle(record, operation, { source, ...preparation });
   }
   const binding = await producer.readIncarnationBinding(source);
+  operatorRecovery?.assertBeforeAdmit?.();
   const executionEpoch = successorEpoch(source);
   const acquired = await assembly.orchestration.acquireExecutionInstance({
     assignment: source.assignment, scope: source.scope,
@@ -350,6 +355,7 @@ export async function resumeColdExecution(
         if (!same(intent.predecessor, request.predecessor)) {
           hold('cold-execution.predecessor-changed', 'segment intent no longer names the selected exact predecessor');
         }
+        operatorRecovery?.assertBeforeAdmit?.();
         return producer.admitSegment(intent);
       },
     });
@@ -370,6 +376,7 @@ export async function resumeColdExecution(
     const prepared: PreparedColdExecution = {
       kind: 'generation-ready', source, assembly, acquired, segment: resumed.segment, loop, driver,
     };
+    operatorRecovery?.assertBeforeAdmit?.();
     const release = lifecycle.releaseToLifecycle(record, operation, prepared);
     transferred = true;
     return await release;

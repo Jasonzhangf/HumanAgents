@@ -165,10 +165,20 @@ function normalizedClaimIds(
   const validTask = SCOPED_CLAIM_ID_PATTERN.test(taskId.value);
   const validOperation = SCOPED_CLAIM_ID_PATTERN.test(operationId.value);
   if (validTask && validOperation) return { taskId, operationId };
-  const token = createHash('sha256').update(occurrenceId).digest('hex').slice(0, 20);
+  const legacyToken = createHash('sha256').update(occurrenceId).digest('hex').slice(0, 20);
+  const normalizedTaskValue = validTask
+    ? taskId.value
+    : taskId.value === `scheduled-task-${occurrenceId}`
+      ? `scheduled-task-${legacyToken}`
+      : `scheduled-task-${createHash('sha256').update(taskId.value).digest('hex').slice(0, 20)}`;
+  const normalizedOpValue = validOperation
+    ? operationId.value
+    : operationId.value === `scheduled-operation-${occurrenceId}`
+      ? `scheduled-operation-${legacyToken}`
+      : `scheduled-operation-${createHash('sha256').update(operationId.value).digest('hex').slice(0, 20)}`;
   return {
-    taskId: validTask ? taskId : { scope: 'task' as const, value: `scheduled-task-${token}` },
-    operationId: validOperation ? operationId : { scope: 'operation' as const, value: `scheduled-operation-${token}` },
+    taskId: validTask ? taskId : { scope: 'task' as const, value: normalizedTaskValue },
+    operationId: validOperation ? operationId : { scope: 'operation' as const, value: normalizedOpValue },
   };
 }
 
@@ -557,12 +567,7 @@ export class SubscriptionControlPort {
         }
         const expectedIds = current.taskId.value === input.taskId.value && current.operationId.value === input.operationId.value
           ? { taskId: input.taskId, operationId: input.operationId }
-          : (
-              input.taskId.value === `scheduled-task-${occurrenceId}`
-              && input.operationId.value === `scheduled-operation-${occurrenceId}`
-            )
-            ? normalizedClaimIds(occurrenceId, input.taskId, input.operationId)
-            : { taskId: input.taskId, operationId: input.operationId };
+          : normalizedClaimIds(occurrenceId, input.taskId, input.operationId);
         if (current.taskId.scope !== expectedIds.taskId.scope
           || current.taskId.value !== expectedIds.taskId.value
           || current.operationId.scope !== expectedIds.operationId.scope
