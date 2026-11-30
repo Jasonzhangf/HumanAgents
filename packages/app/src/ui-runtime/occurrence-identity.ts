@@ -12,6 +12,7 @@
 // every occurrence of one subscription shares the same leading
 // `subscription:requirement:` text; the distinguishing ordinal is at the end.
 // The readable half of each derived id comes from the prefix its caller adds.
+import { createHash } from 'node:crypto';
 
 const TOKEN_LENGTH = 20;
 
@@ -23,5 +24,5 @@ const TOKEN_LENGTH = 20;
  * 128-character scoped id grammar and the 256-character journal commit id.
  */
 export function occurrenceIdentityToken(value: string): string {
-  return value;
+  return createHash('sha256').update(value).digest('hex').slice(0, TOKEN_LENGTH);
 }

@@ -371,7 +371,7 @@ export class ConfirmationLedger {
     if (existing && JSON.stringify(existing) !== JSON.stringify(input)) {
       throw new ExplicitBrainRouterError('confirmation-stale', `draft revision changed: ${input.draftId}`);
     }
-    this.revisions.set(input.draftId, input);
+    this.revisions.set(input.draftId, structuredClone(input));
   }
 
   /**
@@ -432,7 +432,7 @@ export class ConfirmationLedger {
 
   currentRevision(draftId: string): RegisteredDraftRevision | undefined {
     const revision = this.revisions.get(draftId);
-    return revision ? revision : undefined;
+    return revision ? structuredClone(revision) : undefined;
   }
 
   revisionConfirmation(draftId: string): DraftConfirmation | undefined {
@@ -546,8 +546,8 @@ export class ConfirmationLedger {
       );
     }
     return {
-      revision: revision,
-      confirmation: confirmation,
+      revision: structuredClone(revision),
+      confirmation: structuredClone(confirmation),
     };
   }
 
@@ -566,12 +566,12 @@ export class ConfirmationLedger {
 
   exportState(): ConfirmationLedgerState {
     return {
-      drafts: [...this.drafts.values()].map((draft) => draft),
-      confirmations: [...this.confirmations.values()].map((confirmation) => confirmation),
-      revisions: [...this.revisions.values()].map((revision) => revision),
-      revisionConfirmations: [...this.revisionConfirmations.values()].map((confirmation) => confirmation),
+      drafts: [...this.drafts.values()].map((draft) => structuredClone(draft)),
+      confirmations: [...this.confirmations.values()].map((confirmation) => structuredClone(confirmation)),
+      revisions: [...this.revisions.values()].map((revision) => structuredClone(revision)),
+      revisionConfirmations: [...this.revisionConfirmations.values()].map((confirmation) => structuredClone(confirmation)),
       closedDraftIds: [...this.closedDrafts],
-      finalSubmitBindings: [...this.finalSubmitBindings.values()].map((binding) => binding),
+      finalSubmitBindings: [...this.finalSubmitBindings.values()].map((binding) => structuredClone(binding)),
     };
   }
 
@@ -582,13 +582,13 @@ export class ConfirmationLedger {
     this.revisionConfirmations.clear();
     this.closedDrafts.clear();
     this.finalSubmitBindings.clear();
-    for (const draft of state.drafts) this.drafts.set(draft.draftId, draft);
+    for (const draft of state.drafts) this.drafts.set(draft.draftId, structuredClone(draft));
     for (const confirmation of state.confirmations) {
-      this.confirmations.set(confirmation.draftId, confirmation);
+      this.confirmations.set(confirmation.draftId, structuredClone(confirmation));
     }
-    for (const revision of state.revisions ?? []) this.revisions.set(revision.draftId, revision);
+    for (const revision of state.revisions ?? []) this.revisions.set(revision.draftId, structuredClone(revision));
     for (const confirmation of state.revisionConfirmations ?? []) {
-      this.revisionConfirmations.set(confirmation.draftId, confirmation);
+      this.revisionConfirmations.set(confirmation.draftId, structuredClone(confirmation));
     }
     for (const draftId of state.closedDraftIds ?? []) this.closedDrafts.add(draftId);
     for (const binding of state.finalSubmitBindings ?? []) {

@@ -86,11 +86,11 @@ export class StopSettlementCommitError extends ControlError {
   ) {
     super(message, { cause });
     this.name = 'StopSettlementCommitError';
-    this.prepared = prepared;
+    this.prepared = structuredClone(prepared);
     this.checkpointCommitted = options.checkpointCommitted ?? false;
     this.recordDigest = options.recordDigest;
-    this.receipt = options.receipt ? options.receipt : undefined;
-    this.recovery = options.recovery ? options.recovery : undefined;
+    this.receipt = options.receipt ? structuredClone(options.receipt) : undefined;
+    this.recovery = options.recovery ? structuredClone(options.recovery) : undefined;
   }
 }
 
@@ -114,7 +114,7 @@ function nonEmpty(value: string, label: string): string {
 function deepFreeze<T>(value: T): T {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
   for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  value;
+  Object.freeze(value);
   return value;
 }
 
@@ -351,8 +351,8 @@ async function commitPreparedStopSettlement(
   prepared: PreparedStopSettlement,
   ownerId: string,
 ): Promise<StoppedCheckpointReceipt> {
-  const canonicalPrepared = prepared;
-  const submittedCheckpoint = deepFreeze(canonicalPrepared.checkpoint);
+  const canonicalPrepared = structuredClone(prepared);
+  const submittedCheckpoint = deepFreeze(structuredClone(canonicalPrepared.checkpoint));
   let commit: Awaited<ReturnType<CheckpointCommitPort['commit']>>;
   try {
     commit = await checkpointPort.commit(submittedCheckpoint);
@@ -377,10 +377,10 @@ async function commitPreparedStopSettlement(
   }
   return {
     state: 'stopped',
-    checkpoint: canonicalPrepared.checkpoint,
-    closure: canonicalPrepared.closure,
+    checkpoint: structuredClone(canonicalPrepared.checkpoint),
+    closure: structuredClone(canonicalPrepared.closure),
     ownerId,
-    nextAction: canonicalPrepared.checkpoint.next,
+    nextAction: structuredClone(canonicalPrepared.checkpoint.next),
     ...(commit.recordDigest === undefined ? {} : { recordDigest: commit.recordDigest }),
     ...(commit.receipt === undefined ? {} : { receipt: commit.receipt }),
   };

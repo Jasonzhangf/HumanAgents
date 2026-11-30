@@ -95,23 +95,23 @@ function settleCommandFor(input: StopControlInput): SettleStopCommand {
 function canonicalStopControlInput(input: StopControlInput): StopControlInput {
   return {
     ...input,
-    command: deepFreeze(input.command),
-    currentOrganId: input.currentOrganId,
-    currentTaskId: input.currentTaskId,
-    operationId: input.operationId,
-    scope: deepFreeze(input.scope),
-    cycleId: deepFreeze(input.cycleId),
+    command: deepFreeze(structuredClone(input.command)),
+    currentOrganId: structuredClone(input.currentOrganId),
+    currentTaskId: structuredClone(input.currentTaskId),
+    operationId: structuredClone(input.operationId),
+    scope: deepFreeze(structuredClone(input.scope)),
+    cycleId: deepFreeze(structuredClone(input.cycleId)),
     ownerId: input.ownerId,
-    previousCheckpoint: input.previousCheckpoint ? deepFreeze(input.previousCheckpoint) : null,
+    previousCheckpoint: input.previousCheckpoint ? deepFreeze(structuredClone(input.previousCheckpoint)) : null,
     stopReason: input.stopReason,
-    recoveryStateRef: deepFreeze(input.recoveryStateRef),
+    recoveryStateRef: deepFreeze(structuredClone(input.recoveryStateRef)),
   };
 }
 
 function deepFreeze<T>(value: T): T {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
   for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  value;
+  Object.freeze(value);
   return value;
 }
 
@@ -128,8 +128,8 @@ export async function resolvePendingStopAttention(input: {
 > {
   const attentionId = input.runtime.stopAttention(input.operationId);
   if (!attentionId) throw new ControlError('stop attention resolution has no pending attention');
-  const boundScope = input.scope;
-  const boundEvidenceRefs = input.evidenceRefs;
+  const boundScope = structuredClone(input.scope);
+  const boundEvidenceRefs = structuredClone(input.evidenceRefs);
   input.runtime.assertStopAttentionResolutionBinding(input.operationId, boundScope, input.ownerId, boundEvidenceRefs);
   input.runtime.claimStopAttentionResolution(input.operationId);
   const nextAction = { kind: 'recover' as const, ref: `stop-attention-resolution:${input.operationId.value}` };
@@ -145,11 +145,11 @@ export async function resolvePendingStopAttention(input: {
       try {
         await resolveAttention(input.attentionPort, {
           attentionId,
-          scope: deepFreeze(boundScope),
+          scope: deepFreeze(structuredClone(boundScope)),
           severity: 'blocker',
           state: 'resolved',
           message: 'stop operation recovered and completed',
-          evidenceRefs: deepFreeze(boundEvidenceRefs),
+          evidenceRefs: deepFreeze(structuredClone(boundEvidenceRefs)),
         });
         input.runtime.markStopAttentionResolved(input.operationId);
       } catch (failure) {
@@ -215,11 +215,11 @@ export async function resolvePendingStopAttention(input: {
       try {
         await resolveAttention(input.attentionPort, {
           attentionId: resolutionAttentionId,
-          scope: deepFreeze(boundScope),
+          scope: deepFreeze(structuredClone(boundScope)),
           severity: 'blocker',
           state: 'resolved',
           message: 'stop attention resolution recovered and completed',
-          evidenceRefs: deepFreeze(boundEvidenceRefs),
+          evidenceRefs: deepFreeze(structuredClone(boundEvidenceRefs)),
           ownerId: input.ownerId,
           nextAction,
           relatedAttentionId: attentionId,
@@ -354,12 +354,12 @@ export async function executeStopControl(input: StopControlInput): Promise<StopC
     }
     receipt = {
       state: 'stopped',
-      checkpoint: pendingSettlement.checkpoint,
-      closure: pendingSettlement.closure,
+      checkpoint: structuredClone(pendingSettlement.checkpoint),
+      closure: structuredClone(pendingSettlement.closure),
       ownerId: pendingSettlement.ownerId,
-      nextAction: pendingSettlement.checkpoint.next,
+      nextAction: structuredClone(pendingSettlement.checkpoint.next),
       ...(pendingSettlement.recordDigest === undefined ? {} : { recordDigest: pendingSettlement.recordDigest }),
-      ...(pendingSettlement.receipt === undefined ? {} : { receipt: pendingSettlement.receipt }),
+      ...(pendingSettlement.receipt === undefined ? {} : { receipt: structuredClone(pendingSettlement.receipt) }),
     };
   } else try {
       receipt = await settleAgentStop({

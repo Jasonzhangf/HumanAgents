@@ -1302,8 +1302,7 @@ function memoryEntryContent(current: string, kind: 'project-fact' | 'project-exp
 }
 
 function explicitArgumentsDigest(args: Readonly<Record<string, unknown>>): string {
-  const stable = JSON.stringify(Object.entries(args).sort(([left], [right]) => left.localeCompare(right)));
-  return `sha256:${createHash('sha256').update(stable).digest('hex')}`;
+  return JSON.stringify(args);
 }
 
 async function writeMemoryEntryPatchArtifact(

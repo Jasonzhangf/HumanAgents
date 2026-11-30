@@ -1201,7 +1201,7 @@ export class ExplicitIntake {
    */
   currentDraftRevision(interactionId: InteractionId): DraftRevision | undefined {
     const revision = this.requireInteraction(interactionId).revision;
-    return revision === undefined ? undefined : revision;
+    return revision === undefined ? undefined : structuredClone(revision);
   }
 
   /**
@@ -1259,7 +1259,7 @@ export class ExplicitIntake {
     }
     // Own the nested task identity before it becomes durable intake state;
     // callers may mutate their original DraftIntent after confirmation.
-    const matchedTasks = [...(intent.matchedTasks ?? [])];
+    const matchedTasks = structuredClone(intent.matchedTasks ?? []);
     const revision = createDraftRevision({
       draftId: `draft-${this.nextDraftSeq}`,
       inputRevision: interaction.inputRevision,
@@ -1327,7 +1327,7 @@ export class ExplicitIntake {
         candidate.preview = preview;
       },
     );
-    return preview;
+    return structuredClone(preview);
   }
 
   /**
@@ -1374,7 +1374,7 @@ export class ExplicitIntake {
           },
         );
       }
-      return replayed.revision;
+      return structuredClone(replayed.revision);
     }
 
     const next = refineDraftRevision(revision, input);
@@ -1394,7 +1394,7 @@ export class ExplicitIntake {
         };
       }
     });
-    return next;
+    return structuredClone(next);
   }
 
   /**
@@ -1462,7 +1462,7 @@ export class ExplicitIntake {
         && existing.confirmedAt === input.confirmedAt
         && existing.payloadRef === input.payloadRef
         && existing.draftRevisionHash === revision.revisionHash) {
-        return existing;
+        return structuredClone(existing);
       }
       throw new ExplicitIntakeError(
         'confirmation-stale',
@@ -1524,7 +1524,7 @@ export class ExplicitIntake {
         confirmedAt: input.confirmedAt,
       };
     });
-    return confirmation;
+    return structuredClone(confirmation);
   }
 
   /**
@@ -1575,7 +1575,7 @@ export class ExplicitIntake {
         && existing.draftRevisionVersion === revision.revisionVersion
         && existing.draftRevisionHash === revision.revisionHash
         && (input.closedAt === undefined || existing.closedAt === input.closedAt)) {
-        return existing;
+        return structuredClone(existing);
       }
       throw new ExplicitIntakeError(
         'rejection-conflict',
@@ -1620,7 +1620,7 @@ export class ExplicitIntake {
         candidate.reason = input.reason;
       },
     );
-    return closure;
+    return structuredClone(closure);
   }
 
   /**

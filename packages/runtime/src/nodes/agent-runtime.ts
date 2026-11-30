@@ -395,7 +395,7 @@ export class AgentRuntime {
     this.stopAttentionRecord = {
       ...record,
       resolutionAttention: {
-        attention: attention,
+        attention: structuredClone(attention),
         published: false,
         publicationPhase: 'pending',
         originalFailure,
@@ -405,12 +405,12 @@ export class AgentRuntime {
 
   pendingStopAttentionResolution(operationId: OperationId): Attention | undefined {
     const resolution = this.requireStopAttention(operationId).resolutionAttention;
-    return resolution?.published || resolution?.publicationPhase !== 'pending' ? undefined : resolution.attention;
+    return resolution?.published || resolution?.publicationPhase !== 'pending' ? undefined : structuredClone(resolution.attention);
   }
 
   stopAttentionResolutionAttention(operationId: OperationId): Attention | undefined {
     const attention = this.requireStopAttention(operationId).resolutionAttention?.attention;
-    return attention ? attention : undefined;
+    return attention ? structuredClone(attention) : undefined;
   }
 
   assertStopAttentionResolutionBinding(
@@ -478,7 +478,7 @@ export class AgentRuntime {
       ...record,
       resolutionAttention: { ...record.resolutionAttention, publicationPhase: 'in-flight' },
     };
-    return record.resolutionAttention.attention;
+    return structuredClone(record.resolutionAttention.attention);
   }
 
   markStopAttentionResolutionPublicationFailed(operationId: OperationId, failure: unknown): void {
@@ -538,12 +538,12 @@ export class AgentRuntime {
 
   recordStopSettlement(operationId: OperationId, settlement: StopSettlementInput, checkpointCommitted = false): void {
     this.assertStopControlOwner(operationId);
-    this.stopSettlement = { ...settlement, checkpointCommitted };
+    this.stopSettlement = structuredClone({ ...settlement, checkpointCommitted });
   }
 
   pendingStopSettlement(operationId: OperationId): PendingStopSettlement | undefined {
     return this.stopControlOperationId?.value === operationId.value && this.stopSettlement
-      ? this.stopSettlement
+      ? structuredClone(this.stopSettlement)
       : undefined;
   }
 
@@ -558,7 +558,7 @@ export class AgentRuntime {
 
   beginStop(runtimeId: string, executionEpoch: number, operationId: OperationId, ownerId: string, scope: ScopeRef): void {
     this.assertStopTarget(runtimeId, this.binding.taskId, executionEpoch);
-    const requestedBinding = { runtimeId, executionEpoch, ownerId, scope: scope };
+    const requestedBinding = { runtimeId, executionEpoch, ownerId, scope: structuredClone(scope) };
     if (this.stopControlOperationId) {
       if (this.stopControlOperationId.value === operationId.value && this.stopControlPhase === 'retryable') {
         const binding = this.stopControlBinding;
