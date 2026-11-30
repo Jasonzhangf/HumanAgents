@@ -30,8 +30,8 @@ import { projectAdmittedTurnIdentityV1 } from '../context/semantic-history.js';
 import type { TaskPlanRevisionConsumerPort } from '../orchestration/task-plan-revisions.js';
 import { assertReviewResultMatchesAssignment } from '../review/index.js';
 import { AgentLoopRuntimeError } from './errors.js';
-import { validateNativeSegmentSaveSourceV2, type NativeSegmentSaveSourceV2,
-  type PreparedActiveTurnSegmentCaptureV2 } from '../../../contracts/src/active-turn-segments.js';
+import type { NativeSegmentSaveSourceV2,
+  PreparedActiveTurnSegmentCaptureV2 } from '../../../contracts/src/active-turn-segments.js';
 import type { ActiveTurnSegmentRecoveryAssetsReceipt } from '../context/active-turn-journal.js';
 
 export type ReviewedBoundaryRecoveryAssets =
@@ -116,7 +116,6 @@ export async function readReviewedMilestoneBoundary(
     : { version: 1, assets: await input.nativeRecoveryAssets.readRecoveryAssetsExact(binding.turnRecoveryRef) };
   let physical = { runtimeId: input.identity.runtimeBindingRef, executionEpoch: input.identity.executionEpoch };
   if (readback.version === 2) {
-    validateNativeSegmentSaveSourceV2(readback.source);
     const capture = readback.assets;
     physical = readback.source.opened.binding.execution;
     assertSameAdmittedTurn(input.identity, projectAdmittedTurnIdentityV1(readback.source.originalAdmittedTurn));

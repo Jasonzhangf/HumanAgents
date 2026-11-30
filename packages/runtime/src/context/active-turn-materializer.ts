@@ -1,6 +1,4 @@
 import {
-  validateActiveTurnCaptureBody,
-  validateAcceptedChildDelivery,
   validateAcceptedRawFact,
   type AcceptedChildDelivery,
   type AcceptedRawFact,
@@ -251,7 +249,6 @@ export async function materializeActiveTurn(input: {
   readonly rawContent: RawContentReadPort;
 }): Promise<ResolvedActiveTurn> {
   const { capture, rawContent } = input;
-  validateActiveTurnCaptureBody(capture);
   return foldActiveTurn({
     binding: capture.binding,
     initialInput: capture.initialInput,
@@ -301,7 +298,6 @@ export async function foldActiveTurn<
   // re-check is idempotent for it.
   for (const entry of acceptedEntries) {
     if ('envelope' in entry) validateAcceptedRawFact(entry);
-    else validateAcceptedChildDelivery(entry);
   }
 
   const knownRequests = new Set(requests.map((record) => requestKey(record.request)));

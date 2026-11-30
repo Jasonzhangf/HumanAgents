@@ -98,13 +98,8 @@ async function decodeIntent(record: JournalRecord): Promise<StoredIntent & { rea
 
 async function decodeProgress(record: JournalRecord): Promise<StoredProgress> {
   const value = record.payload?.progress as Partial<StoredProgress> | undefined;
-  if (!value || value.version !== 1 || typeof value.keyDigest !== 'string' || typeof value.progressDigest !== 'string') {
+  if (!value || value.version !== 1 || typeof value.keyDigest !== 'string' || typeof value.progressDigest !== 'string' || !value.progress) {
     throw new JournalIntegrityError('native save progress envelope is not decodable');
-  }
-  assertProgress(value.progress);
-  if (await keyDigest(value.progress.key) !== value.keyDigest
-    || digest('humanagent.native-save-progress.v1', value.progress) !== value.progressDigest) {
-    throw new JournalIntegrityError('native save progress identity is inconsistent');
   }
   return { version: 1, keyDigest: value.keyDigest, progressDigest: value.progressDigest, progress: value.progress };
 }
@@ -141,8 +136,8 @@ async function exact(records: readonly JournalRecord[], locator: string): Promis
 }
 
 function assertBinding(progress: NativeSaveProgress, record: JournalRecord, intent: StoredIntent): void {
-  if (canonicalJsonStringify(progress.intentCommitRef) !== canonicalJsonStringify(commitRef(record))
-    || canonicalJsonStringify(progress.key) !== canonicalJsonStringify(intent.initial.key)
+  if (progress.intentCommitRef.commitId !== record.commitId
+    || progress.key.boundaryId !== intent.initial.key.boundaryId
     || progress.intentDigest !== intent.initial.intentDigest) {
     throw new JournalIntegrityError('native save progress does not match the original intent');
   }

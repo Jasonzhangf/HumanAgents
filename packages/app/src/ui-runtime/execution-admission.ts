@@ -27,7 +27,7 @@ import { createJsonlOperationControlJournal } from '../operation-control-journal
 import { AppLifecycleError } from '../errors.js';
 
 import type { AdmittedExecutionInput } from '../prepared-execution-input.js';
-import { validateNativeSegmentSaveSourceV2, type NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
+import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 export type { AdmittedExecutionInput } from '../prepared-execution-input.js';
 import type { RegisteredParentChildCall } from '../../../runtime/src/orchestration/types.js';
 
@@ -245,7 +245,6 @@ export function createExecutionAdmission(options: ExecutionAdmissionOptions) {
 
   /** New physical control coverage retains the original immutable input/admission. */
   async function bindCommittedSegment(allocation: RuntimeExecutionAllocation, source: NativeSegmentSaveSourceV2, occurredAt: string): Promise<OperationControlBinding> {
-    validateNativeSegmentSaveSourceV2(source);
     const physical = source.opened.binding;
     if (physical.assignment.assignmentId !== allocation.assignmentId
       || physical.assignment.inputRevision !== allocation.inputRevision

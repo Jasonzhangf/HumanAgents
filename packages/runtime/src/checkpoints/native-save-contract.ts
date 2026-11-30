@@ -1,7 +1,6 @@
 import { canonicalJsonStringify } from '../../../contracts/src/index.js';
 import { validateJournalCommitRef, type JournalCommitRef } from '../../../contracts/src/i2-history.js';
 import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
-import { validateNativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import type {
   AdmittedTurnIdentity,
   Checkpoint,
@@ -318,7 +317,6 @@ export async function nativeSegmentSavePhaseSlotV2(
  */
 export function assertNativeSegmentSaveIntentV2(intent: NativeSegmentSaveIntentV2): void {
   assertNativeSegmentSaveKeyV2(intent.key);
-  validateNativeSegmentSaveSourceV2(intent.source);
   const source = intent.source;
   const turn = projectAdmittedTurnIdentityV1(source.originalAdmittedTurn);
   if (turn.turnId !== intent.key.turn.turnId || turn.executionEpoch !== intent.key.turn.executionEpoch) {

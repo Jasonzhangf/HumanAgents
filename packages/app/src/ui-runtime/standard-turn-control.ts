@@ -2,7 +2,7 @@ import { canonicalJsonStringify, type AcceptedRawFact, type BusinessPayload,
   id, type EvidenceRef, type ProviderExecutionIdentityRef, type ProviderToolCall,
   type ProviderToolDefinition, type RuntimeRequestRecord } from '../../../contracts/src/index.js';
 import type { AdmittedTurnIdentity } from '../../../contracts/src/native-reasoning.js';
-import { validateNativeSegmentSaveSourceV2, type NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
+import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import { projectAdmittedTurnIdentityV1 } from '../../../runtime/src/context/semantic-history.js';
 import { ContractError } from '../../../contracts/src/errors.js';
 import {
@@ -302,7 +302,6 @@ export function createStandardTurnEndExecutor(input: StandardTurnEndControlInput
         }
         assertBoundExecution(identity, execution);
       } else {
-        validateNativeSegmentSaveSourceV2(segment.source);
         const physical = segment.source.opened.binding;
         // Business identity stays the original admitted turn; the Provider
         // request identity is its own value and is proven by the exact

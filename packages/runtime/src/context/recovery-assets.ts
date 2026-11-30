@@ -1,5 +1,4 @@
 import {
-  validatePreparedRecoveryCapture,
   type ActiveTurnProviderExecutionIdentityRef,
   type CompletionReadInput,
   type CompletionRef,
@@ -89,7 +88,6 @@ export class ActiveTurnRecoveryCapture {
       completionLookups: references.completionLookups,
       recovery: references.recovery,
     };
-    validatePreparedRecoveryCapture(prepared);
     return prepared;
   }
 }

@@ -37,10 +37,7 @@ import type {
   TurnClosureReference,
   WorkAssignment,
 } from '../../../contracts/src/index.js';
-import {
-  validateResumedTurnSegmentOpened,
-  type ResumedTurnSegmentOpened,
-} from '../../../contracts/src/active-turn-segments.js';
+import type { ResumedTurnSegmentOpened } from '../../../contracts/src/active-turn-segments.js';
 import type {
   ClosedTurnPlannerCallInvocationRecord,
   ClosedTurnPlannerCallPreparationRecord,
@@ -691,7 +688,6 @@ function buildPlanner(
 
   let segmentId: string | undefined;
   if (source.resumedSegment !== undefined) {
-    validateResumedTurnSegmentOpened(source.resumedSegment);
     if (source.resumedSegment.binding.incarnation.taskId.value !== taskId.value
       || source.resumedSegment.binding.execution.executionEpoch
         !== prepared.checkpoint.checkpoint.executionEpoch

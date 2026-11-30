@@ -9,12 +9,10 @@ import {
   type ScopeRef,
   type WorkAssignment,
 } from '../../../contracts/src/index.js';
-import {
-  validateActiveTurnSegmentChainRead,
-  validatePreparedActiveTurnSegmentCaptureV2,
-  type ActiveTurnSegmentChainInitial,
-  type ActiveTurnSegmentChainRead,
-  type ResumedTurnSegmentOpened,
+import type {
+  ActiveTurnSegmentChainInitial,
+  ActiveTurnSegmentChainRead,
+  ResumedTurnSegmentOpened,
 } from '../../../contracts/src/active-turn-segments.js';
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import type { SemanticHistoryPersistencePort } from '../checkpoints/ports.js';
@@ -587,7 +585,6 @@ function validateSegmentExactCapture(input: {
   readonly segment: ResumedTurnSegmentOpened;
   readonly exact: ActiveTurnSegmentCaptureExactRead;
 }): void {
-  validatePreparedActiveTurnSegmentCaptureV2(input.exact.prepared);
   const body = input.exact.prepared.body;
   assertSameSegmentValue('exact segment capture segment id', body.segmentId, input.segment.segmentId);
   assertSameSegmentValue('exact segment capture business turn', body.businessTurnRef, input.chain.businessTurnRef);
@@ -665,7 +662,6 @@ async function resolvePriorSegmentCores(input: {
   readonly exactReads: Pick<ActiveTurnSegmentJournalPort, 'readSegmentCaptureExact' | 'readSegmentInterruptedExact'>;
 }): Promise<readonly PriorSegmentResolution[]> {
   const { chain } = input;
-  validateActiveTurnSegmentChainRead(chain);
 
   const liveSegment = input.live.prefix.segment;
   const tail = chain.segments[chain.segments.length - 1];

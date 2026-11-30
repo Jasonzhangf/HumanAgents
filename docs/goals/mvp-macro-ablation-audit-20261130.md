@@ -7,9 +7,10 @@
 
 ## 一、全仓 7 大消融模块与进度 Checklist
 
-- [ ] **第 1 刀：五阶段 Checkpoint + Segment 续跑 + Semantic History 折叠**（基线 **24,761 行 / 54 文件** → Phase 1 已净减 **-1,095 行**至 **23,666 行**，目标净减 **-18,000 ~ -20,000 行**）
-  - Phase 1 已完成：裁撤 `semantic-history.ts` 内部反射校验器、`conditional-reentry.ts` 内部校验器、统一 `createJsonlNativeTurnSave`（删除重复 `createJsonlNativeSegmentSave`）、消除 `native-save-contract.ts` / `checkpoint-journal.ts` 同进程整树 `canonicalJsonStringify` 自比对。
-  - 剩余待切：`checkpoint-journal.ts`、`reentry-current-facts.ts`、`active-turn.ts`、`native-recovery-assets.ts`、`boundary-save.ts`、`native-save-progress.ts` 等五跳状态机与 V1/V2 物理分片续跑核心（需同步精简/重写 `cold-execution-resume-public-consumer.test.ts` 等旧五阶段测试）。
+- [ ] **第 1 刀：五阶段 Checkpoint + Segment 续跑 + Semantic History 折叠**（基线 **24,761 行 / 54 文件** → Phase 1+2 已累计净减 **-2,275 行**，剩余约 **22,486 行**，目标净减 **-18,000 ~ -20,000 行**）
+  - Phase 1 已完成（`001534fc5`）：裁撤 `semantic-history.ts` 内部反射校验器、`conditional-reentry.ts` 内部校验器、统一 `createJsonlNativeTurnSave`（删除重复 `createJsonlNativeSegmentSave`）、消除 `native-save-contract.ts` / `checkpoint-journal.ts` 同进程整树 `canonicalJsonStringify` 自比对（`-1,095 行`）。
+  - Phase 2 已完成：裁撤 `contracts/active-turn-segments.ts` 与 `contracts/active-turn-context.ts` 内部反射校验器、`adapters/jsonl/active-turn.ts` 内部校验器、合并 `native-recovery-assets.ts` V1/V2 编解码、折叠 `semantic-history.ts` V1/V2 构造器、清理 `reentry-current-facts.ts` 与 `native-save-progress.ts` `JSON.stringify`/自校验冗余（`-1,180 行`）。
+  - 剩余待切（Phase 3 架构替换）：彻底裁撤五阶段状态机（`boundary-save.ts` / `native-save-progress.ts` / `native-save-contract.ts` / `native-default-composition.ts`）与 V1/V2 物理分片续跑核心（`checkpoint-journal.ts`、`reentry-current-facts.ts`、`active-turn-context.ts`、`semantic-turn-context-reader.ts`），同步重写 `execution-composition.ts` 与 `cold-execution-resume-public-consumer.test.ts`（4,802 行）。
   - 核心对象：`checkpoint-journal.ts`(2,839)、`semantic-history.ts`(1,674)、`reentry-current-facts.ts`(1,368)、`active-turn.ts`(1,265)、`active-turn-context.ts`(1,144)、`native-recovery-assets.ts`(929)、`contracts/active-turn-context.ts`(906)、`semantic-turn-context-reader.ts`(845)、`conditional-reentry.ts`(802)、`contracts/active-turn-segments.ts`(779)、`effect-ledger-recovery.ts`(743)、`closure.ts`(705)、`native-default-composition.ts`(396)、`native-save-contract.ts`(386)、`boundary-save.ts`(317)、`native-save-progress.ts`(239) 等。
   - 目标形态：裁撤五跳分布式提交状态机（`recovery-assets`→`checkpoint`→`closure`→`context-view`→`history-publication`）与 V1/V2 物理分片续跑，收敛为「写不可变资产 + 单次原子写 Checkpoint/恢复状态」。
 - [ ] **第 2 刀：`ui-runtime` 巨石门面 + 平行回放 + 预备停止链**（当前 **41,297 行 / 22 文件**，目标净减 **-18,000 ~ -22,000 行**）
@@ -32,4 +33,5 @@
 | 刀次 | 合入 Commit | 消融前 `packages/` LOC | 消融后 `packages/` LOC | 本刀净减 | 验证门禁 |
 | :--- | :--- | ---: | ---: | ---: | :--- |
 | 基线 | `2f87c1bc4` | 182,074 | 182,074 | 0 | 全量测试 + `appsdk verify .` |
-| 第 1 刀（Phase 1） | _待合入_ | 182,074 | 180,979 | -1,095 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` |
+| 第 1 刀（Phase 1） | `001534fc5` | 182,074 | 180,979 | -1,095 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` |
+| 第 1 刀（Phase 2） | _待合入_ | 182,664 | 181,484 | -1,180 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` + `appsdk verify .` |

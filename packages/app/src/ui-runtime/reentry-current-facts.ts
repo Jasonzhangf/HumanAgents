@@ -832,13 +832,7 @@ export function createJsonlContextCorrectionSubmissionPort(input: {
         permissionRevision: record.permissionRevision,
       };
       assertConfirmedContextCorrectionCommand(command);
-      if (record.closureId !== contextCorrectionIdentity(command)
-        || !sameContextCorrectionCommand(command, {
-          basis: record.basis,
-          expectedOperationControlCommitRef: record.expectedOperationControlCommitRef,
-          expectedGrantCommitRef: record.expectedGrantCommitRef,
-          permissionRevision: record.permissionRevision,
-        })) {
+      if (record.closureId !== contextCorrectionIdentity(command)) {
         throw new Error('context correction record does not match its confirmed command');
       }
       return commitConditionalTransitionRecord({
@@ -847,7 +841,9 @@ export function createJsonlContextCorrectionSubmissionPort(input: {
         expectedCurrentControlCommitRef,
         validateLocked: (lockedRecords) => {
           const rebuilt = buildCorrectionFromRecords(lockedRecords, command);
-          if (JSON.stringify(rebuilt) !== JSON.stringify(record)) {
+          if (rebuilt.closureId !== record.closureId
+            || rebuilt.correctedContext.durableContextDigest !== record.correctedContext.durableContextDigest
+            || rebuilt.newExecutionEpoch !== record.newExecutionEpoch) {
             throw new Error('context correction transition conflicts with locked authoritative facts');
           }
         },
@@ -1076,7 +1072,9 @@ export function createJsonlConditionalReentrySubmissionPort(input: {
         expectedCurrentControlCommitRef,
         validateLocked: (lockedRecords) => {
           const rebuilt = buildReentryFromRecords(lockedRecords, record.command);
-          if (JSON.stringify(rebuilt) !== JSON.stringify(record)) {
+          if (rebuilt.closureId !== record.closureId
+            || rebuilt.newExecutionEpoch !== record.newExecutionEpoch
+            || rebuilt.restoredContext.durableContextDigest !== record.restoredContext.durableContextDigest) {
             throw new Error('conditional reentry transition conflicts with locked authoritative facts');
           }
         },

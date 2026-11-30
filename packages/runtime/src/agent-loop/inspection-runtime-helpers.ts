@@ -22,7 +22,7 @@ import type {
   TaskIdentityRecord,
   WorkAssignment,
 } from '../../../contracts/src/index.js';
-import { canonicalJsonStringify, validateChildInvocationReferences } from '../../../contracts/src/index.js';
+import { canonicalJsonStringify } from '../../../contracts/src/index.js';
 import {
   validateBusinessCycleOpenedRecord,
   validateInspectionExecutionBinding,
@@ -252,10 +252,6 @@ function mergeRecords(records: readonly InspectionTurnExactRecords[]): Inspectio
   const entries = mergeExact('inspection child delivery', records.flatMap((item) => item.entries),
     (item) => item.invocationId);
   const childInvocations = mergeInspectionChildInvocations(records.flatMap((item) => item.childInvocations));
-  const executionInvocations = childInvocations.filter((item): item is ChildInvocationRecord & {
-    readonly binding: Extract<ChildInvocationRecord['binding'], { kind: 'execution' }>;
-  } => item.binding.kind === 'execution');
-  validateChildInvocationReferences(executionInvocations, entries, 'inspection helper');
   return { childInvocations, entries };
 }
 

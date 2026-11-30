@@ -1,4 +1,3 @@
-import { validateNativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import { projectAdmittedTurnIdentityV1 as projectSegmentIdentity } from '../context/semantic-history.js';
 import {
   id,
@@ -451,7 +450,6 @@ function assertInput(input: ClosedTurnPlannerCallInput): void {
     );
   }
   if (input.segmentSource) {
-    validateNativeSegmentSaveSourceV2(input.segmentSource);
     if (canonicalJsonStringify(projectSegmentIdentity(input.segmentSource.originalAdmittedTurn)) !== canonicalJsonStringify(input.closure.identity)) {
       throw new Error('closed Planner segment source does not retain the original business identity');
     }

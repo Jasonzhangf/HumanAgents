@@ -1,26 +1,20 @@
 import {
   assertSameScope,
   canonicalJsonStringify,
-  validateAcceptedChildDelivery,
-  validateAcceptedRawFact,
   scopeContains,
   validateTaskIdentityScope,
-  validateTurnPlanBinding,
 } from '../../../contracts/src/index.js';
 import type {
   AcceptedChildDelivery,
-  AcceptedRawFact,
   ActiveTurnBinding,
   ChildInvocationRecord,
   RawAsset,
-  RuntimeRequestRecord,
   ScopeRef,
   TaskIdentityScope,
 } from '../../../contracts/src/index.js';
 import type { JournalCommitRef } from '../../../contracts/src/i2-history.js';
 import {
   activeTurnSegmentCommitId,
-  validateResumedTurnSegmentOpened,
   type ActiveTurnInitialOpenAnchor,
   type ActiveTurnSegmentBinding,
   type ActiveTurnSegmentInterruptedAnchor,
@@ -60,7 +54,6 @@ import { readTaskBusinessRegistration } from './task-grants.js';
 const ACTIVE_TURN_PAYLOAD_TYPE = 'active-turn.record';
 const ACTIVE_TURN_COMMIT_PREFIX = 'active-turn:';
 const ACTIVE_TURN_BINDING_DISCRIMINATOR = 'binding-opened';
-const REQUEST_PHASES: readonly RuntimeRequestRecord['phase'][] = ['dispatching', 'dispatched', 'waiting', 'settled', 'failed', 'cancelled'];
 const ACTIVE_TURN_KINDS: readonly ActiveTurnJournalRecord['kind'][] = [
   'binding-opened', 'initial-input', 'request', 'accepted-fact', 'child-invocation', 'child-delivery',
 ];
@@ -81,48 +74,11 @@ function nonEmpty(value: unknown, label: string): string {
   return value;
 }
 
-function positiveInteger(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-    throw new JournalIntegrityError(`${label} must be a positive safe integer`);
-  }
-  return value;
-}
-
-function assertScope(value: ScopeRef, label: string): void {
-  if (value.organId.scope !== 'organ' || value.organId.value.trim() === '') {
-    throw new JournalIntegrityError(`${label} organ scope is invalid`);
-  }
-}
-
 function assertTurnScope(scope: ScopeRef, binding: { readonly scope: ScopeRef }, label: string): void {
   try {
     assertSameScope(scope, binding.scope);
   } catch (error) {
     throw new JournalIntegrityError(`${label} scope does not match its active turn binding`, { cause: error });
-  }
-}
-
-function assertBinding(binding: ActiveTurnBinding): void {
-  nonEmpty(binding.admittedTurn.turnId, 'active turn binding turnId');
-  nonEmpty(binding.admittedTurn.workAssignmentRef, 'active turn binding workAssignmentRef');
-  nonEmpty(binding.assignment.assignmentId, 'active turn binding assignmentId');
-  nonEmpty(binding.execution.runtimeId, 'active turn binding execution runtimeId');
-  positiveInteger(binding.execution.executionEpoch, 'active turn binding execution epoch');
-  assertScope(binding.scope, 'active turn binding');
-  try {
-    assertSameScope(binding.admittedTurn.scopeRef, binding.scope);
-  } catch (error) {
-    throw new JournalIntegrityError('active turn binding scope does not match its admitted turn', { cause: error });
-  }
-  if (binding.acceptedPlan !== undefined) {
-    try {
-      validateTurnPlanBinding(binding.acceptedPlan, 'active turn binding acceptedPlan');
-    } catch (error) {
-      throw new JournalIntegrityError(
-        error instanceof Error ? error.message : 'active turn binding acceptedPlan is invalid',
-        { cause: error },
-      );
-    }
   }
 }
 
@@ -145,49 +101,6 @@ function bindingOpenedTurnId(commitId: string): string | null {
   if (!commitId.startsWith(ACTIVE_TURN_COMMIT_PREFIX) || !commitId.endsWith(suffix)) return null;
   const turnId = commitId.slice(ACTIVE_TURN_COMMIT_PREFIX.length, commitId.length - suffix.length);
   return turnId === '' ? null : turnId;
-}
-
-function validateRawAssetContent(asset: RawAsset, label: string): void {
-  if (asset === null || typeof asset !== 'object' || Array.isArray(asset)) {
-    throw new JournalIntegrityError(`${label} must be a raw asset`);
-  }
-  const ref = asset.ref;
-  if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
-    throw new JournalIntegrityError(`${label} reference is required`);
-  }
-  if (ref.evidenceId === null || typeof ref.evidenceId !== 'object'
-    || typeof ref.evidenceId.value !== 'string' || ref.evidenceId.value.trim() === '') {
-    throw new JournalIntegrityError(`${label} evidence id is required`);
-  }
-  if (typeof ref.source !== 'string' || ref.source.trim() === ''
-    || typeof ref.locator !== 'string' || ref.locator.trim() === '') {
-    throw new JournalIntegrityError(`${label} locator is required`);
-  }
-  assertScope(ref.scope, label);
-  const view = asset.view;
-  if (view === null || typeof view !== 'object' || Array.isArray(view)) {
-    throw new JournalIntegrityError(`${label} view is required`);
-  }
-  switch (view.kind) {
-    case 'utf8-text':
-    case 'arguments':
-      return;
-    case 'text-field':
-      if (view.field === 'text' || view.field === 'delta') return;
-      break;
-    case 'thinking-field':
-      if (view.field === 'thinking' || view.field === 'signature') return;
-      break;
-    case 'reasoning-item':
-      if (view.selector === 'item-text' || view.selector === 'summary') return;
-      break;
-    case 'content-part':
-      if (Number.isSafeInteger(view.partIndex) && view.partIndex >= 0) return;
-      break;
-    default:
-      break;
-  }
-  throw new JournalIntegrityError(`${label} view kind is invalid`);
 }
 
 function payloadOf(record: JournalRecord): ActiveTurnJournalRecord {
@@ -230,54 +143,10 @@ function isBoundTurnCarrier(record: ActiveTurnCarrierRecord, admittedTurnId: str
 
 function bindingOfRecord(record: ActiveTurnJournalRecord, admittedTurnId: string): ActiveTurnBinding {
   if (record.kind !== 'binding-opened') throw new JournalIntegrityError('active turn binding record is required');
-  assertBinding(record.binding);
   if (record.binding.admittedTurn.turnId !== admittedTurnId) {
     throw new JournalIntegrityError(`active turn binding does not belong to the admitted turn ${admittedTurnId}`);
   }
   return record.binding;
-}
-
-function validateRequestRecord(record: RuntimeRequestRecord): void {
-  nonEmpty(record.request.turnId, 'active turn request turnId');
-  nonEmpty(record.request.requestId, 'active turn request requestId');
-  if (record.request.parentRequestId !== undefined) {
-    nonEmpty(record.request.parentRequestId, 'active turn request parentRequestId');
-    if (record.request.parentRequestId === record.request.requestId) {
-      throw new JournalIntegrityError('active turn request parentRequestId cannot equal requestId');
-    }
-  }
-  if (record.parentRequestId !== undefined && record.parentRequestId !== record.request.parentRequestId) {
-    throw new JournalIntegrityError('active turn request parentRequestId does not match its request identity');
-  }
-  if (!REQUEST_PHASES.includes(record.phase)) throw new JournalIntegrityError('active turn request phase is invalid');
-  assertScope(record.scope, 'active turn request');
-}
-
-function validateInvocationRecord(record: ChildInvocationRecord): void {
-  nonEmpty(record.invocationId, 'active turn invocationId');
-  nonEmpty(record.childTurnId, 'active turn invocation childTurnId');
-  nonEmpty(record.checkpointReceiptRef, 'active turn invocation checkpointReceiptRef');
-  if (record.binding.kind !== 'execution' && record.binding.kind !== 'review') {
-    throw new JournalIntegrityError('active turn invocation binding kind is invalid');
-  }
-  if (record.adoptedResultSeq !== undefined) {
-    positiveInteger(record.adoptedResultSeq, 'active turn invocation adoptedResultSeq');
-  }
-  if (record.notSelectedResultSeq !== undefined) {
-    positiveInteger(record.notSelectedResultSeq, 'active turn invocation notSelectedResultSeq');
-  }
-  if (record.adoptedResultSeq !== undefined && record.notSelectedResultSeq !== undefined) {
-    throw new JournalIntegrityError('active turn invocation cannot both adopt and not select its delivery');
-  }
-  if (record.postReviewCheckpointRef !== undefined) {
-    nonEmpty(record.postReviewCheckpointRef, 'active turn invocation postReviewCheckpointRef');
-    if (record.binding.kind !== 'review') {
-      throw new JournalIntegrityError('active turn post-review checkpoint requires a review invocation');
-    }
-    if (record.postReviewCheckpointRef === record.checkpointReceiptRef) {
-      throw new JournalIntegrityError('active turn post-review checkpoint must differ from the pre-call checkpoint');
-    }
-  }
 }
 
 /**
@@ -334,7 +203,6 @@ function validateChildInvocationTransition(
   commitIdFor: (discriminator: string) => string,
   fold: ChildInvocationFold,
 ): void {
-  validateInvocationRecord(record);
   const matched = permittedInvocationTransitions(record)
     .find((candidate) => commitIdFor(candidate.discriminator) === commitId);
   if (matched === undefined) {
@@ -389,22 +257,6 @@ function validateChildInvocationTransition(
   fold.latest.set(record.invocationId, record);
 }
 
-function validateAcceptedRaw(entry: AcceptedRawFact): void {
-  try {
-    validateAcceptedRawFact(entry);
-  } catch (error) {
-    throw new JournalIntegrityError(error instanceof Error ? error.message : 'accepted raw fact is invalid', { cause: error });
-  }
-}
-
-function validateAcceptedDelivery(entry: AcceptedChildDelivery): void {
-  try {
-    validateAcceptedChildDelivery(entry);
-  } catch (error) {
-    throw new JournalIntegrityError(error instanceof Error ? error.message : 'accepted child delivery is invalid', { cause: error });
-  }
-}
-
 function validateRecordIdentity(
   commitId: string,
   typed: ActiveTurnJournalRecord,
@@ -417,19 +269,16 @@ function validateRecordIdentity(
     return { record: typed, turnId: admittedTurnId, scope: bindingOfRecord(typed, admittedTurnId).scope };
   }
   if (typed.kind === 'initial-input') {
-    validateRawAssetContent(typed.content, 'active turn initial input');
     const turnId = turnIdFromCommitId(commitId, 'initial-input', admittedTurnId);
     assertTurnScope(typed.content.ref.scope, binding, 'active turn initial input');
     return { record: typed, turnId, scope: binding.scope };
   }
   if (typed.kind === 'request') {
-    validateRequestRecord(typed.record);
     const turnId = turnIdFromCommitId(commitId, `request:${typed.record.request.requestId}:${typed.record.phase}`, admittedTurnId);
     assertTurnScope(typed.record.scope, binding, 'active turn request');
     return { record: typed, turnId, scope: binding.scope };
   }
   if (typed.kind === 'accepted-fact') {
-    validateAcceptedRaw(typed.entry);
     const turnId = turnIdFromCommitId(commitId, `fact:${typed.entry.envelope.request.requestId}:${typed.entry.envelope.producerSeq}`, admittedTurnId);
     assertTurnScope(typed.entry.envelope.scope, binding, 'active turn accepted fact');
     if (typed.entry.envelope.execution.runtimeId !== binding.execution.runtimeId
@@ -447,7 +296,6 @@ function validateRecordIdentity(
     );
     return { record: typed, turnId: admittedTurnId, scope: binding.scope };
   }
-  validateAcceptedDelivery(typed.entry);
   fold.deliveries.set(typed.entry.invocationId, typed.entry);
   const turnId = turnIdFromCommitId(commitId, `delivery:${typed.entry.invocationId}`, admittedTurnId);
   return { record: typed, turnId, scope: binding.scope };
@@ -701,7 +549,6 @@ function decodeSegmentOpened(record: JournalRecord): ResumedTurnSegmentOpened {
   if (typed.kind !== 'segment-opened') {
     throw new JournalIntegrityError('active turn segment-opened record is not a segment-opened payload');
   }
-  validateResumedTurnSegmentOpened(typed);
   return typed;
 }
 
@@ -736,13 +583,11 @@ function validateSegmentRecordIdentity(
   fold: ChildInvocationFold,
 ): ScopeRef {
   if (typed.kind === 'request') {
-    validateRequestRecord(typed.record);
     segmentIdFromCommitId(commitId, `request:${typed.record.request.requestId}:${typed.record.phase}`, segmentId);
     assertTurnScope(typed.record.scope, binding, 'active turn segment request');
     return binding.scope;
   }
   if (typed.kind === 'accepted-fact') {
-    validateAcceptedRaw(typed.entry);
     segmentIdFromCommitId(commitId, `fact:${typed.entry.envelope.request.requestId}:${typed.entry.envelope.producerSeq}`, segmentId);
     assertTurnScope(typed.entry.envelope.scope, binding, 'active turn segment accepted fact');
     if (typed.entry.envelope.execution.runtimeId !== binding.execution.runtimeId
@@ -760,7 +605,6 @@ function validateSegmentRecordIdentity(
     );
     return binding.scope;
   }
-  validateAcceptedDelivery(typed.entry);
   fold.deliveries.set(typed.entry.invocationId, typed.entry);
   segmentIdFromCommitId(commitId, `delivery:${typed.entry.invocationId}`, segmentId);
   return binding.scope;
@@ -1080,7 +924,6 @@ export class JsonlActiveTurnSegmentJournal {
     readonly record: ResumedTurnSegmentOpened;
   }): Promise<JournalCommitRef> {
     const record = input.record;
-    validateResumedTurnSegmentOpened(record);
     if (record.businessTurnRef.businessTurnId !== this.businessTurnId) {
       throw new JournalIntegrityError(`segment-opened record does not belong to business turn ${this.businessTurnId}`);
     }

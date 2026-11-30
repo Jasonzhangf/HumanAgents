@@ -669,49 +669,63 @@ export async function historyPublicationIntentDigestV2(
   return await sha256Digest(canonicalJsonStringify(tuple));
 }
 
+function commonViewFields(
+  accepted: AcceptedSemanticViewInput,
+  semanticAsset: SemanticAssetDescriptorV1,
+  committedAt: CanonicalUtcInstant,
+  timeAuthority: CheckpointTimeAuthorityMetadata,
+  turn: AdmittedTurnIdentity,
+  identity: SemanticContextViewIdentityV1,
+  intentDigest: SemanticHistoryDigestV1,
+) {
+  const evidenceRefs = accepted.acceptance.sourceEvidenceRefs;
+  return {
+    kind: 'native-semantic-context-view' as const,
+    identity,
+    intentDigest,
+    committedAt,
+    timeAuthority: {
+      source: timeAuthority.source,
+      owner: timeAuthority.owner,
+      authorityRef: timeAuthority.authorityRef,
+    },
+    turn,
+    checkpoint: accepted.checkpoint,
+    acceptance: {
+      ownerId: accepted.acceptance.ownerId,
+      acceptanceRef: accepted.acceptance.acceptanceRef,
+      sourceEvidenceRefs: [...accepted.acceptance.sourceEvidenceRefs],
+    },
+    semanticAsset: { ...semanticAsset },
+    evidenceRefs: [...evidenceRefs],
+    recovery: {
+      recoveryStateRef: accepted.recovery.recoveryStateRef,
+      recoveryResponsibilityRef: accepted.recovery.recoveryResponsibilityRef,
+      unresolvedOperationRefs: [...accepted.recovery.unresolvedOperationRefs],
+      ...(accepted.recovery.firstErrorRef === undefined ? {} : { firstErrorRef: accepted.recovery.firstErrorRef }),
+      laterErrorRefs: [...accepted.recovery.laterErrorRefs],
+    },
+  };
+}
+
 export async function buildSemanticContextViewBodyV1(
   input: SemanticContextViewBodyInputV1,
 ): Promise<SemanticContextViewBodyV1> {
   const turn = projectAdmittedTurnIdentityV1(input.accepted.admittedTurn);
   const identity = await contextViewIdentityV1({ turn, checkpoint: input.accepted.checkpoint.checkpoint });
-  const evidenceRefs = input.accepted.acceptance.sourceEvidenceRefs;
   const intentDigest = await contextViewIntentDigestV1({
     turn,
     checkpoint: input.accepted.checkpoint,
     acceptance: input.accepted.acceptance,
     semanticAsset: input.semanticAsset,
     adoptedChildren: input.accepted.adoptedChildren,
-    evidenceRefs,
+    evidenceRefs: input.accepted.acceptance.sourceEvidenceRefs,
     recovery: input.accepted.recovery,
   });
   return {
-    kind: 'native-semantic-context-view',
+    ...commonViewFields(input.accepted, input.semanticAsset, input.committedAt, input.timeAuthority, turn, identity, intentDigest),
     version: 1,
-    identity,
-    intentDigest,
-    committedAt: input.committedAt,
-    timeAuthority: {
-      source: input.timeAuthority.source,
-      owner: input.timeAuthority.owner,
-      authorityRef: input.timeAuthority.authorityRef,
-    },
-    turn,
-    checkpoint: input.accepted.checkpoint,
-    acceptance: {
-      ownerId: input.accepted.acceptance.ownerId,
-      acceptanceRef: input.accepted.acceptance.acceptanceRef,
-      sourceEvidenceRefs: [...input.accepted.acceptance.sourceEvidenceRefs],
-    },
-    semanticAsset: { ...input.semanticAsset },
     adoptedChildren: [...input.accepted.adoptedChildren],
-    evidenceRefs: [...evidenceRefs],
-    recovery: {
-      recoveryStateRef: input.accepted.recovery.recoveryStateRef,
-      recoveryResponsibilityRef: input.accepted.recovery.recoveryResponsibilityRef,
-      unresolvedOperationRefs: [...input.accepted.recovery.unresolvedOperationRefs],
-      ...(input.accepted.recovery.firstErrorRef === undefined ? {} : { firstErrorRef: input.accepted.recovery.firstErrorRef }),
-      laterErrorRefs: [...input.accepted.recovery.laterErrorRefs],
-    },
   };
 }
 
@@ -749,45 +763,20 @@ export async function buildSemanticContextViewBodyV2(
 ): Promise<SemanticContextViewBodyV2> {
   const turn = projectAdmittedTurnIdentityV1(input.accepted.segment.originalAdmittedTurn);
   const identity = await contextViewIdentityV1({ turn, checkpoint: input.accepted.checkpoint.checkpoint });
-  const evidenceRefs = input.accepted.acceptance.sourceEvidenceRefs;
   const intentDigest = await contextViewIntentDigestV2({
     segment: input.accepted.segment,
     checkpoint: input.accepted.checkpoint,
     acceptance: input.accepted.acceptance,
     semanticAsset: input.semanticAsset,
     adoptedChildren: input.accepted.adoptedChildren,
-    evidenceRefs,
+    evidenceRefs: input.accepted.acceptance.sourceEvidenceRefs,
     recovery: input.accepted.recovery,
   });
   return {
-    kind: 'native-semantic-context-view',
+    ...commonViewFields(input.accepted, input.semanticAsset, input.committedAt, input.timeAuthority, turn, identity, intentDigest),
     version: 2,
-    identity,
-    intentDigest,
-    committedAt: input.committedAt,
-    timeAuthority: {
-      source: input.timeAuthority.source,
-      owner: input.timeAuthority.owner,
-      authorityRef: input.timeAuthority.authorityRef,
-    },
-    turn,
     segment: input.accepted.segment,
-    checkpoint: input.accepted.checkpoint,
-    acceptance: {
-      ownerId: input.accepted.acceptance.ownerId,
-      acceptanceRef: input.accepted.acceptance.acceptanceRef,
-      sourceEvidenceRefs: [...input.accepted.acceptance.sourceEvidenceRefs],
-    },
-    semanticAsset: { ...input.semanticAsset },
     adoptedChildren: [...input.accepted.adoptedChildren],
-    evidenceRefs: [...evidenceRefs],
-    recovery: {
-      recoveryStateRef: input.accepted.recovery.recoveryStateRef,
-      recoveryResponsibilityRef: input.accepted.recovery.recoveryResponsibilityRef,
-      unresolvedOperationRefs: [...input.accepted.recovery.unresolvedOperationRefs],
-      ...(input.accepted.recovery.firstErrorRef === undefined ? {} : { firstErrorRef: input.accepted.recovery.firstErrorRef }),
-      laterErrorRefs: [...input.accepted.recovery.laterErrorRefs],
-    },
   };
 }
 
@@ -823,15 +812,12 @@ export async function buildSemanticHistoryPublicationBodyV2(
 }
 
 
-export async function projectCommittedSemanticCheckpointV1(
-  input: CommittedSemanticCheckpointInputV1,
-): Promise<CommittedSemanticCheckpointV1> {
+function commonCommittedFields(input: CommittedSemanticCheckpointInputV1 | CommittedSemanticCheckpointInputV2) {
   if (input.contextView.journalReceiptRef === input.historyPublication.journalReceiptRef
     || input.contextView.journalSeq === input.historyPublication.journalSeq) {
     fail('semantic-history.phase.shared-receipt', 'context-view and history-publication must be different durable records');
   }
   return {
-    version: 1,
     turn: input.turn,
     scope: input.checkpoint.checkpoint.scope,
     nativeCommitIdentity: input.checkpoint.envelope.identity,
@@ -849,7 +835,6 @@ export async function projectCommittedSemanticCheckpointV1(
       historyPublication: input.historyPublication,
     },
     evidenceRefs: [...input.evidenceRefs],
-    adoptedChildren: [...input.adoptedChildren],
     recovery: {
       recoveryStateRef: input.recovery.recoveryStateRef,
       recoveryResponsibilityRef: input.recovery.recoveryResponsibilityRef,
@@ -860,40 +845,23 @@ export async function projectCommittedSemanticCheckpointV1(
   };
 }
 
+export async function projectCommittedSemanticCheckpointV1(
+  input: CommittedSemanticCheckpointInputV1,
+): Promise<CommittedSemanticCheckpointV1> {
+  return {
+    ...commonCommittedFields(input),
+    version: 1,
+    adoptedChildren: [...input.adoptedChildren],
+  };
+}
+
 export async function projectCommittedSemanticCheckpointV2(
   input: CommittedSemanticCheckpointInputV2,
 ): Promise<CommittedSemanticCheckpointV2> {
-  if (input.contextView.journalReceiptRef === input.historyPublication.journalReceiptRef
-    || input.contextView.journalSeq === input.historyPublication.journalSeq) {
-    fail('semantic-history.phase.shared-receipt', 'context-view and history-publication must be different durable records');
-  }
   return {
+    ...commonCommittedFields(input),
     version: 2,
-    turn: input.turn,
     segment: input.segment,
-    scope: input.checkpoint.checkpoint.scope,
-    nativeCommitIdentity: input.checkpoint.envelope.identity,
-    time: input.checkpoint.envelope.committedAt,
-    description: input.checkpoint.checkpoint.summary,
-    semantics: {
-      goal: input.semantics.goal,
-      actions: input.semantics.actions,
-      result: input.semantics.result,
-      nextStep: input.semantics.nextStep,
-    },
-    save: {
-      checkpoint: input.checkpoint,
-      contextView: input.contextView,
-      historyPublication: input.historyPublication,
-    },
-    evidenceRefs: [...input.evidenceRefs],
     adoptedChildren: [...input.adoptedChildren],
-    recovery: {
-      recoveryStateRef: input.recovery.recoveryStateRef,
-      recoveryResponsibilityRef: input.recovery.recoveryResponsibilityRef,
-      unresolvedOperationRefs: [...input.recovery.unresolvedOperationRefs],
-      ...(input.recovery.firstErrorRef === undefined ? {} : { firstErrorRef: input.recovery.firstErrorRef }),
-      laterErrorRefs: [...input.recovery.laterErrorRefs],
-    },
   };
 }

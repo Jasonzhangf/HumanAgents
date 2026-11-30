@@ -2,11 +2,7 @@ import {
   assertReviewAssignmentsMatch,
   assertReviewResultMatchesAssignment,
   assertSameScope,
-  validateAcceptedChildDelivery,
-  validateChildInvocationReferences,
-  validateChildInvocationIncarnation,
   validateAcceptedRawFact,
-  validateActiveTurnCaptureBody,
   validateRawFactEnvelope,
   validateWorkResult,
   type AcceptedChildDelivery,
@@ -40,9 +36,6 @@ import {
 } from './active-turn-journal.js';
 import {
   activeTurnSegmentCommitId,
-  validateActiveTurnSegmentCaptureV2,
-  validatePreparedActiveTurnSegmentCaptureV2,
-  validateResumedTurnSegmentOpened,
   type ActiveTurnSegmentBinding,
   type ActiveTurnSegmentCaptureV2,
   type PreparedActiveTurnSegmentCaptureV2,
@@ -273,13 +266,6 @@ async function openChildInvocationRecord(
     }
     return existing;
   }
-  if (input.incarnation !== undefined) {
-    try {
-      validateChildInvocationIncarnation(input.incarnation, input.binding, 'child invocation');
-    } catch (error) {
-      fail('active-turn.invocation.incarnation-invalid', error instanceof Error ? error.message : 'child invocation incarnation is invalid');
-    }
-  }
   const record: ChildInvocationRecord = {
     invocationId: input.invocationId,
     childTurnId: input.childTurnId,
@@ -353,16 +339,6 @@ async function recordChildReturnRecord(
       assignment: input.assignment,
       result: input.result,
     };
-  }
-  validateAcceptedChildDelivery(entry);
-  if (entry.kind === 'execution'
-    && (invocation.binding.kind === 'execution' && invocation.binding.inspection !== undefined
-      || entry.inspectionDelivery !== undefined)) {
-    try {
-      validateChildInvocationReferences([invocation], [entry], 'active-turn');
-    } catch (error) {
-      fail('active-turn.child.references-invalid', error instanceof Error ? error.message : 'child references are invalid', error);
-    }
   }
   await state.append(state.commitId(`delivery:${input.invocationId}`), { kind: 'child-delivery', entry });
   return entry;
@@ -785,7 +761,6 @@ export class ActiveTurnContext {
       cut,
       completionRefs: [...input.completionRefs],
     };
-    validateActiveTurnCaptureBody(body);
     this.captured = body;
     return this.captured;
   }
@@ -925,7 +900,6 @@ export class ActiveTurnSegmentContext {
   }
 
   static async open(input: OpenActiveTurnSegmentInput): Promise<ActiveTurnSegmentContext> {
-    validateResumedTurnSegmentOpened(input.segment);
     if (!input.initialInput.ref.digest) {
       fail('active-turn.segment.input-digest-missing', 'a resumed segment requires the original immutable input digest');
     }
@@ -1087,7 +1061,6 @@ export class ActiveTurnSegmentContext {
       cut,
       predecessor: this.segment.predecessor,
     };
-    validateActiveTurnSegmentCaptureV2(body);
     this.captured = body;
     return this.captured;
   }

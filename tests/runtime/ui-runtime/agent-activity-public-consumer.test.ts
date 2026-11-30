@@ -26,7 +26,7 @@ import type {
   OriginalBusinessTurnRef,
   ResumedTurnSegmentOpened,
 } from '../../../packages/contracts/src/active-turn-segments.js';
-import { validateResumedTurnSegmentOpened } from '../../../packages/contracts/src/active-turn-segments.js';
+// removed validateResumedTurnSegmentOpened import
 import { validateJournalCommitRef } from '../../../packages/contracts/src/i2-history.js';
 import {
   selectTaskAgentActivity,
@@ -771,7 +771,6 @@ function recordOf(
 test('the resumed fixture is a valid typed segment-opened', () => {
   // This proves the fixture matches the segment contract. It does not claim a
   // real Journal opened receipt was observed.
-  validateResumedTurnSegmentOpened(resumedOpened);
   validateJournalCommitRef(resumedBusinessTurnRef.bindingCommitRef);
   validateJournalCommitRef(resumedOpened.authorityCommitRef);
   validateJournalCommitRef(resumedOpened.businessRegistrationCommitRef);

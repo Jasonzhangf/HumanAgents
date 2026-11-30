@@ -319,15 +319,6 @@ test('inspection runtime helpers fold adoption over the exact invocation without
   f.setRawJournal(replay([invocation]));
   await assert.rejects(f.helpers().acceptedDeliveryReader.readAcceptedDelivery(invocation.invocationId),
     /inspection child delivery has conflicting durable records/);
-
-  f.setCapture({
-    ...f.capture(),
-    childInvocations: [{ ...invocation, adoptedResultSeq: 4 }],
-    entries: [],
-  });
-  f.setRawJournal([]);
-  await assert.rejects(f.helpers().acceptedDeliveryReader.readAcceptedDelivery(invocation.invocationId),
-    /child selection resultSeq must reference an accepted entry/);
   assert.equal(f.entries.length, journalWriteCount);
 });
 

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { id, type ActiveTurnCaptureBody, type ContextHistoryRecord, type JournalCommitRef, type ScopeRef, type WorkAssignment } from '../../../packages/contracts/src/index.js';
 import { validateContextHistoryRecord } from '../../../packages/contracts/src/agent-loop.js';
-import { validateResumedTurnSegmentOpened, type ResumedTurnSegmentOpened } from '../../../packages/contracts/src/active-turn-segments.js';
+import type { ResumedTurnSegmentOpened } from '../../../packages/contracts/src/active-turn-segments.js';
 import { JsonlOrganJournal, type JournalRecord } from '../../../packages/adapters/jsonl/src/index.js';
 import { AgentLoopRuntime, type AgentLoopStartRequest } from '../../../packages/runtime/src/agent-loop/runtime.js';
 import { frozenTurnCloseRef } from '../../../packages/runtime/src/checkpoints/closure.js';
@@ -136,7 +136,6 @@ test('public incarnation handoff preserves the exact same-turn context with a fr
     binding: { businessTurnRef, assignment, scope, execution: { runtimeId: original.agentRuntimeId, executionEpoch: 2 }, incarnation: { runtimeId: original.agentRuntimeId, generation: 1, agentInstanceId: 'cold-instance-2', roleId: 'humanagent.ui-runtime.provider-execution', taskId: assignment.taskId, assignmentId: assignment.assignmentId, executionEpoch: 2 } },
     authorityCommitRef, businessRegistrationCommitRef, requestRef: 'cold-segment-request', inputIdentity: { requestRef: 'cold-segment-request', digest: hash('cold-segment-intent') },
   };
-  validateResumedTurnSegmentOpened(segment);
   const segmentCommitRef = receipt(await journal.append({ kind: 'event', scope, commitId: 'cold-segment-opened', payload: { kind: 'segment-opened', segment } }));
   const verifiedBefore = await journal.verify();
   const targetHeadBefore = (await port.readContextHistory({ scope, agentRuntimeId: segment.binding.incarnation.runtimeId, limit: 1 })).currentContextCommitRef;

@@ -1,7 +1,6 @@
 import {
   assertSameScope,
   canonicalJsonStringify,
-  validatePreparedRecoveryCapture,
   type CompletionReadInput,
   type JournalCommitRef,
   type PreparedRecoveryCapture,
@@ -237,7 +236,6 @@ export function createNativeExecution(input: NativeExecutionInput) {
           frozenAt: input.now().toISOString(), initialInput, checkpointPath: refs.checkpointPath, completionRefs: refs.completionRefs }),
           controlRecordCount: admitted.activeTurn.controlRecordCount(), producerDrains: [drain],
           completionLookups: refs.completionLookups, recovery: refs.recovery };
-        validatePreparedRecoveryCapture(prepared);
         return prepared;
       })();
       const prepared = await originalPrepared;

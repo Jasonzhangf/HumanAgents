@@ -7,16 +7,13 @@ import {
   type ScopeRef,
   type WorkAssignment,
 } from '../../../contracts/src/index.js';
-import { validateActiveTurnCaptureBody, type ActiveTurnCaptureBody } from '../../../contracts/src/index.js';
+import type { ActiveTurnCaptureBody } from '../../../contracts/src/index.js';
 import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js';
 import type { CheckpointControlInputIdentity } from '../../../contracts/src/checkpoint-controls.js';
 import {
   activeTurnSegmentCommitId,
   originalBusinessTurnRef,
   originalBusinessTurnRefFromBinding,
-  validateActiveTurnSegmentChainRead,
-  validateActiveTurnSegmentOpenIntent,
-  validateResumedTurnSegmentOpened,
   type ActiveTurnInitialSegmentSource,
   type ActiveTurnSegmentBinding,
   type ActiveTurnSegmentChainInitial,
@@ -190,7 +187,6 @@ export async function resumeActiveTurnSegment(
   let chainInitial: ActiveTurnSegmentChainInitial;
   let initialInput: RawAsset;
   if (initialSource.kind === 'captured') {
-    validateActiveTurnCaptureBody(initialSource.body);
     businessTurnRef = originalBusinessTurnRef(initialSource.bindingCommitRef, initialSource.body);
     initialBinding = initialSource.body.binding;
     chainInitial = { kind: 'captured', body: initialSource.body };
@@ -224,7 +220,6 @@ export async function resumeActiveTurnSegment(
   // Read and validate the committed chain before creating anything.
   const appended = await input.ports.read.readSegments(input.businessTurnId);
   const chain: ActiveTurnSegmentChainRead = { businessTurnRef, initial: chainInitial, segments: appended };
-  validateActiveTurnSegmentChainRead(chain);
 
   // Exact retry: the target may already be committed. Reuse its content and the
   // original receipt; a different intent is an explicit conflict. The committed
@@ -278,7 +273,6 @@ export async function resumeActiveTurnSegment(
     binding: candidateBinding,
     initialInput,
   };
-  validateActiveTurnSegmentOpenIntent(intent);
 
   // The only write boundary: the current-authority admission registers this
   // exact work and returns the real reservation receipt.
@@ -298,7 +292,6 @@ export async function resumeActiveTurnSegment(
     requestRef: admission.requestRef,
     inputIdentity: admission.inputIdentity,
   };
-  validateResumedTurnSegmentOpened(segment);
 
   const appendReceipt = await input.ports.append.appendSegmentOpened({
     commitId: activeTurnSegmentCommitId(input.segmentId, 'segment-opened'),

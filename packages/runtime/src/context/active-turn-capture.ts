@@ -4,10 +4,9 @@ import type {
   ProviderProducerDrainResult,
   RecoveryHoldFacts,
 } from '../../../contracts/src/index.js';
-import {
-  validatePreparedActiveTurnSegmentCaptureV2,
-  type ActiveTurnSegmentCaptureV2,
-  type PreparedActiveTurnSegmentCaptureV2,
+import type {
+  ActiveTurnSegmentCaptureV2,
+  PreparedActiveTurnSegmentCaptureV2,
 } from '../../../contracts/src/active-turn-segments.js';
 
 /**
@@ -146,7 +145,6 @@ export class ActiveTurnSegmentRecoveryCapture {
       completionLookups: references.completionLookups,
       recovery: references.recovery,
     };
-    validatePreparedActiveTurnSegmentCaptureV2(prepared);
     return prepared;
   }
 }

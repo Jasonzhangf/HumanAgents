@@ -45,9 +45,8 @@ import {
   type TurnSummaryEvidenceContext,
 } from '../../../contracts/src/index.js';
 import { validateContextHistoryRecord } from '../../../contracts/src/agent-loop.js';
-import { validateActiveTurnCaptureBody } from '../../../contracts/src/active-turn-context.js';
+import type { ActiveTurnCaptureBody } from '../../../contracts/src/active-turn-context.js';
 import {
-  validateResumedTurnSegmentOpened,
   type ActiveTurnInitialOpenSegmentSource,
   type ActiveTurnInitialSegmentCapture,
   type ResumedTurnSegmentOpened,
@@ -428,7 +427,6 @@ function historicalPhysicalBinding(
   if (binding.kind === 'initial') {
     const { initial } = binding;
     validateJournalCommitRef(initial.bindingCommitRef);
-    validateActiveTurnCaptureBody(initial.body);
     const capture = initial.body.binding;
     try {
       validateAdmittedTurn(capture.admittedTurn, identity);
@@ -474,7 +472,6 @@ function historicalPhysicalBinding(
   }
 
   const { segment } = binding;
-  validateResumedTurnSegmentOpened(segment);
   const { businessTurnRef, assignment, execution, incarnation, scope } = segment.binding;
   if (identity.turnId !== segment.businessTurnRef.businessTurnId
     || identity.turnId !== businessTurnRef.businessTurnId
@@ -793,7 +790,6 @@ export class AgentLoopRuntime {
     },
   ): Promise<AgentLoopRuntime> {
     const { segment } = input;
-    validateResumedTurnSegmentOpened(segment);
     const { incarnation, execution, assignment, scope } = segment.binding;
     const turn = request.turn;
     if (!turn) throw new AgentLoopRuntimeError('turn-not-configured', 'incarnation handoff requires the original durable turn');

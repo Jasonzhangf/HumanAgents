@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
-  validatePreparedRecoveryCapture,
   type AcceptedTurnEntry,
   type CompletionReadInput,
   type CompletionReadback,
@@ -14,10 +13,9 @@ import {
   type RecoveryHoldFacts,
   type ScopeRef,
 } from '../../contracts/src/index.js';
-import {
-  validatePreparedActiveTurnSegmentCaptureV2,
-  type ActiveTurnSegmentCaptureV2,
-  type PreparedActiveTurnSegmentCaptureV2,
+import type {
+  ActiveTurnSegmentCaptureV2,
+  PreparedActiveTurnSegmentCaptureV2,
 } from '../../contracts/src/active-turn-segments.js';
 import type { ActiveTurnCaptureBody } from '../../contracts/src/index.js';
 import {
@@ -249,35 +247,6 @@ interface StoredSegmentRecoveryAssetsReceipt {
   readonly captureRef: EvidenceRef;
 }
 
-function assertPrepared(prepared: unknown): asserts prepared is PreparedRecoveryCapture {
-  try {
-    validatePreparedRecoveryCapture(prepared as PreparedRecoveryCapture);
-  } catch (error) {
-    throw new RecoveryAssetsIntegrityError(
-      error instanceof Error ? error.message : 'prepared recovery capture is invalid',
-      { cause: error },
-    );
-  }
-}
-
-function assertCapture(capture: unknown): asserts capture is ActiveTurnCaptureBody {
-  if (capture === null || typeof capture !== 'object' || Array.isArray(capture)) {
-    throw new RecoveryAssetsIntegrityError('capture body must be an object');
-  }
-}
-
-function assertLookup(lookup: unknown): asserts lookup is OperationCompletionLookupDescriptor {
-  if (lookup === null || typeof lookup !== 'object' || Array.isArray(lookup)) {
-    throw new RecoveryAssetsIntegrityError('completion lookup descriptor must be an object');
-  }
-  const value = lookup as Partial<OperationCompletionLookupDescriptor>;
-  nonEmpty(value.commitIdentity, 'completion lookup commitIdentity');
-  nonEmpty(value.effectId, 'completion lookup effectId');
-  if (value.binding === null || typeof value.binding !== 'object' || Array.isArray(value.binding)) {
-    throw new RecoveryAssetsIntegrityError('completion lookup binding must be an object');
-  }
-}
-
 function collectReferencedAssets(capture: {
   readonly initialInput: RawAsset;
   readonly entries: readonly AcceptedTurnEntry[];
@@ -296,42 +265,28 @@ function collectReferencedAssets(capture: {
   return refs;
 }
 
-function storedReceiptFromRecord(record: JournalRecord): StoredRecoveryAssetsReceipt {
-  if (record.kind !== 'event' || record.payload?.type !== RECOVERY_ASSETS_PAYLOAD_TYPE) {
+function storedReceiptFromRecord<T extends StoredRecoveryAssetsReceipt | StoredSegmentRecoveryAssetsReceipt>(
+  record: JournalRecord,
+  expectedVersion?: 2,
+): T {
+  if (record.kind !== 'event' || record.payload?.type !== RECOVERY_ASSETS_PAYLOAD_TYPE
+    || (expectedVersion === 2 && record.payload.version !== 2)) {
     throw new RecoveryAssetsIntegrityError('recovery-assets receipt record is not a typed phase commit');
   }
   const receipt = record.payload.receipt;
   if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) {
     throw new RecoveryAssetsIntegrityError('recovery-assets receipt payload is missing');
   }
-  const value = receipt as StoredRecoveryAssetsReceipt;
+  const value = receipt as T;
   nonEmpty(value.receiptRef, 'receiptRef');
   if (value.receiptRef !== record.commitId) {
     throw new RecoveryAssetsIntegrityError('recovery-assets receipt identity does not match its journal commit');
   }
-  nonEmpty(value.turnId, 'turnId');
-  nonEmpty(value.boundaryId, 'boundaryId');
-  nonNegativeInteger(value.controlRecordCount, 'controlRecordCount');
-  if (!Array.isArray(value.producerDrains)) {
-    throw new RecoveryAssetsIntegrityError('recovery-assets producer drains must be an array');
-  }
-  if (value.recovery === null || typeof value.recovery !== 'object' || Array.isArray(value.recovery)) {
-    throw new RecoveryAssetsIntegrityError('recovery-assets recovery facts are missing');
-  }
-  nonEmpty(value.recovery.recoveryResponsibilityRef, 'recovery responsibility');
-  if (value.captureRef === null || typeof value.captureRef !== 'object' || Array.isArray(value.captureRef)) {
-    throw new RecoveryAssetsIntegrityError('recovery-assets capture reference is missing');
-  }
-  nonEmpty(value.captureRef.digest, 'captureRef digest');
-  if (!Array.isArray(value.completionLookups)) {
-    throw new RecoveryAssetsIntegrityError('recovery-assets completion lookups must be an array');
-  }
-  for (const lookup of value.completionLookups) assertLookup(lookup);
   return value;
 }
 
 function receiptFromRecord(record: JournalRecord): RecoveryAssetsReceipt {
-  const stored = storedReceiptFromRecord(record);
+  const stored = storedReceiptFromRecord<StoredRecoveryAssetsReceipt>(record);
   if (record.commitId === undefined || record.commitFactDigest === undefined || record.recordDigest === undefined) {
     throw new RecoveryAssetsIntegrityError('recovery-assets receipt record is not committed');
   }
@@ -347,67 +302,21 @@ function receiptFromRecord(record: JournalRecord): RecoveryAssetsReceipt {
   };
 }
 
-function decodeCapture(bytes: Uint8Array): ActiveTurnCaptureBody {
-  let capture: ActiveTurnCaptureBody;
+function decodeJsonCapture<T>(bytes: Uint8Array): T {
   try {
-    capture = JSON.parse(new TextDecoder().decode(bytes)) as ActiveTurnCaptureBody;
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as T;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new RecoveryAssetsIntegrityError('capture body must be an object');
+    }
+    return parsed;
   } catch (error) {
+    if (error instanceof RecoveryAssetsIntegrityError) throw error;
     throw new RecoveryAssetsIntegrityError('recovery-assets capture asset is not valid JSON', { cause: error });
   }
-  assertCapture(capture);
-  return capture;
-}
-
-function assertSegmentPrepared(prepared: unknown): asserts prepared is PreparedActiveTurnSegmentCaptureV2 {
-  try {
-    validatePreparedActiveTurnSegmentCaptureV2(prepared as PreparedActiveTurnSegmentCaptureV2);
-  } catch (error) {
-    throw new RecoveryAssetsIntegrityError(
-      error instanceof Error ? error.message : 'prepared segment capture is invalid',
-      { cause: error },
-    );
-  }
-}
-
-function storedSegmentReceiptFromRecord(record: JournalRecord): StoredSegmentRecoveryAssetsReceipt {
-  if (record.kind !== 'event'
-    || record.payload?.type !== RECOVERY_ASSETS_PAYLOAD_TYPE
-    || record.payload.version !== 2) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt record is not a typed v2 phase commit');
-  }
-  const receipt = record.payload.receipt;
-  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt payload is missing');
-  }
-  const value = receipt as StoredSegmentRecoveryAssetsReceipt;
-  nonEmpty(value.receiptRef, 'receiptRef');
-  if (value.receiptRef !== record.commitId) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt identity does not match its journal commit');
-  }
-  nonEmpty(value.businessTurnId, 'businessTurnId');
-  nonEmpty(value.segmentId, 'segmentId');
-  nonEmpty(value.boundaryId, 'boundaryId');
-  nonNegativeInteger(value.controlRecordCount, 'controlRecordCount');
-  if (!Array.isArray(value.producerDrains)) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets producer drains must be an array');
-  }
-  if (value.recovery === null || typeof value.recovery !== 'object' || Array.isArray(value.recovery)) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets recovery facts are missing');
-  }
-  nonEmpty(value.recovery.recoveryResponsibilityRef, 'recovery responsibility');
-  if (value.captureRef === null || typeof value.captureRef !== 'object' || Array.isArray(value.captureRef)) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets capture reference is missing');
-  }
-  nonEmpty(value.captureRef.digest, 'captureRef digest');
-  if (!Array.isArray(value.completionLookups)) {
-    throw new RecoveryAssetsIntegrityError('segment recovery-assets completion lookups must be an array');
-  }
-  for (const lookup of value.completionLookups) assertLookup(lookup);
-  return value;
 }
 
 function segmentReceiptFromRecord(record: JournalRecord): ActiveTurnSegmentRecoveryAssetsReceipt {
-  const stored = storedSegmentReceiptFromRecord(record);
+  const stored = storedReceiptFromRecord<StoredSegmentRecoveryAssetsReceipt>(record, 2);
   if (record.commitId === undefined || record.commitFactDigest === undefined || record.recordDigest === undefined) {
     throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt record is not committed');
   }
@@ -422,19 +331,6 @@ function segmentReceiptFromRecord(record: JournalRecord): ActiveTurnSegmentRecov
     boundaryId: stored.boundaryId,
     capture: { ref: stored.captureRef, view: { kind: 'utf8-text' } },
   };
-}
-
-function decodeSegmentCapture(bytes: Uint8Array): ActiveTurnSegmentCaptureV2 {
-  let capture: ActiveTurnSegmentCaptureV2;
-  try {
-    capture = JSON.parse(new TextDecoder().decode(bytes)) as ActiveTurnSegmentCaptureV2;
-  } catch (error) {
-    throw new RecoveryAssetsIntegrityError('segment capture asset is not valid JSON', { cause: error });
-  }
-  if (capture === null || typeof capture !== 'object' || Array.isArray(capture)) {
-    throw new RecoveryAssetsIntegrityError('segment capture body must be an object');
-  }
-  return capture;
 }
 
 export function createNativeRecoveryAssets(input: {
@@ -467,7 +363,6 @@ export function createNativeRecoveryAssets(input: {
   async function commitCapturePhase(phase: RecoveryAssetsPhaseInput): Promise<RecoveryAssetsReceipt> {
     nonEmpty(phase.turnId, 'turnId');
     nonEmpty(phase.boundaryId, 'boundaryId');
-    assertPrepared(phase.prepared);
     const prepared = phase.prepared;
     const capture = prepared.body;
     if (capture.binding.admittedTurn.turnId !== phase.turnId) {
@@ -513,13 +408,13 @@ export function createNativeRecoveryAssets(input: {
     if (!record) {
       throw new RecoveryAssetsIntegrityError(`recovery-assets receipt is not committed: ${receiptRef}`);
     }
-    const stored = storedReceiptFromRecord(record);
+    const stored = storedReceiptFromRecord<StoredRecoveryAssetsReceipt>(record);
     const receipt = receiptFromRecord(record);
     if (!sameScope(record.scope, receipt.capture.ref.scope)) {
       throw new RecoveryAssetsIntegrityError('recovery-assets receipt scope does not match its capture reference');
     }
 
-    const capture = decodeCapture(await assets.readEvidence(receipt.capture.ref));
+    const capture = decodeJsonCapture<ActiveTurnCaptureBody>(await assets.readEvidence(receipt.capture.ref));
     if (capture.binding.admittedTurn.turnId !== receipt.turnId) {
       throw new RecoveryAssetsIntegrityError('recovery-assets capture turn does not match its receipt');
     }
@@ -537,7 +432,6 @@ export function createNativeRecoveryAssets(input: {
       completionLookups: stored.completionLookups.map((lookup) => lookup),
       recovery: stored.recovery,
     };
-    assertPrepared(prepared);
 
     for (const ref of collectReferencedAssets(capture)) {
       await assets.readEvidence(ref);
@@ -562,7 +456,6 @@ export function createNativeRecoveryAssets(input: {
     nonEmpty(phase.businessTurnId, 'businessTurnId');
     nonEmpty(phase.segmentId, 'segmentId');
     nonEmpty(phase.boundaryId, 'boundaryId');
-    assertSegmentPrepared(phase.prepared);
     const prepared = phase.prepared;
     const capture = prepared.body;
     if (capture.businessTurnRef.businessTurnId !== phase.businessTurnId) {
@@ -613,13 +506,13 @@ export function createNativeRecoveryAssets(input: {
     if (!record) {
       throw new RecoveryAssetsIntegrityError(`segment recovery-assets receipt is not committed: ${receiptRef}`);
     }
-    const stored = storedSegmentReceiptFromRecord(record);
+    const stored = storedReceiptFromRecord<StoredSegmentRecoveryAssetsReceipt>(record, 2);
     const receipt = segmentReceiptFromRecord(record);
     if (!sameScope(record.scope, receipt.capture.ref.scope)) {
       throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt scope does not match its capture reference');
     }
 
-    const capture = decodeSegmentCapture(await assets.readEvidence(receipt.capture.ref));
+    const capture = decodeJsonCapture<ActiveTurnSegmentCaptureV2>(await assets.readEvidence(receipt.capture.ref));
     if (capture.businessTurnRef.businessTurnId !== receipt.businessTurnId) {
       throw new RecoveryAssetsIntegrityError('segment capture business turn does not match its receipt');
     }
@@ -640,7 +533,6 @@ export function createNativeRecoveryAssets(input: {
       completionLookups: stored.completionLookups.map((lookup) => lookup),
       recovery: stored.recovery,
     };
-    assertSegmentPrepared(prepared);
 
     for (const ref of collectReferencedAssets(capture)) {
       await assets.readEvidence(ref);

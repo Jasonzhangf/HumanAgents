@@ -14,7 +14,7 @@ import {
   type NativeSavePorts,
   type NativeSegmentSaveIntentV2,
 } from '../../runtime/src/checkpoints/native-save-contract.js';
-import { activeTurnSegmentCommitId, validateResumedTurnSegmentOpened, type ResumedTurnSegmentOpened,
+import { activeTurnSegmentCommitId, type ResumedTurnSegmentOpened,
   type NativeSegmentSaveSourceV2, type PreparedActiveTurnSegmentCaptureV2,
   type ActiveTurnSegmentChainInitial } from '../../contracts/src/active-turn-segments.js';
 import {
@@ -1263,9 +1263,9 @@ function inTask(scope: ScopeRef, taskScope: ScopeRef): boolean {
 /** Typed committed segment carrier, shared by the canonical fold and durable floor read. */
 export function segmentOpenedFromRecord(record: JournalRecord): ResumedTurnSegmentOpened | null {
   if (record.kind !== 'event' || record.payload?.['type'] !== 'active-turn.segment-record') return null;
-  const value = record.payload['record'];
-  if (!value || typeof value !== 'object' || (value as { readonly kind?: unknown }).kind !== 'segment-opened') return null;
-  validateResumedTurnSegmentOpened(value);
+  const raw = record.payload['record'];
+  if (!raw || typeof raw !== 'object' || (raw as { readonly kind?: unknown }).kind !== 'segment-opened') return null;
+  const value = raw as ResumedTurnSegmentOpened;
   if (record.commitId !== activeTurnSegmentCommitId(value.segmentId, 'segment-opened')
     || !sameScope(record.scope, value.binding.scope)) {
     throw bindingCorrupt('committed segment carrier identity or scope does not match its binding');
