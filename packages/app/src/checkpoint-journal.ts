@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ImmutableAssetStore } from '../../adapters/filesystem/src/index.js';
 import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
 import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
@@ -1090,7 +1091,7 @@ export function createJsonlNativeSegmentSave(input: {
     const ref = segmentRecoveryAssetsReceiptRef({
       businessTurnId: intent.key.turn.turnId, segmentId: prepared.body.segmentId,
       boundaryId: intent.key.boundaryId, cut: prepared.body.cut,
-      captureDigest: `capture:${prepared.body.segmentId}`,
+      captureDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(prepared.body)).digest('hex')}`,
       controlRecordCount: prepared.controlRecordCount,
     });
     return { prepared, ref };

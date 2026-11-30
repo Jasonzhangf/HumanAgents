@@ -184,9 +184,7 @@ export function recoveryAssetsReceiptRef(input: {
 }
 
 export function segmentCaptureAssetId(businessTurnId: string, segmentId: string, boundaryId: string): string {
-  return `segment-capture-${sha256Hex(
-    `humanagent.segment-capture.v2:${nonEmpty(businessTurnId, 'businessTurnId')}:${nonEmpty(segmentId, 'segmentId')}:${nonEmpty(boundaryId, 'boundaryId')}`,
-  ).slice(0, 48)}`;
+  return `segment-capture-${safeAssetSegment(nonEmpty(businessTurnId, 'businessTurnId'), 36)}-${safeAssetSegment(nonEmpty(segmentId, 'segmentId'), 36)}-${safeAssetSegment(nonEmpty(boundaryId, 'boundaryId'), 36)}`;
 }
 
 export function segmentRecoveryAssetsReceiptRef(input: {
