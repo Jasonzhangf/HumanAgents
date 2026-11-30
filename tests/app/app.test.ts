@@ -4012,7 +4012,7 @@ test('runtime memory preserves legacy pending submission timestamp and skips dup
     next: { kind: 'continue', ref: 'done' },
   };
   const ckptJournal = new JsonlOrganJournal(join(paths.journalRoot, 'checkpoints.jsonl'));
-  await ckptJournal.append({
+  const committedLegacyCkpt = await ckptJournal.append({
     commitId: `legacy-pending-ckpt-commit-1`,
     kind: 'checkpoint',
     scope: legacyCheckpointScope,
@@ -4020,6 +4020,8 @@ test('runtime memory preserves legacy pending submission timestamp and skips dup
   });
   const legacyDigestSubId = 'submission-legacy-ckpt-digest-3';
   const legacyDigestRef = `humanagent://checkpoint/${legacyCheckpoint.id.value}`;
+  const legacyReceiptSubId = 'submission-legacy-receipt-ckpt-digest-4';
+  const legacyReceiptRef = `humanagent://checkpoint-receipt/${committedLegacyCkpt.seq}/${legacyCheckpoint.id.value}`;
   await mkdir(legacyDir, { recursive: true });
   await writeFile(
     join(legacyDir, `${encodeURIComponent(legacyDigestSubId)}.json`),
@@ -4041,6 +4043,30 @@ test('runtime memory preserves legacy pending submission timestamp and skips dup
         contentDigest: `checkpoint:${legacyCheckpoint.id.value}`,
         evidenceRefs: [legacyDigestRef],
         observation: 'legacy unhashed checkpoint digest recovery',
+      },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(legacyReceiptSubId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId: legacyReceiptSubId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission: {
+        ...submission,
+        submissionId: legacyReceiptSubId,
+        requestId: 'request:legacy-pending-4',
+        operationId: id('operation', 'legacy-pending-op-4'),
+        contentRef: legacyReceiptRef,
+        contentDigest: `checkpoint:${legacyCheckpoint.id.value}`,
+        evidenceRefs: [legacyReceiptRef],
+        observation: 'legacy receipt-qualified checkpoint digest recovery',
       },
     }, null, 2)}\n`,
     'utf8',
@@ -4084,6 +4110,12 @@ test('runtime memory preserves legacy pending submission timestamp and skips dup
   assert.ok(ckptRecoveredEvent, 'legacy pending submission with pre-upgrade checkpoint:<id> digest recovers cleanly');
   if (!ckptRecoveredEvent) throw new Error('missing recovered checkpoint event');
   assert.equal(ckptRecoveredEvent.evidenceRefs[0]?.digest, checkpointEvidenceDigest(legacyCheckpoint));
+  const receiptRecoveredEvent = eventsAfterRealCkpt.find(
+    (event) => event.messageId === `memory-submission-${createHash('sha256').update(legacyReceiptSubId).digest('hex')}`,
+  );
+  assert.ok(receiptRecoveredEvent, 'receipt-qualified legacy pending submission with checkpoint:<id> digest recovers cleanly');
+  if (!receiptRecoveredEvent) throw new Error('missing recovered receipt-qualified checkpoint event');
+  assert.equal(receiptRecoveredEvent.evidenceRefs[0]?.digest, checkpointEvidenceDigest(legacyCheckpoint));
   assert.deepEqual(await readdir(legacyDir).catch(() => []), []);
 
   await rm(root, { recursive: true, force: true });

@@ -422,7 +422,9 @@ export function submissionView(projection, attempts) {
       ['draft', 'result', 'error'].includes(turn.kind)
       || (turn.role !== 'user' && turn.kind === 'message')
       || (turn.kind === 'clarification' && !activeMatching && !activeTurnStatus))
-    const snapshotSettledClean = Boolean(snapshot?.state) && !['received', 'matching', 'failed', 'blocked'].includes(snapshot.state) && !snapshot?.error
+    const snapshotSettledClean = Boolean(snapshot?.state)
+      && !['received', 'matching', 'failed', 'blocked', 'awaiting-clarification', 'partial'].includes(snapshot.state)
+      && !snapshot?.error
     const effectiveAttemptError = attempt.error && attempt.error.code !== 'explicit-brain.interaction-scope-busy' && !snapshotSettledClean
       ? attempt.error
       : undefined

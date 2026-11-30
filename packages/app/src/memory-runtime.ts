@@ -261,6 +261,7 @@ export interface MemoryRuntimeCheckpointEvidencePort {
   }): Promise<{ readonly checkpoint: Checkpoint; readonly recordDigest: string }>;
   readEvidence(input: {
     readonly evidence: EvidenceRef;
+    readonly allowLegacyCheckpointDigest?: boolean;
   }): Promise<{ readonly sourceRef: string; readonly sourceDigest: string; readonly text: string }>;
 }
 
@@ -315,7 +316,7 @@ export function createJournalCheckpointEvidencePort(input: {
       }
       return { checkpoint: record.checkpoint, recordDigest: record.recordDigest };
     },
-    async readEvidence({ evidence }) {
+    async readEvidence({ evidence, allowLegacyCheckpointDigest }) {
       const isReceiptQualified = evidence.locator.startsWith(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX);
       const isCanonical = isReceiptQualified
         || evidence.locator.startsWith(closurePrefix)
@@ -336,13 +337,17 @@ export function createJournalCheckpointEvidencePort(input: {
         const digest = record?.checkpoint === undefined
           ? undefined
           : checkpointEvidenceDigest(record.checkpoint);
+        const legacyReceiptMatch = allowLegacyCheckpointDigest === true
+          && checkpointId !== undefined
+          && record?.checkpoint?.id.value === checkpointId
+          && evidence.digest === `checkpoint:${checkpointId}`;
         if (
           record === undefined
           || record.kind !== 'checkpoint'
           || record.checkpoint === undefined
           || checkpointId === undefined
           || record.checkpoint.id.value !== checkpointId
-          || digest !== evidence.digest
+          || (digest !== evidence.digest && !legacyReceiptMatch)
           || !sameOrganTaskScope(evidence.scope, record.checkpoint.scope)
         ) {
           throw new AppLifecycleError(
@@ -354,7 +359,7 @@ export function createJournalCheckpointEvidencePort(input: {
         }
         return {
           sourceRef: evidence.locator,
-          sourceDigest: evidence.digest!,
+          sourceDigest: digest!,
           text: checkpointEvidenceText(record.checkpoint),
         };
       }
@@ -762,14 +767,25 @@ function assertPendingExplicitSubmissionBinding(input: {
   }
 }
 
+function legacyCheckpointIdForLocator(locator: string): string | undefined {
+  if (locator.startsWith('humanagent://checkpoint/')) {
+    return locator.slice('humanagent://checkpoint/'.length);
+  }
+  if (locator.startsWith(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX)) {
+    const match = /^([0-9]+)\/(.+)$/.exec(locator.slice(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX.length));
+    return match?.[2];
+  }
+  return undefined;
+}
+
 function matchesLegacyCheckpointDigest(
   submission: MemorySubmission,
   content: { readonly sourceRef: string; readonly sourceDigest: string; readonly text: string },
   textDigest: string,
 ): boolean {
   if (content.sourceDigest !== textDigest) return false;
-  if (submission.contentRef.startsWith('humanagent://checkpoint/')) {
-    const checkpointId = submission.contentRef.slice('humanagent://checkpoint/'.length);
+  const checkpointId = legacyCheckpointIdForLocator(submission.contentRef);
+  if (checkpointId !== undefined) {
     if (submission.contentDigest !== `checkpoint:${checkpointId}`) return false;
     try {
       const parsed = JSON.parse(content.text) as { readonly id?: { readonly value?: unknown } };
@@ -820,6 +836,7 @@ async function verifyAndReadExplicitSubmissionEvidence(input: {
       ? { kind: 'organ', organId: input.scope.organId }
       : { kind: 'task', organId: input.scope.organId, taskId: input.scope.taskId },
     evidence: contentEvidence,
+    ...(input.allowLegacyCheckpointDigest === true ? { allowLegacyCheckpointDigest: true } : {}),
   });
   const textDigest = `sha256:${createHash('sha256').update(content.text).digest('hex')}`;
   const exactDigestMatch = content.sourceDigest === input.submission.contentDigest
@@ -2322,20 +2339,27 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
     barrierIntents: journal,
   };
   const explicitSubmissionEvidenceSource: MemoryEvidenceSourcePort = input.evidenceSource ?? {
-    read: async ({ evidence }) => {
+    read: async ({ evidence, allowLegacyCheckpointDigest }) => {
       if (evidence.locator.startsWith('humanagent://task/')) {
         return readTaskEvidenceText({ taskEvidence: input.taskEvidence, evidence });
       }
       if (
         evidence.locator.startsWith('humanagent://checkpoint/')
+        || evidence.locator.startsWith(CHECKPOINT_RECEIPT_EVIDENCE_PREFIX)
         || evidence.locator.startsWith('humanagent://checkpoint-closure/')
       ) {
-        return checkpointEvidence.readEvidence({ evidence });
+        return checkpointEvidence.readEvidence({
+          evidence,
+          ...(allowLegacyCheckpointDigest === true ? { allowLegacyCheckpointDigest: true } : {}),
+        });
       }
       if (input.taskEvidence?.readEvidence !== undefined) {
         return input.taskEvidence.readEvidence({ evidence });
       }
-      return checkpointEvidence.readEvidence({ evidence });
+      return checkpointEvidence.readEvidence({
+        evidence,
+        ...(allowLegacyCheckpointDigest === true ? { allowLegacyCheckpointDigest: true } : {}),
+      });
     },
   };
   let recoverPendingSubmissions: (() => Promise<void>) | undefined;

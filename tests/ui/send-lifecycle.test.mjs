@@ -707,4 +707,20 @@ test('execution overlay prefers landed task over stale confirmation ref, splits 
   const lateExecRow = lateToolResultWhileTaskOpA.turns[0].localStatus?.find(r => r.phase === 'execution')
   assert.equal(lateExecRow?.running, false)
   assert.equal(lateExecRow?.startedAt, '2026-11-28T22:05:00Z')
+
+  // Clarification submission error must remain visible while snapshot stays awaiting-clarification
+  const clarifyFailureView = submissionView({
+    turns: [
+      user,
+      { turnId: 'clarification:interaction-2:0', interactionId: 'interaction-2', role: 'jenny', kind: 'clarification', text: '请补充说明' },
+      { turnId: 'status:interaction-2', interactionId: 'interaction-2', role: 'jenny', kind: 'status',
+        statusFacts: { state: 'awaiting-clarification', waitingForUser: true, steps: [{ kind: 'request.dispatched', requestId: 'req-2', turnId: 'turn-2', occurredAt: '2026-11-28T22:01:00Z' }] } },
+    ],
+  }, {
+    ...attempt,
+    error: Object.assign(new Error('澄清提交失败'), { code: 'clarification.submit-failed' }),
+    snapshot: { state: 'awaiting-clarification', clarifications: [{ question: '请补充说明' }] },
+  })
+  const localErrTurn = clarifyFailureView.turns.find(t => t.turnId === `local-status:${attempt.key}`)
+  assert.equal(localErrTurn?.localStatus?.[0]?.error?.message, '澄清提交失败')
 })

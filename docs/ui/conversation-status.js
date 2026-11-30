@@ -338,7 +338,7 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
       }
     }
   }
-  if (!allRequests && explicitDomainFinished && !completedTurnTotalKeys.has(activeTotalKey)) {
+  if (!allRequests && (explicitDomainFinished || facts.waitingForUser) && !completedTurnTotalKeys.has(activeTotalKey)) {
     if (fallbackEnd !== undefined) finishTotal(activeTotalKey, fallbackEnd)
   }
   // Keep the latest model request visible with its independent wait/response
@@ -362,7 +362,7 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
     return true
   })
   if (facts.waitingForUser) {
-    for (const row of visible) if (row.phase !== 'total') row.running = false
+    for (const row of visible) if (row.phase !== 'total' || explicitRows.has(row)) row.running = false
     visible.push({ key: 'user-wait', phase: 'user-wait', label: '等待你的回答', tone: 'warning', running: true })
   } else if (terminalStates.has(facts.state) || Boolean(facts.error)) {
     const subject = facts.steps === undefined ? '任务' : '请求'

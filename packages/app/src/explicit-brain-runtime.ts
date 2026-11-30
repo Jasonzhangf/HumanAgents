@@ -1693,11 +1693,17 @@ export function createProviderExplicitBrainInterpreter(input: {
                   const value = call.toolId === TASK_RESUME_TOOL.toolId
                     ? await request.resumeTask!(args.taskId)
                     : await request.readTaskResult!(args.taskId);
-                  if (call.toolId === TASK_RESULT_READ_TOOL.toolId) {
-                    readTaskResultIds.add(args.taskId);
-                    if (value !== null && typeof value === 'object') {
-                      const execId = (value as { readonly executionTaskId?: unknown }).executionTaskId;
-                      if (typeof execId === 'string' && execId.trim().length > 0) readTaskResultIds.add(execId);
+                  if (call.toolId === TASK_RESULT_READ_TOOL.toolId && value !== null && typeof value === 'object') {
+                    const resultObj = value as {
+                      readonly publicationState?: unknown;
+                      readonly executionTaskId?: unknown;
+                      readonly executionTaskIds?: unknown;
+                    };
+                    if (resultObj.publicationState !== 'ambiguous' && !Array.isArray(resultObj.executionTaskIds)) {
+                      readTaskResultIds.add(args.taskId);
+                      if (typeof resultObj.executionTaskId === 'string' && resultObj.executionTaskId.trim().length > 0) {
+                        readTaskResultIds.add(resultObj.executionTaskId);
+                      }
                     }
                   }
                   if (value !== null && typeof value === 'object') {

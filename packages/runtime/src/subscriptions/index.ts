@@ -157,8 +157,19 @@ function stateFromJournal(records: readonly { readonly payload?: Record<string, 
 
 const SCOPED_CLAIM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-function legacySafeClaimToken(occurrenceId: string): string {
-  return createHash('sha256').update(occurrenceId).digest('hex').slice(0, 20);
+function normalizedClaimIds(
+  occurrenceId: string,
+  taskId: TaskId,
+  operationId: OperationId,
+): { readonly taskId: TaskId; readonly operationId: OperationId } {
+  const validTask = SCOPED_CLAIM_ID_PATTERN.test(taskId.value);
+  const validOperation = SCOPED_CLAIM_ID_PATTERN.test(operationId.value);
+  if (validTask && validOperation) return { taskId, operationId };
+  const token = createHash('sha256').update(occurrenceId).digest('hex').slice(0, 20);
+  return {
+    taskId: validTask ? taskId : { scope: 'task' as const, value: `scheduled-task-${token}` },
+    operationId: validOperation ? operationId : { scope: 'operation' as const, value: `scheduled-operation-${token}` },
+  };
 }
 
 function normalizeSnapshot(input: SubscriptionSnapshot): SubscriptionSnapshot {
@@ -178,13 +189,7 @@ function normalizeSnapshot(input: SubscriptionSnapshot): SubscriptionSnapshot {
       const normalizedHash = claim.policyHash === canonicalJsonStringify(claim.policy)
         ? claimHash
         : claim.policyHash;
-      const token = legacySafeClaimToken(claim.occurrenceId);
-      const taskId = SCOPED_CLAIM_ID_PATTERN.test(claim.taskId.value)
-        ? claim.taskId
-        : { scope: 'task' as const, value: `scheduled-task-${token}` };
-      const operationId = SCOPED_CLAIM_ID_PATTERN.test(claim.operationId.value)
-        ? claim.operationId
-        : { scope: 'operation' as const, value: `scheduled-operation-${token}` };
+      const { taskId, operationId } = normalizedClaimIds(claim.occurrenceId, claim.taskId, claim.operationId);
       if (normalizedHash === claim.policyHash && taskId === claim.taskId && operationId === claim.operationId) {
         return claim;
       }
@@ -550,10 +555,11 @@ export class SubscriptionControlPort {
         if (current.leaseId !== input.leaseId || current.schedulerInstanceId !== input.schedulerInstanceId) {
           throw new SubscriptionSchedulerError('lease-generation', 'claim lease identity is stale');
         }
-        if (current.taskId.scope !== input.taskId.scope
-          || current.taskId.value !== input.taskId.value
-          || current.operationId.scope !== input.operationId.scope
-          || current.operationId.value !== input.operationId.value
+        const expectedIds = normalizedClaimIds(occurrenceId, input.taskId, input.operationId);
+        if (current.taskId.scope !== expectedIds.taskId.scope
+          || current.taskId.value !== expectedIds.taskId.value
+          || current.operationId.scope !== expectedIds.operationId.scope
+          || current.operationId.value !== expectedIds.operationId.value
           || current.inputArtifactDigest !== input.inputArtifactDigest) {
           throw new SubscriptionSchedulerError('invalid-occurrence', 'claim execution identity is stale');
         }
@@ -603,7 +609,8 @@ export class SubscriptionControlPort {
       });
       state.subscriptions[key(input.subscriptionId)] = next;
       await append(this.record(state));
-      return claim;
+      const persisted = next.claims.find((item) => item.occurrenceId === occurrenceId) ?? claim;
+      return cloneState(persisted);
     });
   }
 

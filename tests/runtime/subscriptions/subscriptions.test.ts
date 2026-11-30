@@ -669,5 +669,40 @@ test('legacy canonical-JSON claim policyHash normalizes identically across list,
     const receipt = await reopened.consumeExecution(claimed.occurrenceId, listedClaim);
     assert.ok(expectedReceipt);
     assert.deepEqual(receipt, expectedReceipt);
+
+    // Claiming directly with legacy/colon IDs returns normalized claim matching persisted authority and retries idempotently.
+    await withStore(async (colonPort, colonFile) => {
+      const p2 = policy({ executionMode: 'scheduled', startAt: '2026-10-03T00:00:00.000Z' });
+      await colonPort.create(subscription({ subscriptionId: 'sub-colon-1' }), p2);
+      const colonInput = claim({
+        subscriptionId: 'sub-colon-1',
+        taskId: { scope: 'task' as const, value: 'scheduled-task-sub-colon-1::1::1' },
+        operationId: { scope: 'operation' as const, value: 'scheduled-operation-sub-colon-1::1::1' },
+      });
+      const firstClaim = await colonPort.claim(colonInput);
+      assert.equal(firstClaim.taskId.value.includes('::'), false, 'claim() returns normalized taskId');
+      assert.equal(firstClaim.operationId.value.includes('::'), false, 'claim() returns normalized operationId');
+      const retryClaim = await colonPort.claim(colonInput);
+      assert.deepEqual(retryClaim, firstClaim, 'identical retry matches normalized persisted claim');
+      const colonExecJournal = new JsonlOrganJournal(join(dirname(colonFile), 'colon-claim-exec.jsonl'));
+      let directReceipt: ServeTaskTerminalReceipt | undefined;
+      const directPort = new SubscriptionControlPort(new JsonlOrganJournal(colonFile), scope, colonFile, {
+        ownsFirstAdmissionAuthority: true,
+        executeOccurrence: async ({ claim: c }) => {
+          await colonExecJournal.append({
+            commitId: `direct-claim-${c.operationId.value}`,
+            kind: 'event',
+            scope: { organId: scope.organId, taskId: c.taskId, cycleId: { scope: 'cycle', value: 'cycle-direct-1' }, operationId: c.operationId },
+            payload: { type: 'direct-claim-ok' },
+          });
+          const b = terminal(c.taskId);
+          directReceipt = { ...b, operationId: c.operationId, verification: { ...b.verification, operationId: c.operationId } };
+          return directReceipt;
+        },
+      });
+      const consumedDirect = await directPort.consumeExecution(firstClaim.occurrenceId, firstClaim);
+      assert.ok(directReceipt);
+      assert.deepEqual(consumedDirect, directReceipt);
+    });
   });
 });

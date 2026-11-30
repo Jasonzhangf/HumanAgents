@@ -3431,9 +3431,18 @@ export class RuntimeTaskCoordinator {
         cycleCounter,
       });
       this.mutationSeq = nextMutationSeq;
+      this.operationCounter = operationCounter;
+      this.cycleCounter = cycleCounter;
       operation.allocation = allocation;
+      this.operations.set(operationId.value, operation);
+      this.scopes.set(operationId.value, scope);
       record.allocation = allocation;
+      record.operationId = operationId;
+      record.executionEpoch = executionEpoch;
       record.lastExecutionSeq = nextMutationSeq;
+      record.input = prompt;
+      record.orchestrated = operation.orchestrated;
+      record.release = { state: 'prepared' };
       this.journal?.append({
         kind: 'operation.started',
         operationId,
@@ -3447,10 +3456,6 @@ export class RuntimeTaskCoordinator {
         input: prompt,
         ...(operation.orchestrated ? { orchestrated: true } : {}),
       });
-      this.operationCounter = operationCounter;
-      this.cycleCounter = cycleCounter;
-      this.operations.set(operationId.value, operation);
-      this.scopes.set(operationId.value, scope);
     }
 
     record.release = { state: 'prepared' };

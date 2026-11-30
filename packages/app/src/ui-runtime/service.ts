@@ -3787,6 +3787,7 @@ export class UiRuntimeService {
   private readonly explicitInterpretations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly explicitPartialContinuations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly inFlightTaskContinuations = new Map<string, Promise<unknown>>();
+  private readonly activeContinuationParentGuards = new Map<string, () => void>();
   private readonly taskContinuationReceipts = new Map<string, {
     readonly expectedOperationId?: string;
     readonly expectedExecutionEpoch?: number;
@@ -6850,9 +6851,9 @@ export class UiRuntimeService {
     const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
     if (negativeOrMeta.test(latestUtterance)) return false;
     const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
-    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
+    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|must\s+(?:approve|sign|review|confirm)|sign[\s-]+off|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|after\s+(?:\d|i\b|we\b|you\b|the\b|they\b|he\b|she\b|it\b|approval|confirmation|review|sign-?off|[a-z]+\s+(?:approv|confirm|sign|finish|pass|complet|verif|review))|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:后|之后)(?:再|才)?/i;
     if (conditionalOrDeferred.test(unquotedLatest)) return false;
-    const unparsedAfterQuote = /["”」][\s,;:.!?，。；：、]+(?!(?:please|pls|now|immediately|today|asap)(?:[\s,.!?。！？]*$))[A-Za-z\u4e00-\u9fff]/i;
+    const unparsedAfterQuote = /(?:["”」]|['’](?!(?:[stmd]|ll|re|ve)\b))[\s,;:.!?，。；：、]+(?!(?:please|pls|now|immediately|today|asap)(?:[\s,.!?。！？]*$))[A-Za-z\u4e00-\u9fff]/i;
     if (unparsedAfterQuote.test(latestUtterance)) return false;
     const explicitQuestion = /[?？]\s*$/.test(latestUtterance)
       || /^(?:what|why|how|when|where|who|which|should|could|would|can|do|does|did|is|are|may|might)\b/i.test(latestUtterance)
@@ -8918,14 +8919,17 @@ export class UiRuntimeService {
           409,
         );
       }
+      this.activeContinuationParentGuards.get(taskId.value)?.();
       this.assertExpectedContinuationSource(taskId, input);
-      const allocation = this.coordinator.prepareExecution(taskId, input);
       if (this.mode === 'fake') {
         const owner = this.options.principalOwner;
         if (owner !== undefined) {
           await this.grantTaskExecutionIfMissing(taskId, `fake-execution:${taskId.value}`, owner);
         }
       }
+      this.activeContinuationParentGuards.get(taskId.value)?.();
+      this.assertExpectedContinuationSource(taskId, input);
+      const allocation = this.coordinator.prepareExecution(taskId, input);
       // Wait for the real admission/release edge before reporting the start, so
       // a denied start returns its typed error instead of a false 202. The
       // driver/Provider factory is created only after admission authorizes.
@@ -9107,6 +9111,7 @@ export class UiRuntimeService {
       }
       // The retained task must exist before any selector runs; a missing task is
       // an explicit refusal, not a new allocation.
+      this.activeContinuationParentGuards.get(taskId.value)?.();
       this.assertExpectedContinuationSource(taskId, input);
       const resolveRequest = this.resolveColdExecutionResumeRequest;
       if (resolveRequest === undefined) {
@@ -9118,6 +9123,7 @@ export class UiRuntimeService {
         );
       }
       const request = await resolveRequest({ taskId, operationId: input.operationId });
+      this.activeContinuationParentGuards.get(taskId.value)?.();
       this.assertExpectedContinuationSource(taskId, input);
       this.watchExecutionForImplicitWakeup(input.operationId);
       const release = await this.coordinator.resumeExecution(taskId, input.operationId, request);
@@ -9630,7 +9636,9 @@ export class UiRuntimeService {
         }
       }
       const run = (async () => {
-        const checkReadyToContinue = (expected?: {
+        this.activeContinuationParentGuards.set(executionId.value, assertPreAsyncParentUnchanged);
+        try {
+          const checkReadyToContinue = (expected?: {
           readonly expectedOperationId?: string;
           readonly expectedExecutionEpoch?: number;
           readonly requireNoOperation?: boolean;
@@ -9702,6 +9710,7 @@ export class UiRuntimeService {
         }
         if (initial.dashboard.allowedActions.includes('recover')) {
           const recovered = await this.recoverTask(executionId, effectiveExpected);
+          assertPreAsyncParentUnchanged();
           const recoveryOutcome = this.coordinator.taskSnapshot(executionId).checkpoint?.recoveryOutcome;
           const continuation = recovered.state === 'succeeded'
             ? ('complete' as const)
@@ -9795,6 +9804,11 @@ export class UiRuntimeService {
           refreshed.dashboard.nextStep || '查看任务详情',
           409,
         );
+        } finally {
+          if (this.activeContinuationParentGuards.get(executionId.value) === assertPreAsyncParentUnchanged) {
+            this.activeContinuationParentGuards.delete(executionId.value);
+          }
+        }
       })();
       this.inFlightTaskContinuations.set(executionId.value, run);
       try {
@@ -10153,12 +10167,12 @@ export class UiRuntimeService {
           return await this.continueExplicitPartial({ ...input, partialRef: snapshot.partial.partialRef });
         }
         if (snapshot.state === 'received') {
-          const beforeBegin = this.explicitIntake.exportState();
+          const beforeBegin = this.explicitIntake.snapshotInteractionRecord(input.interactionId);
           await this.explicitIntake.beginMatching(input.interactionId);
           try {
             this.persistExplicitBrainState();
           } catch (persistError) {
-            this.explicitIntake.restoreState(beforeBegin);
+            this.explicitIntake.restoreInteractionRecord(input.interactionId, beforeBegin);
             throw persistError;
           }
           snapshot = await this.explicitIntake.inspect(input.interactionId);
@@ -10203,12 +10217,12 @@ export class UiRuntimeService {
       const existing = this.explicitPartialContinuations.get(input.interactionId);
       if (existing !== undefined) return await existing;
       if (snapshot.partial.resumed && snapshot.state !== 'matching' && snapshot.state !== 'partial') return snapshot;
-      const beforeResume = this.explicitIntake.exportState();
+      const beforeResume = this.explicitIntake.snapshotInteractionRecord(input.interactionId);
       if (this.explicitIntake.resumePartial(input.interactionId, input.partialRef)) {
         try {
           this.persistExplicitBrainState();
         } catch (persistError) {
-          this.explicitIntake.restoreState(beforeResume);
+          this.explicitIntake.restoreInteractionRecord(input.interactionId, beforeResume);
           throw persistError;
         }
       }

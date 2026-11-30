@@ -1388,7 +1388,8 @@ function attemptRecord(rawInput, submission, key = `${Date.now()}-${Math.random(
   }
   attempt.onRecover = () => recoverSubmission(attempt)
   attempt.onContinue = () => continueSubmission(attempt)
-  attempt.onAnswer = (answer, expectedClarification) => runAttempt(attempt, answer, expectedClarification)
+  attempt.onAnswer = (answer, expectedClarification) =>
+    runAttempt(attempt, answer, expectedClarification, { rethrow: true })
   submissionAttempts.push(attempt)
   return attempt
 }
@@ -1428,17 +1429,21 @@ function completeSubmission(snapshot, attempt) {
   retainEntryDraft()
 }
 
-async function runAttempt(attempt, clarificationAnswer, expectedClarification) {
+async function runAttempt(attempt, clarificationAnswer, expectedClarification, { rethrow = false } = {}) {
   if (!attempt || attempt.submitting || pageLeaving) return
+  attempt.error = undefined
+  attempt.processError = undefined
   setAttemptSubmitting(attempt, true)
   clearEntryError()
   const form = document.querySelector('#entry-form')
   if (form) form.querySelector('button[type="submit"]').disabled = false
   paintSubmission()
+  let caughtError
   try {
     const snapshot = await executeSubmission(attempt, clarificationAnswer, expectedClarification)
     completeSubmission(snapshot, attempt)
   } catch (error) {
+    caughtError = error
     handleSubmissionError(error, undefined, attempt)
   } finally {
     setAttemptSubmitting(attempt, false)
@@ -1450,6 +1455,7 @@ async function runAttempt(attempt, clarificationAnswer, expectedClarification) {
     void refreshMainTopic()
     paintSubmission()
   }
+  if (rethrow && caughtError !== undefined) throw caughtError
 }
 
 function liveArea() {

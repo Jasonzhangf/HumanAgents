@@ -71,6 +71,7 @@ export interface MemoryEvidenceSourcePort {
     readonly projectKey: string;
     readonly scope: MemoryScope;
     readonly evidence: EvidenceRef;
+    readonly allowLegacyCheckpointDigest?: boolean;
   }): Promise<MemoryEvidenceSnapshot>;
 }
 

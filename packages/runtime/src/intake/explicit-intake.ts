@@ -448,6 +448,24 @@ export class ExplicitIntake {
     };
   }
 
+  snapshotInteractionRecord(interactionId: InteractionId): ExplicitInteractionSnapshot | undefined {
+    const existing = this.interactions.get(interactionId);
+    return existing === undefined ? undefined : structuredClone(existing);
+  }
+
+  restoreInteractionRecord(interactionId: InteractionId, snapshot: ExplicitInteractionSnapshot | undefined): void {
+    const current = this.interactions.get(interactionId);
+    if (current?.draft) this.draftInteractions.delete(current.draft.draftId);
+    if (snapshot === undefined) {
+      this.interactions.delete(interactionId);
+      return;
+    }
+    const restored = structuredClone(snapshot) as InteractionRecord;
+    if (!Array.isArray(restored.steps)) restored.steps = [];
+    this.interactions.set(interactionId, restored);
+    if (restored.draft) this.draftInteractions.set(restored.draft.draftId, restored.interactionId);
+  }
+
   restoreState(state: ExplicitIntakeState): void {
     this.interactions.clear();
     this.draftInteractions.clear();

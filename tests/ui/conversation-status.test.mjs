@@ -352,4 +352,17 @@ test('clarification follow-up starts a fresh live turn total timer and failed ma
   assert.equal(multiTotals[0]?.running, false, 'earlier unsettled request stops running when turn completes')
   assert.equal(multiTotals[0]?.label, '本次请求结束时间未记录')
   assert.equal(multiTotals[1]?.endedAt, at(25), 'settled later request keeps its own settlement timestamp')
+
+  const waitingClarificationRows = conversationStatus({
+    state: 'awaiting-clarification',
+    waitingForUser: true,
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-clarify-1', requestId: 'req-clarify-1', occurredAt: at(1) },
+      { seq: 2, kind: 'request.settled', turnId: 'turn-clarify-1', requestId: 'req-clarify-1', occurredAt: at(5) },
+    ],
+  })
+  const clarifyTotal = waitingClarificationRows.find((row) => row.phase === 'total')
+  assert.ok(clarifyTotal, 'awaiting-clarification exposes settled explicit total row')
+  assert.equal(clarifyTotal.running, false, 'awaiting-clarification must freeze explicit request total timer')
+  assert.equal(clarifyTotal.endedAt, at(5), 'awaiting-clarification explicit total ends at request.settled')
 })

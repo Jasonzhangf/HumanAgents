@@ -71,14 +71,14 @@ const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s�
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu
 
 function stripThinkingBlocks(value) {
-  const tagPattern = /<(\/)?think(?:ing)?(?:\s[^>]*)?(\/?)>/giu
+  const tagPattern = /<(\/)?think(?:ing)?(?:\s[^>]*)?>/giu
   let result = ''
   let lastIndex = 0
   let depth = 0
   for (const match of value.matchAll(tagPattern)) {
     const index = match.index ?? 0
     const isClose = match[1] === '/'
-    const isSelfClosing = !isClose && match[2] === '/'
+    const isSelfClosing = !isClose && match[0].endsWith('/>')
     if (depth === 0) {
       result += value.slice(lastIndex, index)
     }

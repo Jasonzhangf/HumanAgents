@@ -12,6 +12,7 @@ import { JsonlInteractionHelperJournal } from '../../packages/adapters/jsonl/src
 import { JsonlInteractionParentTurnJournal } from '../../packages/adapters/jsonl/src/interaction-parent-turn-journal.js';
 import { JsonlOrganJournal } from '../../packages/adapters/jsonl/src/index.js';
 import { DeterministicMemoryBackend } from '../../packages/adapters/memory/src/index.js';
+import { AppLifecycleError } from '../../packages/app/src/index.js';
 import { ScopedConversationBackend, scopedSessionFromUiRuntime } from '../../packages/app/src/conversation-scope-backend.js';
 import {
   createProviderExplicitBrainInterpreter,
@@ -1816,6 +1817,15 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       ),
       false,
     );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-9', rawInput: "Continue task 'Payroll'; legal must sign off first" },
+        alphaSnap,
+        alphaSnap,
+        [alphaSnap],
+      ),
+      false,
+    );
 
     // 3g-b. Parent zero-op race: if parent itself gains an op during lineage lookup, child continue rejects 409 stale-source
     // even when caller supplies child's expectedOperationId and expectedExecutionEpoch.
@@ -1910,6 +1920,65 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     mutableService.options.taskIdentity = pinPrevTaskIdentity;
     mutableService.subscriptionControl = pinPrevSubControl;
 
+    // 3g-d. Parent race while child cold-resume selector is awaiting must reject even when both selectors match child
+    const coldParentRace = service.createTask({ title: 'Cold Parent Race', directive: 'cold parent' });
+    const coldChildRace = service.createTask({ title: 'Cold Child Race', directive: 'cold child' });
+    await service.startExecution(coldChildRace.taskId, { prompt: 'cold child' });
+    await waitFor(() => service.taskDashboard(coldChildRace.taskId).state === 'blocked', 'coldChildRace blocked');
+    const coldChildSnap = svcAny.coordinator.taskSnapshot(coldChildRace.taskId);
+    const coldChildOp = svcAny.coordinator.taskSnapshots().find((s) => s.taskId.value === coldChildRace.taskId.value);
+    assert.ok(coldChildOp?.operationId);
+    const prevColdResolver = (svcAny as unknown as { resolveColdExecutionResumeRequest?: unknown }).resolveColdExecutionResumeRequest;
+    const prevColdTaskId = mutableService.options.taskIdentity;
+    const prevColdSubControl = mutableService.subscriptionControl;
+    const prevColdResumeAction = svcAny.taskDashboardResumeAction;
+    mutableService.options.taskIdentity = {
+      read: async ({ taskId: readId }: { readonly taskId: { readonly value: string } }) =>
+        readId.value === coldParentRace.taskId.value
+          ? { taskId: coldParentRace.taskId, source: { requirementId: 'req-cold-parent-race' } }
+          : undefined,
+    };
+    mutableService.subscriptionControl = {
+      list: async () => [{
+        subscription: { subscriptionId: 'sub-cold-parent-race', goalId: 'req-cold-parent-race', scheduleRevision: 1, state: 'active', busyPolicy: 'skip', currentOccurrenceOrdinal: 1 },
+        claims: [{ taskId: coldChildRace.taskId, occurrenceId: 'occ-cold-parent-race' }],
+      }],
+    };
+    svcAny.taskDashboardResumeAction = async () => ({
+      resumeTarget: { taskId: coldChildRace.taskId.value, operationId: coldChildOp!.operationId! },
+    });
+    let enteredColdSelector: (() => void) | undefined;
+    const waitColdSelector = new Promise<void>((resolve) => {
+      enteredColdSelector = resolve;
+    });
+    let releaseColdSelector: (() => void) | undefined;
+    (svcAny as unknown as {
+      resolveColdExecutionResumeRequest: () => Promise<unknown>;
+    }).resolveColdExecutionResumeRequest = async () => {
+      enteredColdSelector?.();
+      await new Promise<void>((resolve) => {
+        releaseColdSelector = resolve;
+      });
+      return { businessTurnId: 'turn-cold-race' };
+    };
+    const coldRacePromise = service.continueTask(coldParentRace.taskId, {
+      expectedOperationId: coldChildSnap.operationId,
+      expectedExecutionEpoch: coldChildSnap.executionEpoch,
+      idempotencyKey: 'cold-parent-race-key',
+    });
+    await waitColdSelector;
+    await service.startExecution(coldParentRace.taskId, { prompt: 'parent started during cold selector' });
+    await waitFor(() => service.taskDashboard(coldParentRace.taskId).state === 'blocked', 'coldParentRace settled');
+    releaseColdSelector?.();
+    await assert.rejects(
+      () => coldRacePromise,
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
+    );
+    (svcAny as unknown as { resolveColdExecutionResumeRequest?: unknown }).resolveColdExecutionResumeRequest = prevColdResolver;
+    svcAny.taskDashboardResumeAction = prevColdResumeAction;
+    mutableService.options.taskIdentity = prevColdTaskId;
+    mutableService.subscriptionControl = prevColdSubControl;
+
     // 3h. Child producer invocationId & operationId match child-run-composition SHA-256 hash
     const sampleParentExec = {
       runtimeId: 'runtime-example',
@@ -1964,8 +2033,12 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       sanitizeSummaryOutput('<thinking>PRIVATE <think>inner</think> LEAK</thinking>ok').trim(),
       'ok',
     );
+    assert.equal(
+      sanitizeSummaryOutput('<think class="trace" />after').trim(),
+      'after',
+    );
 
-    // 4a-2. HTTP error response sanitizes deep nested cause chains
+    // 4a-2. HTTP error response sanitizes deep nested cause chains while preserving non-secret text at every level
     const httpErrRoot = await mkdtemp(join(tmpdir(), 'humanagent-http-cause-sanitize-'));
     const runtimeHttpSanitize = await startUiRuntime({
       mode: 'fake',
@@ -1980,10 +2053,8 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       projectKey: 'project-http-cause-sanitize',
       workspaceRoot: httpErrRoot,
       explicitBrainInterpreter: {
-        async interpret() {
-          const deepCause = new Error('<thinking>DEEP_SECRET</thinking>deep visible');
-          const midCause = new Error('<think>MID_SECRET</think>mid visible', { cause: deepCause });
-          throw new Error('<think>TOP_SECRET</think>top visible', { cause: midCause });
+        async interpret(input) {
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
         },
       },
       memory: {
@@ -2001,19 +2072,30 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       });
       assert.equal(httpInputRes.status, 201);
       const { interactionId: httpInteractId } = await httpInputRes.json() as { readonly interactionId: string };
-      const httpInterpretRes = await fetch(`${runtimeHttpSanitize.server.url}/api/explicit/interactions/${encodeURIComponent(httpInteractId)}/interpret`, {
-        method: 'POST',
-      });
-      const bodyText = await httpInterpretRes.text();
-      assert.equal(bodyText.includes('DEEP_SECRET'), false);
-      assert.equal(bodyText.includes('MID_SECRET'), false);
-      assert.equal(bodyText.includes('TOP_SECRET'), false);
+      (runtimeHttpSanitize.service as unknown as {
+        inspectExplicitInteraction: () => Promise<never>;
+      }).inspectExplicitInteraction = async () => {
+        const deepCause = new Error('<thinking>DEEP_SECRET</thinking>deep visible');
+        const midCause = new Error('<think>MID_SECRET</think>mid visible', { cause: deepCause });
+        throw new AppLifecycleError('err.nested', '<think>TOP_SECRET</think>top visible', 'retry', 'test', midCause);
+      };
+      const httpInspectRes = await fetch(`${runtimeHttpSanitize.server.url}/api/explicit/interactions/${encodeURIComponent(httpInteractId)}`);
+      assert.equal(httpInspectRes.status, 409);
+      const errBody = await httpInspectRes.json() as {
+        readonly error: {
+          readonly message: string;
+          readonly cause?: { readonly message: string; readonly cause?: { readonly message: string } };
+        };
+      };
+      assert.equal(errBody.error.message, 'top visible');
+      assert.equal(errBody.error.cause?.message, 'mid visible');
+      assert.equal(errBody.error.cause?.cause?.message, 'deep visible');
     } finally {
       await runtimeHttpSanitize.server.close();
       await rm(httpErrRoot, { recursive: true, force: true });
     }
 
-    // 4a-3. Failed operation.prepared journal append does not advance coordinator lastExecutionSeq or allocation
+    // 4a-3. Failed operation.prepared or operation.started append preserves consistency without reusing committed opId
     const coordFailRoot = await mkdtemp(join(tmpdir(), 'humanagent-coord-append-fail-'));
     try {
       const coordSvc = createTestService(
@@ -2029,14 +2111,16 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         journal?: UiRuntimeJournal;
       };
       const failTask = coordSvc.createTask({ title: 'Fail Prepared Append', directive: 'v1' });
+      const siblingTask = coordSvc.createTask({ title: 'Sibling Op Identity Task', directive: 'sibling' });
       await coordSvc.startExecution(failTask.taskId, { prompt: 'v1' });
       await waitFor(() => coordSvc.taskDashboard(failTask.taskId).state === 'blocked', 'failTask epoch 1 blocked');
       await coordSvc.updateTask(failTask.taskId, { directive: 'v2' });
       const beforeFailSnap = coordSvcAny.coordinator.taskSnapshot(failTask.taskId);
       const innerJournal = (coordSvcAny.coordinator as unknown as { journal: UiRuntimeJournal }).journal;
       const origAppend = innerJournal.append.bind(innerJournal);
+      let failKind: 'operation.prepared' | 'operation.started' | undefined = 'operation.prepared';
       (innerJournal as unknown as { append: (rec: { readonly kind: string }) => void }).append = (rec) => {
-        if (rec.kind === 'operation.prepared') throw new Error('disk full on operation.prepared');
+        if (rec.kind === failKind) throw new Error(`disk full on ${failKind}`);
         return origAppend(rec as never);
       };
       await assert.rejects(
@@ -2047,11 +2131,23 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       assert.equal(afterFailSnap.lastExecutionSeq, beforeFailSnap.lastExecutionSeq);
       assert.equal(afterFailSnap.operationId, beforeFailSnap.operationId);
       assert.equal((afterFailSnap.directiveSeq ?? 0) > (afterFailSnap.lastExecutionSeq ?? 0), true);
+
+      failKind = 'operation.started';
+      await assert.rejects(
+        () => coordSvc.startExecution(failTask.taskId, { prompt: 'v2' }),
+        /disk full on operation\.started/,
+      );
+      const afterStartedFail = coordSvcAny.coordinator.taskSnapshot(failTask.taskId);
+      assert.ok(afterStartedFail.operationId && afterStartedFail.operationId !== beforeFailSnap.operationId);
+      failKind = undefined;
+      const siblingReceipt = await coordSvc.startExecution(siblingTask.taskId, { prompt: 'sibling' });
+      assert.equal(siblingReceipt.operationId.value !== afterStartedFail.operationId, true);
+      await waitFor(() => coordSvc.taskDashboard(siblingTask.taskId).state === 'blocked', 'sibling settled');
     } finally {
       await rm(coordFailRoot, { recursive: true, force: true });
     }
 
-    // 4a-4. Failed C07 resumePartial persistence rolls back in-memory resumed/matching state
+    // 4a-4. Failed C07 resumePartial/beginMatching persistence rolls back only the failing interaction
     const c07PersistRoot = await mkdtemp(join(tmpdir(), 'humanagent-c07-persist-fail-'));
     try {
       const c07Service = createTestService(
@@ -2064,6 +2160,7 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         },
       );
       const c07IntId = await c07Service.receiveExplicitInput({ sourceRef: 'ui:c07-persist', rawInput: 'c07 partial', channel: 'business' });
+      const c07OtherId = await c07Service.receiveExplicitInput({ sourceRef: 'ui:c07-other', rawInput: 'other concurrent', channel: 'business' });
       const c07Any = c07Service as unknown as {
         explicitIntake: {
           beginMatching: (id: string) => Promise<void>;
@@ -2110,6 +2207,18 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       const afterPartialFail = await c07Any.explicitIntake.inspect(c07IntId);
       assert.equal(afterPartialFail.state, 'partial');
       assert.equal(Boolean(afterPartialFail.partial?.resumed), false);
+      // Concurrent interaction moving to matching must NOT be wiped if a third interaction fails beginMatching save
+      failPersist = false;
+      const c07ThirdId = await c07Service.receiveExplicitInput({ sourceRef: 'ui:c07-third', rawInput: 'third begin fail', channel: 'business' });
+      await c07Any.explicitIntake.beginMatching(c07OtherId);
+      c07Any.persistExplicitBrainState();
+      failPersist = true;
+      await assert.rejects(
+        () => c07Service.interpretExplicitInput({ interactionId: c07ThirdId }),
+        /disk full on explicit state persist/,
+      );
+      assert.equal((await c07Any.explicitIntake.inspect(c07ThirdId)).state, 'received');
+      assert.equal((await c07Any.explicitIntake.inspect(c07OtherId)).state, 'matching');
       failPersist = false;
       await assert.rejects(
         () => c07Service.interpretExplicitInput({ interactionId: c07IntId }),
@@ -2309,6 +2418,172 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     assert.equal(coldMutable.coordinator.taskSnapshot(lineageChild.taskId).input, 'child newer after parent rev 3');
     await waitFor(() => coldServiceAfterChild.taskDashboard(lineageChild.taskId).state === 'blocked', 'cold continued settled');
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('ambiguous task.read_result does not authorize task.resume after target resolves to a child', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-ambiguous-read-'));
+  let requestCount = 0;
+  let resumeCalls = 0;
+  const toolOutputs: string[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ data: [{ id: 'model-continue-test' }], status: 'ok' }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const wire = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+      tools?: readonly { name?: string }[];
+      input?: readonly { type?: string; output?: string }[];
+    };
+    if (wire.tools === undefined) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end([
+        { type: 'response.created', response: { id: 'drain' } },
+        { type: 'response.output_text.done', item_id: 'drain-text', text: 'transport drained' },
+        { type: 'response.completed', response: { id: 'drain' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    for (const item of wire.input ?? []) {
+      if (item.type === 'function_call_output' && typeof item.output === 'string') toolOutputs.push(item.output);
+    }
+    requestCount += 1;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (requestCount === 1) {
+      response.end([
+        { type: 'response.created', response: { id: 'resp-amb-1' } },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc-amb-read',
+            call_id: 'call-amb-read',
+            name: 'task_read_result',
+            arguments: JSON.stringify({ taskId: 'parent-amb-1' }),
+          },
+        },
+        { type: 'response.completed', response: { id: 'resp-amb-1' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    if (requestCount === 2) {
+      response.end([
+        { type: 'response.created', response: { id: 'resp-amb-2' } },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc-amb-resume',
+            call_id: 'call-amb-resume',
+            name: 'task_resume',
+            arguments: JSON.stringify({ taskId: 'parent-amb-1' }),
+          },
+        },
+        { type: 'response.completed', response: { id: 'resp-amb-2' } },
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+      return;
+    }
+    response.end([
+      { type: 'response.created', response: { id: 'resp-amb-3' } },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          id: 'fc-amb-end',
+          call_id: 'call-amb-end',
+          name: 'humanagent_turn_end',
+          arguments: JSON.stringify({
+            kind: 'simple',
+            decision: {
+              kind: 'answer',
+              normalizedInput: '继续 parent-amb-1',
+              knownFacts: ['task.read_result was ambiguous'],
+              decisionRefs: ['decision:ambiguous-read-required'],
+              answer: '需要先重新读取具体执行记录。',
+            },
+            checkpointRecord: { index: { action: '核对目标任务', result: '需要具体指定' } },
+          }),
+        },
+      },
+      { type: 'response.completed', response: { id: 'resp-amb-3' } },
+    ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing server port');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  try {
+    const paths = await resolveRuntimePaths({ controlRoot: join(root, 'control'), workspace: process.cwd() });
+    await ensureControlLayout(paths);
+    const lease = await acquireDaemonLease(paths);
+    const localBinding: ProviderBinding = { ...binding, endpointRef: baseUrl };
+    const evidence = filesystemProviderEvidenceSink(new ImmutableAssetStore(join(root, 'assets')));
+    const organJournal = new JsonlOrganJournal(join(root, 'organ.jsonl'));
+    const parentJournal = new JsonlInteractionParentTurnJournal(organJournal);
+    const helpers = new JsonlInteractionHelperJournal(organJournal);
+    const transport = new V3ProviderHttpTransport<InteractionParentProviderExecutionIdentityRef>({
+      binding: localBinding,
+      baseUrl,
+      source: 'http',
+      evidence,
+    });
+    const port = new ProviderAdapter<InteractionParentProviderExecutionIdentityRef>({
+      binding: localBinding,
+      routeRef: 'model-continue-test',
+      codec: new ResponsesProviderCodec(),
+      evidence,
+      transport,
+    });
+    const interpreter = createProviderExplicitBrainInterpreter({
+      organId,
+      interactionScopeId: 'ambiguous-read-test',
+      binding: localBinding,
+      port,
+      parentJournal,
+      checkpointJournal: helpers,
+      helperJournal: helpers,
+      lease,
+      turnHelperJournal: helpers,
+      rawEvidence: evidence,
+      rawContent: providerRawContentReader(evidence),
+      clock: { now: () => new Date().toISOString() },
+      helperFactory: async () => { throw new Error('business execution is forbidden'); },
+      templateRoot: join(process.cwd(), 'packages/agent-templates/templates'),
+    });
+    let resolvedAmbiguity = false;
+    const output = await interpreter.interpret({
+      interactionId: 'int-amb-1',
+      inputRevision: 1,
+      sourceRef: 'ui:amb-1',
+      rawInput: '继续 parent-amb-1',
+      clarifications: [],
+      taskCandidates: [{
+        taskId: 'parent-amb-1',
+        title: '模糊父任务',
+        status: 'blocked',
+        currentInput: 'run parent',
+      }],
+      readTaskResult: async () => resolvedAmbiguity
+        ? { taskId: 'parent-amb-1', executionTaskId: 'child-amb-1', status: 'blocked', publicationState: 'committed', resultAvailable: false }
+        : { taskId: 'parent-amb-1', status: 'blocked', publicationState: 'ambiguous', executionTaskIds: ['child-amb-1', 'child-amb-2'], resultAvailable: false },
+      resumeTask: async () => {
+        resumeCalls += 1;
+        return { taskId: 'parent-amb-1', status: 'running', continuation: 'released' };
+      },
+      onStep: () => {},
+    });
+    assert.equal(output.kind, 'answer');
+    assert.equal(resumeCalls, 0, 'ambiguous read must not unlock task.resume');
+    assert.equal(toolOutputs.some((raw) => raw.includes('task.resume.read-required')), true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
 });
