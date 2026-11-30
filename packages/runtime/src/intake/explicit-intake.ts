@@ -419,7 +419,7 @@ export class ExplicitIntake {
       nextInteractionSeq: this.nextInteractionSeq,
       nextDraftSeq: this.nextDraftSeq,
       nextRequestNumber: this.nextRequestNumber,
-      interactions: [...this.interactions.values()].map((interaction) => interaction),
+      interactions: [...this.interactions.values()].map((interaction) => structuredClone(interaction)),
     };
   }
 

@@ -149,14 +149,16 @@ function sameScope(left: ScopeRef, right: ScopeRef): boolean {
     && left.operationId?.value === right.operationId?.value;
 }
 
+function safeAssetSegment(value: string, maxLen: number): string {
+  return value.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, maxLen);
+}
+
 export function initialInputAssetId(turnId: string): string {
-  return `initial-input-${sha256Hex(`humanagent.initial-input.v1:${nonEmpty(turnId, 'turnId')}`).slice(0, 48)}`;
+  return `initial-input-${safeAssetSegment(nonEmpty(turnId, 'turnId'), 110)}`;
 }
 
 export function recoveryCaptureAssetId(turnId: string, boundaryId: string): string {
-  return `recovery-capture-${sha256Hex(
-    `humanagent.recovery-capture.v1:${nonEmpty(turnId, 'turnId')}:${nonEmpty(boundaryId, 'boundaryId')}`,
-  ).slice(0, 48)}`;
+  return `recovery-capture-${safeAssetSegment(nonEmpty(turnId, 'turnId'), 54)}-${safeAssetSegment(nonEmpty(boundaryId, 'boundaryId'), 54)}`;
 }
 
 export function recoveryAssetsReceiptRef(input: {
