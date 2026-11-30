@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ImmutableAssetStore } from '../../adapters/filesystem/src/index.js';
 import { createJsonlNativeSaveProgressPort } from '../../adapters/jsonl/src/native-save-progress.js';
 import { createNativeBoundarySaveController } from '../../runtime/src/checkpoints/boundary-save.js';
@@ -1297,7 +1298,7 @@ export function checkpointEvidenceText(checkpoint: Checkpoint): string {
 }
 
 export function checkpointEvidenceDigest(checkpoint: Checkpoint): string {
-  return `checkpoint:${checkpoint.id.value}`;
+  return `sha256:${createHash('sha256').update(checkpointEvidenceText(checkpoint)).digest('hex')}`;
 }
 
 export function checkpointEvidenceLocator(checkpoint: Pick<Checkpoint, 'id'>): string {
@@ -1313,7 +1314,7 @@ export function checkpointClosureEvidenceText(closure: ClosureRecord): string {
 }
 
 export function checkpointClosureEvidenceDigest(closure: ClosureRecord): string {
-  return checkpointClosureEvidenceText(closure);
+  return `sha256:${createHash('sha256').update(checkpointClosureEvidenceText(closure)).digest('hex')}`;
 }
 
 function sameScope(left: ScopeRef, right: ScopeRef): boolean {

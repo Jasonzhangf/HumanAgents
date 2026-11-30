@@ -555,7 +555,7 @@ function explicitSubmissionPendingRoot(locksRoot: string, bindingRef: string): s
   return join(
     locksRoot,
     EXPLICIT_SUBMISSION_PENDING_ROOT,
-    encodeURIComponent(bindingRef),
+    createHash('sha256').update(bindingRef).digest('hex'),
   );
 }
 
@@ -566,7 +566,7 @@ function explicitSubmissionPendingPath(input: {
 }): string {
   return join(
     explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef),
-    `${encodeURIComponent(input.submissionId)}.json`,
+    `${createHash('sha256').update(input.submissionId).digest('hex')}.json`,
   );
 }
 
