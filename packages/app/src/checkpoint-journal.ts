@@ -1583,28 +1583,8 @@ export function createJsonlCheckpointClosurePort(input: {
   readonly filePath: string;
   readonly journal?: JsonlOrganJournal;
 }): CheckpointClosurePort {
-  if (!input.filePath.trim()) {
-    throw new AppLifecycleError(
-      'checkpoint-closure-invalid',
-      'checkpoint closure journal path is required',
-      'provide the runtime checkpoint journal path',
-      'app-checkpoint-journal',
-    );
-  }
+  if (!input.filePath.trim()) failApp('checkpoint-closure-invalid', 'checkpoint closure journal path is required', 'provide the runtime checkpoint journal path');
   const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
-
-  async function records(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) {
-      throw new AppLifecycleError(
-        'checkpoint-journal-corrupt',
-        verification.error ?? 'checkpoint journal is invalid',
-        'preserve the checkpoint journal and repair its committed history before reading closures',
-        'app-checkpoint-journal',
-      );
-    }
-    return verification.records;
-  }
 
   return {
     async commit(closure: ClosureRecord): Promise<{ readonly closureId: string; readonly committed: true }> {
@@ -1615,12 +1595,7 @@ export function createJsonlCheckpointClosurePort(input: {
           return stored !== null && identityOfClosure(stored) === identity;
         });
         if (existing && !closureMatches(closureFromRecord(existing)!, closure)) {
-          throw new AppLifecycleError(
-            'checkpoint-closure-conflict',
-            `checkpoint closure id is already committed with different content: ${identity}`,
-            'reconcile the existing closure before retrying',
-            'app-checkpoint-journal',
-          );
+          failApp('checkpoint-closure-conflict', `checkpoint closure id is already committed with different content: ${identity}`, 'reconcile the existing closure before retrying');
         }
         const scope = 'scope' in closure ? closure.scope
           : closure.closureKind === 'checkpoint' && closure.recoveryBinding
@@ -1628,31 +1603,18 @@ export function createJsonlCheckpointClosurePort(input: {
             : 'identity' in closure ? closure.identity.scopeRef
               : closure.closureKind === 'planner-alignment' ? closure.alignment.identity.scopeRef
                 : checkpointScope(allRecords, closure.checkpointId);
-        if (!scope) throw new AppLifecycleError(
-          'checkpoint-closure-scope-missing',
-          `closure ${identity} does not carry a journal scope`,
-          'commit the referenced checkpoint before committing its closure',
-          'app-checkpoint-journal',
-        );
+        if (!scope) failApp('checkpoint-closure-scope-missing', `closure ${identity} does not carry a journal scope`, 'commit the referenced checkpoint before committing its closure');
         if ('closureKind' in closure && closure.closureKind === 'checkpoint' && closure.recoveryBinding) {
-          assertPublicationNotFenced(allRecords, {
-            scope,
-            executionEpoch: closure.recoveryBinding.coreClosure.executionEpoch,
-          }, 'checkpoint closure publication');
+          assertPublicationNotFenced(allRecords, { scope, executionEpoch: closure.recoveryBinding.coreClosure.executionEpoch }, 'checkpoint closure publication');
         }
         return { existing, scope };
       }, async (plan, append) => {
-        if (!plan.existing) await append({
-        commitId: closureJournalCommitId(identity),
-        kind: 'event',
-        scope: plan.scope,
-        payload: { kind: CHECKPOINT_CLOSURE_PAYLOAD_KIND, closure },
-        });
+        if (!plan.existing) await append({ commitId: closureJournalCommitId(identity), kind: 'event', scope: plan.scope, payload: { kind: CHECKPOINT_CLOSURE_PAYLOAD_KIND, closure } });
         return { closureId: identity, committed: true };
       });
     },
     async read(closureId: string): Promise<ClosureRecord | null> {
-      const allRecords = await records();
+      const allRecords = await verifiedJournalRecords(journal);
       for (const record of [...allRecords].reverse()) {
         const closure = closureFromRecord(record);
         if (closure && identityOfClosure(closure) === closureId) return closure;
@@ -1704,14 +1666,7 @@ export function createCheckpointReentryAdmissionPort(input: {
  * latest record. The transient request instruction never enters this record.
  */
 export function createJsonlContextHistoryPort(input: { readonly filePath: string; readonly journal?: JsonlOrganJournal }): ContextHistoryPort {
-  if (!input.filePath.trim()) {
-    throw new AppLifecycleError(
-      'context-history-journal-invalid',
-      'context history journal path is required',
-      'provide the runtime checkpoint journal path',
-      'app-checkpoint-journal',
-    );
-  }
+  if (!input.filePath.trim()) failApp('context-history-journal-invalid', 'context history journal path is required', 'provide the runtime checkpoint journal path');
   const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
 
   return {
@@ -1724,82 +1679,34 @@ export function createJsonlContextHistoryPort(input: { readonly filePath: string
           if (existing) {
             const stored = contextHistoryFromRecord(existing);
             if (!stored || JSON.stringify(stored) !== JSON.stringify(record)) {
-              throw new AppLifecycleError(
-                'context-history-conflict',
-                `context history identity is already committed with different content: ${commitId}`,
-                'resolve the existing context commit before retrying',
-                'app-checkpoint-journal',
-              );
+              failApp('context-history-conflict', `context history identity is already committed with different content: ${commitId}`, 'resolve the existing context commit before retrying');
             }
             return { existing };
           }
-          assertPublicationNotFenced(records, {
-            scope: record.scope,
-            agentRuntimeId: record.agentRuntimeId,
-            executionEpoch: record.contextView.executionEpoch,
-          }, 'context publication');
+          assertPublicationNotFenced(records, { scope: record.scope, agentRuntimeId: record.agentRuntimeId, executionEpoch: record.contextView.executionEpoch }, 'context publication');
           const current = latestContextRecord(records, record.scope, record.agentRuntimeId);
           const currentRef = current ? journalCommitRef(current) : null;
-          if (!sameCommitRef(currentRef, expectedCurrentContextCommitRef)
-            || !sameCommitRef(record.previousContextCommitRef ?? null, currentRef)) {
-            throw new AppLifecycleError(
-              'context-history-head-conflict',
-              `context history head changed before commit for ${record.contextView.contextViewRef}`,
-              'read the current context head and retry with the exact expected predecessor',
-              'app-checkpoint-journal',
-            );
+          if (!sameCommitRef(currentRef, expectedCurrentContextCommitRef) || !sameCommitRef(record.previousContextCommitRef ?? null, currentRef)) {
+            failApp('context-history-head-conflict', `context history head changed before commit for ${record.contextView.contextViewRef}`, 'read the current context head and retry with the exact expected predecessor');
           }
           return { existing: null };
         },
-        async (plan, append) => {
-          if (plan.existing) return journalCommitRef(plan.existing);
-          const appended = await append({
-            commitId,
-            kind: 'event',
-            scope: record.scope,
-            payload: { kind: CONTEXT_HISTORY_PAYLOAD_KIND, record },
-          });
-          return journalCommitRef(appended);
-        },
+        async (plan, append) => plan.existing
+          ? journalCommitRef(plan.existing)
+          : journalCommitRef(await append({ commitId, kind: 'event', scope: record.scope, payload: { kind: CONTEXT_HISTORY_PAYLOAD_KIND, record } })),
       );
     },
 
     async readContextCommit(scope: ScopeRef, commitRef: JournalCommitRef): Promise<ContextHistoryRecord> {
       const records = await verifiedJournalRecords(journal);
       const record = records.find((candidate) => candidate.commitId === commitRef.commitId);
-      if (!record) {
-        throw new AppLifecycleError(
-          'context-history-missing',
-          `context history commit is not present: ${commitRef.commitId}`,
-          'retry the exact context identity before selecting another context',
-          'app-checkpoint-journal',
-        );
-      }
+      if (!record) failApp('context-history-missing', `context history commit is not present: ${commitRef.commitId}`, 'retry the exact context identity before selecting another context');
       if (record.seq !== commitRef.journalSeq || record.recordDigest !== commitRef.recordDigest) {
-        throw new AppLifecycleError(
-          'context-history-corrupt',
-          `context history commit does not match its reference: ${commitRef.commitId}`,
-          'preserve the journal and repair the context history record',
-          'app-checkpoint-journal',
-        );
+        failApp('context-history-corrupt', `context history commit does not match its reference: ${commitRef.commitId}`);
       }
       const value = contextHistoryFromRecord(record);
-      if (!value) {
-        throw new AppLifecycleError(
-          'context-history-corrupt',
-          `commit ${commitRef.commitId} is not a context history record`,
-          'preserve the journal and repair the context history record',
-          'app-checkpoint-journal',
-        );
-      }
-      if (!scopeContains(scope, value.scope)) {
-        throw new AppLifecycleError(
-          'context-history-scope-mismatch',
-          `context history commit ${commitRef.commitId} is outside the requested scope`,
-          'request the context history with its own task scope',
-          'app-checkpoint-journal',
-        );
-      }
+      if (!value) failApp('context-history-corrupt', `commit ${commitRef.commitId} is not a context history record`);
+      if (!scopeContains(scope, value.scope)) failApp('context-history-scope-mismatch', `context history commit ${commitRef.commitId} is outside the requested scope`, 'request the context history with its own task scope');
       return value;
     },
 
@@ -1808,11 +1715,9 @@ export function createJsonlContextHistoryPort(input: { readonly filePath: string
       const records = await verifiedJournalRecords(journal);
       const matching = records.filter((record) => {
         const value = contextHistoryFromRecord(record);
-        if (!value) return false;
-        if (!scopeContains(query.scope, value.scope)) return false;
-        if (query.agentRuntimeId !== undefined && value.agentRuntimeId !== query.agentRuntimeId) return false;
-        if (query.contextViewRef !== undefined && value.contextView.contextViewRef !== query.contextViewRef) return false;
-        return true;
+        return value !== null && scopeContains(query.scope, value.scope)
+          && (query.agentRuntimeId === undefined || value.agentRuntimeId === query.agentRuntimeId)
+          && (query.contextViewRef === undefined || value.contextView.contextViewRef === query.contextViewRef);
       });
       const afterCursor = matching.filter((record) => record.seq > cursor);
       const page = afterCursor.slice(0, limit);
@@ -1827,9 +1732,7 @@ export function createJsonlContextHistoryPort(input: { readonly filePath: string
       const head = matching.at(-1) ?? null;
       const last = page.at(-1);
       return {
-        views,
-        replacements,
-        currentContextCommitRef: head ? journalCommitRef(head) : null,
+        views, replacements, currentContextCommitRef: head ? journalCommitRef(head) : null,
         ...(afterCursor.length > page.length && last ? { nextCursor: String(last.seq) } : {}),
       };
     },

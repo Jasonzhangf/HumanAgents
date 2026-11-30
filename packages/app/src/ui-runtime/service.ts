@@ -1012,143 +1012,67 @@ function observationNodeFacts(
 ): ObservationNodeFacts {
   const inputRef = `task://${task.taskId.value}/input`;
   const base = {
-    nodeId: definition.nodeId,
-    title: definition.title,
-    kind: definition.kind,
-    owner: agentIdForRole(definition.ownerRole),
-    ownerAgentRole: definition.ownerRole,
-    iteration: task.executionEpoch ?? 1,
-    updatedAt: task.updatedAt,
-    inputRefs: [] as readonly string[],
-    outputRefs: [] as readonly string[],
+    nodeId: definition.nodeId, title: definition.title, kind: definition.kind,
+    owner: agentIdForRole(definition.ownerRole), ownerAgentRole: definition.ownerRole,
+    iteration: task.executionEpoch ?? 1, updatedAt: task.updatedAt,
+    inputRefs: [] as readonly string[], outputRefs: [] as readonly string[],
     evidenceRefs: task.events.flatMap((event) => event.evidenceRefs),
   };
-  const unprojected = {
-    ...base,
-    state: 'created' as const,
-    summary: `运行时尚未投影「${definition.title}」的事实。`,
-    inputRefs: [] as readonly string[],
-    outputRefs: [] as readonly string[],
-    evidenceRefs: [] as readonly EvidenceRef[],
+  const unprojected: ObservationNodeFacts = {
+    node: { ...base, state: 'created', summary: `运行时尚未投影「${definition.title}」的事实。`, inputRefs: [], outputRefs: [], evidenceRefs: [] },
+    projected: false,
   };
+  const proj = (patch: Partial<ObservationNodeFacts['node']> & { readonly summary: string }): ObservationNodeFacts =>
+    ({ node: { ...base, state: 'succeeded', ...patch }, projected: true });
   switch (definition.nodeId) {
     case 'sensory.inbox':
-      return task.input
-        ? { node: { ...base, state: 'succeeded', summary: task.input, inputRefs: [inputRef] }, projected: true }
-        : { node: unprojected, projected: false };
+      return task.input ? proj({ summary: task.input, inputRefs: [inputRef] }) : unprojected;
     case 'explicit.normalize':
-      return task.input
-        ? {
-          node: { ...base, state: 'succeeded', summary: task.directive, inputRefs: [inputRef], outputRefs: [`task://${task.taskId.value}/directive@${task.directiveRevision}`] },
-          projected: true,
-        }
-        : { node: unprojected, projected: false };
+      return task.input ? proj({ summary: task.directive, inputRefs: [inputRef], outputRefs: [`task://${task.taskId.value}/directive@${task.directiveRevision}`] }) : unprojected;
     case 'task.correlate-or-create':
-      return task.input
-        ? {
-          node: { ...base, state: 'succeeded', summary: `已关联任务 ${task.taskId.value}`, outputRefs: [`task://${task.taskId.value}`] },
-          projected: true,
-        }
-        : { node: unprojected, projected: false };
+      return task.input ? proj({ summary: `已关联任务 ${task.taskId.value}`, outputRefs: [`task://${task.taskId.value}`] }) : unprojected;
     case 'implicit.classify':
-      return admission
-        ? {
-          node: {
-            ...base,
-            state: 'succeeded',
-            summary: `已分类为 ${admission.queue} 队列（${admission.receipt.decision.condition}）。`,
-            outputRefs: [`task://${task.taskId.value}/queue/${admission.queue}`],
-            activity: [{
-              activityRef: `task://${task.taskId.value}/admission/${admission.receipt.decision.queue}`,
-              summary: admission.receipt.decision.reason,
-              occurredAt: task.updatedAt,
-            }],
-          },
-          projected: true,
-        }
-        : { node: unprojected, projected: false };
+      return admission ? proj({
+        summary: `已分类为 ${admission.queue} 队列（${admission.receipt.decision.condition}）。`,
+        outputRefs: [`task://${task.taskId.value}/queue/${admission.queue}`],
+        activity: [{ activityRef: `task://${task.taskId.value}/admission/${admission.receipt.decision.queue}`, summary: admission.receipt.decision.reason, occurredAt: task.updatedAt }],
+      }) : unprojected;
     case 'interactive.queue':
     case 'execution.queue':
     case 'research.queue':
     case 'maintenance.queue': {
       const queue = definition.nodeId.slice(0, -'.queue'.length) as AdmissionQueueKind;
-      if (!admission) return { node: unprojected, projected: false };
+      if (!admission) return unprojected;
       const selected = admission.queue === queue;
-      return {
-        node: {
-          ...base,
-          state: selected ? 'admitted' : 'created',
-          summary: selected
-            ? `已选择 ${queue} 队列并完成准入：${admission.receipt.decision.reason}`
-            : `本次需求分类为 ${admission.queue}，未选择 ${queue} 队列。`,
-          outputRefs: selected ? [`task://${task.taskId.value}/queue/${queue}`] : [],
-          activity: [{
-            activityRef: `task://${task.taskId.value}/queue/${queue}/classification`,
-            summary: selected
-              ? `selected=${queue}; condition=${admission.receipt.decision.condition}`
-              : `selected=${admission.queue}; condition=${admission.receipt.decision.condition}`,
-            occurredAt: task.updatedAt,
-          }],
-        },
-        projected: true,
-      };
+      return proj({
+        state: selected ? 'admitted' : 'created',
+        summary: selected ? `已选择 ${queue} 队列并完成准入：${admission.receipt.decision.reason}` : `本次需求分类为 ${admission.queue}，未选择 ${queue} 队列。`,
+        outputRefs: selected ? [`task://${task.taskId.value}/queue/${queue}`] : [],
+        activity: [{ activityRef: `task://${task.taskId.value}/queue/${queue}/classification`, summary: `selected=${selected ? queue : admission.queue}; condition=${admission.receipt.decision.condition}`, occurredAt: task.updatedAt }],
+      });
     }
     case 'resource.admission':
-      return task.state === 'created'
-        ? { node: unprojected, projected: false }
-        : { node: { ...base, state: 'succeeded', summary: `任务状态 ${task.state}，已越过准入` }, projected: true };
-    case 'pipeline.execute':
-      return task.operationId === undefined
-        ? { node: unprojected, projected: false }
-        : {
-          node: {
-            ...base,
-            state: task.state,
-            summary: task.output || task.currentState,
-            // The provider binding's own turn identity. `requestIdentity` is the
-            // request the binding reported before the first event arrived; the
-            // newest event turn id is the durable record of the same identity.
-            ...(latestTurnId(task) === undefined ? {} : { turnId: latestTurnId(task)! }),
-            inputRefs: [`operation://${task.operationId}/input`],
-            outputRefs: task.output ? [`operation://${task.operationId}/output`] : [],
-            evidenceRefs: task.events.flatMap((event) => event.evidenceRefs).slice(-5),
-            toolSteps,
-          },
-          projected: true,
-        };
+      return task.state === 'created' ? unprojected : proj({ summary: `任务状态 ${task.state}，已越过准入` });
+    case 'pipeline.execute': {
+      if (task.operationId === undefined) return unprojected;
+      const tId = latestTurnId(task);
+      return proj({
+        state: task.state, summary: task.output || task.currentState,
+        ...(tId === undefined ? {} : { turnId: tId }),
+        inputRefs: [`operation://${task.operationId}/input`],
+        outputRefs: task.output ? [`operation://${task.operationId}/output`] : [],
+        evidenceRefs: task.events.flatMap((event) => event.evidenceRefs).slice(-5),
+        toolSteps,
+      });
+    }
     case 'settle':
-      return task.checkpoint
-        ? {
-          node: {
-            ...base,
-            state: observationNodeState(task.checkpoint.outcome),
-            summary: task.checkpoint.summary,
-            outputRefs: [`checkpoint://${task.checkpoint.checkpointId}`],
-            evidenceRefs: task.checkpoint.evidenceRefs,
-          },
-          projected: true,
-        }
-        : { node: unprojected, projected: false };
+      return task.checkpoint ? proj({ state: observationNodeState(task.checkpoint.outcome), summary: task.checkpoint.summary, outputRefs: [`checkpoint://${task.checkpoint.checkpointId}`], evidenceRefs: task.checkpoint.evidenceRefs }) : unprojected;
     case 'task.output':
       return publicOutput?.state === 'committed' && publicOutput.commits.length > 0
-        ? {
-          node: {
-            ...base,
-            state: task.state,
-            summary: publicOutput.commits.map((commit) => commit.text).join(''),
-            outputRefs: [`task://${task.taskId.value}/output`],
-          },
-          projected: true,
-        }
-        : { node: unprojected, projected: false };
-    case 'memory.agent':
-      // Memory analysis has its own durable owner and projection. A task or
-      // orchestration state alone does not prove that this task's Memory
-      // operation was requested, running, or completed.
-      return { node: unprojected, projected: false };
+        ? proj({ state: task.state, summary: publicOutput.commits.map((c) => c.text).join(''), outputRefs: [`task://${task.taskId.value}/output`] })
+        : unprojected;
     default:
-      // The four routing queues and implicit classification have no runtime observable yet.
-      return { node: unprojected, projected: false };
+      return unprojected;
   }
 }
 
@@ -1311,7 +1235,7 @@ interface ObservationAgentDebugRuntimeContext {
 
 function buildObservationAgentDebugInput(
   task: RuntimeTaskSnapshot,
-  toolSteps: readonly ObservationNodeToolStepSource[],
+  _toolSteps: readonly ObservationNodeToolStepSource[],
   admission: RequirementAdmissionObservation | undefined,
   publicOutput: PublicOutputPublicationProjection | undefined,
   debugContext?: ObservationAgentDebugRuntimeContext,
@@ -1323,46 +1247,25 @@ function buildObservationAgentDebugInput(
   const latestPlanRev = planRevisions[planRevisions.length - 1];
   const latestPlanStep = latestPlanRev?.steps[0];
   const emptyRole = (
-    agentRole: AgentRoleId,
-    sourceNodeId: string,
-    turnId: string,
-    contextRootId: string,
-    invocationStatus: ObservationAgentDebugRoleInput['invocationStatus'],
-    error: ObservationAgentDebugRoleInput['error'],
+    agentRole: AgentRoleId, sourceNodeId: string, turnId: string, contextRootId: string,
+    invocationStatus: ObservationAgentDebugRoleInput['invocationStatus'], error: ObservationAgentDebugRoleInput['error'],
     context: ObservationAgentDebugRoleInput['context'] = {
-      state: 'data-not-collected',
-      contextRootId,
-      inheritsOrchestratorContext: false,
-      messageCount: null,
-      charCount: null,
-      injectedRefs: [],
-      compacted: null,
-      omissionReason: 'not-recorded-by-runtime',
+      state: 'data-not-collected', contextRootId, inheritsOrchestratorContext: false,
+      messageCount: null, charCount: null, injectedRefs: [], compacted: null, omissionReason: 'not-recorded-by-runtime',
     },
   ): ObservationAgentDebugRoleInput => ({
-    agentRole,
-    invocationStatus,
+    agentRole, invocationStatus,
     latestInvocation: {
-      invocationId: `inv:${agentRole}:${turnId}`,
-      agentRole,
-      sourceNodeId,
-      taskId: task.taskId.value,
-      operationId: task.operationId ?? null,
-      turnId,
-      executionEpoch: task.executionEpoch ?? 1,
-      boundPlanRevisionId: latestPlanRev?.planRevisionId ?? null,
-      boundPlanStepId: latestPlanStep?.stepId ?? null,
-      parentInvocationId: null,
-      contextIsolation: { contextRootId, parentContextId: null, inheritsOrchestratorContext: false },
+      invocationId: `inv:${agentRole}:${turnId}`, agentRole, sourceNodeId, taskId: task.taskId.value,
+      operationId: task.operationId ?? null, turnId, executionEpoch: task.executionEpoch ?? 1,
+      boundPlanRevisionId: latestPlanRev?.planRevisionId ?? null, boundPlanStepId: latestPlanStep?.stepId ?? null,
+      parentInvocationId: null, contextIsolation: { contextRootId, parentContextId: null, inheritsOrchestratorContext: false },
     },
     invocationHistoryCount: 1,
     turn: {
-      state: 'collected',
-      turnId,
-      round: 1,
+      state: 'collected', turnId, round: 1,
       lifecycleState: invocationStatus === 'failed' ? 'failed' : invocationStatus === 'active' ? 'running' : 'completed',
-      startedAt: taskStartInstant,
-      completedAt: invocationStatus === 'active' ? null : taskEndInstant,
+      startedAt: taskStartInstant, completedAt: invocationStatus === 'active' ? null : taskEndInstant,
       durationMs: invocationStatus === 'active' ? null : Math.max(0, Date.parse(taskEndInstant) - Date.parse(taskStartInstant)),
     },
     context,
@@ -1372,67 +1275,48 @@ function buildObservationAgentDebugInput(
   });
 
   if (task.input || task.directive || (debugContext?.interactionTraces?.length ?? 0) > 0) {
-    const turnId = `turn:interaction:${task.taskId.value}:r${task.directiveRevision || 1}`;
-    byRole.interaction = emptyRole('interaction', 'explicit.normalize', turnId, `ctx:interaction:${task.taskId.value}:r${task.directiveRevision || 1}`, 'completed', { state: 'none' }, {
-      state: 'collected',
-      contextRootId: `ctx:interaction:${task.taskId.value}:r${task.directiveRevision || 1}`,
-      inheritsOrchestratorContext: false,
-      messageCount: (task.input ? 1 : 0) + (task.directive ? 1 : 0),
-      charCount: (task.input?.length ?? 0) + (task.directive?.length ?? 0),
-      injectedRefs: [...(task.input ? [`task://${task.taskId.value}/input`] : []), ...(task.directive ? [`task://${task.taskId.value}/directive@${task.directiveRevision || 1}`] : [])],
-      compacted: false,
-      omissionReason: null,
+    const rev = task.directiveRevision || 1;
+    const ctxId = `ctx:interaction:${task.taskId.value}:r${rev}`;
+    byRole.interaction = emptyRole('interaction', 'explicit.normalize', `turn:interaction:${task.taskId.value}:r${rev}`, ctxId, 'completed', { state: 'none' }, {
+      state: 'collected', contextRootId: ctxId, inheritsOrchestratorContext: false,
+      messageCount: (task.input ? 1 : 0) + (task.directive ? 1 : 0), charCount: (task.input?.length ?? 0) + (task.directive?.length ?? 0),
+      injectedRefs: [...(task.input ? [`task://${task.taskId.value}/input`] : []), ...(task.directive ? [`task://${task.taskId.value}/directive@${rev}`] : [])],
+      compacted: false, omissionReason: null,
     });
   }
-
   const orchestratorFailed = task.error !== undefined && (task.error.ownerId === 'humanagent.runtime.implicit-orchestrator' || task.error.code.startsWith('orchestrator.') || task.error.code.startsWith('orchestration.'));
   if (orchestratorFailed && task.error) {
-    const turnId = `turn:orchestration:${task.taskId.value}:e${task.executionEpoch ?? 1}`;
-    byRole.orchestration = emptyRole('orchestration', 'task.correlate-or-create', turnId, `ctx:orchestration:${task.taskId.value}:e${task.executionEpoch ?? 1}`, 'failed', {
-      state: 'present',
-      code: task.error.code,
-      message: task.error.message,
-      owner: task.error.ownerId,
-      retryable: task.error.retryable,
+    byRole.orchestration = emptyRole('orchestration', 'task.correlate-or-create', `turn:orchestration:${task.taskId.value}:e${task.executionEpoch ?? 1}`, `ctx:orchestration:${task.taskId.value}:e${task.executionEpoch ?? 1}`, 'failed', {
+      state: 'present', code: task.error.code, message: task.error.message, owner: task.error.ownerId, retryable: task.error.retryable,
       readonlyNextActionHint: task.error.nextAction || '只读核对 Planner 决策 JSON 结构并在新轮次重新提交',
     });
   } else if (admission !== undefined || task.orchestrated === true || planRevisions.length > 0 || task.state !== 'created') {
     const orchRunning = task.state === 'running' && task.currentNode === 'orchestration.plan';
-    const turnId = `turn:orchestration:${task.taskId.value}:r${planRevisions.length || 1}`;
-    byRole.orchestration = emptyRole('orchestration', 'task.correlate-or-create', turnId, latestPlanStep?.contextIsolation.contextRootId ?? `ctx:orchestration:${task.taskId.value}:r${planRevisions.length || 1}`, orchRunning ? 'active' : 'completed', { state: 'none' });
+    byRole.orchestration = emptyRole('orchestration', 'task.correlate-or-create', `turn:orchestration:${task.taskId.value}:r${planRevisions.length || 1}`,
+      latestPlanStep?.contextIsolation.contextRootId ?? `ctx:orchestration:${task.taskId.value}:r${planRevisions.length || 1}`, orchRunning ? 'active' : 'completed', { state: 'none' });
   }
-
-  const nonOrchEvents = task.events.filter((event) => event.ownerId !== 'humanagent.runtime.implicit-orchestrator');
-  if (!orchestratorFailed && (task.operationId !== undefined || nonOrchEvents.length > 0)) {
+  if (!orchestratorFailed && (task.operationId !== undefined || task.events.some((e) => e.ownerId !== 'humanagent.runtime.implicit-orchestrator'))) {
     const execRunning = task.state === 'running' || task.state === 'settling';
     const execFailed = (task.state === 'failed' || task.state === 'blocked') && task.error !== undefined;
-    const turnId = latestTurnId(task) ?? `turn:execution:${task.operationId ?? task.taskId.value}`;
-    byRole.execution = emptyRole('execution', 'pipeline.execute', turnId, latestPlanStep?.contextIsolation.contextRootId ?? `ctx:execution:${task.operationId ?? task.taskId.value}:${task.executionEpoch ?? 1}`, execRunning ? 'active' : execFailed ? 'failed' : 'completed', execFailed && task.error ? {
-      state: 'present', code: task.error.code, message: task.error.message, owner: task.error.ownerId, retryable: task.error.retryable,
-      readonlyNextActionHint: task.error.nextAction || '只读查看 Provider 或工具错误证据后在新操作中重试',
-    } : { state: 'none' });
+    byRole.execution = emptyRole('execution', 'pipeline.execute', latestTurnId(task) ?? `turn:execution:${task.operationId ?? task.taskId.value}`,
+      latestPlanStep?.contextIsolation.contextRootId ?? `ctx:execution:${task.operationId ?? task.taskId.value}:${task.executionEpoch ?? 1}`,
+      execRunning ? 'active' : execFailed ? 'failed' : 'completed',
+      execFailed && task.error ? { state: 'present', code: task.error.code, message: task.error.message, owner: task.error.ownerId, retryable: task.error.retryable, readonlyNextActionHint: task.error.nextAction || '只读查看 Provider 或工具错误证据后在新操作中重试' } : { state: 'none' });
   }
-
   const reviewStep = planRevisions.flatMap((rev) => rev.steps).find((step) => step.targetAgentRole === 'review' && step.state !== 'pending');
   if (task.checkpoint !== undefined || (publicOutput?.state === 'committed' && publicOutput.commits.length > 0) || reviewStep !== undefined) {
     const reviewFailed = reviewStep?.state === 'failed';
-    const turnId = task.checkpoint ? `turn:review:${task.checkpoint.checkpointId}` : `turn:review:${task.taskId.value}`;
-    byRole.review = emptyRole('review', 'settle', turnId, reviewStep?.contextIsolation.contextRootId ?? `ctx:review:${task.taskId.value}`, task.state === 'settling' ? 'active' : reviewFailed ? 'failed' : 'completed', reviewFailed ? {
-      state: 'present', code: 'review.step.failed', message: reviewStep?.objective || '审核未通过', owner: 'humanagent.runtime.review', retryable: false,
-      readonlyNextActionHint: '只读核对审核结论与 checkpoint 证据，无需在观测面触发重试',
-    } : { state: 'none' });
+    byRole.review = emptyRole('review', 'settle', task.checkpoint ? `turn:review:${task.checkpoint.checkpointId}` : `turn:review:${task.taskId.value}`,
+      reviewStep?.contextIsolation.contextRootId ?? `ctx:review:${task.taskId.value}`, task.state === 'settling' ? 'active' : reviewFailed ? 'failed' : 'completed',
+      reviewFailed ? { state: 'present', code: 'review.step.failed', message: reviewStep?.objective || '审核未通过', owner: 'humanagent.runtime.review', retryable: false, readonlyNextActionHint: '只读核对审核结论与 checkpoint 证据，无需在观测面触发重试' } : { state: 'none' });
   }
-
-  const memoryCandidates = (debugContext?.memoryCandidates ?? []).filter((candidate) => candidate.taskId === task.taskId.value);
-  const rejectedCandidate = memoryCandidates.find((candidate) => candidate.state === 'rejected');
+  const memoryCandidates = (debugContext?.memoryCandidates ?? []).filter((c) => c.taskId === task.taskId.value);
+  const rejectedCandidate = memoryCandidates.find((c) => c.state === 'rejected');
   if (rejectedCandidate || memoryCandidates.length > 0) {
-    const turnId = rejectedCandidate ? `turn:memory:${rejectedCandidate.candidateId}` : `turn:memory:${task.taskId.value}`;
-    byRole.memory = emptyRole('memory', 'memory.agent', turnId, `ctx:memory:${task.taskId.value}`, rejectedCandidate ? 'rejected' : 'completed', rejectedCandidate ? {
-      state: 'present', code: 'memory.candidate.rejected', message: rejectedCandidate.summary || '经验候选未通过准入或被拒绝', owner: 'humanagent.runtime.memory', retryable: false,
-      readonlyNextActionHint: '只读核对被拒经验候选的证据引用与去重规则，无需在观测面触发写操作',
-    } : { state: 'none' });
+    byRole.memory = emptyRole('memory', 'memory.agent', rejectedCandidate ? `turn:memory:${rejectedCandidate.candidateId}` : `turn:memory:${task.taskId.value}`,
+      `ctx:memory:${task.taskId.value}`, rejectedCandidate ? 'rejected' : 'completed',
+      rejectedCandidate ? { state: 'present', code: 'memory.candidate.rejected', message: rejectedCandidate.summary || '经验候选未通过准入或被拒绝', owner: 'humanagent.runtime.memory', retryable: false, readonlyNextActionHint: '只读核对被拒经验候选的证据引用与去重规则，无需在观测面触发写操作' } : { state: 'none' });
   }
-
   if (debugContext?.roleOverrides) {
     for (const [role, override] of Object.entries(debugContext.roleOverrides) as [AgentRoleId, ObservationAgentDebugRoleInput | undefined][]) {
       if (override) byRole[role] = override;
@@ -6291,6 +6175,21 @@ export class UiRuntimeService {
     return undefined;
   }
 
+  private recordReadSelector(
+    readSelectors: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }> | undefined,
+    rawTaskId: string,
+    execution: Pick<RuntimeTaskSnapshot, 'taskId' | 'operationId' | 'executionEpoch'>,
+  ): void {
+    if (!readSelectors) return;
+    const selector = {
+      executionTaskId: execution.taskId.value,
+      ...(execution.operationId === undefined ? {} : { expectedOperationId: execution.operationId }),
+      ...(execution.executionEpoch === undefined ? {} : { expectedExecutionEpoch: execution.executionEpoch }),
+    };
+    readSelectors.set(rawTaskId, selector);
+    readSelectors.set(execution.taskId.value, selector);
+  }
+
   private explicitTaskResultReader(
     interaction: ExplicitInteractionSnapshot,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
@@ -6299,13 +6198,7 @@ export class UiRuntimeService {
       const { task, execution, ambiguous } = await this.explicitTaskTarget(interaction, rawTaskId);
       if (execution === undefined) return { taskId: rawTaskId, title: task.title, status: task.state,
         publicationState: 'ambiguous', executionTaskIds: ambiguous, commits: [], resultAvailable: false };
-      const selector = {
-        executionTaskId: execution.taskId.value,
-        ...(execution.operationId === undefined ? {} : { expectedOperationId: execution.operationId }),
-        ...(execution.executionEpoch === undefined ? {} : { expectedExecutionEpoch: execution.executionEpoch }),
-      };
-      readSelectors?.set(rawTaskId, selector);
-      readSelectors?.set(execution.taskId.value, selector);
+      this.recordReadSelector(readSelectors, rawTaskId, execution);
       const binding = publicOutputBindingFor(execution, this.options.organId);
       const result = selectProductOutput(await this.authoritativePublicOutputForTask(execution.taskId), binding);
       return { taskId: rawTaskId, title: task.title, executionTaskId: execution.taskId.value, status: execution.state,
@@ -6319,56 +6212,25 @@ export class UiRuntimeService {
   ): (taskId: string) => Promise<unknown> {
     return async (rawTaskId) => {
       const { task, execution, ambiguous } = await this.explicitTaskTarget(interaction, rawTaskId);
-      if (execution === undefined) {
-        return {
-          taskId: rawTaskId,
-          title: task.title,
-          status: task.state,
-          ambiguous: true,
-          executionTaskIds: ambiguous,
-        };
-      }
-      readSelectors?.set(rawTaskId, {
-        executionTaskId: execution.taskId.value,
-        ...(execution.operationId === undefined ? {} : { expectedOperationId: execution.operationId }),
-        ...(execution.executionEpoch === undefined ? {} : { expectedExecutionEpoch: execution.executionEpoch }),
-      });
-      readSelectors?.set(execution.taskId.value, {
-        executionTaskId: execution.taskId.value,
-        ...(execution.operationId === undefined ? {} : { expectedOperationId: execution.operationId }),
-        ...(execution.executionEpoch === undefined ? {} : { expectedExecutionEpoch: execution.executionEpoch }),
-      });
+      if (execution === undefined) return { taskId: rawTaskId, title: task.title, status: task.state, ambiguous: true, executionTaskIds: ambiguous };
+      this.recordReadSelector(readSelectors, rawTaskId, execution);
       const diagnosis = this.diagnoseTask(execution.taskId);
       const binding = publicOutputBindingFor(execution, this.options.organId);
       const outputView = selectProductOutput(await this.authoritativePublicOutputForTask(execution.taskId), binding);
       return {
-        taskId: rawTaskId,
-        executionTaskId: execution.taskId.value,
-        title: diagnosis.title,
-        status: diagnosis.state,
-        currentState: diagnosis.currentState,
-        nextStep: diagnosis.nextStep,
-        allowedActions: diagnosis.allowedActions,
-        blockerCategory: diagnosis.blockerCategory,
-        hasVerifiedDeliverable: diagnosis.hasVerifiedDeliverable,
-        hasUnknownMutatingEffect: diagnosis.hasUnknownMutatingEffect,
-        hasPendingStop: diagnosis.hasPendingStop,
+        taskId: rawTaskId, executionTaskId: execution.taskId.value, title: diagnosis.title, status: diagnosis.state,
+        currentState: diagnosis.currentState, nextStep: diagnosis.nextStep, allowedActions: diagnosis.allowedActions,
+        blockerCategory: diagnosis.blockerCategory, hasVerifiedDeliverable: diagnosis.hasVerifiedDeliverable,
+        hasUnknownMutatingEffect: diagnosis.hasUnknownMutatingEffect, hasPendingStop: diagnosis.hasPendingStop,
         recommendedSteps: diagnosis.recommendedSteps,
         ...(diagnosis.deliverableSummary === undefined ? {} : { deliverableSummary: diagnosis.deliverableSummary }),
         publicationState: outputView.publication?.state ?? diagnosis.publicOutputState ?? 'unavailable',
         resultAvailable: outputView.resultAvailable,
-        ...(diagnosis.checkpoint === undefined
-          ? {}
-          : {
-              checkpointOutcome: diagnosis.checkpoint.outcome,
-              checkpointSummary: diagnosis.checkpoint.summary,
-              ...(diagnosis.checkpoint.recoveryOutcome === undefined
-                ? {}
-                : { recoveryOutcome: diagnosis.checkpoint.recoveryOutcome }),
-              ...(diagnosis.checkpoint.heldUnknownCalls === undefined
-                ? {}
-                : { heldUnknownCalls: diagnosis.checkpoint.heldUnknownCalls }),
-            }),
+        ...(diagnosis.checkpoint === undefined ? {} : {
+          checkpointOutcome: diagnosis.checkpoint.outcome, checkpointSummary: diagnosis.checkpoint.summary,
+          ...(diagnosis.checkpoint.recoveryOutcome === undefined ? {} : { recoveryOutcome: diagnosis.checkpoint.recoveryOutcome }),
+          ...(diagnosis.checkpoint.heldUnknownCalls === undefined ? {} : { heldUnknownCalls: diagnosis.checkpoint.heldUnknownCalls }),
+        }),
         ...(diagnosis.error === undefined ? {} : { error: diagnosis.error }),
         recentEvents: diagnosis.recentEvents,
         ...(diagnosis.inputRequest === undefined ? {} : { inputRequest: diagnosis.inputRequest }),
@@ -6971,27 +6833,14 @@ export class UiRuntimeService {
       const outcome = await this.resolveTaskBlocker(resolved.execution.taskId, {
         ...(input.resolution === undefined ? {} : { resolution: input.resolution }),
       });
-      readSelectors?.set(input.taskId, {
-        executionTaskId: resolved.execution.taskId.value,
-        ...(outcome.snapshot.operationId === undefined ? {} : { expectedOperationId: outcome.snapshot.operationId }),
-        ...(outcome.snapshot.executionEpoch === undefined ? {} : { expectedExecutionEpoch: outcome.snapshot.executionEpoch }),
-      });
-      readSelectors?.set(resolved.execution.taskId.value, {
-        executionTaskId: resolved.execution.taskId.value,
-        ...(outcome.snapshot.operationId === undefined ? {} : { expectedOperationId: outcome.snapshot.operationId }),
-        ...(outcome.snapshot.executionEpoch === undefined ? {} : { expectedExecutionEpoch: outcome.snapshot.executionEpoch }),
+      this.recordReadSelector(readSelectors, input.taskId, {
+        taskId: resolved.execution.taskId, operationId: outcome.snapshot.operationId, executionEpoch: outcome.snapshot.executionEpoch,
       });
       return {
-        taskId: input.taskId,
-        executionTaskId: resolved.execution.taskId.value,
-        title: outcome.snapshot.title,
-        status: outcome.snapshot.state,
-        resolved: outcome.resolved,
-        actionTaken: outcome.actionTaken,
-        message: outcome.message,
-        blockerCategory: outcome.diagnosis.blockerCategory,
-        hasVerifiedDeliverable: outcome.diagnosis.hasVerifiedDeliverable,
-        nextStep: outcome.snapshot.nextStep,
+        taskId: input.taskId, executionTaskId: resolved.execution.taskId.value, title: outcome.snapshot.title,
+        status: outcome.snapshot.state, resolved: outcome.resolved, actionTaken: outcome.actionTaken,
+        message: outcome.message, blockerCategory: outcome.diagnosis.blockerCategory,
+        hasVerifiedDeliverable: outcome.diagnosis.hasVerifiedDeliverable, nextStep: outcome.snapshot.nextStep,
         allowedActions: outcome.snapshot.allowedActions,
       };
     };

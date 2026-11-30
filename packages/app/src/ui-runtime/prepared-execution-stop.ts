@@ -274,49 +274,33 @@ const findRequestedByOperation = (records: readonly JournalRecord[], taskId: Tas
   findRequested(records, (e) => sameScopedId(e.fact.allocation.taskId, taskId) && sameScopedId(e.fact.allocation.operationId, operationId),
     'the Organ Journal contains more than one prepared-stop request for the same parent operation');
 
+function byFactKind<K extends PreparedExecutionStopFact['kind']>(
+  entries: readonly FactEntry[],
+  kind: K,
+  predicate: (fact: Extract<PreparedExecutionStopFact, { readonly kind: K }>) => boolean = () => true,
+): FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: K }>>[] {
+  return entries.filter(
+    (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: K }>> =>
+      entry.fact.kind === kind && predicate(entry.fact as Extract<PreparedExecutionStopFact, { readonly kind: K }>),
+  );
+}
+
 function collectBundle(
   records: readonly JournalRecord[],
   requested: FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>>,
 ): PreparedStopBundle {
   const entries = records.map(factEntry).filter((entry): entry is FactEntry => entry !== null);
-  const preparationEntered = entries.filter(
-    (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'preparation-entered' }>> =>
-      entry.fact.kind === 'preparation-entered' && sameAllocation(entry.fact.allocation, requested.fact.allocation),
-  );
-  const preparationIds = new Set(preparationEntered.map((entry) => entry.ref.commitId));
-  const resourceAcquired = entries.filter(
-    (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-acquired' }>> =>
-      entry.fact.kind === 'resource-acquired'
-      && preparationIds.has(entry.fact.resource.preparation.commitId),
-  );
-  const acquisitionIds = new Set(resourceAcquired.map((entry) => entry.ref.commitId));
-  const resourceClosed = entries.filter(
-    (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-closed' }>> =>
-      entry.fact.kind === 'resource-closed'
-      && acquisitionIds.has(entry.fact.acquisition.commitId),
-  );
-  const preparationLeft = entries.filter(
-    (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'preparation-left' }>> =>
-      entry.fact.kind === 'preparation-left'
-      && preparationIds.has(entry.fact.preparation.commitId),
-  );
-  const settled = entries.filter(
-    (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'settled' }>> =>
-      entry.fact.kind === 'settled' && entry.fact.request.commitId === requested.ref.commitId,
-  );
-  if (settled.length > 1) {
-    throw stopError(
-      'prepared-execution-stop.settlement-conflict',
-      'the Organ Journal contains more than one settlement for the same prepared-stop request',
-      'reconcile the duplicate settlement before reading it',
-    );
-  }
+  const preparationEntered = byFactKind(entries, 'preparation-entered', (f) => sameAllocation(f.allocation, requested.fact.allocation));
+  const prepIds = new Set(preparationEntered.map((e) => e.ref.commitId));
+  const resourceAcquired = byFactKind(entries, 'resource-acquired', (f) => prepIds.has(f.resource.preparation.commitId));
+  const acqIds = new Set(resourceAcquired.map((e) => e.ref.commitId));
+  const resourceClosed = byFactKind(entries, 'resource-closed', (f) => acqIds.has(f.acquisition.commitId));
+  const preparationLeft = byFactKind(entries, 'preparation-left', (f) => prepIds.has(f.preparation.commitId));
+  const settled = byFactKind(entries, 'settled', (f) => f.request.commitId === requested.ref.commitId);
+  assertStop(settled.length <= 1, 'prepared-execution-stop.settlement-conflict',
+    'the Organ Journal contains more than one settlement for the same prepared-stop request', 'reconcile the duplicate settlement before reading it');
   return {
-    requested,
-    preparationEntered,
-    resourceAcquired,
-    resourceClosed,
-    preparationLeft,
+    requested, preparationEntered, resourceAcquired, resourceClosed, preparationLeft,
     settled: settled[0] ?? null,
     entries: [requested, ...preparationEntered, ...resourceAcquired, ...resourceClosed, ...preparationLeft, ...settled]
       .sort((left, right) => left.ref.journalSeq - right.ref.journalSeq),
@@ -402,9 +386,6 @@ export class PreparedExecutionStop {
   constructor(input: {
     readonly journal: JsonlOrganJournal;
     readonly taskJournal: RuntimeTaskJournalPort;
-    // The producer only ever drives the Gateway control owner. Typing the
-    // dependency as its exact gateway keeps one admission instance shared with
-    // the service-level admission instead of requiring a second owner.
     readonly admission: Pick<ReturnType<typeof createExecutionAdmission>, 'gateway'>;
   }) {
     this.journal = input.journal;
@@ -412,508 +393,35 @@ export class PreparedExecutionStop {
     this.admission = input.admission;
   }
 
-  async request(input: {
-    readonly allocation: RuntimeExecutionAllocation;
-    readonly checkpoint: PreparedExecutionStopCheckpointCandidate;
-  }): Promise<JournalCommitRef> {
-    const preparedInput = readPreparedExecutionInput(this.taskJournal, input.allocation);
-    const inputDigest = executionAdmissionInputDigest(input.allocation, preparedInput);
-    const key = executionKey(input.allocation);
-    return await runExclusive(this.gates, key, async () => {
-      const commitId = commitIdFor(input.allocation, 'requested');
-      return await this.journal.transaction(
-        ({ records }) => {
-          const existing = records
-            .map(factEntry)
-            .find((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'requested' }>> =>
-              entry?.fact.kind === 'requested' && entry.ref.commitId === commitId);
-          if (existing !== undefined) {
-            if (!sameAllocation(existing.fact.allocation, input.allocation)
-              || existing.fact.inputDigest !== inputDigest
-              || canonicalJsonStringify(existing.fact.checkpoint) !== canonicalJsonStringify(input.checkpoint)) {
-              throw stopError(
-                'prepared-execution-stop.request-conflict',
-                'the prepared-stop request conflicts with the committed checkpoint or immutable input identity',
-                'retry with the original checkpoint and retained allocation input',
-              );
-            }
-            return { kind: 'existing' as const, ref: existing.ref };
-          }
-          const selector = {
-            taskId: input.allocation.taskId,
-            operationId: input.allocation.operationId,
-            executionEpoch: input.allocation.executionEpoch,
-          };
-          const sameSelector = findRequestedBySelector(records, selector);
-          if (sameSelector !== null && !sameAllocation(sameSelector.fact.allocation, input.allocation)) {
-            throw stopError(
-              'prepared-execution-stop.request-conflict',
-              'the prepared-stop request identity already belongs to another allocation',
-              'retry with the original retained allocation',
-            );
-          }
-          return { kind: 'append' as const, commitId };
-        },
-        async (plan, append) => {
-          if (plan.kind === 'existing') return plan.ref;
-          const record = await append({
-            commitId: plan.commitId,
-            kind: 'event',
-            scope: input.allocation.scope,
-            payload: {
-              kind: PAYLOAD_KIND,
-              fact: {
-                kind: 'requested',
-                allocation: input.allocation,
-                inputDigest,
-                checkpoint: input.checkpoint,
-              } satisfies PreparedExecutionStopFact,
-            },
-          });
-          return commitRef(record);
-        },
-      );
-    });
-  }
-
-  async read(selector: PreparedExecutionStopSelector): Promise<PreparedExecutionStopReadback> {
-    const records = await this.journal.replay();
-    const requested = findRequestedBySelector(records, selector);
-    if (requested === null) return { state: 'absent' };
-    const bundle = collectBundle(records, requested);
-    if (bundle.settled !== null) {
-      return {
-        state: 'settled',
-        request: bundle.settled.fact.request,
-        allocation: requested.fact.allocation,
-        checkpoint: requested.fact.checkpoint,
-        settlement: bundle.settled.ref,
-        fact: bundle.settled.fact,
-        recoveryStateRef: evidenceFor(bundle.settled.ref, requested.fact.allocation.scope),
-      };
-    }
+  private settledResult(
+    allocation: RuntimeExecutionAllocation,
+    checkpoint: PreparedExecutionStopCheckpointCandidate,
+    settled: FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'settled' }>>,
+  ): Extract<PreparedExecutionStopReadback, { readonly state: 'settled' }> {
     return {
-      state: 'pending',
-      request: requested.ref,
-      allocation: requested.fact.allocation,
-      checkpoint: requested.fact.checkpoint,
-      facts: bundle.entries.map((entry) => ({ ref: entry.ref, fact: entry.fact })),
+      state: 'settled',
+      request: settled.fact.request,
+      allocation,
+      checkpoint,
+      settlement: settled.ref,
+      fact: settled.fact,
+      recoveryStateRef: evidenceFor(settled.ref, allocation.scope),
     };
   }
 
-  async hasPreparedExecutionHistory(allocation: RuntimeExecutionAllocation): Promise<boolean> {
-    const records = await this.journal.replay();
-    if (findRegistration(records, allocation) !== null) return true;
-    return records
-      .map(factEntry)
-      .some((entry) => entry !== null
-        && entry.fact.kind === 'preparation-entered'
-        && sameAllocation(entry.fact.allocation, allocation));
-  }
-
-  async settle(selector: PreparedExecutionStopSelector): Promise<PreparedExecutionStopSettleResult> {
-    const initialRecords = await this.journal.replay();
-    const requested = findRequestedBySelector(initialRecords, selector);
-    if (requested === null) {
-      throw stopError(
-        'prepared-execution-stop.absent',
-        'no durable prepared-stop request exists for the selected execution',
-        'persist the prepared-stop request before settling it',
-      );
-    }
-    const key = executionKey(requested.fact.allocation);
-    // A fresh preparation that failed while its cleanup could not complete
-    // retains its lease and custody in `activePreparations`. Recover that exact
-    // preparation through the existing cleanup retry before entering the
-    // settlement gate; the retry reuses the original lease and never reselects
-    // a Provider, re-runs admission, or repeats an effect. A preparation whose
-    // callback is still active (not yet failed) falls through to the gate and
-    // stays `preparation-active`.
-    const retained = this.activePreparations.get(key);
-    if (retained !== undefined && retained.failed) {
-      await this.retryFailedPreparation(retained.lease);
-    }
-    return await runExclusive(this.gates, key, async () => {
-      const records = await this.journal.replay();
-      const currentRequested = findRequestedByCommit(records, requested.ref);
-      assertStop(currentRequested !== null, 'prepared-execution-stop.request-missing',
-        'the prepared-stop request disappeared during settlement', 'recover the Organ Journal before retrying settlement');
-      const bundle = collectBundle(records, currentRequested);
-      if (bundle.settled !== null) {
-        return {
-          state: 'settled',
-          request: bundle.settled.fact.request,
-          allocation: currentRequested.fact.allocation,
-          checkpoint: currentRequested.fact.checkpoint,
-          settlement: bundle.settled.ref,
-          fact: bundle.settled.fact,
-          recoveryStateRef: evidenceFor(bundle.settled.ref, currentRequested.fact.allocation.scope),
-        };
-      }
-      if (this.activePreparations.has(key)
-        || this.hasUnpublishedCustody(currentRequested.fact.allocation) !== null
-        || bundle.preparationEntered.length !== bundle.preparationLeft.length) {
-        return pending(
-          currentRequested.ref,
-          'preparation-active',
-          bundle.preparationEntered.map((entry) => entry.ref),
-          currentRequested.fact.allocation.scope,
-        );
-      }
-      const unclosed = bundle.resourceAcquired.filter((acquired) =>
-        !bundle.resourceClosed.some((closed) => closed.fact.acquisition.commitId === acquired.ref.commitId));
-      if (unclosed.length > 0) {
-        return pending(
-          currentRequested.ref,
-          'resource-unresolved',
-          unclosed.map((entry) => entry.ref),
-          currentRequested.fact.allocation.scope,
-        );
-      }
-      let owners = await this.resolveOwners(currentRequested.fact.allocation, records);
-      const ownerRefs = [owners.registration, owners.coverage, owners.parent, owners.turnBinding, owners.initialInput]
-        .filter((ref): ref is JournalCommitRef => ref !== null);
-      if (owners.registration !== null && (owners.coverage === null || owners.parent === null)) {
-        return pending(currentRequested.ref, 'admission-incomplete', ownerRefs, currentRequested.fact.allocation.scope);
-      }
-      if (owners.coverage !== null && owners.parent === null) {
-        return pending(currentRequested.ref, 'admission-incomplete', ownerRefs, currentRequested.fact.allocation.scope);
-      }
-      if (owners.turnBinding !== null && owners.initialInput === null) {
-        return pending(currentRequested.ref, 'turn-input-incomplete', ownerRefs, currentRequested.fact.allocation.scope);
-      }
-      if (owners.turnBinding !== null && owners.initialInput !== null) {
-        return pending(currentRequested.ref, 'effects-present', ownerRefs, currentRequested.fact.allocation.scope);
-      }
-      if (owners.parent !== null) {
-        const control = await this.admission.gateway.readControl({
-          scope: currentRequested.fact.allocation.scope,
-          agentRuntimeId: currentRequested.fact.allocation.runtimeId,
-          harnessExecutionEpoch: currentRequested.fact.allocation.executionEpoch,
-        });
-        if (control.state !== 'complete') {
-          return pending(currentRequested.ref, 'admission-incomplete', ownerRefs, currentRequested.fact.allocation.scope);
-        }
-        if (control.operations.length !== 1) {
-          return pending(currentRequested.ref, 'effects-present', ownerRefs, currentRequested.fact.allocation.scope);
-        }
-        await this.cancelParentControl(currentRequested.fact.allocation, owners.parent);
-        owners = await this.resolveOwners(currentRequested.fact.allocation, await this.journal.replay());
-      }
-      return await this.commitSettlement(selector, currentRequested.ref, owners, bundle);
-    });
-  }
-
-  /**
-   * Requests and settles cancellation of one admitted parent through the same
-   * Gateway control path, then reads back the actual cancelled parent and its
-   * refreshed commit. The trusted settlement callback is invoked only by
-   * `settleCancellation`; the callback verifies proof without reentering this
-   * producer gate or requesting cancellation again.
-   */
-  private async cancelParentControl(
-    allocation: RuntimeExecutionAllocation,
-    parent: JournalCommitRef,
-  ): Promise<void> {
-    const control = await this.admission.gateway.readControl({
-      scope: allocation.scope,
-      agentRuntimeId: allocation.runtimeId,
-      harnessExecutionEpoch: allocation.executionEpoch,
-    });
-    if (control.state !== 'complete') {
-      throw stopError(
-        'prepared-execution-stop.control-unknown',
-        `operation control coverage is unknown: ${control.reason}`,
-        'complete the physical operation-control coverage before cancelling the admitted parent',
-      );
-    }
-    const index = control.operations.findIndex((operation) => sameScopedId(operation.intent.operationId, allocation.operationId));
-    if (index < 0 || !sameRef(control.operationCommits[index]!, parent)) {
-      throw stopError(
-        'prepared-execution-stop.parent-stale',
-        'the admitted parent control advanced beyond the settled parent commit',
-        're-read the actual parent control before cancelling the admitted parent',
-      );
-    }
-    const status = control.operations[index]!.status;
-    if (status === 'accepted') await this.admission.gateway.requestCancel(allocation.operationId);
-    if (status === 'accepted' || status === 'cancel_requested') {
-      await this.admission.gateway.settleCancellation(allocation.operationId);
-    }
-    const snapshot = await this.admission.gateway.readControl({
-      scope: allocation.scope,
-      agentRuntimeId: allocation.runtimeId,
-      harnessExecutionEpoch: allocation.executionEpoch,
-    });
-    if (snapshot.state !== 'complete' || snapshot.operations.length !== 1
-      || !sameScopedId(snapshot.operations[0]!.intent.operationId, allocation.operationId)
-      || snapshot.operations[0]!.status !== 'cancelled') {
-      throw stopError(
-        'prepared-execution-stop.cancel-readback-missing',
-        `the admitted parent did not read back as cancelled (prior status: ${status})`,
-        'recover the operation control and read the actual cancelled parent before settling',
-      );
-    }
-  }
-
-  private async commitSettlement(
-    selector: PreparedExecutionStopSelector,
-    request: JournalCommitRef,
-    owners: OwnerRefs,
-    bundle: PreparedStopBundle,
-  ): Promise<PreparedExecutionStopSettleResult> {
-    const allocation = bundle.requested.fact.allocation;
-    const last = await this.journal.replay().then((records) => records.at(-1));
-    const cut = { journalSeq: last?.seq ?? 0, recordDigest: last?.recordDigest ?? null };
-    const fact: Extract<PreparedExecutionStopFact, { readonly kind: 'settled' }> = {
-      kind: 'settled',
-      request,
-      cut,
-      owners,
-      preparations: bundle.preparationEntered.map((entry) => entry.ref),
-      resourceClosures: bundle.resourceClosed.map((entry) => entry.ref),
-    };
-    await this.journal.transaction(
-      ({ records: current }) => {
-        const existingRequested = findRequestedByCommit(current, request);
-        if (existingRequested === null) {
-          throw stopError(
-            'prepared-execution-stop.request-missing',
-            'the prepared-stop request disappeared before settlement append',
-            'recover the Organ Journal before retrying settlement',
-          );
-        }
-        const existingSettlement = collectBundle(current, existingRequested).settled;
-        if (existingSettlement !== null) return { kind: 'existing' as const, ref: existingSettlement.ref };
-        const currentLast = current.at(-1);
-        if ((currentLast?.seq ?? 0) !== cut.journalSeq
-          || (currentLast?.recordDigest ?? null) !== cut.recordDigest) {
-          throw stopError(
-            'prepared-execution-stop.retry',
-            'the Organ Journal advanced while the prepared-stop settlement was being prepared',
-            'retry settlement against the verified prefix',
-          );
-        }
-        return { kind: 'append' as const, commitId: commitIdFor(allocation, 'settled') };
-      },
-      async (plan, append) => {
-        if (plan.kind === 'existing') return plan.ref;
-        const record = await append({
-          commitId: plan.commitId,
-          kind: 'event',
-          scope: allocation.scope,
-          payload: { kind: PAYLOAD_KIND, fact } satisfies { readonly kind: typeof PAYLOAD_KIND; readonly fact: PreparedExecutionStopFact },
-        });
-        return commitRef(record);
-      },
-    );
-    const readback = await this.read(selector);
-    if (readback.state !== 'settled') {
-      throw stopError(
-        'prepared-execution-stop.settlement-readback-missing',
-        'the prepared-stop settlement was appended but cannot be read back',
-        'recover the Organ Journal and read the exact settlement before publication',
-      );
-    }
-    return readback;
-  }
-
-  async withPreparation<T>(
-    allocation: RuntimeExecutionAllocation,
-    prepare: (lease: PreparedExecutionStopPreparationLease) => Promise<T>,
-  ): Promise<T> {
-    const key = executionKey(allocation);
-    let lease!: PreparedExecutionStopPreparationLease;
-    await runExclusive(this.gates, key, async () => {
-      const requested = findRequestedBySelector(await this.journal.replay(), {
-        taskId: allocation.taskId,
-        operationId: allocation.operationId,
-        executionEpoch: allocation.executionEpoch,
-      });
-      if (requested !== null) {
-        throw stopError(
-          'prepared-execution-stop.preparation-after-stop',
-          'the durable stop request was committed before preparation entry',
-          'do not advance preparation after a stop request; settle the retained allocation instead',
-        );
-      }
-      if (this.activePreparations.has(key)) {
-        throw stopError(
-          'prepared-execution-stop.preparation-active',
-          'a preparation join is already active for this execution',
-          'join the existing preparation lifecycle before starting another',
-        );
-      }
-      const entered = await this.journal.transaction(
-        ({ records }) => {
-          const existing = records
-            .map(factEntry)
-            .find((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'preparation-entered' }>> =>
-              entry?.fact.kind === 'preparation-entered' && sameAllocation(entry.fact.allocation, allocation));
-          if (existing !== undefined) {
-            throw stopError(
-              'prepared-execution-stop.preparation-retained',
-              'a prior preparation entry has no live join and cannot be replayed',
-              'resolve the retained preparation through its actual owner before retrying',
-            );
-          }
-          return { commitId: commitIdFor(allocation, 'preparation-entered') };
-        },
-        async (plan, append) => {
-          const record = await append({
-            commitId: plan.commitId,
-            kind: 'event',
-            scope: allocation.scope,
-            payload: {
-              kind: PAYLOAD_KIND,
-              fact: { kind: 'preparation-entered', allocation } satisfies PreparedExecutionStopFact,
-            },
-          });
-          return commitRef(record);
-        },
-      );
-      lease = new PreparedExecutionStopPreparationLease(allocation, entered);
-      leaseOwnership.set(lease, { producer: this, executionKey: key });
-      this.activePreparations.set(key, { lease, failed: false });
-    });
-
-    let result: T;
-    try {
-      result = await prepare(lease);
-    } catch (error) {
-      this.activePreparations.get(key)!.failed = true;
-      const cleanup = await this.attemptFailedCleanup(lease);
-      if (cleanup !== null) throw new PreparedExecutionStopPreparationFailure(lease, [error, cleanup]);
-      throw error;
-    }
-    const cleanup = await this.finishPreparation(lease, 'prepared');
-    if (cleanup !== null) {
-      this.activePreparations.get(key)!.failed = true;
-      throw new PreparedExecutionStopPreparationFailure(lease, [cleanup]);
-    }
-    return result;
-  }
-
-  async takeProvider(
+  private assertLease(
     lease: PreparedExecutionStopPreparationLease,
-    composition: AgentProviderComposition,
-  ): Promise<JournalCommitRef> {
+    requireActive = true,
+  ): LeaseOwnership {
     const ownership = leaseOwnership.get(lease);
-    if (ownership === undefined || ownership.producer !== this) {
-      throw stopError(
-        'prepared-execution-stop.lease-invalid',
-        'the preparation lease was not issued by this producer',
-        'use the exact lease handed to the active preparation callback',
-      );
+    assertStop(ownership !== undefined && ownership.producer === this, 'prepared-execution-stop.lease-invalid',
+      'the preparation lease was not issued by this producer', 'use the exact lease handed to the active preparation callback');
+    if (requireActive) {
+      const active = this.activePreparations.get(ownership.executionKey);
+      assertStop(active !== undefined && active.lease === lease, 'prepared-execution-stop.lease-inactive',
+        'the preparation lease is no longer joined to a live preparation', 'retain the Provider resource only through the active preparation callback');
     }
-    const active = this.activePreparations.get(ownership.executionKey);
-    if (active === undefined || active.lease !== lease) {
-      throw stopError(
-        'prepared-execution-stop.lease-inactive',
-        'the preparation lease is no longer joined to a live preparation',
-        'retain the Provider resource only through the active preparation callback',
-      );
-    }
-    return await runExclusive(this.gates, ownership.executionKey, async () => {
-      const commitId = commitIdFor(lease.allocation, `resource-acquired:${composition.binding.bindingId}`);
-      // Physical custody is installed before the fallible acquisition append,
-      // so a failed append still leaves the exact retained resource owned here.
-      const existingCustody = this.liveCustody.get(commitId);
-      if (existingCustody !== undefined
-        && (existingCustody.composition !== composition || existingCustody.lease !== lease)) {
-        throw stopError(
-          'prepared-execution-stop.custody-conflict',
-          'a different Provider composition already retains this acquisition identity',
-          'resolve the existing retained resource through its actual owner before retrying',
-        );
-      }
-      const custody = existingCustody ?? { lease, composition };
-      this.liveCustody.set(commitId, custody);
-      return await this.commitAcquisition(lease, commitId, custody);
-    });
-  }
-
-  /**
-   * Recovers one failed preparation whose physical custody is retained but
-   * whose acquisition/closure/left facts were never durably committed. It
-   * closes the actual retained Provider even while the Organ Journal is
-   * unavailable, records the real acquisition, the real closed receipt and the
-   * durable `preparation-left` once each becomes possible, and never runs a
-   * second physical close or a second business dispatch.
-   */
-  async retryFailedPreparation(lease: PreparedExecutionStopPreparationLease): Promise<void> {
-    const ownership = leaseOwnership.get(lease);
-    if (ownership?.producer !== this || this.activePreparations.get(ownership.executionKey)?.failed !== true) {
-      throw stopError('prepared-execution-stop.lease-inactive',
-        'cleanup retry requires the retained lease of an exited failed preparation',
-        'wait for preparation failure before explicitly retrying cleanup');
-    }
-    const cleanup = await this.attemptFailedCleanup(lease);
-    if (cleanup !== null) throw new PreparedExecutionStopPreparationFailure(lease, [cleanup]);
-  }
-
-  private async attemptFailedCleanup(lease: PreparedExecutionStopPreparationLease): Promise<unknown | null> {
-    const ownership = leaseOwnership.get(lease);
-    if (ownership === undefined || ownership.producer !== this) {
-      return stopError(
-        'prepared-execution-stop.lease-invalid',
-        'the preparation lease was not issued by this producer',
-        'retain the actual preparation lease before retrying its failed preparation',
-      );
-    }
-    const active = this.activePreparations.get(ownership.executionKey);
-    if (active === undefined || active.lease !== lease) {
-      return stopError(
-        'prepared-execution-stop.lease-inactive',
-        'the preparation lease is no longer joined to a live preparation',
-        'recover the retained preparation through its actual owner',
-      );
-    }
-    try {
-      await runExclusive(this.gates, ownership.executionKey, async () => {
-        await this.cleanupFailedCustody(lease);
-        await this.commitLeft(lease, 'failed');
-        this.activePreparations.delete(ownership.executionKey);
-        leaseOwnership.delete(lease);
-      });
-      return null;
-    } catch (error) {
-      return error;
-    }
-  }
-
-  /**
-   * Closes the retained physical custody for one failed preparation and commits
-   * its real acquisition and closure facts once each, without a second physical
-   * close or business dispatch. It deliberately closes the actual Provider
-   * before the acquisition append, so a Journal outage still releases the
-   * resource and the retry only has to persist the already-real facts.
-   */
-  private async cleanupFailedCustody(lease: PreparedExecutionStopPreparationLease): Promise<void> {
-    for (const [commitId, custody] of [...this.liveCustody.entries()]) {
-      if (custody.lease !== lease) continue;
-      await this.closePhysical(custody);
-      if (custody.acquisition === undefined) await this.commitAcquisition(lease, commitId, custody);
-      await this.commitClosure(lease, custody.acquisition!, custody);
-      this.liveCustody.delete(commitId);
-    }
-  }
-
-  private async closePhysical(
-    custody: ProviderCustody,
-  ): Promise<Awaited<ReturnType<AgentProviderComposition['port']['close']>>> {
-    if (custody.receipt !== undefined) return custody.receipt;
-    const receipt = await custody.composition.port.close(custody.composition.binding);
-    if (receipt.state !== 'closed') {
-      throw stopError(
-        'prepared-execution-stop.close-incomplete',
-        `provider ${custody.composition.binding.bindingId} close returned ${receipt.state}`,
-        'complete the actual Provider close before releasing ownership',
-        receipt.error,
-      );
-    }
-    custody.receipt = receipt;
-    return receipt;
+    return ownership;
   }
 
   private async appendFact(scope: ScopeRef, commitId: string, fact: PreparedExecutionStopFact): Promise<JournalCommitRef> {
@@ -926,23 +434,295 @@ export class PreparedExecutionStop {
     );
   }
 
+  private readClosedReceipt(records: readonly JournalRecord[], acquisition: JournalCommitRef): ProviderCloseResult | null {
+    const entries = records.map(factEntry).filter((entry): entry is FactEntry => entry !== null);
+    return byFactKind(entries, 'resource-closed', (f) => sameRef(f.acquisition, acquisition))[0]?.fact.receipt ?? null;
+  }
+
+  async request(input: {
+    readonly allocation: RuntimeExecutionAllocation;
+    readonly checkpoint: PreparedExecutionStopCheckpointCandidate;
+  }): Promise<JournalCommitRef> {
+    const inputDigest = executionAdmissionInputDigest(input.allocation, readPreparedExecutionInput(this.taskJournal, input.allocation));
+    return await runExclusive(this.gates, executionKey(input.allocation), async () => {
+      const commitId = commitIdFor(input.allocation, 'requested');
+      return await this.journal.transaction(
+        ({ records }) => {
+          const entries = records.map(factEntry).filter((entry): entry is FactEntry => entry !== null);
+          const existing = byFactKind(entries, 'requested').find((e) => e.ref.commitId === commitId);
+          if (existing !== undefined) {
+            assertStop(sameAllocation(existing.fact.allocation, input.allocation)
+              && existing.fact.inputDigest === inputDigest
+              && canonicalJsonStringify(existing.fact.checkpoint) === canonicalJsonStringify(input.checkpoint),
+              'prepared-execution-stop.request-conflict',
+              'the prepared-stop request conflicts with the committed checkpoint or immutable input identity',
+              'retry with the original checkpoint and retained allocation input');
+            return { kind: 'existing' as const, ref: existing.ref };
+          }
+          const sameSelector = findRequestedBySelector(records, {
+            taskId: input.allocation.taskId,
+            operationId: input.allocation.operationId,
+            executionEpoch: input.allocation.executionEpoch,
+          });
+          assertStop(sameSelector === null || sameAllocation(sameSelector.fact.allocation, input.allocation),
+            'prepared-execution-stop.request-conflict',
+            'the prepared-stop request identity already belongs to another allocation',
+            'retry with the original retained allocation');
+          return { kind: 'append' as const, commitId };
+        },
+        async (plan, append) => plan.kind === 'existing' ? plan.ref : commitRef(await append({
+          commitId: plan.commitId, kind: 'event', scope: input.allocation.scope,
+          payload: {
+            kind: PAYLOAD_KIND,
+            fact: { kind: 'requested', allocation: input.allocation, inputDigest, checkpoint: input.checkpoint } satisfies PreparedExecutionStopFact,
+          },
+        })),
+      );
+    });
+  }
+
+  async read(selector: PreparedExecutionStopSelector): Promise<PreparedExecutionStopReadback> {
+    const requested = findRequestedBySelector(await this.journal.replay(), selector);
+    if (requested === null) return { state: 'absent' };
+    const bundle = collectBundle(await this.journal.replay(), requested);
+    if (bundle.settled !== null) return this.settledResult(requested.fact.allocation, requested.fact.checkpoint, bundle.settled);
+    return {
+      state: 'pending', request: requested.ref, allocation: requested.fact.allocation,
+      checkpoint: requested.fact.checkpoint, facts: bundle.entries.map((entry) => ({ ref: entry.ref, fact: entry.fact })),
+    };
+  }
+
+  async hasPreparedExecutionHistory(allocation: RuntimeExecutionAllocation): Promise<boolean> {
+    const records = await this.journal.replay();
+    if (findRegistration(records, allocation) !== null) return true;
+    const entries = records.map(factEntry).filter((entry): entry is FactEntry => entry !== null);
+    return byFactKind(entries, 'preparation-entered', (f) => sameAllocation(f.allocation, allocation)).length > 0;
+  }
+
+  async settle(selector: PreparedExecutionStopSelector): Promise<PreparedExecutionStopSettleResult> {
+    const requested = findRequestedBySelector(await this.journal.replay(), selector);
+    assertStop(requested !== null, 'prepared-execution-stop.absent',
+      'no durable prepared-stop request exists for the selected execution', 'persist the prepared-stop request before settling it');
+    const key = executionKey(requested.fact.allocation);
+    const retained = this.activePreparations.get(key);
+    if (retained !== undefined && retained.failed) await this.retryFailedPreparation(retained.lease);
+    return await runExclusive(this.gates, key, async () => {
+      const records = await this.journal.replay();
+      const currentRequested = findRequestedByCommit(records, requested.ref);
+      assertStop(currentRequested !== null, 'prepared-execution-stop.request-missing',
+        'the prepared-stop request disappeared during settlement', 'recover the Organ Journal before retrying settlement');
+      const alloc = currentRequested.fact.allocation;
+      const bundle = collectBundle(records, currentRequested);
+      if (bundle.settled !== null) return this.settledResult(alloc, currentRequested.fact.checkpoint, bundle.settled);
+      if (this.activePreparations.has(key) || this.hasUnpublishedCustody(alloc) !== null
+        || bundle.preparationEntered.length !== bundle.preparationLeft.length) {
+        return pending(currentRequested.ref, 'preparation-active', bundle.preparationEntered.map((e) => e.ref), alloc.scope);
+      }
+      const unclosed = bundle.resourceAcquired.filter((acq) =>
+        !bundle.resourceClosed.some((closed) => closed.fact.acquisition.commitId === acq.ref.commitId));
+      if (unclosed.length > 0) {
+        return pending(currentRequested.ref, 'resource-unresolved', unclosed.map((e) => e.ref), alloc.scope);
+      }
+      let owners = await this.resolveOwners(alloc, records);
+      const ownerRefs = [owners.registration, owners.coverage, owners.parent, owners.turnBinding, owners.initialInput]
+        .filter((ref): ref is JournalCommitRef => ref !== null);
+      if ((owners.registration !== null && (owners.coverage === null || owners.parent === null))
+        || (owners.coverage !== null && owners.parent === null)) {
+        return pending(currentRequested.ref, 'admission-incomplete', ownerRefs, alloc.scope);
+      }
+      if (owners.turnBinding !== null) {
+        return pending(currentRequested.ref, owners.initialInput === null ? 'turn-input-incomplete' : 'effects-present', ownerRefs, alloc.scope);
+      }
+      if (owners.parent !== null) {
+        const control = await this.admission.gateway.readControl({
+          scope: alloc.scope, agentRuntimeId: alloc.runtimeId, harnessExecutionEpoch: alloc.executionEpoch,
+        });
+        if (control.state !== 'complete') return pending(currentRequested.ref, 'admission-incomplete', ownerRefs, alloc.scope);
+        if (control.operations.length !== 1) return pending(currentRequested.ref, 'effects-present', ownerRefs, alloc.scope);
+        await this.cancelParentControl(alloc, owners.parent);
+        owners = await this.resolveOwners(alloc, await this.journal.replay());
+      }
+      return await this.commitSettlement(selector, currentRequested.ref, owners, bundle);
+    });
+  }
+
+  private async cancelParentControl(allocation: RuntimeExecutionAllocation, parent: JournalCommitRef): Promise<void> {
+    const query = { scope: allocation.scope, agentRuntimeId: allocation.runtimeId, harnessExecutionEpoch: allocation.executionEpoch };
+    const control = await this.admission.gateway.readControl(query);
+    assertStop(control.state === 'complete', 'prepared-execution-stop.control-unknown',
+      `operation control coverage is unknown: ${control.state === 'complete' ? '' : control.reason}`,
+      'complete the physical operation-control coverage before cancelling the admitted parent');
+    const index = control.operations.findIndex((op) => sameScopedId(op.intent.operationId, allocation.operationId));
+    assertStop(index >= 0 && sameRef(control.operationCommits[index]!, parent), 'prepared-execution-stop.parent-stale',
+      'the admitted parent control advanced beyond the settled parent commit', 're-read the actual parent control before cancelling the admitted parent');
+    const status = control.operations[index]!.status;
+    if (status === 'accepted') await this.admission.gateway.requestCancel(allocation.operationId);
+    if (status === 'accepted' || status === 'cancel_requested') await this.admission.gateway.settleCancellation(allocation.operationId);
+    const snapshot = await this.admission.gateway.readControl(query);
+    assertStop(snapshot.state === 'complete' && snapshot.operations.length === 1
+      && sameScopedId(snapshot.operations[0]!.intent.operationId, allocation.operationId)
+      && snapshot.operations[0]!.status === 'cancelled',
+      'prepared-execution-stop.cancel-readback-missing',
+      `the admitted parent did not read back as cancelled (prior status: ${status})`,
+      'recover the operation control and read the actual cancelled parent before settling');
+  }
+
+  private async commitSettlement(
+    selector: PreparedExecutionStopSelector,
+    request: JournalCommitRef,
+    owners: OwnerRefs,
+    bundle: PreparedStopBundle,
+  ): Promise<PreparedExecutionStopSettleResult> {
+    const allocation = bundle.requested.fact.allocation;
+    const last = (await this.journal.replay()).at(-1);
+    const cut = { journalSeq: last?.seq ?? 0, recordDigest: last?.recordDigest ?? null };
+    const fact: Extract<PreparedExecutionStopFact, { readonly kind: 'settled' }> = {
+      kind: 'settled', request, cut, owners,
+      preparations: bundle.preparationEntered.map((e) => e.ref),
+      resourceClosures: bundle.resourceClosed.map((e) => e.ref),
+    };
+    await this.journal.transaction(
+      ({ records: current }) => {
+        const existingRequested = findRequestedByCommit(current, request);
+        assertStop(existingRequested !== null, 'prepared-execution-stop.request-missing',
+          'the prepared-stop request disappeared before settlement append', 'recover the Organ Journal before retrying settlement');
+        const existingSettlement = collectBundle(current, existingRequested).settled;
+        if (existingSettlement !== null) return { kind: 'existing' as const, ref: existingSettlement.ref };
+        const currentLast = current.at(-1);
+        assertStop((currentLast?.seq ?? 0) === cut.journalSeq && (currentLast?.recordDigest ?? null) === cut.recordDigest,
+          'prepared-execution-stop.retry', 'the Organ Journal advanced while the prepared-stop settlement was being prepared', 'retry settlement against the verified prefix');
+        return { kind: 'append' as const, commitId: commitIdFor(allocation, 'settled') };
+      },
+      async (plan, append) => plan.kind === 'existing' ? plan.ref : commitRef(await append({
+        commitId: plan.commitId, kind: 'event', scope: allocation.scope,
+        payload: { kind: PAYLOAD_KIND, fact } satisfies { readonly kind: typeof PAYLOAD_KIND; readonly fact: PreparedExecutionStopFact },
+      })),
+    );
+    const readback = await this.read(selector);
+    assertStop(readback.state === 'settled', 'prepared-execution-stop.settlement-readback-missing',
+      'the prepared-stop settlement was appended but cannot be read back', 'recover the Organ Journal and read the exact settlement before publication');
+    return readback;
+  }
+
+  async withPreparation<T>(
+    allocation: RuntimeExecutionAllocation,
+    prepare: (lease: PreparedExecutionStopPreparationLease) => Promise<T>,
+  ): Promise<T> {
+    const key = executionKey(allocation);
+    let lease!: PreparedExecutionStopPreparationLease;
+    await runExclusive(this.gates, key, async () => {
+      const requested = findRequestedBySelector(await this.journal.replay(), {
+        taskId: allocation.taskId, operationId: allocation.operationId, executionEpoch: allocation.executionEpoch,
+      });
+      assertStop(requested === null, 'prepared-execution-stop.preparation-after-stop',
+        'the durable stop request was committed before preparation entry', 'do not advance preparation after a stop request; settle the retained allocation instead');
+      assertStop(!this.activePreparations.has(key), 'prepared-execution-stop.preparation-active',
+        'a preparation join is already active for this execution', 'join the existing preparation lifecycle before starting another');
+      const entered = await this.journal.transaction(
+        ({ records }) => {
+          const entries = records.map(factEntry).filter((entry): entry is FactEntry => entry !== null);
+          assertStop(byFactKind(entries, 'preparation-entered', (f) => sameAllocation(f.allocation, allocation)).length === 0,
+            'prepared-execution-stop.preparation-retained', 'a prior preparation entry has no live join and cannot be replayed',
+            'resolve the retained preparation through its actual owner before retrying');
+          return { commitId: commitIdFor(allocation, 'preparation-entered') };
+        },
+        async (plan, append) => commitRef(await append({
+          commitId: plan.commitId, kind: 'event', scope: allocation.scope,
+          payload: { kind: PAYLOAD_KIND, fact: { kind: 'preparation-entered', allocation } satisfies PreparedExecutionStopFact },
+        })),
+      );
+      lease = new PreparedExecutionStopPreparationLease(allocation, entered);
+      leaseOwnership.set(lease, { producer: this, executionKey: key });
+      this.activePreparations.set(key, { lease, failed: false });
+    });
+
+    try {
+      const result = await prepare(lease);
+      const cleanup = await this.finishPreparation(lease, 'prepared');
+      if (cleanup !== null) {
+        this.activePreparations.get(key)!.failed = true;
+        throw new PreparedExecutionStopPreparationFailure(lease, [cleanup]);
+      }
+      return result;
+    } catch (error) {
+      const active = this.activePreparations.get(key);
+      if (active !== undefined && !active.failed) {
+        active.failed = true;
+        const cleanup = await this.attemptFailedCleanup(lease);
+        if (cleanup !== null) throw new PreparedExecutionStopPreparationFailure(lease, [error, cleanup]);
+      }
+      throw error;
+    }
+  }
+
+  async takeProvider(lease: PreparedExecutionStopPreparationLease, composition: AgentProviderComposition): Promise<JournalCommitRef> {
+    const ownership = this.assertLease(lease);
+    return await runExclusive(this.gates, ownership.executionKey, async () => {
+      const commitId = commitIdFor(lease.allocation, `resource-acquired:${composition.binding.bindingId}`);
+      const existingCustody = this.liveCustody.get(commitId);
+      assertStop(existingCustody === undefined || (existingCustody.composition === composition && existingCustody.lease === lease),
+        'prepared-execution-stop.custody-conflict', 'a different Provider composition already retains this acquisition identity',
+        'resolve the existing retained resource through its actual owner before retrying');
+      const custody = existingCustody ?? { lease, composition };
+      this.liveCustody.set(commitId, custody);
+      return await this.commitAcquisition(lease, commitId, custody);
+    });
+  }
+
+  async retryFailedPreparation(lease: PreparedExecutionStopPreparationLease): Promise<void> {
+    const ownership = leaseOwnership.get(lease);
+    assertStop(ownership?.producer === this && this.activePreparations.get(ownership.executionKey)?.failed === true,
+      'prepared-execution-stop.lease-inactive', 'cleanup retry requires the retained lease of an exited failed preparation',
+      'wait for preparation failure before explicitly retrying cleanup');
+    const cleanup = await this.attemptFailedCleanup(lease);
+    if (cleanup !== null) throw new PreparedExecutionStopPreparationFailure(lease, [cleanup]);
+  }
+
+  private async attemptFailedCleanup(lease: PreparedExecutionStopPreparationLease): Promise<unknown | null> {
+    try {
+      const ownership = this.assertLease(lease);
+      await runExclusive(this.gates, ownership.executionKey, async () => {
+        for (const [commitId, custody] of [...this.liveCustody.entries()]) {
+          if (custody.lease !== lease) continue;
+          await this.closePhysical(custody);
+          if (custody.acquisition === undefined) await this.commitAcquisition(lease, commitId, custody);
+          await this.commitClosure(lease, custody.acquisition!, custody);
+          this.liveCustody.delete(commitId);
+        }
+        await this.commitLeft(lease, 'failed');
+        this.activePreparations.delete(ownership.executionKey);
+        leaseOwnership.delete(lease);
+      });
+      return null;
+    } catch (error) {
+      return error;
+    }
+  }
+
+  private async closePhysical(custody: ProviderCustody): Promise<ProviderCloseResult> {
+    if (custody.receipt !== undefined) return custody.receipt;
+    const receipt = await custody.composition.port.close(custody.composition.binding);
+    if (receipt.state !== 'closed') {
+      throw stopError('prepared-execution-stop.close-incomplete',
+        `provider ${custody.composition.binding.bindingId} close returned ${receipt.state}`,
+        'complete the actual Provider close before releasing ownership', receipt.error);
+    }
+    custody.receipt = receipt;
+    return receipt;
+  }
+
   private async commitAcquisition(
-    lease: PreparedExecutionStopPreparationLease,
-    commitId: string,
-    custody: ProviderCustody,
+    lease: PreparedExecutionStopPreparationLease, commitId: string, custody: ProviderCustody,
   ): Promise<JournalCommitRef> {
     const ref = await this.appendFact(lease.allocation.scope, commitId, {
-      kind: 'resource-acquired',
-      resource: { preparation: lease.preparation, binding: custody.composition.binding },
+      kind: 'resource-acquired', resource: { preparation: lease.preparation, binding: custody.composition.binding },
     });
     custody.acquisition = ref;
     return ref;
   }
 
   private async commitClosure(
-    lease: PreparedExecutionStopPreparationLease,
-    acquisition: JournalCommitRef,
-    custody: ProviderCustody,
+    lease: PreparedExecutionStopPreparationLease, acquisition: JournalCommitRef, custody: ProviderCustody,
   ): Promise<JournalCommitRef> {
     const receipt = await this.closePhysical(custody);
     return await this.appendFact(lease.allocation.scope, commitIdFor(lease.allocation, `resource-closed:${acquisition.commitId}`), {
@@ -950,18 +730,14 @@ export class PreparedExecutionStop {
     });
   }
 
-  private async commitLeft(
-    lease: PreparedExecutionStopPreparationLease,
-    outcome: 'failed' | 'prepared',
-  ): Promise<void> {
+  private async commitLeft(lease: PreparedExecutionStopPreparationLease, outcome: 'failed' | 'prepared'): Promise<void> {
     await this.journal.transaction(
       ({ records }) => {
         const commitId = commitIdFor(lease.allocation, 'preparation-left');
         const existing = records.find((record) => record.commitId === commitId);
         if (existing === undefined) return { kind: 'append' as const, commitId };
         const entry = factEntry(existing);
-        assertStop(entry?.fact.kind === 'preparation-left'
-          && sameRef(entry.fact.preparation, lease.preparation)
+        assertStop(entry?.fact.kind === 'preparation-left' && sameRef(entry.fact.preparation, lease.preparation)
           && (entry.fact.outcome === 'prepared' || entry.fact.outcome === 'failed'),
           'prepared-execution-stop.preparation-mismatch',
           'the existing preparation-left does not resolve to this exact preparation',
@@ -980,343 +756,181 @@ export class PreparedExecutionStop {
 
   private hasUnpublishedCustody(allocation: RuntimeExecutionAllocation): ProviderCustody | null {
     for (const custody of this.liveCustody.values()) {
-      if (!sameAllocation(custody.lease.allocation, allocation)) continue;
-      if (custody.acquisition === undefined) return custody;
+      if (sameAllocation(custody.lease.allocation, allocation) && custody.acquisition === undefined) return custody;
     }
     return null;
   }
 
-  /**
-   * Trusted Gateway stop settlement for one exact admitted parent operation.
-   * It reads the exact durable operation control, validates the request
-   * identity/epoch/owner/lease, requires only actually closed prepared
-   * resources, and requires full physical control coverage with no turn. It
-   * never invokes Gateway cancellation itself, so the outer caller owns the
-   * real cancel/readback sequence.
-   */
   async settleParentStop(request: OperationStopSettlementRequest): Promise<OperationStopSettlementReceipt> {
     const records = await this.journal.replay();
     const requested = findRequestedByOperation(records, request.intent.taskId, request.intent.operationId);
     assertStop(requested !== null, 'prepared-execution-stop.absent',
       'no durable prepared-stop request exists for the admitted parent operation', 'persist the prepared-stop request before settling the admitted parent');
-    const allocation = requested.fact.allocation;
-    assertStop(sameScopedId(allocation.taskId, request.intent.taskId)
-      && sameScopedId(allocation.operationId, request.intent.operationId)
-      && request.intent.inputDigest === requested.fact.inputDigest
-      && allocation.inputRefs.includes(request.intent.inputRef)
-      && sameScope(request.intent.requestedScope, allocation.scope)
-      && sameScope(request.route.effectiveScope, allocation.scope)
-      && sameScopedId(request.route.operationId, allocation.operationId),
-      'prepared-execution-stop.request-mismatch', 'the stop settlement request identity does not match its durable prepared allocation', 'settle only the exact retained admitted parent operation');
+    const alloc = requested.fact.allocation;
+    assertStop(sameScopedId(alloc.taskId, request.intent.taskId) && sameScopedId(alloc.operationId, request.intent.operationId)
+      && request.intent.inputDigest === requested.fact.inputDigest && alloc.inputRefs.includes(request.intent.inputRef)
+      && sameScope(request.intent.requestedScope, alloc.scope) && sameScope(request.route.effectiveScope, alloc.scope)
+      && sameScopedId(request.route.operationId, alloc.operationId),
+      'prepared-execution-stop.request-mismatch', 'the stop settlement request identity does not match its durable prepared allocation',
+      'settle only the exact retained admitted parent operation');
     const bundle = collectBundle(records, requested);
-    const unclosed = bundle.resourceAcquired.filter((acquired) =>
-      !bundle.resourceClosed.some((closed) => closed.fact.acquisition.commitId === acquired.ref.commitId));
-    assertStop(!this.activePreparations.has(executionKey(allocation))
-      && this.hasUnpublishedCustody(allocation) === null
+    const unclosed = bundle.resourceAcquired.filter((acq) => !bundle.resourceClosed.some((c) => c.fact.acquisition.commitId === acq.ref.commitId));
+    assertStop(!this.activePreparations.has(executionKey(alloc)) && this.hasUnpublishedCustody(alloc) === null
       && bundle.preparationEntered.length === bundle.preparationLeft.length && unclosed.length === 0,
-      'prepared-execution-stop.resource-unresolved', 'the prepared stop cannot settle while a preparation or Provider resource is unresolved', 'close every acquired Provider resource before settling the admitted parent');
+      'prepared-execution-stop.resource-unresolved', 'the prepared stop cannot settle while a preparation or Provider resource is unresolved',
+      'close every acquired Provider resource before settling the admitted parent');
     const control = await this.admission.gateway.readControl({
-      scope: allocation.scope,
-      agentRuntimeId: allocation.runtimeId,
-      harnessExecutionEpoch: allocation.executionEpoch,
+      scope: alloc.scope, agentRuntimeId: alloc.runtimeId, harnessExecutionEpoch: alloc.executionEpoch,
     });
     assertStop(control.state === 'complete', 'prepared-execution-stop.control-unknown',
-      `operation control coverage is unknown: ${control.state === 'complete' ? '' : control.reason}`, 'complete the physical operation-control coverage before settling the admitted parent');
-    const index = control.operations.findIndex((operation) =>
-      sameScopedId(operation.intent.operationId, allocation.operationId));
+      `operation control coverage is unknown: ${control.state === 'complete' ? '' : control.reason}`,
+      'complete the physical operation-control coverage before settling the admitted parent');
+    const index = control.operations.findIndex((op) => sameScopedId(op.intent.operationId, alloc.operationId));
     assertStop(index >= 0, 'prepared-execution-stop.parent-missing',
       'the exact admitted parent is absent from operation control', 're-admit the parent through its actual owner before settling');
     assertStop(control.operations.length === 1, 'prepared-execution-stop.control-unbounded',
-      'operation control coverage contains operations beyond the exact admitted parent', 'settle child or additional operations through their own owners before the parent');
+      'operation control coverage contains operations beyond the exact admitted parent',
+      'settle child or additional operations through their own owners before the parent');
     const record = control.operations[index]!;
     const operationCommit = control.operationCommits[index]!;
-    const registration = findRegistration(records, allocation);
+    const registration = findRegistration(records, alloc);
     assertStop(registration !== null && sameRef(record.binding.admissionCommitRef, registration) && record.status === 'cancel_requested',
-      'prepared-execution-stop.admission-mismatch', 'the parent must be cancellation-requested under its exact durable business registration', 'request cancellation through the admitted parent Gateway before settlement');
-    assertStop(record.binding.agentRuntimeId === allocation.runtimeId
-      && record.binding.harnessExecutionEpoch === allocation.executionEpoch
-      && sameScopedId(record.binding.parentOperationId, allocation.operationId)
-      && sameScope(record.binding.scope, allocation.scope),
-      'prepared-execution-stop.admission-mismatch', 'the operation-control binding does not match the retained admitted allocation', 'repair the admission binding before settling the admitted parent');
+      'prepared-execution-stop.admission-mismatch', 'the parent must be cancellation-requested under its exact durable business registration',
+      'request cancellation through the admitted parent Gateway before settlement');
+    assertStop(record.binding.agentRuntimeId === alloc.runtimeId && record.binding.harnessExecutionEpoch === alloc.executionEpoch
+      && sameScopedId(record.binding.parentOperationId, alloc.operationId) && sameScope(record.binding.scope, alloc.scope),
+      'prepared-execution-stop.admission-mismatch', 'the operation-control binding does not match the retained admitted allocation',
+      'repair the admission binding before settling the admitted parent');
     assertStop(record.executionEpoch === request.executionEpoch, 'prepared-execution-stop.stale-epoch',
       'the stop settlement epoch is not the current Gateway operation epoch', 'settle the admitted parent at its current operation epoch');
     assertStop(canonicalJsonStringify(record.intent) === canonicalJsonStringify(request.intent)
       && canonicalJsonStringify(record.registration) === canonicalJsonStringify(request.registration)
       && canonicalJsonStringify(record.route) === canonicalJsonStringify(request.route),
-      'prepared-execution-stop.intent-mismatch', 'the stop settlement request does not match the durable admitted control', 'settle only the exact durable admitted parent control');
-    if (request.owner !== record.registration.owner) {
-      throw stopError(
-        'prepared-execution-stop.owner-mismatch',
-        'the stop settlement owner does not match the admitted parent registration owner',
-        'settle with the exact registration owner',
-      );
-    }
-    if (canonicalJsonStringify(request.lease ?? null) !== canonicalJsonStringify(record.lease ?? null)) {
-      throw stopError(
-        'prepared-execution-stop.lease-mismatch',
-        'the stop settlement lease does not match the admitted parent lease',
-        'settle with the exact admitted lease or none',
-      );
-    }
-    const taskScope = { organId: allocation.scope.organId, taskId: allocation.taskId };
-    const activeBindings = await listTaskActiveTurnBindings({ journal: this.journal, scope: taskScope });
-    const turn = activeBindings.find((entry) => activeTurnMatches(entry.binding, allocation));
+      'prepared-execution-stop.intent-mismatch', 'the stop settlement request does not match the durable admitted control',
+      'settle only the exact durable admitted parent control');
+    assertStop(request.owner === record.registration.owner, 'prepared-execution-stop.owner-mismatch',
+      'the stop settlement owner does not match the admitted parent registration owner', 'settle with the exact registration owner');
+    assertStop(canonicalJsonStringify(request.lease ?? null) === canonicalJsonStringify(record.lease ?? null),
+      'prepared-execution-stop.lease-mismatch', 'the stop settlement lease does not match the admitted parent lease',
+      'settle with the exact admitted lease or none');
+    const activeBindings = await listTaskActiveTurnBindings({ journal: this.journal, scope: { organId: alloc.scope.organId, taskId: alloc.taskId } });
+    const turn = activeBindings.find((entry) => activeTurnMatches(entry.binding, alloc));
     if (turn !== undefined) {
       decodeActiveTurnRecords(records, turn.binding.admittedTurn.turnId);
-      throw stopError(
-        'prepared-execution-stop.turn-open',
-        'the admitted parent has an opened turn owned by another settlement path',
-        'settle the opened turn through its actual initial-input or driver owner first',
-      );
+      throw stopError('prepared-execution-stop.turn-open', 'the admitted parent has an opened turn owned by another settlement path',
+        'settle the opened turn through its actual initial-input or driver owner first');
     }
-    const evidenceRefs = [
-      requested.ref,
-      ...bundle.resourceClosed.map((entry) => entry.ref),
-      control.coverageCommitRef,
-      operationCommit,
-    ].map((ref) => evidenceFor(ref, allocation.scope));
     return {
-      receiptId: `prepared-stop-settle:${allocation.operationId.value}:${request.executionEpoch}`,
-      operationId: request.intent.operationId,
-      taskId: request.intent.taskId,
-      executionEpoch: request.executionEpoch,
-      owner: request.owner,
+      receiptId: `prepared-stop-settle:${alloc.operationId.value}:${request.executionEpoch}`,
+      operationId: request.intent.operationId, taskId: request.intent.taskId,
+      executionEpoch: request.executionEpoch, owner: request.owner,
       ...(request.lease === undefined ? {} : { leaseId: request.lease.leaseId }),
-      stopped: true,
-      sideEffectState: 'none',
-      evidenceRefs,
+      stopped: true, sideEffectState: 'none',
+      evidenceRefs: [requested.ref, ...bundle.resourceClosed.map((e) => e.ref), control.coverageCommitRef, operationCommit]
+        .map((ref) => evidenceFor(ref, alloc.scope)),
     };
   }
 
   async closeProvider(acquisition: JournalCommitRef): Promise<JournalCommitRef> {
     const records = await this.journal.replay();
-    const acquisitionRecord = records.find((record) => record.commitId === acquisition.commitId);
-    if (acquisitionRecord === undefined) {
-      throw stopError(
-        'prepared-execution-stop.acquisition-missing',
-        'the Provider acquisition reference is absent from the Organ Journal',
-        'read the actual acquisition fact before closing its Provider resource',
-      );
-    }
-    const acquisitionEntry = factEntry(acquisitionRecord);
-    if (acquisitionEntry === null || acquisitionEntry.fact.kind !== 'resource-acquired'
-      || !sameRef(acquisitionEntry.ref, acquisition)) {
-      throw stopError(
-        'prepared-execution-stop.acquisition-mismatch',
-        'the Provider acquisition reference does not resolve to its exact acquisition fact',
-        'read the actual acquisition fact before closing its Provider resource',
-      );
-    }
-    const acquired = acquisitionEntry as FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-acquired' }>>;
-    const preparationRecord = records.find((record) => record.commitId === acquired.fact.resource.preparation.commitId);
-    const preparationEntry = preparationRecord === undefined ? null : factEntry(preparationRecord);
-    if (preparationEntry === null || preparationEntry.fact.kind !== 'preparation-entered'
-      || !sameRef(preparationEntry.ref, acquired.fact.resource.preparation)) {
-      throw stopError(
-        'prepared-execution-stop.preparation-mismatch',
-        'the Provider acquisition does not reference its exact preparation entry',
-        'reconcile the acquisition and preparation records before closing',
-      );
-    }
-    const prepared = preparationEntry as FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'preparation-entered' }>>;
-    const key = executionKey(prepared.fact.allocation);
-    return await runExclusive(this.gates, key, async () => {
-      const current = await this.journal.replay();
-      const existing = current
-        .map(factEntry)
-        .find((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-closed' }>> =>
-          entry?.fact.kind === 'resource-closed' && entry.fact.acquisition.commitId === acquisition.commitId);
-      if (existing !== undefined) return existing.ref;
-      const custody = this.liveCustody.get(acquisition.commitId);
-      if (custody === undefined) {
-        throw stopError(
-          'prepared-execution-stop.close-unresolved',
-          'the live Provider composition is not owned by this producer instance',
-          'join the original preparation owner or retain the unresolved resource responsibility',
-        );
+    const acqRecord = records.find((r) => r.commitId === acquisition.commitId);
+    assertStop(acqRecord !== undefined, 'prepared-execution-stop.acquisition-missing',
+      'the Provider acquisition reference is absent from the Organ Journal', 'read the actual acquisition fact before closing its Provider resource');
+    const acqEntry = factEntry(acqRecord);
+    assertStop(acqEntry !== null && acqEntry.fact.kind === 'resource-acquired' && sameRef(acqEntry.ref, acquisition),
+      'prepared-execution-stop.acquisition-mismatch', 'the Provider acquisition reference does not resolve to its exact acquisition fact',
+      'read the actual acquisition fact before closing its Provider resource');
+    const acquired = acqEntry as FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-acquired' }>>;
+    const prepRecord = records.find((r) => r.commitId === acquired.fact.resource.preparation.commitId);
+    const prepEntry = prepRecord === undefined ? null : factEntry(prepRecord);
+    assertStop(prepEntry !== null && prepEntry.fact.kind === 'preparation-entered' && sameRef(prepEntry.ref, acquired.fact.resource.preparation),
+      'prepared-execution-stop.preparation-mismatch', 'the Provider acquisition does not reference its exact preparation entry',
+      'reconcile the acquisition and preparation records before closing');
+    const prepared = prepEntry as FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'preparation-entered' }>>;
+    return await runExclusive(this.gates, executionKey(prepared.fact.allocation), async () => {
+      const existing = this.readClosedReceipt(await this.journal.replay(), acquisition);
+      if (existing !== null) {
+        const entries = (await this.journal.replay()).map(factEntry).filter((e): e is FactEntry => e !== null);
+        return byFactKind(entries, 'resource-closed', (f) => f.acquisition.commitId === acquisition.commitId)[0]!.ref;
       }
+      const custody = this.liveCustody.get(acquisition.commitId);
+      assertStop(custody !== undefined, 'prepared-execution-stop.close-unresolved',
+        'the live Provider composition is not owned by this producer instance',
+        'join the original preparation owner or retain the unresolved resource responsibility');
       custody.acquisition ??= acquisition;
       const receipt = await this.closePhysical(custody);
       const commitId = commitIdFor(prepared.fact.allocation, `resource-closed:${acquisition.commitId}`);
       const ref = await this.journal.transaction(
-        ({ records: currentRecords }) => {
-          const closed = currentRecords
-            .map(factEntry)
-            .find((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-closed' }>> =>
-              entry?.fact.kind === 'resource-closed' && entry.ref.commitId === commitId);
-          if (closed !== undefined) return { kind: 'existing' as const, ref: closed.ref };
-          return { kind: 'append' as const, commitId };
+        ({ records: current }) => {
+          const closed = current.map(factEntry).find((e) => e?.fact.kind === 'resource-closed' && e.ref.commitId === commitId);
+          return closed != null ? { kind: 'existing' as const, ref: closed.ref } : { kind: 'append' as const, commitId };
         },
-        async (plan, append) => {
-          if (plan.kind === 'existing') return plan.ref;
-          const record = await append({
-            commitId: plan.commitId,
-            kind: 'event',
-            scope: prepared.fact.allocation.scope,
-            payload: {
-              kind: PAYLOAD_KIND,
-              fact: { kind: 'resource-closed', acquisition, receipt } satisfies PreparedExecutionStopFact,
-            },
-          });
-          return commitRef(record);
-        },
+        async (plan, append) => plan.kind === 'existing' ? plan.ref : commitRef(await append({
+          commitId: plan.commitId, kind: 'event', scope: prepared.fact.allocation.scope,
+          payload: { kind: PAYLOAD_KIND, fact: { kind: 'resource-closed', acquisition, receipt } satisfies PreparedExecutionStopFact },
+        })),
       );
       this.liveCustody.delete(acquisition.commitId);
       return ref;
     });
   }
 
-  /**
-   * Close the exact Provider composition acquired under one preparation lease
-   * and return the same durable closed receipt. It reuses the deterministic
-   * acquisition identity and the existing `closeProvider` closure path, so a
-   * retry reads the original closure instead of running a second physical
-   * close. It never mints an acquisition reference, adds a custody entry, or
-   * accepts an external "already closed" declaration.
-   */
   async closePreparationProvider(
-    lease: PreparedExecutionStopPreparationLease,
-    composition: AgentProviderComposition,
+    lease: PreparedExecutionStopPreparationLease, composition: AgentProviderComposition,
   ): Promise<ProviderCloseResult> {
     const acquisitionCommitId = commitIdFor(lease.allocation, `resource-acquired:${composition.binding.bindingId}`);
     const custody = this.liveCustody.get(acquisitionCommitId);
-    if (custody !== undefined && (custody.composition !== composition || custody.lease !== lease)) {
-      throw stopError(
-        'prepared-execution-stop.custody-conflict',
-        'a different Provider composition retains this acquisition identity',
-        'resolve the retained resource through its actual owner before closing',
-      );
-    }
-    const acquisitionRecord = (await this.journal.replay())
-      .find((record) => record.commitId === acquisitionCommitId);
-    if (acquisitionRecord === undefined) {
-      throw stopError(
-        'prepared-execution-stop.acquisition-missing',
-        'the preparation has no committed Provider acquisition to close',
-        'retain the actual Provider custody until its acquisition fact is durable',
-      );
-    }
-    const acquisition = commitRef(acquisitionRecord);
+    assertStop(custody === undefined || (custody.composition === composition && custody.lease === lease),
+      'prepared-execution-stop.custody-conflict', 'a different Provider composition retains this acquisition identity',
+      'resolve the retained resource through its actual owner before closing');
+    const acqRecord = (await this.journal.replay()).find((r) => r.commitId === acquisitionCommitId);
+    assertStop(acqRecord !== undefined, 'prepared-execution-stop.acquisition-missing',
+      'the preparation has no committed Provider acquisition to close', 'retain the actual Provider custody until its acquisition fact is durable');
+    const acquisition = commitRef(acqRecord);
     await this.closeProvider(acquisition);
-    const closed = (await this.journal.replay())
-      .map(factEntry)
-      .find((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-closed' }>> =>
-        entry?.fact.kind === 'resource-closed' && sameRef(entry.fact.acquisition, acquisition));
-    if (closed === undefined) {
-      throw stopError(
-        'prepared-execution-stop.close-missing',
-        'the Provider close did not commit its durable closed receipt',
-        'recover the Organ Journal and read the actual closure before returning',
-      );
-    }
-    return closed.fact.receipt;
+    const receipt = this.readClosedReceipt(await this.journal.replay(), acquisition);
+    assertStop(receipt !== null, 'prepared-execution-stop.close-missing',
+      'the Provider close did not commit its durable closed receipt', 'recover the Organ Journal and read the actual closure before returning');
+    return receipt;
   }
 
-  /**
-   * Closes the exact Provider resource retained for one cold stop obligation.
-   * The allocation comes from the Runtime's durable operation record and is
-   * checked against the Task Journal before any Organ Journal fact is used.
-   * A durable `resource-closed` is returned as-is; otherwise the same live
-   * custody path performs the only physical close. If the original binding or
-   * live custody cannot be proven, this owner preserves `close-unresolved`.
-   */
-  async closeRetainedTransientRetryProvider(
-    allocation: RuntimeExecutionAllocation,
-  ): Promise<ProviderCloseResult> {
+  async closeRetainedTransientRetryProvider(allocation: RuntimeExecutionAllocation): Promise<ProviderCloseResult> {
     readPreparedExecutionInput(this.taskJournal, allocation);
-    const entries = (await this.journal.replay())
-      .map(factEntry)
-      .filter((entry): entry is FactEntry => entry !== null);
-    const preparations = entries.filter(
-      (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'preparation-entered' }>> =>
-        entry.fact.kind === 'preparation-entered' && sameAllocation(entry.fact.allocation, allocation),
-    );
-    if (preparations.length === 0) {
-      throw stopError(
-        'prepared-execution-stop.close-unresolved',
-        'the cold stop has no durable preparation entry for its exact allocation',
-        'retain the original Provider close obligation and recover its actual owner',
-      );
-    }
-    if (preparations.length > 1) {
-      throw stopError(
-        'prepared-execution-stop.preparation-conflict',
-        'the Organ Journal contains more than one preparation for the cold stop allocation',
-        'reconcile the duplicate preparation before closing the original Provider',
-      );
-    }
-    const preparation = preparations[0]!;
-    const acquisitions = entries.filter(
-      (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-acquired' }>> =>
-        entry.fact.kind === 'resource-acquired'
-        && sameRef(entry.fact.resource.preparation, preparation.ref),
-    );
-    if (acquisitions.length === 0) {
-      throw stopError(
-        'prepared-execution-stop.close-unresolved',
-        'the cold stop preparation has no durable Provider acquisition',
-        'retain the Provider close obligation until its original binding is durable',
-      );
-    }
-    if (acquisitions.length > 1) {
-      throw stopError(
-        'prepared-execution-stop.acquisition-conflict',
-        'the cold stop preparation owns more than one Provider acquisition',
-        'reconcile each original binding through its actual resource owner',
-      );
-    }
+    const entries = (await this.journal.replay()).map(factEntry).filter((e): e is FactEntry => e !== null);
+    const preparations = byFactKind(entries, 'preparation-entered', (f) => sameAllocation(f.allocation, allocation));
+    assertStop(preparations.length > 0, 'prepared-execution-stop.close-unresolved',
+      'the cold stop has no durable preparation entry for its exact allocation', 'retain the original Provider close obligation and recover its actual owner');
+    assertStop(preparations.length === 1, 'prepared-execution-stop.preparation-conflict',
+      'the Organ Journal contains more than one preparation for the cold stop allocation', 'reconcile the duplicate preparation before closing the original Provider');
+    const acquisitions = byFactKind(entries, 'resource-acquired', (f) => sameRef(f.resource.preparation, preparations[0]!.ref));
+    assertStop(acquisitions.length > 0, 'prepared-execution-stop.close-unresolved',
+      'the cold stop preparation has no durable Provider acquisition', 'retain the Provider close obligation until its original binding is durable');
+    assertStop(acquisitions.length === 1, 'prepared-execution-stop.acquisition-conflict',
+      'the cold stop preparation owns more than one Provider acquisition', 'reconcile each original binding through its actual resource owner');
     const acquisition = acquisitions[0]!;
-    let closed = entries.find(
-      (entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-closed' }>> =>
-        entry.fact.kind === 'resource-closed' && sameRef(entry.fact.acquisition, acquisition.ref),
-    );
-    if (closed === undefined) {
+    let receipt = this.readClosedReceipt(await this.journal.replay(), acquisition.ref);
+    if (receipt === null) {
       const custody = this.liveCustody.get(acquisition.ref.commitId);
-      if (custody !== undefined
-        && (!sameAllocation(custody.lease.allocation, allocation)
-          || canonicalJsonStringify(custody.composition.binding) !== canonicalJsonStringify(acquisition.fact.resource.binding))) {
-        throw stopError(
-          'prepared-execution-stop.custody-conflict',
-          'the retained live composition does not match the original cold-stop binding',
-          'close only the actual original binding through its live owner',
-        );
-      }
+      assertStop(custody === undefined || (sameAllocation(custody.lease.allocation, allocation)
+        && canonicalJsonStringify(custody.composition.binding) === canonicalJsonStringify(acquisition.fact.resource.binding)),
+        'prepared-execution-stop.custody-conflict', 'the retained live composition does not match the original cold-stop binding',
+        'close only the actual original binding through its live owner');
       await this.closeProvider(acquisition.ref);
-      closed = (await this.journal.replay())
-        .map(factEntry)
-        .find((entry): entry is FactEntry<Extract<PreparedExecutionStopFact, { readonly kind: 'resource-closed' }>> =>
-          entry?.fact.kind === 'resource-closed' && sameRef(entry.fact.acquisition, acquisition.ref));
+      receipt = this.readClosedReceipt(await this.journal.replay(), acquisition.ref);
     }
-    if (closed === undefined) {
-      throw stopError(
-        'prepared-execution-stop.close-missing',
-        'the cold stop has no durable closure for its original Provider acquisition',
-        'retain the Provider close obligation and recover the actual closure',
-      );
-    }
-    return closed.fact.receipt;
+    assertStop(receipt !== null, 'prepared-execution-stop.close-missing',
+      'the cold stop has no durable closure for its original Provider acquisition', 'retain the Provider close obligation and recover the actual closure');
+    return receipt;
   }
 
-  private async finishPreparation(
-    lease: PreparedExecutionStopPreparationLease,
-    outcome: 'failed' | 'prepared',
-  ): Promise<unknown | null> {
+  private async finishPreparation(lease: PreparedExecutionStopPreparationLease, outcome: 'failed' | 'prepared'): Promise<unknown | null> {
     if (this.hasUnpublishedCustody(lease.allocation) !== null) {
-      return stopError(
-        'prepared-execution-stop.custody-unresolved',
+      return stopError('prepared-execution-stop.custody-unresolved',
         'the preparation retains an unpublished Provider resource and cannot commit preparation-left',
-        'recover the retained custody through its actual owner before finishing the preparation',
-      );
-    }
-    const ownership = leaseOwnership.get(lease);
-    if (ownership === undefined || ownership.producer !== this) {
-      return stopError(
-        'prepared-execution-stop.lease-invalid',
-        'the preparation lease was not issued by this producer',
-        'retain the actual preparation lease before finishing it',
-      );
+        'recover the retained custody through its actual owner before finishing the preparation');
     }
     try {
+      const ownership = this.assertLease(lease, false);
       await runExclusive(this.gates, ownership.executionKey, async () => {
         await this.commitLeft(lease, outcome);
         this.activePreparations.delete(ownership.executionKey);
@@ -1328,47 +942,30 @@ export class PreparedExecutionStop {
     }
   }
 
-  private async resolveOwners(
-    allocation: RuntimeExecutionAllocation,
-    records: readonly JournalRecord[],
-  ): Promise<OwnerRefs> {
+  private async resolveOwners(allocation: RuntimeExecutionAllocation, records: readonly JournalRecord[]): Promise<OwnerRefs> {
     const registration = findRegistration(records, allocation);
     let coverage: JournalCommitRef | null = null;
     let parent: JournalCommitRef | null = null;
     const control = await this.admission.gateway.readControl({
-      scope: allocation.scope,
-      agentRuntimeId: allocation.runtimeId,
-      harnessExecutionEpoch: allocation.executionEpoch,
+      scope: allocation.scope, agentRuntimeId: allocation.runtimeId, harnessExecutionEpoch: allocation.executionEpoch,
     });
     if (control.state === 'complete') {
       coverage = control.coverageCommitRef;
-      const index = control.operations.findIndex((operation) =>
-        sameScopedId(operation.intent.operationId, allocation.operationId));
+      const index = control.operations.findIndex((op) => sameScopedId(op.intent.operationId, allocation.operationId));
       if (index >= 0) {
-        const operation = control.operations[index]!;
-        if (operation.binding.agentRuntimeId !== allocation.runtimeId
-          || operation.binding.harnessExecutionEpoch !== allocation.executionEpoch
-          || !sameScopedId(operation.binding.parentOperationId, allocation.operationId)) {
-          throw stopError(
-            'prepared-execution-stop.admission-mismatch',
-            'the operation-control binding does not match the retained execution allocation',
-            'repair the admission binding before settling the prepared execution',
-          );
-        }
+        const op = control.operations[index]!;
+        assertStop(op.binding.agentRuntimeId === allocation.runtimeId && op.binding.harnessExecutionEpoch === allocation.executionEpoch
+          && sameScopedId(op.binding.parentOperationId, allocation.operationId),
+          'prepared-execution-stop.admission-mismatch', 'the operation-control binding does not match the retained execution allocation',
+          'repair the admission binding before settling the prepared execution');
         parent = control.operationCommits[index] ?? null;
       }
     }
-    const taskScope = { organId: allocation.scope.organId, taskId: allocation.taskId };
-    const activeBindings = await listTaskActiveTurnBindings({ journal: this.journal, scope: taskScope });
+    const activeBindings = await listTaskActiveTurnBindings({ journal: this.journal, scope: { organId: allocation.scope.organId, taskId: allocation.taskId } });
     const binding = activeBindings.find((entry) => activeTurnMatches(entry.binding, allocation));
     const turnBinding = binding?.commitRef ?? null;
-    let initialInput: JournalCommitRef | null = null;
-    if (binding !== undefined) {
-      const initialInputCommitId = activeTurnCommitId(binding.binding.admittedTurn.turnId, 'initial-input');
-      const record = records.find((candidate) => candidate.commitId === initialInputCommitId);
-      if (record !== undefined) initialInput = commitRef(record);
-    }
-    return { registration, coverage, parent, turnBinding, initialInput };
+    const initialInputRecord = binding === undefined ? undefined : records.find((c) => c.commitId === activeTurnCommitId(binding.binding.admittedTurn.turnId, 'initial-input'));
+    return { registration, coverage, parent, turnBinding, initialInput: initialInputRecord === undefined ? null : commitRef(initialInputRecord) };
   }
 }
 

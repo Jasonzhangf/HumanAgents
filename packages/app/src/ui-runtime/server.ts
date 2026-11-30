@@ -1524,79 +1524,44 @@ async function handleRequest(
     }
     if (path === '/api/projects/roster' && method === 'GET') {
       const projectKey = url.searchParams.get('projectKey')?.trim();
-      if (!projectKey) {
-        throw new UiRuntimeApiError(
-          'read.scope.invalid',
-          APP_OWNER,
-          'project roster requires a non-empty projectKey',
-          'send projectKey=<declared projectKey>',
-          400,
-        );
-      }
-      writeReadResult(response, await service.projectRoster(projectKey));
-      return;
+      if (!projectKey) failRoute('read.scope.invalid', 'project roster requires a non-empty projectKey', 'send projectKey=<declared projectKey>');
+      return readResult(await service.projectRoster(projectKey));
     }
     if (path === '/api/product/board' && method === 'GET') {
       const scope = requireBoundProductBoardScope(url, service);
-      writeJson(response, 200, await readProduct(() => service.productBoardIndex(scope)));
-      return;
+      return json(200, await readProduct(() => service.productBoardIndex(scope)));
     }
     if (path === '/api/product/session' && method === 'GET') {
       const scope = requireBoundProductSessionScope(url, service);
       const debugRequest = productSessionDebugRequest(url);
       for (const key of ['roleId', 'configuredAgentId']) {
-        if (url.searchParams.getAll(key).length > 1) {
-          throw new UiRuntimeApiError('read.scope.invalid', APP_OWNER,
-            `repeated tool selection: ${key}`, 'send each role/member field once', 400);
-        }
+        if (url.searchParams.getAll(key).length > 1) failRoute('read.scope.invalid', `repeated tool selection: ${key}`, 'send each role/member field once');
       }
       const roleId = optionalProductReadId(url, 'roleId');
       const configuredAgentId = optionalProductReadId(url, 'configuredAgentId');
-      writeJson(response, 200, await readProduct(() => service.productSessionRead(scope, {
+      return json(200, await readProduct(() => service.productSessionRead(scope, {
         debugRequest, ...(roleId === undefined ? {} : { roleId }),
         ...(configuredAgentId === undefined ? {} : { configuredAgentId }),
       })));
-      return;
     }
     if (path === '/api/product/relations' && method === 'GET') {
       const scope = requireBoundProductBoardScope(url, service);
-      writeJson(response, 200, await readProduct(() => service.productRelations(scope)));
-      return;
+      return json(200, await readProduct(() => service.productRelations(scope)));
     }
     if (path === '/api/product/decision' && method === 'GET') {
       const scope = requireBoundProductBoardScope(url, service);
-      writeJson(response, 200, await readProduct(() => service.productPendingDecision(scope)));
-      return;
+      return json(200, await readProduct(() => service.productPendingDecision(scope)));
     }
     if (path === '/api/product/output' && method === 'GET') {
       const taskId = url.searchParams.get('taskId')?.trim();
-      if (!taskId) {
-        throw new UiRuntimeApiError(
-          'read.scope.invalid',
-          APP_OWNER,
-          'product output requires a non-empty taskId',
-          'send taskId=<task-id>',
-          400,
-        );
-      }
-      writeJson(response, 200, await readProduct(() => service.productPublicOutput(id('task', taskId))));
-      return;
+      if (!taskId) failRoute('read.scope.invalid', 'product output requires a non-empty taskId', 'send taskId=<task-id>');
+      return json(200, await readProduct(() => service.productPublicOutput(id('task', taskId))));
     }
-    if (path === '/api/settings/concurrency' && method === 'GET') {
-      writeJson(response, 200, { implicitOrchestrationMaxRuntimes: service.getImplicitOrchestrationLimit() });
-      return;
-    }
+    if (path === '/api/settings/concurrency' && method === 'GET') return json(200, { implicitOrchestrationMaxRuntimes: service.getImplicitOrchestrationLimit() });
     if (path === '/api/settings/concurrency' && method === 'POST') {
-      const body = await readBody(request);
-      const limit = Number(body.implicitOrchestrationMaxRuntimes);
-      writeJson(response, 200, { implicitOrchestrationMaxRuntimes: service.setImplicitOrchestrationLimit(limit) });
-      return;
+      return json(200, { implicitOrchestrationMaxRuntimes: service.setImplicitOrchestrationLimit(Number((await readBody(request)).implicitOrchestrationMaxRuntimes)) });
     }
-    if (path === '/api/product/members' && method === 'GET') {
-      const projectKey = url.searchParams.get('projectKey')?.trim() || undefined;
-      writeJson(response, 200, service.listProjectMembers(projectKey));
-      return;
-    }
+    if (path === '/api/product/members' && method === 'GET') return json(200, service.listProjectMembers(url.searchParams.get('projectKey')?.trim() || undefined));
     if (path === '/api/product/members' && method === 'POST') {
       const body = await readBody(request);
       const projectKey = optionalTypedString(body, 'projectKey', 'member.invalid-project', 'provide a valid projectKey');
@@ -1616,11 +1581,11 @@ async function handleRequest(
       if (body.template !== undefined) {
         const record = body.template as Record<string, unknown>;
         if (!record || typeof record !== 'object' || Array.isArray(record)) {
-          throw new UiRuntimeApiError('member.template.invalid', APP_OWNER, 'member template must be an object', 'provide template.{role, systemPrompt, rolePrompt}', 400);
+          failRoute('member.template.invalid', 'member template must be an object', 'provide template.{role, systemPrompt, rolePrompt}');
         }
         const tRole = optionalTypedString(record, 'role', 'member.invalid-role', 'provide executor, architect, reviewer, tester, or specialist');
         if (typeof record.systemPrompt !== 'string' || !record.systemPrompt.trim() || typeof record.rolePrompt !== 'string' || !record.rolePrompt.trim()) {
-          throw new UiRuntimeApiError('member.template.invalid', APP_OWNER, 'template.systemPrompt and rolePrompt must be non-empty strings', 'provide non-empty template prompts', 400);
+          failRoute('member.template.invalid', 'template.systemPrompt and rolePrompt must be non-empty strings', 'provide non-empty template prompts');
         }
         const tProvider = optionalTypedString(record, 'provider', 'member.invalid-provider', 'provide a valid provider string');
         const tModel = optionalTypedString(record, 'model', 'member.invalid-model', 'provide a valid model string');
@@ -1632,19 +1597,19 @@ async function handleRequest(
           ...(tModel !== undefined ? { model: tModel } : {}),
         };
       } else if (role === undefined) {
-        throw new UiRuntimeApiError('member.template.invalid', APP_OWNER, 'member template or role is required', 'provide template.{role, systemPrompt, rolePrompt} or role', 400);
+        failRoute('member.template.invalid', 'member template or role is required', 'provide template.{role, systemPrompt, rolePrompt} or role');
       }
-      const created = service.addProjectMember({
-        ...(projectKey === undefined ? {} : { projectKey }),
-        ...(role === undefined ? {} : { role }),
-        ...(template === undefined ? {} : { template }),
-        ...(name === undefined ? {} : { name }),
-        ...(memberId === undefined ? {} : { memberId }),
-        ...(provider === undefined ? {} : { provider }),
-        ...(model === undefined ? {} : { model }),
+      return json(201, {
+        member: service.addProjectMember({
+          ...(projectKey === undefined ? {} : { projectKey }),
+          ...(role === undefined ? {} : { role }),
+          ...(template === undefined ? {} : { template }),
+          ...(name === undefined ? {} : { name }),
+          ...(memberId === undefined ? {} : { memberId }),
+          ...(provider === undefined ? {} : { provider }),
+          ...(model === undefined ? {} : { model }),
+        }),
       });
-      writeJson(response, 201, { member: created });
-      return;
     }
     const productMemberRoute = /^\/api\/product\/members\/([^/]+)$/.exec(path);
     if (productMemberRoute && method === 'PATCH') {
@@ -1657,68 +1622,50 @@ async function handleRequest(
       const provider = optionalTypedString(body, 'provider', 'member.invalid-provider', 'provide a valid provider string');
       const model = optionalTypedString(body, 'model', 'member.invalid-model', 'provide a valid model string');
       const projectKey = url.searchParams.get('projectKey')?.trim() || bodyProjectKey?.trim();
-      const updated = service.updateProjectMember({
-        memberId,
-        ...(projectKey ? { projectKey } : {}),
-        ...(role === undefined ? {} : { role: role as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist' | 'manager' }),
-        ...(systemPrompt === undefined ? {} : { systemPrompt }),
-        ...(rolePrompt === undefined ? {} : { rolePrompt }),
-        ...(provider === undefined ? {} : { provider }),
-        ...(model === undefined ? {} : { model }),
+      return json(200, {
+        member: service.updateProjectMember({
+          memberId,
+          ...(projectKey ? { projectKey } : {}),
+          ...(role === undefined ? {} : { role: role as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist' | 'manager' }),
+          ...(systemPrompt === undefined ? {} : { systemPrompt }),
+          ...(rolePrompt === undefined ? {} : { rolePrompt }),
+          ...(provider === undefined ? {} : { provider }),
+          ...(model === undefined ? {} : { model }),
+        }),
       });
-      writeJson(response, 200, { member: updated });
-      return;
     }
     if (productMemberRoute && method === 'DELETE') {
-      const memberId = decodeURIComponent(productMemberRoute[1]!);
       const projectKey = url.searchParams.get('projectKey')?.trim() || undefined;
-      const removed = service.removeProjectMember({
-        memberId,
-        ...(projectKey ? { projectKey } : {}),
-      });
-      writeJson(response, 200, { member: removed });
-      return;
+      return json(200, { member: service.removeProjectMember({ memberId: decodeURIComponent(productMemberRoute[1]!), ...(projectKey ? { projectKey } : {}) }) });
     }
     if (path === '/api/product/address/resolve' && method === 'POST') {
       const body = await readBody(request);
-      if (typeof body.token !== 'string') {
-        throw new UiRuntimeApiError('addressing.invalid', APP_OWNER, 'address token string is required', 'provide token', 400);
-      }
-      const connectedMachines = Array.isArray(body.connectedMachines)
-        ? body.connectedMachines.filter((item): item is string => typeof item === 'string')
-        : undefined;
-      writeJson(response, 200, {
+      if (typeof body.token !== 'string') failRoute('addressing.invalid', 'address token string is required', 'provide token');
+      const connectedMachines = Array.isArray(body.connectedMachines) ? body.connectedMachines.filter((i): i is string => typeof i === 'string') : undefined;
+      return json(200, {
         resolved: service.resolveCanonicalAddress({
           ...(typeof body.projectKey === 'string' ? { projectKey: body.projectKey } : {}),
           token: body.token,
           ...(connectedMachines === undefined ? {} : { connectedMachines }),
         }),
       });
-      return;
     }
     if (path === '/api/product/dispatch/resolve' && method === 'POST') {
       const body = await readBody(request);
-      const connectedMachines = Array.isArray(body.connectedMachines)
-        ? body.connectedMachines.filter((item): item is string => typeof item === 'string')
-        : undefined;
-      writeJson(response, 200, service.dispatchMemberByRole({
+      const connectedMachines = Array.isArray(body.connectedMachines) ? body.connectedMachines.filter((i): i is string => typeof i === 'string') : undefined;
+      return json(200, service.dispatchMemberByRole({
         ...(typeof body.projectKey === 'string' ? { projectKey: body.projectKey } : {}),
         ...(typeof body.role === 'string' ? { role: body.role as 'architect' | 'reviewer' | 'tester' | 'specialist' | 'executor' } : {}),
         ...(typeof body.explicitTarget === 'string' ? { explicitTarget: body.explicitTarget } : {}),
         ...(connectedMachines === undefined ? {} : { connectedMachines }),
       }));
-      return;
     }
     if (path === '/api/tasks' && method === 'GET') {
-      writeJson(response, 200, requestedScope !== undefined && scopedConversationBackend !== undefined
+      return json(200, requestedScope !== undefined && scopedConversationBackend !== undefined
         ? await scopedConversationBackend.listTasks(requestedScope)
         : await service.listTasksWithIdentitySource());
-      return;
     }
-    if (path === '/api/main-topic' && method === 'GET') {
-      writeJson(response, 200, await service.readMainTopic());
-      return;
-    }
+    if (path === '/api/main-topic' && method === 'GET') return json(200, await service.readMainTopic());
     if (path === '/api/main-topic/history/remove' && method === 'POST') {
       const body = await readBody(request);
       const action = optionalString(body, 'action');
@@ -2097,6 +2044,7 @@ async function handleRequest(
       });
       return;
     }
+    const optParam = (key: string): string | undefined => url.searchParams.get(key) ?? undefined;
     const taskDashboard = /^\/api\/tasks\/([^/]+)\/dashboard$/.exec(path);
     if (taskDashboard && method === 'GET') {
       const taskId = id('task', decodeURIComponent(taskDashboard[1]!));
@@ -2104,29 +2052,11 @@ async function handleRequest(
       const projectKey = url.searchParams.get('projectKey');
       const mode = url.searchParams.get('mode');
       if (projectKey !== null || mode !== null) {
-        if (!projectKey || !mode) {
-          throw new UiRuntimeApiError(
-            'read.scope.invalid',
-            APP_OWNER,
-            'scoped task dashboard requires both projectKey and mode',
-            'send projectKey=<declared projectKey>&mode=fake|rcc',
-            400,
-          );
-        }
-        if (mode !== 'fake' && mode !== 'rcc') {
-          throw new UiRuntimeApiError(
-            'read.scope.invalid',
-            APP_OWNER,
-            `unsupported task read mode: ${mode}`,
-            'send mode=fake or mode=rcc',
-            400,
-          );
-        }
-        writeReadResult(response, await service.scopedTaskDashboard(taskId, projectKey, mode, agentSelection));
-        return;
+        if (!projectKey || !mode) failRoute('read.scope.invalid', 'scoped task dashboard requires both projectKey and mode', 'send projectKey=<declared projectKey>&mode=fake|rcc');
+        if (mode !== 'fake' && mode !== 'rcc') failRoute('read.scope.invalid', `unsupported task read mode: ${mode}`, 'send mode=fake or mode=rcc');
+        return readResult(await service.scopedTaskDashboard(taskId, projectKey, mode, agentSelection));
       }
-      writeJson(response, 200, await service.taskDashboardWithPlan(taskId, agentSelection));
-      return;
+      return json(200, await service.taskDashboardWithPlan(taskId, agentSelection));
     }
     const taskRecords = /^\/api\/tasks\/([^/]+)\/records$/.exec(path);
     if (taskRecords && method === 'GET') {
@@ -2134,88 +2064,44 @@ async function handleRequest(
       const projectKey = url.searchParams.get('projectKey')?.trim();
       const mode = url.searchParams.get('mode');
       const view = url.searchParams.get('view');
-      if (!projectKey || !mode) {
-        throw new UiRuntimeApiError(
-          'read.scope.invalid',
-          APP_OWNER,
-          'scoped task records require both projectKey and mode',
-          'send projectKey=<declared projectKey>&mode=fake|rcc&view=actions|raw',
-          400,
-        );
-      }
-      if (mode !== 'fake' && mode !== 'rcc') {
-        throw new UiRuntimeApiError(
-          'read.scope.invalid',
-          APP_OWNER,
-          `unsupported task read mode: ${mode}`,
-          'send mode=fake or mode=rcc',
-          400,
-        );
-      }
-      if (view !== 'actions' && view !== 'raw') {
-        throw new UiRuntimeApiError(
-          'records.view.invalid',
-          APP_OWNER,
-          'records view must be actions or raw',
-          'send view=actions or view=raw',
-          400,
-        );
-      }
+      if (!projectKey || !mode) failRoute('read.scope.invalid', 'scoped task records require both projectKey and mode', 'send projectKey=<declared projectKey>&mode=fake|rcc&view=actions|raw');
+      if (mode !== 'fake' && mode !== 'rcc') failRoute('read.scope.invalid', `unsupported task read mode: ${mode}`, 'send mode=fake or mode=rcc');
+      if (view !== 'actions' && view !== 'raw') failRoute('records.view.invalid', 'records view must be actions or raw', 'send view=actions or view=raw');
       const limitParam = url.searchParams.get('limit');
       const limit = limitParam === null ? 20 : Number(limitParam);
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
-        throw new UiRuntimeApiError(
-          'records.limit.invalid',
-          APP_OWNER,
-          'records limit must be an integer from 1 to 500',
-          'send a valid records limit',
-          400,
-        );
-      }
-      const cursor = url.searchParams.get('cursor') ?? undefined;
-      writeReadResult(response, await service.taskRecords(taskId, {
-        projectKey,
-        mode,
-        view,
-        limit,
-        ...(cursor === undefined ? {} : { cursor }),
-      }));
-      return;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) failRoute('records.limit.invalid', 'records limit must be an integer from 1 to 500', 'send a valid records limit');
+      const cursor = optParam('cursor');
+      return readResult(await service.taskRecords(taskId, { projectKey, mode, view, limit, ...(cursor === undefined ? {} : { cursor }) }));
     }
     const taskContextHistory = /^\/api\/tasks\/([^/]+)\/context-history$/.exec(path);
     if (taskContextHistory && method === 'GET') {
       const taskId = id('task', decodeURIComponent(taskContextHistory[1]!));
       const { projectKey, mode } = requireReadScope(url);
       const limit = requireHistoryLimit(url, 'context-history');
-      const cursor = url.searchParams.get('cursor') ?? undefined;
-      const agentRuntimeId = url.searchParams.get('agentRuntimeId') ?? undefined;
-      const contextViewRef = url.searchParams.get('contextViewRef') ?? undefined;
-      writeReadResult(response, await service.taskContextHistory(taskId, {
-        projectKey,
-        mode,
-        limit,
+      const cursor = optParam('cursor');
+      const agentRuntimeId = optParam('agentRuntimeId');
+      const contextViewRef = optParam('contextViewRef');
+      return readResult(await service.taskContextHistory(taskId, {
+        projectKey, mode, limit,
         ...(cursor === undefined ? {} : { cursor }),
         ...(agentRuntimeId === undefined ? {} : { agentRuntimeId }),
         ...(contextViewRef === undefined ? {} : { contextViewRef }),
       }));
-      return;
     }
     const taskCheckpoints = /^\/api\/tasks\/([^/]+)\/checkpoints$/.exec(path);
     if (taskCheckpoints && method === 'GET') {
       const taskId = id('task', decodeURIComponent(taskCheckpoints[1]!));
       const { projectKey, mode } = requireReadScope(url);
       const limit = requireHistoryLimit(url, 'checkpoints');
-      const cursor = url.searchParams.get('cursor') ?? undefined;
+      const cursor = optParam('cursor');
       const viewed = checkpointViewedTarget(url);
       const directiveRevision = optionalIntegerParam(url, 'directiveRevision', 'checkpoints.directiveRevision.invalid');
       const executionEpoch = optionalIntegerParam(url, 'executionEpoch', 'checkpoints.executionEpoch.invalid');
       const cycleIdParam = url.searchParams.get('cycleId')?.trim();
       const cycleId = cycleIdParam ? id('cycle', cycleIdParam) : undefined;
-      const occurrenceRef = url.searchParams.get('occurrenceRef') ?? undefined;
-      writeReadResult(response, await service.taskCheckpointHistory(taskId, {
-        projectKey,
-        mode,
-        limit,
+      const occurrenceRef = optParam('occurrenceRef');
+      return readResult(await service.taskCheckpointHistory(taskId, {
+        projectKey, mode, limit,
         ...(cursor === undefined ? {} : { cursor }),
         ...(viewed === undefined ? {} : { viewed }),
         ...(directiveRevision === undefined ? {} : { directiveRevision }),
@@ -2223,54 +2109,29 @@ async function handleRequest(
         ...(cycleId === undefined ? {} : { cycleId }),
         ...(occurrenceRef === undefined ? {} : { occurrenceRef }),
       }));
-      return;
     }
-    // Read-only checkpoint asset bodies. These routes read the exact committed
-    // asset named by the canonical checkpoint; they never serve a file path,
-    // commit, publish, retry or steer.
     const taskCheckpointCaptureBody = /^\/api\/tasks\/([^/]+)\/checkpoints\/assets\/capture$/.exec(path);
     if (taskCheckpointCaptureBody && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskCheckpointCaptureBody[1]!));
-      writeReadResult(response, await service.taskCheckpointAssetBody(taskId,
+      return readResult(await service.taskCheckpointAssetBody(id('task', decodeURIComponent(taskCheckpointCaptureBody[1]!)),
         checkpointAssetBodyQuery(url, { kind: 'capture' })));
-      return;
     }
-    const taskCheckpointAdoptedChildBody =
-      /^\/api\/tasks\/([^/]+)\/checkpoints\/assets\/adopted-child\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
+    const taskCheckpointAdoptedChildBody = /^\/api\/tasks\/([^/]+)\/checkpoints\/assets\/adopted-child\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
     if (taskCheckpointAdoptedChildBody && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskCheckpointAdoptedChildBody[1]!));
       const selector = adoptedChildSelector(decodeURIComponent(taskCheckpointAdoptedChildBody[2]!),
         decodeURIComponent(taskCheckpointAdoptedChildBody[3]!), decodeURIComponent(taskCheckpointAdoptedChildBody[4]!));
-      writeReadResult(response, await service.taskCheckpointAssetBody(taskId,
+      return readResult(await service.taskCheckpointAssetBody(id('task', decodeURIComponent(taskCheckpointAdoptedChildBody[1]!)),
         checkpointAssetBodyQuery(url, selector)));
-      return;
     }
-    // I2 read-only history. These routes never invoke execution, modify the
-    // queue, publish, retry or steer; they only read committed I2 authority.
     const taskInspectionComparison = /^\/api\/tasks\/([^/]+)\/inspection-comparison$/.exec(path);
     if (taskInspectionComparison && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskInspectionComparison[1]!));
-      const readScope = optionalI2ReadScope(url);
       const left = url.searchParams.get('left')?.trim();
       const right = url.searchParams.get('right')?.trim();
-      if (!left || !right) {
-        throw new UiRuntimeApiError(
-          'i2.comparison.scope.invalid',
-          APP_OWNER,
-          'inspection comparison requires left and right occurrence ids',
-          'send left=<occurrenceId>&right=<occurrenceId>',
-          400,
-        );
-      }
-      writeReadResult(response, await service.taskInspectionComparison(taskId, left, right, readScope));
-      return;
+      if (!left || !right) failRoute('i2.comparison.scope.invalid', 'inspection comparison requires left and right occurrence ids', 'send left=<occurrenceId>&right=<occurrenceId>');
+      return readResult(await service.taskInspectionComparison(id('task', decodeURIComponent(taskInspectionComparison[1]!)), left, right, optionalI2ReadScope(url)));
     }
     const taskInspectionOccurrence = /^\/api\/tasks\/([^/]+)\/inspection-occurrences\/([^/]+)$/.exec(path);
     if (taskInspectionOccurrence && method === 'GET') {
-      const taskId = id('task', decodeURIComponent(taskInspectionOccurrence[1]!));
-      const occurrenceId = decodeURIComponent(taskInspectionOccurrence[2]!);
-      writeReadResult(response, await service.taskInspectionOccurrence(taskId, occurrenceId, optionalI2ReadScope(url)));
-      return;
+      return readResult(await service.taskInspectionOccurrence(id('task', decodeURIComponent(taskInspectionOccurrence[1]!)), decodeURIComponent(taskInspectionOccurrence[2]!), optionalI2ReadScope(url)));
     }
     const taskBusinessCycle = /^\/api\/tasks\/([^/]+)\/cycles\/([^/]+)$/.exec(path);
     if (taskBusinessCycle && method === 'GET') {
@@ -2283,15 +2144,13 @@ async function handleRequest(
       const taskId = id('task', decodeURIComponent((taskInspectionOccurrences ?? taskBusinessCycles ?? taskReviews)![1]!));
       const readScope = optionalI2ReadScope(url);
       const limit = requireHistoryLimit(url, 'i2-history');
-      const cursor = url.searchParams.get('cursor') ?? undefined;
+      const cursor = optParam('cursor');
       if (taskReviews) {
         const cycleId = url.searchParams.get('cycleId')?.trim() || undefined;
         const milestoneId = url.searchParams.get('milestoneId')?.trim() || undefined;
         return readResult(await service.taskMilestoneReviews(taskId, {
-          ...(readScope ?? {}), limit,
-          ...(cursor === undefined ? {} : { cursor }),
-          ...(cycleId === undefined ? {} : { cycleId }),
-          ...(milestoneId === undefined ? {} : { milestoneId }),
+          ...(readScope ?? {}), limit, ...(cursor === undefined ? {} : { cursor }),
+          ...(cycleId === undefined ? {} : { cycleId }), ...(milestoneId === undefined ? {} : { milestoneId }),
         }));
       }
       const viewed = url.searchParams.get('viewed')?.trim() || undefined;
@@ -2303,35 +2162,19 @@ async function handleRequest(
     const taskPlanHistory = /^\/api\/tasks\/([^/]+)\/task-plan-history$/.exec(path);
     if (taskPlanHistory && method === 'GET') {
       const { projectKey, mode } = requireReadScope(url);
-      writeReadResult(response, await service.taskPlanHistory(id('task', decodeURIComponent(taskPlanHistory[1]!)), projectKey, mode));
-      return;
+      return readResult(await service.taskPlanHistory(id('task', decodeURIComponent(taskPlanHistory[1]!)), projectKey, mode));
     }
     const taskObservation = /^\/api\/tasks\/([^/]+)\/observation$/.exec(path);
     if (taskObservation && method === 'GET') {
       const taskId = id('task', decodeURIComponent(taskObservation[1]!));
-      const selected = url.searchParams.get('node') ?? undefined;
-      const scope = url.searchParams.get('scope') ?? undefined;
       const readScope = optionalI2ReadScope(url);
-      const agentSelection = decodeTaskAgentActivitySelectionQuery(url.searchParams, taskId);
-      writeJson(response, 200, await service.scopedObservation(
-        taskId,
-        selected,
-        scope,
-        readScope?.projectKey,
-        readScope?.mode,
-        agentSelection,
-      ));
-      return;
+      return json(200, await service.scopedObservation(taskId, optParam('node'), optParam('scope'),
+        readScope?.projectKey, readScope?.mode, decodeTaskAgentActivitySelectionQuery(url.searchParams, taskId)));
     }
     const taskSemantic = /^\/api\/tasks\/([^/]+)\/semantic$/.exec(path);
     if (taskSemantic && method === 'GET') {
       const readScope = optionalI2ReadScope(url);
-      writeJson(response, 200, await service.scopedSemanticObservation(
-        id('task', decodeURIComponent(taskSemantic[1]!)),
-        readScope?.projectKey,
-        readScope?.mode,
-      ));
-      return;
+      return json(200, await service.scopedSemanticObservation(id('task', decodeURIComponent(taskSemantic[1]!)), readScope?.projectKey, readScope?.mode));
     }
     const taskSemanticStream = /^\/api\/tasks\/([^/]+)\/semantic\/stream$/.exec(path);
     if (taskSemanticStream && method === 'GET') {
@@ -2339,101 +2182,55 @@ async function handleRequest(
       const taskId = id('task', decodeURIComponent(taskSemanticStream[1]!));
       const readScope = optionalI2ReadScope(url);
       const initial = await service.scopedSemanticObservation(taskId, readScope?.projectKey, readScope?.mode);
-      if (!service.isBoundReadScope(readScope?.projectKey, readScope?.mode)) {
-        streamFiniteSemanticObservation(response, initial);
-        return;
-      }
-      streamSemanticObservation(request, response, service, taskId, session, accessControl, sseRegistry);
-      return;
+      if (!service.isBoundReadScope(readScope?.projectKey, readScope?.mode)) return streamFiniteSemanticObservation(response, initial);
+      return streamSemanticObservation(request, response, service, taskId, session, accessControl, sseRegistry);
     }
     const taskHistory = /^\/api\/tasks\/([^/]+)\/history$/.exec(path);
     if (taskHistory && method === 'GET') {
       const limitParam = url.searchParams.get('limit');
-      const cursor = url.searchParams.get('cursor') ?? undefined;
-      const search = url.searchParams.get('search') ?? undefined;
+      const cursor = optParam('cursor');
+      const search = optParam('search');
       const kinds = url.searchParams.getAll('kind');
       const limit = limitParam === null ? 20 : Number(limitParam);
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
-        throw new UiRuntimeApiError(
-          'history.limit.invalid',
-          APP_OWNER,
-          'history limit must be an integer from 1 to 500',
-          'send a valid history limit',
-          400,
-        );
-      }
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) failRoute('history.limit.invalid', 'history limit must be an integer from 1 to 500', 'send a valid history limit');
       const result = service.history(id('task', decodeURIComponent(taskHistory[1]!)), {
-        limit,
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(search === undefined ? {} : { search }),
+        limit, ...(cursor === undefined ? {} : { cursor }), ...(search === undefined ? {} : { search }),
         ...(kinds.length === 0 ? {} : { filter: { kinds: kinds as InteractionTraceKind[] } }),
       });
-      writeJson(response, result.ok ? 200 : 409, result);
-      return;
+      return json(result.ok ? 200 : 409, result);
     }
     const taskExecutions = /^\/api\/tasks\/([^/]+)\/executions$/.exec(path);
     if (taskExecutions && method === 'POST') {
       const body = await readBody(request);
       const mode = requireString(body, 'mode');
-      if (mode !== 'fake' && mode !== 'rcc') {
-        throw new UiRuntimeApiError('execution.mode.invalid', APP_OWNER, 'execution mode must be explicitly fake or rcc', 'select fake or rcc mode');
-      }
-      if (mode !== service.status().mode) {
-        throw new UiRuntimeApiError('execution.mode.mismatch', APP_OWNER, `runtime is running in ${service.status().mode} mode`, `restart the runtime in ${mode} mode`);
-      }
+      if (mode !== 'fake' && mode !== 'rcc') failRoute('execution.mode.invalid', 'execution mode must be explicitly fake or rcc', 'select fake or rcc mode');
+      if (mode !== service.status().mode) failRoute('execution.mode.mismatch', `runtime is running in ${service.status().mode} mode`, `restart the runtime in ${mode} mode`);
       const started = await service.startExecution(id('task', decodeURIComponent(taskExecutions[1]!)), { prompt: requirePrompt(body) });
-      writeJson(response, 202, { operationId: started.operationId.value, executionEpoch: started.executionEpoch });
-      return;
+      return json(202, { operationId: started.operationId.value, executionEpoch: started.executionEpoch });
     }
-    // Public cold resume: the caller selects only the retained operation. Every
-    // business identity, source and control fact comes from the bound owner, so
-    // the body accepts exactly one field. The common /api/ guard already
-    // verified the session; Runtime retains the task-scoped grant decision.
     const taskResume = /^\/api\/tasks\/([^/]+)\/resume$/.exec(path);
     if (taskResume && method === 'POST') {
       const taskId = id('task', decodeURIComponent(taskResume[1]!));
       if (requestedScope === undefined) {
         const scope = optionalTaskControlScope(url);
-        if (scope !== undefined) {
-          await service.verifyControllableTaskTarget(taskId, scope.projectKey, scope.mode);
-        }
+        if (scope !== undefined) await service.verifyControllableTaskTarget(taskId, scope.projectKey, scope.mode);
       }
       const body = await readBody(request);
       const keys = Object.keys(body);
-      if (keys.length !== 1 || keys[0] !== 'operationId') {
-        throw new UiRuntimeApiError(
-          'execution.resume.invalid-request',
-          APP_OWNER,
-          'resume request body must contain only operationId',
-          'send { "operationId": "<operation-id>" }',
-          400,
-        );
-      }
+      if (keys.length !== 1 || keys[0] !== 'operationId') failRoute('execution.resume.invalid-request', 'resume request body must contain only operationId', 'send { "operationId": "<operation-id>" }');
       const operationId = id('operation', requireString(body, 'operationId'));
-      const resumed = requestedScope === undefined
+      return json(202, requestedScope === undefined
         ? await service.resumeExecution(taskId, { operationId })
-        : await scopedConversationBackend!.resumeExecution(requestedScope, taskId, { operationId });
-      writeJson(response, 202, resumed);
-      return;
+        : await scopedConversationBackend!.resumeExecution(requestedScope, taskId, { operationId }));
     }
     const taskRecover = /^\/api\/tasks\/([^/]+)\/recover$/.exec(path);
     if (taskRecover && method === 'POST') {
       const body = await readBody(request);
-      const operatorNote = typeof body.operatorNote === 'string' && body.operatorNote.trim().length > 0
-        ? body.operatorNote.trim()
-        : undefined;
+      const operatorNote = typeof body.operatorNote === 'string' && body.operatorNote.trim().length > 0 ? body.operatorNote.trim() : undefined;
       const taskId = id('task', decodeURIComponent(taskRecover[1]!));
       const options = operatorNote === undefined ? {} : { operatorNote };
-      const task = requestedScope === undefined
-        ? await service.recoverTask(taskId, options)
-        : await scopedConversationBackend!.recoverTask(requestedScope, taskId, options);
-      writeJson(response, 200, {
-        state: task.state,
-        taskId: task.taskId.value,
-        allowedActions: task.allowedActions,
-        checkpoint: task.checkpoint,
-      });
-      return;
+      const task = requestedScope === undefined ? await service.recoverTask(taskId, options) : await scopedConversationBackend!.recoverTask(requestedScope, taskId, options);
+      return json(200, { state: task.state, taskId: task.taskId.value, allowedActions: task.allowedActions, checkpoint: task.checkpoint });
     }
     const taskContinue = /^\/api\/tasks\/([^/]+)\/continue$/.exec(path);
     if (taskContinue && method === 'POST') {
@@ -2442,10 +2239,7 @@ async function handleRequest(
       const expectedExecutionEpoch = optionalNonNegativeInteger(body, 'expectedExecutionEpoch');
       const idempotencyKey = optionalString(body, 'idempotencyKey', 400);
       const parentTaskId = optionalString(body, 'parentTaskId', 400)?.trim();
-      const continueOptions = expectedOperationId === undefined
-        && expectedExecutionEpoch === undefined
-        && idempotencyKey === undefined
-        && parentTaskId === undefined
+      const continueOptions = expectedOperationId === undefined && expectedExecutionEpoch === undefined && idempotencyKey === undefined && parentTaskId === undefined
         ? undefined
         : {
           ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
@@ -2454,130 +2248,75 @@ async function handleRequest(
           ...(parentTaskId === undefined ? {} : { parentTaskId }),
         };
       const taskId = id('task', decodeURIComponent(taskContinue[1]!));
-      const task = requestedScope === undefined
-        ? await service.continueTask(taskId, continueOptions)
-        : await scopedConversationBackend!.continueTask(requestedScope, taskId, continueOptions);
-      writeJson(response, 200, {
-        state: task.state,
-        taskId: task.taskId.value,
-        allowedActions: task.allowedActions,
-        checkpoint: task.checkpoint,
-      });
-      return;
+      const task = requestedScope === undefined ? await service.continueTask(taskId, continueOptions) : await scopedConversationBackend!.continueTask(requestedScope, taskId, continueOptions);
+      return json(200, { state: task.state, taskId: task.taskId.value, allowedActions: task.allowedActions, checkpoint: task.checkpoint });
     }
     const taskDiagnose = /^\/api\/tasks\/([^/]+)\/diagnose$/.exec(path);
     if (taskDiagnose && method === 'GET') {
       const taskId = id('task', decodeURIComponent(taskDiagnose[1]!));
-      const diagnosis = requestedScope === undefined
-        ? service.diagnoseTask(taskId)
-        : await scopedConversationBackend!.diagnoseTask(requestedScope, taskId);
-      writeJson(response, 200, diagnosis);
-      return;
+      return json(200, requestedScope === undefined ? service.diagnoseTask(taskId) : await scopedConversationBackend!.diagnoseTask(requestedScope, taskId));
     }
     const taskResolveBlocker = /^\/api\/tasks\/([^/]+)\/resolve-blocker$/.exec(path);
     if (taskResolveBlocker && method === 'POST') {
       const body = await readBody(request);
-      const resolution = typeof body.resolution === 'string' && body.resolution.trim().length > 0
-        ? body.resolution.trim()
-        : undefined;
+      const resolution = typeof body.resolution === 'string' && body.resolution.trim().length > 0 ? body.resolution.trim() : undefined;
       const taskId = id('task', decodeURIComponent(taskResolveBlocker[1]!));
       const options = resolution === undefined ? {} : { resolution };
-      const resolved = requestedScope === undefined
-        ? await service.resolveTaskBlocker(taskId, options)
-        : await scopedConversationBackend!.resolveTaskBlocker(requestedScope, taskId, options);
-      writeJson(response, 200, resolved);
-      return;
+      return json(200, requestedScope === undefined ? await service.resolveTaskBlocker(taskId, options) : await scopedConversationBackend!.resolveTaskBlocker(requestedScope, taskId, options));
     }
     const taskClose = /^\/api\/tasks\/([^/]+)\/close$/.exec(path);
     if (taskClose && method === 'POST') {
       const body = await readBody(request);
       const outcomeRaw = requireString(body, 'outcome');
       if (outcomeRaw !== 'succeeded' && outcomeRaw !== 'failed' && outcomeRaw !== 'cancelled' && outcomeRaw !== 'stopped') {
-        throw new UiRuntimeApiError(
-          'request.invalid-field',
-          APP_OWNER,
-          'outcome must be succeeded, failed, cancelled, or stopped',
-          'provide a valid task close outcome',
-          400,
-        );
+        failRoute('request.invalid-field', 'outcome must be succeeded, failed, cancelled, or stopped', 'provide a valid task close outcome');
       }
       const reason = requireString(body, 'reason');
       const taskId = id('task', decodeURIComponent(taskClose[1]!));
-      const closed = requestedScope === undefined
+      return json(200, requestedScope === undefined
         ? await service.closeTask(taskId, { outcome: outcomeRaw, reason })
-        : await scopedConversationBackend!.closeTask(requestedScope, taskId, { outcome: outcomeRaw, reason });
-      writeJson(response, 200, closed);
-      return;
+        : await scopedConversationBackend!.closeTask(requestedScope, taskId, { outcome: outcomeRaw, reason }));
     }
     const taskStop = /^\/api\/tasks\/([^/]+)\/stop$/.exec(path);
     if (taskStop && method === 'POST') {
       const taskId = id('task', decodeURIComponent(taskStop[1]!));
       if (requestedScope !== undefined && scopedConversationBackend !== undefined) {
-        writeJson(response, 202, await scopedConversationBackend.stopTask(requestedScope, taskId));
-        return;
+        return json(202, await scopedConversationBackend.stopTask(requestedScope, taskId));
       }
       const scope = optionalTaskControlScope(url);
-      const targetScope = scope === undefined
-        ? undefined
-        : await service.verifyControllableTaskTarget(taskId, scope.projectKey, scope.mode);
-      const result = await service.stop(taskId);
-      writeJson(response, 202, {
-        ...result,
-        ...(targetScope === undefined ? {} : { targetScope }),
-      });
-      return;
+      const targetScope = scope === undefined ? undefined : await service.verifyControllableTaskTarget(taskId, scope.projectKey, scope.mode);
+      return json(202, { ...(await service.stop(taskId)), ...(targetScope === undefined ? {} : { targetScope }) });
     }
     const taskStopRetry = /^\/api\/tasks\/([^/]+)\/stop\/retry$/.exec(path);
-    if (taskStopRetry && method === 'POST') {
-      const result = await service.retryStop(id('task', decodeURIComponent(taskStopRetry[1]!)));
-      writeJson(response, 202, result);
-      return;
-    }
+    if (taskStopRetry && method === 'POST') return json(202, await service.retryStop(id('task', decodeURIComponent(taskStopRetry[1]!))));
     const taskDetail = /^\/api\/tasks\/([^/]+)$/.exec(path);
     if (taskDetail && method === 'PATCH') {
       const body = await readBody(request);
       if (body.directive !== undefined) {
-        throw new UiRuntimeApiError(
-          'task.directive.edit.requires-explicit-brain',
-          APP_OWNER,
-          'task directive changes must go through the explicit brain interaction',
-          'open the task interaction and confirm the proposed change',
-          409,
-        );
+        failRoute('task.directive.edit.requires-explicit-brain', 'task directive changes must go through the explicit brain interaction', 'open the task interaction and confirm the proposed change', 409);
       }
       const title = body.title === undefined ? undefined : requireString(body, 'title');
-      if (title === undefined) {
-        throw new UiRuntimeApiError('request.missing-field', APP_OWNER, 'task update requires title', 'provide a task title to update');
-      }
-      writeJson(response, 200, service.updateTask(id('task', decodeURIComponent(taskDetail[1]!)), { title }));
-      return;
+      if (title === undefined) failRoute('request.missing-field', 'task update requires title', 'provide a task title to update');
+      return json(200, service.updateTask(id('task', decodeURIComponent(taskDetail[1]!)), { title }));
     }
-    if (taskDetail && method === 'DELETE') {
-      writeJson(response, 200, await service.deleteTask(id('task', decodeURIComponent(taskDetail[1]!))));
-      return;
-    }
+    if (taskDetail && method === 'DELETE') return json(200, await service.deleteTask(id('task', decodeURIComponent(taskDetail[1]!))));
     if (taskDetail && method === 'GET') {
       const taskId = id('task', decodeURIComponent(taskDetail[1]!));
       if (requestedScope !== undefined && scopedConversationBackend !== undefined) {
         await scopedConversationBackend.requireTaskOwnership(requestedScope, taskId);
       }
-      writeJson(response, 200, await service.taskDetailWithIdentitySource(taskId));
-      return;
+      return json(200, await service.taskDetailWithIdentitySource(taskId));
     }
     const executionEvents = /^\/api\/executions\/([^/]+)\/events$/.exec(path);
     if (executionEvents && method === 'GET') {
       const operationId = id('operation', decodeURIComponent(executionEvents[1]!));
       if (requestedScope === undefined || scopedConversationBackend === undefined) service.operationTask(operationId);
       const { session } = await resolveSession(accessControl, request, response);
-      if (isClosing()) {
-        throw new UiRuntimeApiError('ui-server.closing', APP_OWNER, 'runtime listener is shutting down', 'reconnect after the service is ready', 503);
-      }
-      streamEvents(
-        request, response, session, accessControl, sseRegistry,
+      if (isClosing()) failRoute('ui-server.closing', 'runtime listener is shutting down', 'reconnect after the service is ready', 503);
+      streamEvents(request, response, session, accessControl, sseRegistry,
         requestedScope !== undefined && scopedConversationBackend !== undefined
           ? async (lastEventId, listener) => scopedConversationBackend.subscribeExecution(requestedScope, operationId, lastEventId, listener)
-          : async (lastEventId, listener) => service.subscribeReplay(operationId, lastEventId, listener),
-      );
+          : async (lastEventId, listener) => service.subscribeReplay(operationId, lastEventId, listener));
       return;
     }
     const taskEvents = /^\/api\/tasks\/([^/]+)\/events$/.exec(path);
@@ -2587,9 +2326,7 @@ async function handleRequest(
         ? await scopedConversationBackend.taskEventSource(requestedScope, taskId)
         : (service.taskDetail(taskId), service);
       const { session } = await resolveSession(accessControl, request, response);
-      if (isClosing()) {
-        throw new UiRuntimeApiError('ui-server.closing', APP_OWNER, 'runtime listener is shutting down', 'reconnect after the service is ready', 503);
-      }
+      if (isClosing()) failRoute('ui-server.closing', 'runtime listener is shutting down', 'reconnect after the service is ready', 503);
       streamTaskEvents(request, response, eventSource, taskId, session, accessControl, sseRegistry);
       return;
     }
@@ -2598,50 +2335,40 @@ async function handleRequest(
       const operationId = id('operation', decodeURIComponent(executionMemoryContext[1]!));
       if (requestedScope !== undefined && scopedConversationBackend !== undefined) {
         await scopedConversationBackend.requireOperationOwnership(requestedScope, operationId);
-      } else {
-        service.operationTask(operationId);
-      }
+      } else service.operationTask(operationId);
       const receipt = service.memoryContextStatus(operationId);
-      writeJson(response, receipt.httpStatus, receipt.body);
-      return;
+      return json(receipt.httpStatus, receipt.body);
     }
     const taskToolOutput = /^\/api\/tasks\/([^/]+)\/operations\/([^/]+)\/executions\/(\d+)\/events\/(\d+)\/tool-output$/.exec(path);
     if (taskToolOutput && method === 'GET') {
       validateAllowedQueryKeys(url, new Set(['scope', 'projectKey', 'mode', 'roleId', 'configuredAgentId']), 'tool-output.query-invalid', 'send each scope field once; do not send paths or tokens');
-      const scope = requestedScope !== undefined ? undefined : url.searchParams.size === 0 ? undefined : requireReadScope(url);
+      const scope = requestedScope !== undefined || url.searchParams.size === 0 ? undefined : requireReadScope(url);
       const roleId = optionalProductReadId(url, 'roleId');
       const configuredAgentId = optionalProductReadId(url, 'configuredAgentId');
       const taskId = id('task', decodeURIComponent(taskToolOutput[1]!));
       const operationId = id('operation', decodeURIComponent(taskToolOutput[2]!));
       const executionEpoch = Number(taskToolOutput[3]!);
       const seq = Number(taskToolOutput[4]!);
-      const report = requestedScope !== undefined && scopedConversationBackend !== undefined
+      return json(200, requestedScope !== undefined && scopedConversationBackend !== undefined
         ? await scopedConversationBackend.toolOutput(requestedScope, taskId, operationId, executionEpoch, seq)
         : await service.toolOutput(taskId, operationId, executionEpoch, seq,
-            scope === undefined ? undefined : { ...scope,
-              ...(roleId === undefined ? {} : { roleId }),
-              ...(configuredAgentId === undefined ? {} : { configuredAgentId }),
-            },
-          );
-      writeJson(response, 200, report);
-      return;
+            scope === undefined ? undefined : { ...scope, ...(roleId === undefined ? {} : { roleId }), ...(configuredAgentId === undefined ? {} : { configuredAgentId }) }));
     }
     const taskProviderEvidence = /^\/api\/tasks\/([^/]+)\/operations\/([^/]+)\/executions\/(\d+)\/events\/(\d+)\/evidence\/([^/]+)$/.exec(path);
     if (taskProviderEvidence && method === 'GET') {
       validateAllowedQueryKeys(url, new Set(['projectKey', 'mode']), 'provider-evidence.query-invalid', 'send projectKey and mode exactly once');
       const { projectKey, mode } = requireReadScope(url);
-      writeReadResult(response, await service.taskProviderEvidence(
-        id('task', decodeURIComponent(taskProviderEvidence[1]!)),
-        { projectKey, mode, operationId: id('operation', decodeURIComponent(taskProviderEvidence[2]!)), executionEpoch: Number(taskProviderEvidence[3]), seq: Number(taskProviderEvidence[4]), evidenceId: decodeURIComponent(taskProviderEvidence[5]!) },
-      ));
-      return;
+      return readResult(await service.taskProviderEvidence(id('task', decodeURIComponent(taskProviderEvidence[1]!)), {
+        projectKey, mode, operationId: id('operation', decodeURIComponent(taskProviderEvidence[2]!)),
+        executionEpoch: Number(taskProviderEvidence[3]), seq: Number(taskProviderEvidence[4]), evidenceId: decodeURIComponent(taskProviderEvidence[5]!),
+      }));
     }
     const interactionProviderRequest = /^\/api\/explicit\/interactions\/([^/]+)\/revisions\/(\d+)\/turns\/([^/]+)\/epochs\/(\d+)\/requests\/([^/]+)$/.exec(path);
     if (interactionProviderRequest && method === 'GET') {
       validateAllowedQueryKeys(url, new Set(['projectKey', 'mode', 'evidenceId']), 'interaction-request.query-invalid', 'send projectKey and mode exactly once');
       const { projectKey, mode } = requireReadScope(url);
       const evidenceId = url.searchParams.get('evidenceId')?.trim();
-      writeReadResult(response, await service.interactionProviderRequest({
+      return readResult(await service.interactionProviderRequest({
         projectKey, mode,
         interactionId: decodeURIComponent(interactionProviderRequest[1]!),
         inputRevision: Number(interactionProviderRequest[2]),
@@ -2650,12 +2377,8 @@ async function handleRequest(
         requestId: decodeURIComponent(interactionProviderRequest[5]!),
         ...(evidenceId === undefined ? {} : { evidenceId }),
       }));
-      return;
     }
-    if (path.startsWith('/api/')) {
-      writeError(response, new UiRuntimeApiError('route.not-found', APP_OWNER, `no runtime route for ${method} ${path}`, 'use a documented runtime endpoint', 404));
-      return;
-    }
+    if (path.startsWith('/api/')) failRoute('route.not-found', `no runtime route for ${method} ${path}`, 'use a documented runtime endpoint', 404);
     await serveStatic(response, uiRoot, path);
   } catch (error) {
     writeError(response, error);

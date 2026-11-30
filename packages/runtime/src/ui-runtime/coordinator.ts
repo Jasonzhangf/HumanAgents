@@ -6566,7 +6566,13 @@ export class RuntimeTaskCoordinator {
     return {
       async prepare(input: ChildCallPrepareInput): Promise<PreparedChildCall> {
         context.assertProductionOpen();
-        const committed = await coordinator.commitChildCallCheckpoint(context, store, input);
+        const committed = await coordinator.commitChildCheckpoint(context, store, {
+          checkpointId: id('checkpoint', `child-call-${activeTurnSlug(input.invocationId)}`),
+          recoveryPath: `recovery/${input.invocationId}`,
+          summary: `${input.kind} child call ${input.invocationId} dispatched after a durable recovery anchor`,
+          evidencePaths: [`child-call/${input.invocationId}/intent`, `assignment/${input.assignment.assignmentId}`],
+          nextRef: `child-invocation:${input.invocationId}`,
+        });
         pushLifecycleStep('child.prepared',
           input.kind === 'execution'
             ? `child execution ${input.invocationId} prepared`
@@ -6627,7 +6633,13 @@ export class RuntimeTaskCoordinator {
           input.invocationId);
       },
       async recordReviewCheckpoint(input: ChildCallReviewCheckpointInput): Promise<ChildCallReviewCheckpointReceipt> {
-        const committed = await coordinator.commitReviewResultCheckpoint(context, store, input);
+        const committed = await coordinator.commitChildCheckpoint(context, store, {
+          checkpointId: id('checkpoint', `review-result-${activeTurnSlug(input.invocationId)}`),
+          recoveryPath: `recovery/${input.invocationId}/review-result`,
+          summary: `review result ${input.result.resultId} adopted for invocation ${input.invocationId}`,
+          evidencePaths: [`review-result/${input.invocationId}/result`, `assignment/${input.assignment.assignmentId}`],
+          nextRef: `review-result:${input.result.resultId}`,
+        });
         pushLifecycleStep('review.checkpointed',
           `child review ${input.invocationId} result checkpointed`,
           input.invocationId);
@@ -6637,76 +6649,38 @@ export class RuntimeTaskCoordinator {
     };
   }
 
-  private async commitChildCallCheckpoint(
+  private async commitChildCheckpoint(
     context: ActiveTurnContext,
     store: TaskCheckpointStore,
-    input: ChildCallPrepareInput,
+    params: {
+      readonly checkpointId: Checkpoint['id'];
+      readonly recoveryPath: string;
+      readonly summary: string;
+      readonly evidencePaths: readonly string[];
+      readonly nextRef: string;
+    },
   ) {
-    const latest = await recallCheckpoint(store, { ownerId: RUNTIME_OWNER, scope: context.scope() });
+    const scope = context.scope();
+    const latest = await recallCheckpoint(store, { ownerId: RUNTIME_OWNER, scope });
     const previous = latest?.checkpoint ?? null;
-    const recoveryStateRef = this.operationScopeEvidence(context.scope(), `recovery/${input.invocationId}`);
     const checkpoint: Checkpoint = {
-      id: id('checkpoint', `child-call-${activeTurnSlug(input.invocationId)}`),
-      scope: context.scope(),
+      id: params.checkpointId,
+      scope,
       cycleId: context.admittedTurn.cycleRef,
       seq: (previous?.seq ?? 0) + 1,
       previousCheckpointId: previous?.id ?? null,
       directiveRevision: context.admittedTurn.directiveRevision,
       executionEpoch: context.admittedTurn.executionEpoch,
       outcome: 'waiting',
-      summary: `${input.kind} child call ${input.invocationId} dispatched after a durable recovery anchor`,
-      recoveryStateRef,
-      evidenceRefs: [
-        this.operationScopeEvidence(context.scope(), `child-call/${input.invocationId}/intent`),
-        this.operationScopeEvidence(context.scope(), `assignment/${input.assignment.assignmentId}`),
-      ],
-      next: { kind: 'wait', ref: `child-invocation:${input.invocationId}` },
+      summary: params.summary,
+      recoveryStateRef: this.operationScopeEvidence(scope, params.recoveryPath),
+      evidenceRefs: params.evidencePaths.map((path) => this.operationScopeEvidence(scope, path)),
+      next: { kind: 'wait', ref: params.nextRef },
     };
     return completeCheckpoint(store, {
       ownerId: RUNTIME_OWNER,
       context: {
-        scope: context.scope(),
-        cycleId: context.admittedTurn.cycleRef,
-        executionEpoch: context.admittedTurn.executionEpoch,
-        directiveRevision: context.admittedTurn.directiveRevision,
-      },
-      previous,
-      checkpoint,
-    });
-  }
-
-  private async commitReviewResultCheckpoint(
-    context: ActiveTurnContext,
-    store: TaskCheckpointStore,
-    input: ChildCallReviewCheckpointInput,
-  ) {
-    const latest = await recallCheckpoint(store, { ownerId: RUNTIME_OWNER, scope: context.scope() });
-    const previous = latest?.checkpoint ?? null;
-    const recoveryStateRef = this.operationScopeEvidence(
-      context.scope(),
-      `recovery/${input.invocationId}/review-result`,
-    );
-    const checkpoint: Checkpoint = {
-      id: id('checkpoint', `review-result-${activeTurnSlug(input.invocationId)}`),
-      scope: context.scope(),
-      cycleId: context.admittedTurn.cycleRef,
-      seq: (previous?.seq ?? 0) + 1,
-      previousCheckpointId: previous?.id ?? null,
-      directiveRevision: context.admittedTurn.directiveRevision,
-      executionEpoch: context.admittedTurn.executionEpoch,
-      outcome: 'waiting',
-      summary: `review result ${input.result.resultId} adopted for invocation ${input.invocationId}`,
-      recoveryStateRef,
-      evidenceRefs: [
-        this.operationScopeEvidence(context.scope(), `review-result/${input.invocationId}/result`),
-        this.operationScopeEvidence(context.scope(), `assignment/${input.assignment.assignmentId}`),
-      ],
-      next: { kind: 'wait', ref: `review-result:${input.result.resultId}` },
-    };
-    return completeCheckpoint(store, {
-      ownerId: RUNTIME_OWNER,
-      context: {
-        scope: context.scope(),
+        scope,
         cycleId: context.admittedTurn.cycleRef,
         executionEpoch: context.admittedTurn.executionEpoch,
         directiveRevision: context.admittedTurn.directiveRevision,
@@ -9810,8 +9784,7 @@ export class RuntimeTaskCoordinator {
         const currentStatePort = source ? source.currentState : this.options.currentStatePort;
         let selection: RuntimeTaskCurrentStateSelection | null = null;
         if (currentStatePort) {
-          const committed = await store.readCommitted(latest.checkpoint.scope, latest.checkpoint.id);
-          if (!committed || !sameCheckpointBusinessScope(scope, committed.checkpoint.scope)) {
+          if (!exactRecord || !sameCheckpointBusinessScope(scope, exactRecord.checkpoint.scope)) {
             this.markRecoveryRequired(task);
             continue;
           }
@@ -9825,7 +9798,7 @@ export class RuntimeTaskCoordinator {
           selection = selectRuntimeTaskCurrentState({
             checkpointOutcome: checkpoint.outcome,
             scope,
-            checkpointCommitRef: committed.commitRef,
+            checkpointCommitRef: exactRecord.commitRef,
             currentState: currentStateRead,
           });
           reconcileSelectedCurrentError(task, selection);

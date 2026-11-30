@@ -760,26 +760,46 @@ function missingSource(sourceId: string, message: string): TaskAgentActivityUnav
  * borrows a parent instance identity and a `childTurnId` never becomes the
  * parent location.
  */
+function collectTurnInvocations(
+  entries: readonly ActiveTurnJournalRecord[],
+  turnId: string,
+  controlRecords: readonly JournalRecord[],
+  work: readonly ReturnedWork[],
+) {
+  const valid: { readonly record: ChildInvocationRecord; readonly envelope: JournalCommitRef; readonly objective?: string; readonly terminalCommitRefs: readonly JournalCommitRef[] }[] = [];
+  const missing: TaskAgentActivityUnavailableSource[] = [];
+  for (const record of invocationSnapshots(entries)) {
+    const envelope = childInvocationEnvelope(controlRecords, turnId, record.invocationId);
+    if (envelope === undefined) {
+      missing.push(missingSource(`child-invocation:${turnId}:${record.invocationId}`, 'child invocation has no committed invocation envelope'));
+      continue;
+    }
+    valid.push({
+      record, envelope,
+      objective: childObjective(record, work),
+      terminalCommitRefs: childReturnCommits(controlRecords, entries, record, turnId, false),
+    });
+  }
+  return { valid, missing };
+}
+
 function assembleChildInvocations(input: {
   readonly taskId: TaskId;
   readonly activeSources: readonly DecodedActiveTurnSource[];
   readonly controlRecords: readonly JournalRecord[];
   readonly work: readonly ReturnedWork[];
-}): {
-  readonly sources: readonly AgentActivityChildSource[];
-  readonly unavailableSources: readonly TaskAgentActivityUnavailableSource[];
-} {
+}): { readonly sources: readonly AgentActivityChildSource[]; readonly unavailableSources: readonly TaskAgentActivityUnavailableSource[] } {
   const sources: AgentActivityChildSource[] = [];
   const unavailableSources: TaskAgentActivityUnavailableSource[] = [];
-
-  const collect = (
-    entries: readonly ActiveTurnJournalRecord[],
-    carrierId: string,
-    isSegment: boolean,
-    parentLocation: AgentActivityCurrentLocation,
-  ): void => {
-    for (const record of invocationSnapshots(entries)) {
-      const envelope = childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
+  for (const active of input.activeSources) {
+    const turnId = active.binding.admittedTurn.turnId;
+    const parentLocation: AgentActivityCurrentLocation = {
+      instance: { kind: 'native-execution', execution: active.binding.execution },
+      assignmentId: active.binding.assignment.assignmentId,
+      businessTurnId: turnId,
+    };
+    for (const record of invocationSnapshots(active.entries)) {
+      const envelope = childInvocationEnvelope(input.controlRecords, turnId, record.invocationId);
       if (envelope === undefined) {
         unavailableSources.push(missingSource(`child-invocation:${record.invocationId}`, 'child invocation has no committed invocation envelope'));
         continue;
@@ -794,69 +814,40 @@ function assembleChildInvocations(input: {
         continue;
       }
       sources.push(childSource({
-        record,
-        objective,
-        commitRef: envelope,
-        terminalCommitRefs: childReturnCommits(input.controlRecords, entries, record, carrierId, isSegment),
+        record, objective, commitRef: envelope,
+        terminalCommitRefs: childReturnCommits(input.controlRecords, active.entries, record, turnId, false),
         parentLocation,
       }));
     }
-  };
-
-  for (const active of input.activeSources) {
-    const turnId = active.binding.admittedTurn.turnId;
-    collect(active.entries, turnId, false, {
-      instance: { kind: 'native-execution', execution: active.binding.execution },
-      assignmentId: active.binding.assignment.assignmentId,
-      businessTurnId: turnId,
-    });
   }
   return { sources, unavailableSources };
 }
 
 function invocationSnapshots(entries: readonly ActiveTurnJournalRecord[]): readonly ChildInvocationRecord[] {
   const snapshots = new Map<string, ChildInvocationRecord>();
-  for (const entry of entries) {
-    if (entry.kind === 'child-invocation') snapshots.set(entry.record.invocationId, entry.record);
-  }
+  for (const entry of entries) if (entry.kind === 'child-invocation') snapshots.set(entry.record.invocationId, entry.record);
   return [...snapshots.values()];
 }
 
-/** Only a matching returned delivery proves completion, never a dispatch checkpoint. */
 function childReturnCommits(
   records: readonly JournalRecord[],
   entries: readonly ActiveTurnJournalRecord[],
   invocation: ChildInvocationRecord,
   carrierId: string,
-  segment = false,
+  _segment = false,
 ): readonly JournalCommitRef[] {
-  const returned = entries.some((entry) => entry.kind === 'child-delivery'
-    && entry.entry.invocationId === invocation.invocationId
-    && entry.entry.kind === invocation.binding.kind);
-  if (!returned) return [];
-  const commitId = activeTurnCommitId(carrierId, `delivery:${invocation.invocationId}`);
-  const record = records.find((entry) => entry.commitId === commitId);
+  if (!entries.some((e) => e.kind === 'child-delivery' && e.entry.invocationId === invocation.invocationId && e.entry.kind === invocation.binding.kind)) return [];
+  const record = records.find((entry) => entry.commitId === activeTurnCommitId(carrierId, `delivery:${invocation.invocationId}`));
   const ref = record === undefined ? null : journalCommitRef(record);
   return ref === null ? [] : [ref];
 }
 
-/** Exact committed envelope of one accepted child delivery. */
-function childDeliveryEnvelope(
-  records: readonly JournalRecord[],
-  carrierId: string,
-  invocationId: string,
-  _segment: boolean,
-): JournalCommitRef | undefined {
-  const commitId = activeTurnCommitId(carrierId, `delivery:${invocationId}`);
-  const record = records.find((entry) => entry.commitId === commitId);
+function childDeliveryEnvelope(records: readonly JournalRecord[], carrierId: string, invocationId: string, _segment: boolean): JournalCommitRef | undefined {
+  const record = records.find((entry) => entry.commitId === activeTurnCommitId(carrierId, `delivery:${invocationId}`));
   return record === undefined ? undefined : journalCommitRef(record) ?? undefined;
 }
 
-interface CommittedBusinessClosure {
-  readonly closure: TurnClosureReference;
-  readonly commitRef: JournalCommitRef;
-}
-
+interface CommittedBusinessClosure { readonly closure: TurnClosureReference; readonly commitRef: JournalCommitRef; }
 interface GraphChildSources {
   readonly rawChildInvocations: readonly AgentActivityGraphChildInvocationSource[];
   readonly childDeliveries: readonly AgentActivityGraphChildDeliverySource[];
@@ -864,12 +855,6 @@ interface GraphChildSources {
   readonly unavailableSources: readonly TaskAgentActivityUnavailableSource[];
 }
 
-/**
- * Raw child sources for the native graph. Every recorded invocation and every
- * accepted delivery is forwarded, including records whose incarnation or
- * reviewed objective is absent; those facts stay explicit in the Runtime
- * selector instead of being filtered into an empty history.
- */
 function graphChildSources(input: {
   readonly activeSources: readonly DecodedActiveTurnSource[];
   readonly controlRecords: readonly JournalRecord[];
@@ -878,100 +863,46 @@ function graphChildSources(input: {
   const rawChildInvocations: AgentActivityGraphChildInvocationSource[] = [];
   const childDeliveries: AgentActivityGraphChildDeliverySource[] = [];
   const unavailableSources: TaskAgentActivityUnavailableSource[] = [];
-
-  const forwardDeliveries = (
-    entries: readonly ActiveTurnJournalRecord[],
-    carrierId: string,
-    containingLocation: TaskActualExecutionContainingLocation,
-    segment: boolean,
-  ): void => {
-    for (const entry of entries) {
+  for (const active of input.activeSources) {
+    const businessTurnId = active.binding.admittedTurn.turnId;
+    const containingLocation: TaskActualExecutionContainingLocation = { kind: 'active-turn', businessTurnId, bindingCommitRef: active.bindingCommitRef };
+    const parentLocation: AgentActivityCurrentLocation = {
+      instance: { kind: 'native-execution', execution: active.binding.execution },
+      assignmentId: active.binding.assignment.assignmentId,
+      businessTurnId,
+    };
+    const collected = collectTurnInvocations(active.entries, businessTurnId, input.controlRecords, input.work);
+    unavailableSources.push(...collected.missing);
+    for (const item of collected.valid) {
+      rawChildInvocations.push({
+        sourceId: `child-invocation:${businessTurnId}:${item.record.invocationId}`,
+        ownerId: OWNER_ID, commitRefs: [item.envelope], evidenceRefs: [], boundLive: undefined,
+        terminalCommitRefs: item.terminalCommitRefs, record: item.record, commitRef: item.envelope, containingLocation,
+        ...(item.objective === undefined ? {} : { objective: item.objective }), parentLocation,
+      });
+    }
+    for (const entry of active.entries) {
       if (entry.kind !== 'child-delivery') continue;
       const delivery: AcceptedChildDelivery = entry.entry;
-      const commitRef = childDeliveryEnvelope(
-        input.controlRecords,
-        carrierId,
-        delivery.invocationId,
-        segment,
-      );
+      const commitRef = childDeliveryEnvelope(input.controlRecords, businessTurnId, delivery.invocationId, false);
       if (commitRef === undefined) {
-        unavailableSources.push(missingSource(
-          `child-delivery:${carrierId}:${delivery.invocationId}`,
-          'child delivery has no committed delivery envelope',
-        ));
+        unavailableSources.push(missingSource(`child-delivery:${businessTurnId}:${delivery.invocationId}`, 'child delivery has no committed delivery envelope'));
         continue;
       }
       childDeliveries.push({
-        sourceId: `child-delivery:${carrierId}:${delivery.invocationId}`,
-        ownerId: OWNER_ID,
-        commitRefs: [commitRef],
-        evidenceRefs: [],
-        boundLive: undefined,
-        terminalCommitRefs: [],
-        delivery,
-        commitRef,
-        containingLocation,
+        sourceId: `child-delivery:${businessTurnId}:${delivery.invocationId}`,
+        ownerId: OWNER_ID, commitRefs: [commitRef], evidenceRefs: [], boundLive: undefined,
+        terminalCommitRefs: [], delivery, commitRef, containingLocation,
       });
     }
-  };
-
-  const collectCarrier = (
-    entries: readonly ActiveTurnJournalRecord[],
-    carrierId: string,
-    isSegment: boolean,
-    containingLocation: TaskActualExecutionContainingLocation,
-    parentLocation: AgentActivityCurrentLocation,
-  ): void => {
-    for (const record of invocationSnapshots(entries)) {
-      const envelope = childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
-      if (envelope === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${carrierId}:${record.invocationId}`,
-          'child invocation has no committed invocation envelope',
-        ));
-        continue;
-      }
-      const objective = childObjective(record, input.work);
-      rawChildInvocations.push({
-        sourceId: `child-invocation:${carrierId}:${record.invocationId}`,
-        ownerId: OWNER_ID,
-        commitRefs: [envelope],
-        evidenceRefs: [],
-        boundLive: undefined,
-        terminalCommitRefs: childReturnCommits(input.controlRecords, entries, record, carrierId, isSegment),
-        record,
-        commitRef: envelope,
-        containingLocation,
-        ...(objective === undefined ? {} : { objective }),
-        parentLocation,
-      });
-    }
-    forwardDeliveries(entries, carrierId, containingLocation, isSegment);
-  };
-
-  for (const active of input.activeSources) {
-    const businessTurnId = active.binding.admittedTurn.turnId;
-    collectCarrier(
-      active.entries,
-      businessTurnId,
-      false,
-      { kind: 'active-turn', businessTurnId, bindingCommitRef: active.bindingCommitRef },
-      {
-        instance: { kind: 'native-execution', execution: active.binding.execution },
-        assignmentId: active.binding.assignment.assignmentId,
-        businessTurnId,
-      },
-    );
   }
   const businessClosures: CommittedBusinessClosure[] = [];
   for (const record of input.controlRecords) {
     const commitRef = journalCommitRef(record);
     if (commitRef === null) continue;
     const closure = closureFromRecord(record);
-    if (closure === null || !('closureKind' in closure) || closure.closureKind !== 'turn-closure') continue;
-    businessClosures.push({ closure, commitRef });
+    if (closure !== null && 'closureKind' in closure && closure.closureKind === 'turn-closure') businessClosures.push({ closure, commitRef });
   }
-
   return { rawChildInvocations, childDeliveries, businessClosures, unavailableSources };
 }
 

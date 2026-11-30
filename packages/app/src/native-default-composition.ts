@@ -252,57 +252,37 @@ export function createJsonlNativeTurnSave(input: {
     throw new Error(`unsupported native save phase: ${phase}`);
   }
 
-  async function commit(phase: NativeSavePhase, intent: NativeSaveIntent): Promise<NativeSavePhaseReceipt> {
+  async function commitPhase(phase: NativeSavePhase, intent: NativeSaveIntent, existingView?: NativeSavePhaseReceipt): Promise<NativeSavePhaseReceipt> {
     if (phase === 'recovery-assets') {
       const selected = await capture(intent);
-      await recovery.commitCapturePhase({
-        turnId: intent.key.turn.turnId,
-        boundaryId: intent.key.boundaryId,
-        prepared: selected.prepared,
-      });
+      await recovery.commitCapturePhase({ turnId: intent.key.turn.turnId, boundaryId: intent.key.boundaryId, prepared: selected.prepared });
     } else if (phase === 'checkpoint') {
-      await checkpoints.commitNativeCheckpoint({
-        ownerId: intent.ownerId,
-        checkpoint: intent.checkpoint.checkpoint,
-        timeAuthority: input.timeAuthority,
-      });
+      await checkpoints.commitNativeCheckpoint({ ownerId: intent.ownerId, checkpoint: intent.checkpoint.checkpoint, timeAuthority: input.timeAuthority });
     } else if (phase === 'closure') {
-      const closure = await input.prepareClosure(intent, await checkpoint(intent));
-      await closures.commit(closure);
+      await closures.commit(await input.prepareClosure(intent, await checkpoint(intent)));
     } else if (phase === 'context-view') {
       const binding = await originalBinding();
       await semantic.commitContextView({
         ownerId: intent.ownerId,
         accepted: {
-          version: 1,
-          admittedTurn: binding.admittedTurn,
-          checkpoint: await checkpoint(intent),
-          acceptance: intent.contextView.accepted.acceptance,
-          semantics: intent.contextView.accepted.semantics,
-          adoptedChildren: intent.contextView.accepted.adoptedChildren,
-          recovery: intent.contextView.accepted.recovery,
+          version: 1, admittedTurn: binding.admittedTurn, checkpoint: await checkpoint(intent),
+          acceptance: intent.contextView.accepted.acceptance, semantics: intent.contextView.accepted.semantics,
+          adoptedChildren: intent.contextView.accepted.adoptedChildren, recovery: intent.contextView.accepted.recovery,
         },
       });
     } else {
-      const view = await exact('context-view', intent);
+      const view = existingView ?? await exact('context-view', intent);
       if (!view) throw new Error('history publication requires an actual context-view receipt');
-      const viewRef = {
-        identity: await contextViewIdentityV1({ turn: intent.key.turn, checkpoint: intent.key.checkpoint }),
-        receipt: {
-          phase: 'context-view' as const,
-          commitIdentity: view.commitIdentity,
-          journalReceiptRef: view.journalReceiptRef,
-          journalSeq: view.journalSeq,
-          recordDigest: semanticRecordDigest(view.recordDigest),
-          committedAt: view.committedAt,
-          timeAuthority: view.timeAuthority,
-        },
-      };
       await semantic.commitHistoryPublication({
-        ownerId: intent.ownerId,
-        turn: intent.key.turn,
-        checkpoint: await checkpoint(intent),
-        contextView: viewRef,
+        ownerId: intent.ownerId, turn: intent.key.turn, checkpoint: await checkpoint(intent),
+        contextView: {
+          identity: await contextViewIdentityV1({ turn: intent.key.turn, checkpoint: intent.key.checkpoint }),
+          receipt: {
+            phase: 'context-view', commitIdentity: view.commitIdentity, journalReceiptRef: view.journalReceiptRef,
+            journalSeq: view.journalSeq, recordDigest: semanticRecordDigest(view.recordDigest),
+            committedAt: view.committedAt, timeAuthority: view.timeAuthority,
+          },
+        },
       });
     }
     const actual = await exact(phase, intent);
@@ -327,36 +307,25 @@ export function createJsonlNativeTurnSave(input: {
       async (exists, append) => {
         if (exists) return;
         await append({
-          commitId,
-          kind: 'event',
-          scope: intent.key.turn.scopeRef,
-          payload: {
-            type: 'native-save-intent',
-            intent: { version: 1, keyDigest: locator, inputFingerprint: fingerprint, completeIntent: intent },
-          },
+          commitId, kind: 'event', scope: intent.key.turn.scopeRef,
+          payload: { type: 'native-save-intent', intent: { version: 1, keyDigest: locator, inputFingerprint: fingerprint, completeIntent: intent } },
         });
       },
     );
     const receipts = {} as Record<NativeSavePhase, NativeSavePhaseReceipt>;
     for (const phase of NATIVE_SAVE_PHASES) {
       try {
-        receipts[phase] = await exact(phase, intent) ?? await commit(phase, intent);
+        receipts[phase] = await exact(phase, intent) ?? await commitPhase(phase, intent, receipts['context-view']);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const firstErrorRef = `native-save:${phase}:${message}`;
-        const durablePhases = NATIVE_SAVE_PHASES.map((p) =>
-          receipts[p] !== undefined
-            ? { phase: p, state: 'committed' as const, receiptRef: receipts[p].journalReceiptRef }
-            : p === phase
-              ? { phase: p, state: 'failed' as const }
-              : { phase: p, state: 'not-executed' as const });
         return {
-          state: 'hold',
-          reason: 'save-incomplete',
-          key: intent.key,
-          firstErrorRef,
+          state: 'hold', reason: 'save-incomplete', key: intent.key,
+          firstErrorRef: `native-save:${phase}:${message}`,
           recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
-          durablePhases,
+          durablePhases: NATIVE_SAVE_PHASES.map((p) =>
+            receipts[p] !== undefined
+              ? { phase: p, state: 'committed' as const, receiptRef: receipts[p].journalReceiptRef }
+              : p === phase ? { phase: p, state: 'failed' as const } : { phase: p, state: 'not-executed' as const }),
         };
       }
     }
