@@ -43,166 +43,6 @@ function fail(code: string, message: string): never {
   throw new SemanticHistoryError(code, message);
 }
 
-function sameAdmittedTurnIdentity(left: AdmittedTurnIdentity, right: AdmittedTurnIdentity): boolean {
-  return left.turnId === right.turnId
-    && left.workAssignmentRef === right.workAssignmentRef
-    && left.taskRef.scope === right.taskRef.scope
-    && left.taskRef.value === right.taskRef.value
-    && sameScopeRef(left.scopeRef, right.scopeRef)
-    && left.cycleRef.scope === right.cycleRef.scope
-    && left.cycleRef.value === right.cycleRef.value
-    && left.inputRevision === right.inputRevision
-    && left.directiveRevision === right.directiveRevision
-    && left.executionEpoch === right.executionEpoch
-    && left.runtimeBindingRef === right.runtimeBindingRef
-    && left.permissionRevision === right.permissionRevision;
-}
-
-function sameScopedIdValue(
-  left: { readonly scope: string; readonly value: string } | undefined,
-  right: { readonly scope: string; readonly value: string } | undefined,
-): boolean {
-  return left?.scope === right?.scope && left?.value === right?.value;
-}
-
-function sameScopeRef(left: ScopeRef, right: ScopeRef): boolean {
-  return sameScopedIdValue(left.organId, right.organId)
-    && sameScopedIdValue(left.taskId, right.taskId)
-    && sameScopedIdValue(left.cycleId, right.cycleId)
-    && sameScopedIdValue(left.operationId, right.operationId);
-}
-
-function scopeTuple(scope: ScopeRef): readonly (string | null)[] {
-  return [
-    scope.organId.value,
-    scope.taskId?.value ?? null,
-    scope.cycleId?.value ?? null,
-    scope.operationId?.value ?? null,
-  ];
-}
-
-function admittedTurnIdentityTuple(turn: AdmittedTurnIdentity): readonly unknown[] {
-  return [
-    turn.turnId,
-    turn.workAssignmentRef,
-    [turn.taskRef.scope, turn.taskRef.value],
-    scopeTuple(turn.scopeRef),
-    [turn.cycleRef.scope, turn.cycleRef.value],
-    turn.inputRevision,
-    turn.directiveRevision,
-    turn.executionEpoch,
-    turn.runtimeBindingRef,
-    turn.permissionRevision,
-  ];
-}
-
-function journalCommitRefTuple(ref: JournalCommitRef): readonly unknown[] {
-  return [ref.commitId, ref.journalSeq, ref.recordDigest];
-}
-
-function nativeSegmentSaveSourceTuple(source: NativeSegmentSaveSourceV2): readonly unknown[] {
-  return [
-    admittedTurnIdentityTuple(projectAdmittedTurnIdentityV1(source.originalAdmittedTurn)),
-    canonicalJsonStringify(source.originalBusinessTurnRef),
-    canonicalJsonStringify(source.opened),
-    journalCommitRefTuple(source.openedCommitRef),
-  ];
-}
-
-function semanticHistoryKeyTupleV1(key: SemanticHistoryKeyV1): readonly unknown[] {
-  return ['semantic-history-key/v1', admittedTurnIdentityTuple(key.turn), key.checkpointIdentity];
-}
-
-function evidenceRefTuple(evidence: EvidenceRef): readonly unknown[] {
-  return [
-    evidence.evidenceId.scope,
-    evidence.evidenceId.value,
-    evidence.kind,
-    evidence.source,
-    evidence.locator,
-    evidence.digest ?? null,
-    scopeTuple(evidence.scope),
-  ];
-}
-
-function acceptanceTuple(acceptance: SemanticViewAcceptanceV1): readonly unknown[] {
-  return [
-    acceptance.ownerId,
-    acceptance.acceptanceRef,
-    acceptance.sourceEvidenceRefs.map(evidenceRefTuple),
-  ];
-}
-
-function assetDescriptorTuple(descriptor: SemanticAssetDescriptorV1): readonly unknown[] {
-  return [descriptor.assetId, descriptor.digest, descriptor.locator, descriptor.size];
-}
-
-function checkpointBindingTuple(relationship: CheckpointReceiptRelationshipV1): readonly unknown[] {
-  return [
-    [relationship.checkpoint.id.scope, relationship.checkpoint.id.value],
-    scopeTuple(relationship.checkpoint.scope),
-    relationship.envelope.version,
-    relationship.envelope.identity,
-    relationship.envelope.committedAt,
-    relationship.envelope.timeAuthority.source,
-    relationship.envelope.timeAuthority.owner,
-    relationship.envelope.timeAuthority.authorityRef,
-    relationship.envelope.intentDigest,
-    relationship.receipt.commitIdentity,
-    relationship.receipt.checkpointRef,
-    relationship.receipt.journalReceiptRef,
-    relationship.receipt.committedAt,
-    relationship.receipt.timeAuthority.source,
-    relationship.receipt.timeAuthority.owner,
-    relationship.receipt.timeAuthority.authorityRef,
-    relationship.checkpointSeq,
-    relationship.journalSeq,
-    relationship.recordDigest,
-  ];
-}
-
-function adoptedChildTuple(child: AdoptedChildSourceV1): readonly unknown[] {
-  return [
-    admittedTurnIdentityTuple(child.parentTurn),
-    child.invocationId,
-    child.childTurnId,
-    child.deliverySeq,
-    child.adoptionCommitId,
-    child.deliveryCommitId,
-    child.kind,
-    [child.refinedDelivery.ref.evidenceId.scope, child.refinedDelivery.ref.evidenceId.value,
-      child.refinedDelivery.ref.kind, child.refinedDelivery.ref.source, child.refinedDelivery.ref.locator,
-      child.refinedDelivery.ref.digest ?? null, scopeTuple(child.refinedDelivery.ref.scope),
-      child.refinedDelivery.view],
-    child.preCallCheckpointRef,
-    child.postReviewCheckpointRef ?? null,
-  ];
-}
-
-function adoptedChildTupleV2(child: AdoptedChildSourceV2): readonly unknown[] {
-  return [child.segmentId, ...adoptedChildTuple(child)];
-}
-
-function recoveryTuple(recovery: SemanticHistoryRecoveryV1): readonly unknown[] {
-  return [
-    recovery.recoveryStateRef,
-    recovery.recoveryResponsibilityRef,
-    recovery.unresolvedOperationRefs,
-    recovery.firstErrorRef ?? null,
-    recovery.laterErrorRefs,
-  ];
-}
-
-function contextViewReceiptTuple(input: SemanticHistoryPublicationIntentInputV1['contextView']): readonly unknown[] {
-  return [
-    input.identity,
-    input.receipt.phase,
-    input.receipt.journalReceiptRef,
-    input.receipt.journalSeq,
-    input.receipt.recordDigest,
-  ];
-}
-
 async function sha256Hex(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
@@ -598,42 +438,40 @@ export async function semanticHistoryKeyV1(input: SemanticHistoryKeyInputV1): Pr
 
 export async function contextViewIdentityV1(input: SemanticHistoryKeyInputV1): Promise<SemanticContextViewIdentityV1> {
   const key = await semanticHistoryKeyV1(input);
-  return `context-view:v1:${await sha256Hex(canonicalJsonStringify(semanticHistoryKeyTupleV1(key)))}`;
+  return `context-view:v1:${await sha256Hex(canonicalJsonStringify(key))}`;
 }
 
 export async function historyPublicationIdentityV1(input: SemanticHistoryKeyInputV1): Promise<SemanticHistoryPublicationIdentityV1> {
   const key = await semanticHistoryKeyV1(input);
-  return `history-publication:v1:${await sha256Hex(canonicalJsonStringify(semanticHistoryKeyTupleV1(key)))}`;
+  return `history-publication:v1:${await sha256Hex(canonicalJsonStringify(key))}`;
 }
 
 export async function contextViewIntentDigestV1(
   input: SemanticContextViewIntentInputV1,
 ): Promise<SemanticHistoryDigestV1> {
   const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
-  const tuple = [
-    'humanagent.semantic-context-view-intent.v1',
-    semanticHistoryKeyTupleV1(key),
-    acceptanceTuple(input.acceptance),
-    assetDescriptorTuple(input.semanticAsset),
-    checkpointBindingTuple(input.checkpoint),
-    input.adoptedChildren.map(adoptedChildTuple),
-    input.evidenceRefs.map(evidenceRefTuple),
-    recoveryTuple(input.recovery),
-  ];
-  return await sha256Digest(canonicalJsonStringify(tuple));
+  return sha256Digest(canonicalJsonStringify({
+    domain: 'humanagent.semantic-context-view-intent.v1',
+    key,
+    acceptance: input.acceptance,
+    semanticAsset: input.semanticAsset,
+    checkpoint: input.checkpoint,
+    adoptedChildren: input.adoptedChildren,
+    evidenceRefs: input.evidenceRefs,
+    recovery: input.recovery,
+  }));
 }
 
 export async function historyPublicationIntentDigestV1(
   input: SemanticHistoryPublicationIntentInputV1,
 ): Promise<SemanticHistoryDigestV1> {
   const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
-  const tuple = [
-    'humanagent.semantic-history-publication-intent.v1',
-    semanticHistoryKeyTupleV1(key),
-    checkpointBindingTuple(input.checkpoint),
-    contextViewReceiptTuple(input.contextView),
-  ];
-  return await sha256Digest(canonicalJsonStringify(tuple));
+  return sha256Digest(canonicalJsonStringify({
+    domain: 'humanagent.semantic-history-publication-intent.v1',
+    key,
+    checkpoint: input.checkpoint,
+    contextView: input.contextView,
+  }));
 }
 
 export async function contextViewIntentDigestV2(
@@ -641,32 +479,30 @@ export async function contextViewIntentDigestV2(
 ): Promise<SemanticHistoryDigestV1> {
   const turn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
   const key = await semanticHistoryKeyV1({ turn, checkpoint: input.checkpoint.checkpoint });
-  const tuple = [
-    'humanagent.semantic-context-view-intent.v2',
-    semanticHistoryKeyTupleV1(key),
-    nativeSegmentSaveSourceTuple(input.segment),
-    acceptanceTuple(input.acceptance),
-    assetDescriptorTuple(input.semanticAsset),
-    checkpointBindingTuple(input.checkpoint),
-    input.adoptedChildren.map(adoptedChildTupleV2),
-    input.evidenceRefs.map(evidenceRefTuple),
-    recoveryTuple(input.recovery),
-  ];
-  return await sha256Digest(canonicalJsonStringify(tuple));
+  return sha256Digest(canonicalJsonStringify({
+    domain: 'humanagent.semantic-context-view-intent.v2',
+    key,
+    segment: input.segment,
+    acceptance: input.acceptance,
+    semanticAsset: input.semanticAsset,
+    checkpoint: input.checkpoint,
+    adoptedChildren: input.adoptedChildren,
+    evidenceRefs: input.evidenceRefs,
+    recovery: input.recovery,
+  }));
 }
 
 export async function historyPublicationIntentDigestV2(
   input: SemanticHistoryPublicationIntentInputV2,
 ): Promise<SemanticHistoryDigestV1> {
   const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
-  const tuple = [
-    'humanagent.semantic-history-publication-intent.v2',
-    semanticHistoryKeyTupleV1(key),
-    nativeSegmentSaveSourceTuple(input.segment),
-    checkpointBindingTuple(input.checkpoint),
-    contextViewReceiptTuple(input.contextView),
-  ];
-  return await sha256Digest(canonicalJsonStringify(tuple));
+  return sha256Digest(canonicalJsonStringify({
+    domain: 'humanagent.semantic-history-publication-intent.v2',
+    key,
+    segment: input.segment,
+    checkpoint: input.checkpoint,
+    contextView: input.contextView,
+  }));
 }
 
 function commonViewFields(

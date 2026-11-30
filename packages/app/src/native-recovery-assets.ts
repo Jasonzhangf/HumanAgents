@@ -360,94 +360,91 @@ export function createNativeRecoveryAssets(input: {
     return { ref, view: { kind: 'utf8-text' } };
   }
 
+  async function writeCaptureRecord(input: {
+    readonly version: 1 | 2;
+    readonly assetId: string;
+    readonly sourceTag: string;
+    readonly receiptRef: string;
+    readonly boundaryId: string;
+    readonly prepared: PreparedRecoveryCapture | PreparedActiveTurnSegmentCaptureV2;
+    readonly extraStored: Record<string, unknown>;
+  }): Promise<JournalRecord> {
+    const bytes = new TextEncoder().encode(canonicalJsonStringify(input.prepared.body));
+    const reference = await assets.write(input.assetId, bytes);
+    const captureRef = evidenceReference(reference, input.prepared.body.binding.scope, 'operation', `${RECOVERY_ASSETS_SOURCE}.${input.sourceTag}`);
+    const stored = {
+      receiptRef: input.receiptRef,
+      ...input.extraStored,
+      boundaryId: input.boundaryId,
+      controlRecordCount: input.prepared.controlRecordCount,
+      producerDrains: input.prepared.producerDrains,
+      completionLookups: [...input.prepared.completionLookups],
+      recovery: input.prepared.recovery,
+      captureRef,
+    };
+    return journal.append({
+      commitId: input.receiptRef,
+      kind: 'event',
+      scope: input.prepared.body.binding.scope,
+      payload: { type: RECOVERY_ASSETS_PAYLOAD_TYPE, version: input.version, receipt: stored },
+    });
+  }
+
   async function commitCapturePhase(phase: RecoveryAssetsPhaseInput): Promise<RecoveryAssetsReceipt> {
     nonEmpty(phase.turnId, 'turnId');
     nonEmpty(phase.boundaryId, 'boundaryId');
-    const prepared = phase.prepared;
-    const capture = prepared.body;
-    if (capture.binding.admittedTurn.turnId !== phase.turnId) {
-      throw new RecoveryAssetsIntegrityError('capture binding does not match the committed turn');
-    }
-    if (capture.cut.pauseId !== phase.boundaryId) {
-      throw new RecoveryAssetsIntegrityError('capture cut pauseId does not match the committed boundary');
-    }
-
+    const capture = phase.prepared.body;
+    if (capture.binding.admittedTurn.turnId !== phase.turnId) throw new RecoveryAssetsIntegrityError('capture binding does not match the committed turn');
+    if (capture.cut.pauseId !== phase.boundaryId) throw new RecoveryAssetsIntegrityError('capture cut pauseId does not match the committed boundary');
     const bytes = new TextEncoder().encode(canonicalJsonStringify(capture));
     const reference = await assets.write(recoveryCaptureAssetId(phase.turnId, phase.boundaryId), bytes);
-    const captureRef = evidenceReference(reference, capture.binding.scope, 'operation', `${RECOVERY_ASSETS_SOURCE}.capture`);
     const receiptRef = recoveryAssetsReceiptRef({
       turnId: phase.turnId,
       boundaryId: phase.boundaryId,
       cut: capture.cut,
-      captureDigest: captureRef.digest!,
-      controlRecordCount: prepared.controlRecordCount,
+      captureDigest: reference.digest,
+      controlRecordCount: phase.prepared.controlRecordCount,
     });
-    const stored: StoredRecoveryAssetsReceipt = {
+    const record = await writeCaptureRecord({
+      version: 1,
+      assetId: recoveryCaptureAssetId(phase.turnId, phase.boundaryId),
+      sourceTag: 'capture',
       receiptRef,
-      turnId: phase.turnId,
       boundaryId: phase.boundaryId,
-      controlRecordCount: prepared.controlRecordCount,
-      producerDrains: prepared.producerDrains,
-      completionLookups: prepared.completionLookups.map((lookup) => lookup),
-      recovery: prepared.recovery,
-      captureRef,
-    };
-    const record = await journal.append({
-      commitId: receiptRef,
-      kind: 'event',
-      scope: capture.binding.scope,
-      payload: { type: RECOVERY_ASSETS_PAYLOAD_TYPE, version: 1, receipt: stored },
+      prepared: phase.prepared,
+      extraStored: { turnId: phase.turnId },
     });
     return receiptFromRecord(record);
   }
 
   async function readRecoveryAssetsExact(receiptRef: string): Promise<NativeRecoveryAssetsReadback> {
     nonEmpty(receiptRef, 'receiptRef');
-    const records = await journal.replay();
-    const record = records.find((candidate) => candidate.commitId === receiptRef);
-    if (!record) {
-      throw new RecoveryAssetsIntegrityError(`recovery-assets receipt is not committed: ${receiptRef}`);
-    }
+    const record = (await journal.replay()).find((candidate) => candidate.commitId === receiptRef);
+    if (!record) throw new RecoveryAssetsIntegrityError(`recovery-assets receipt is not committed: ${receiptRef}`);
     const stored = storedReceiptFromRecord<StoredRecoveryAssetsReceipt>(record);
     const receipt = receiptFromRecord(record);
-    if (!sameScope(record.scope, receipt.capture.ref.scope)) {
-      throw new RecoveryAssetsIntegrityError('recovery-assets receipt scope does not match its capture reference');
-    }
-
+    if (!sameScope(record.scope, receipt.capture.ref.scope)) throw new RecoveryAssetsIntegrityError('recovery-assets receipt scope does not match its capture reference');
     const capture = decodeJsonCapture<ActiveTurnCaptureBody>(await assets.readEvidence(receipt.capture.ref));
-    if (capture.binding.admittedTurn.turnId !== receipt.turnId) {
-      throw new RecoveryAssetsIntegrityError('recovery-assets capture turn does not match its receipt');
-    }
-    if (capture.cut.pauseId !== receipt.boundaryId) {
-      throw new RecoveryAssetsIntegrityError('recovery-assets capture cut does not match its receipt boundary');
-    }
-    if (!sameScope(capture.binding.scope, record.scope)) {
-      throw new RecoveryAssetsIntegrityError('recovery-assets capture scope does not match its journal commit');
-    }
-
-    const prepared: PreparedRecoveryCapture = {
-      body: capture,
-      controlRecordCount: stored.controlRecordCount,
-      producerDrains: stored.producerDrains,
-      completionLookups: stored.completionLookups.map((lookup) => lookup),
-      recovery: stored.recovery,
-    };
-
-    for (const ref of collectReferencedAssets(capture)) {
-      await assets.readEvidence(ref);
-    }
-
+    if (capture.binding.admittedTurn.turnId !== receipt.turnId) throw new RecoveryAssetsIntegrityError('recovery-assets capture turn does not match its receipt');
+    if (capture.cut.pauseId !== receipt.boundaryId) throw new RecoveryAssetsIntegrityError('recovery-assets capture cut does not match its receipt boundary');
+    if (!sameScope(capture.binding.scope, record.scope)) throw new RecoveryAssetsIntegrityError('recovery-assets capture scope does not match its journal commit');
+    for (const ref of collectReferencedAssets(capture)) await assets.readEvidence(ref);
     const completions: RecoveryAssetsCompletionReadback[] = [];
-    if (prepared.completionLookups.length > 0) {
-      if (!completionJournal) {
-        throw new RecoveryAssetsIntegrityError('recovery-assets completion journal is not configured');
-      }
-      for (const lookup of prepared.completionLookups) {
-        completions.push({ lookup, readback: await completionJournal.readExact(lookup) });
-      }
+    if (stored.completionLookups.length > 0) {
+      if (!completionJournal) throw new RecoveryAssetsIntegrityError('recovery-assets completion journal is not configured');
+      for (const lookup of stored.completionLookups) completions.push({ lookup, readback: await completionJournal.readExact(lookup) });
     }
-
-    return { receipt, prepared, completions };
+    return {
+      receipt,
+      prepared: {
+        body: capture,
+        controlRecordCount: stored.controlRecordCount,
+        producerDrains: stored.producerDrains,
+        completionLookups: [...stored.completionLookups],
+        recovery: stored.recovery,
+      },
+      completions,
+    };
   }
 
   async function writeSegmentCapturePhase(
@@ -456,89 +453,56 @@ export function createNativeRecoveryAssets(input: {
     nonEmpty(phase.businessTurnId, 'businessTurnId');
     nonEmpty(phase.segmentId, 'segmentId');
     nonEmpty(phase.boundaryId, 'boundaryId');
-    const prepared = phase.prepared;
-    const capture = prepared.body;
-    if (capture.businessTurnRef.businessTurnId !== phase.businessTurnId) {
-      throw new RecoveryAssetsIntegrityError('segment capture business turn does not match the committed segment');
-    }
-    if (capture.segmentId !== phase.segmentId) {
-      throw new RecoveryAssetsIntegrityError('segment capture segmentId does not match the committed segment');
-    }
-    if (capture.cut.pauseId !== phase.boundaryId) {
-      throw new RecoveryAssetsIntegrityError('segment capture cut pauseId does not match the committed boundary');
-    }
-
+    const capture = phase.prepared.body;
+    if (capture.businessTurnRef.businessTurnId !== phase.businessTurnId) throw new RecoveryAssetsIntegrityError('segment capture business turn does not match the committed segment');
+    if (capture.segmentId !== phase.segmentId) throw new RecoveryAssetsIntegrityError('segment capture segmentId does not match the committed segment');
+    if (capture.cut.pauseId !== phase.boundaryId) throw new RecoveryAssetsIntegrityError('segment capture cut pauseId does not match the committed boundary');
+    const assetId = segmentCaptureAssetId(phase.businessTurnId, phase.segmentId, phase.boundaryId);
     const bytes = new TextEncoder().encode(canonicalJsonStringify(capture));
-    const reference = await assets.write(segmentCaptureAssetId(phase.businessTurnId, phase.segmentId, phase.boundaryId), bytes);
-    const captureRef = evidenceReference(reference, capture.binding.scope, 'operation', `${RECOVERY_ASSETS_SOURCE}.segment-capture`);
+    const reference = await assets.write(assetId, bytes);
     const receiptRef = segmentRecoveryAssetsReceiptRef({
       businessTurnId: phase.businessTurnId,
       segmentId: phase.segmentId,
       boundaryId: phase.boundaryId,
       cut: capture.cut,
-      captureDigest: captureRef.digest!,
-      controlRecordCount: prepared.controlRecordCount,
+      captureDigest: reference.digest,
+      controlRecordCount: phase.prepared.controlRecordCount,
     });
-    const stored: StoredSegmentRecoveryAssetsReceipt = {
+    const record = await writeCaptureRecord({
+      version: 2,
+      assetId,
+      sourceTag: 'segment-capture',
       receiptRef,
-      businessTurnId: phase.businessTurnId,
-      segmentId: phase.segmentId,
       boundaryId: phase.boundaryId,
-      controlRecordCount: prepared.controlRecordCount,
-      producerDrains: prepared.producerDrains,
-      completionLookups: prepared.completionLookups.map((lookup) => lookup),
-      recovery: prepared.recovery,
-      captureRef,
-    };
-    const record = await journal.append({
-      commitId: receiptRef,
-      kind: 'event',
-      scope: capture.binding.scope,
-      payload: { type: RECOVERY_ASSETS_PAYLOAD_TYPE, version: 2, receipt: stored },
+      prepared: phase.prepared,
+      extraStored: { businessTurnId: phase.businessTurnId, segmentId: phase.segmentId },
     });
     return segmentReceiptFromRecord(record);
   }
 
   async function readSegmentRecoveryAssetsExact(receiptRef: string): Promise<NativeActiveTurnSegmentCaptureReadback> {
     nonEmpty(receiptRef, 'receiptRef');
-    const records = await journal.replay();
-    const record = records.find((candidate) => candidate.commitId === receiptRef);
-    if (!record) {
-      throw new RecoveryAssetsIntegrityError(`segment recovery-assets receipt is not committed: ${receiptRef}`);
-    }
+    const record = (await journal.replay()).find((candidate) => candidate.commitId === receiptRef);
+    if (!record) throw new RecoveryAssetsIntegrityError(`segment recovery-assets receipt is not committed: ${receiptRef}`);
     const stored = storedReceiptFromRecord<StoredSegmentRecoveryAssetsReceipt>(record, 2);
     const receipt = segmentReceiptFromRecord(record);
-    if (!sameScope(record.scope, receipt.capture.ref.scope)) {
-      throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt scope does not match its capture reference');
-    }
-
+    if (!sameScope(record.scope, receipt.capture.ref.scope)) throw new RecoveryAssetsIntegrityError('segment recovery-assets receipt scope does not match its capture reference');
     const capture = decodeJsonCapture<ActiveTurnSegmentCaptureV2>(await assets.readEvidence(receipt.capture.ref));
-    if (capture.businessTurnRef.businessTurnId !== receipt.businessTurnId) {
-      throw new RecoveryAssetsIntegrityError('segment capture business turn does not match its receipt');
-    }
-    if (capture.segmentId !== receipt.segmentId) {
-      throw new RecoveryAssetsIntegrityError('segment capture segmentId does not match its receipt');
-    }
-    if (capture.cut.pauseId !== receipt.boundaryId) {
-      throw new RecoveryAssetsIntegrityError('segment capture cut does not match its receipt boundary');
-    }
-    if (!sameScope(capture.binding.scope, record.scope)) {
-      throw new RecoveryAssetsIntegrityError('segment capture scope does not match its journal commit');
-    }
-
-    const prepared: PreparedActiveTurnSegmentCaptureV2 = {
-      body: capture,
-      controlRecordCount: stored.controlRecordCount,
-      producerDrains: stored.producerDrains,
-      completionLookups: stored.completionLookups.map((lookup) => lookup),
-      recovery: stored.recovery,
+    if (capture.businessTurnRef.businessTurnId !== receipt.businessTurnId) throw new RecoveryAssetsIntegrityError('segment capture business turn does not match its receipt');
+    if (capture.segmentId !== receipt.segmentId) throw new RecoveryAssetsIntegrityError('segment capture segmentId does not match its receipt');
+    if (capture.cut.pauseId !== receipt.boundaryId) throw new RecoveryAssetsIntegrityError('segment capture cut does not match its receipt boundary');
+    if (!sameScope(capture.binding.scope, record.scope)) throw new RecoveryAssetsIntegrityError('segment capture scope does not match its journal commit');
+    for (const ref of collectReferencedAssets(capture)) await assets.readEvidence(ref);
+    return {
+      receipt,
+      prepared: {
+        body: capture,
+        controlRecordCount: stored.controlRecordCount,
+        producerDrains: stored.producerDrains,
+        completionLookups: [...stored.completionLookups],
+        recovery: stored.recovery,
+      },
     };
-
-    for (const ref of collectReferencedAssets(capture)) {
-      await assets.readEvidence(ref);
-    }
-
-    return { receipt, prepared };
   }
 
   async function readCaptureAssetsExact(receiptRef: string): Promise<NativeCaptureAssetsReadback> {

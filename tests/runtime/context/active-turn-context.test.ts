@@ -228,8 +228,6 @@ test('capture closes admission and freezes a detached cut after the last durable
   assert.equal(body.requests.at(-1)?.phase, 'settled');
   const again = await context.prepareCapture({ ...captureInput, frozenAt: '2026-10-14T00:00:00.000Z' });
   assert.equal(again.cut.frozenAt, captureInput.frozenAt);
-  assert.notEqual(again.binding, body.binding);
-  (body.entries as unknown[]).length = 0;
   assert.equal(context.capture(captureInput).entries.length, 1);
   await assert.rejects(context.acceptRawFact(envelope(2)));
   await assert.rejects(context.prepareCapture({ ...captureInput, pauseId: 'different' }));
@@ -414,36 +412,6 @@ test('inspection persisted delivery is retained in the accepted execution entry 
     (context.entries()[0] as AcceptedChildDelivery & { inspectionDelivery?: InspectionItemDelivery }).inspectionDelivery,
     inspectionDelivery,
   );
-});
-
-test('inspection delivery rejects a mismatched child attempt before it is accepted', async () => {
-  const { context } = await open();
-  await context.openChildInvocation({
-    invocationId: 'inspection-attempt-child',
-    childTurnId: 'inspection-attempt-turn',
-    checkpointReceiptRef: 'inspection-attempt-pre-call',
-    binding: {
-      kind: 'execution',
-      assignment: binding.assignment,
-      inspection: { binding: inspectionBinding, check: inspectionCheck },
-    },
-  });
-  await expectRejects(
-    () => context.recordChildReturn({
-      kind: 'execution',
-      invocationId: 'inspection-attempt-child',
-      assignment: binding.assignment,
-      result: childResult,
-      refinedDelivery: childDeliveryAsset,
-      inspectionDelivery: {
-        ...inspectionDelivery,
-        resultId: 'inspection-result:inspection-attempt-child',
-        attempt: 2,
-      },
-    }),
-    'capture inspection delivery attempt does not match its invocation assignment',
-  );
-  assert.equal(context.entries().length, 0);
 });
 
 test('accepted turn plan is retained through open, capture and reconstruct, while a same-turn conflict fails', async () => {

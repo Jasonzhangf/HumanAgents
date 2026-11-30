@@ -251,20 +251,19 @@ export function createJsonlNativeTurnSave(input: {
       if (!record) throw new Error('native closure has no Journal record');
       return receipt(phase, intent, record, relationship.envelope.committedAt, relationship.envelope.timeAuthority);
     }
-    if (phase === 'context-view') {
-      const identity = await contextViewIdentityV1({ turn: intent.key.turn, checkpoint: intent.key.checkpoint });
-      const body = await semantic.readContextViewByIdentity!({ scope: intent.key.turn.scopeRef, identity });
+    if (phase === 'context-view' || phase === 'history-publication') {
+      const scope = intent.key.turn.scopeRef;
+      const key = { turn: intent.key.turn, checkpoint: intent.key.checkpoint };
+      const identity = phase === 'context-view' ? await contextViewIdentityV1(key) : await historyPublicationIdentityV1(key);
+      const body = phase === 'context-view'
+        ? await semantic.readContextViewByIdentity!({ scope, identity: identity as `context-view:v1:${string}` })
+        : await semantic.readHistoryPublicationByIdentity!({ scope, identity: identity as `history-publication:v1:${string}` });
       if (!body) return null;
       const record = (await verifiedRecords()).find((candidate) => candidate.commitId === identity);
-      if (!record) throw new Error('semantic context-view body has no Journal record');
+      if (!record) throw new Error(`semantic ${phase} body has no Journal record`);
       return receipt(phase, intent, record, body.committedAt, body.timeAuthority);
     }
-    const identity = await historyPublicationIdentityV1({ turn: intent.key.turn, checkpoint: intent.key.checkpoint });
-    const body = await semantic.readHistoryPublicationByIdentity!({ scope: intent.key.turn.scopeRef, identity });
-    if (!body) return null;
-    const record = (await verifiedRecords()).find((candidate) => candidate.commitId === identity);
-    if (!record) throw new Error('semantic history-publication body has no Journal record');
-    return receipt(phase, intent, record, body.committedAt, body.timeAuthority);
+    throw new Error(`unsupported native save phase: ${phase}`);
   }
 
   async function commit(phase: NativeSavePhase, intent: NativeSaveIntent): Promise<NativeSavePhaseReceipt> {

@@ -257,6 +257,33 @@ function validateChildInvocationTransition(
   fold.latest.set(record.invocationId, record);
 }
 
+function validateSharedRecordIdentity(
+  commitId: string,
+  typed: Exclude<ActiveTurnJournalRecord, { readonly kind: 'binding-opened' | 'initial-input' }>,
+  ownerLabel: string,
+  binding: { readonly scope: ScopeRef; readonly execution: { readonly runtimeId: string; readonly executionEpoch: number } },
+  fold: ChildInvocationFold,
+  commitIdFor: (discriminator: string) => string,
+  checkCommitId: (commitId: string, discriminator: string) => void,
+): void {
+  if (typed.kind === 'request') {
+    checkCommitId(commitId, `request:${typed.record.request.requestId}:${typed.record.phase}`);
+    assertTurnScope(typed.record.scope, binding, `${ownerLabel} request`);
+  } else if (typed.kind === 'accepted-fact') {
+    checkCommitId(commitId, `fact:${typed.entry.envelope.request.requestId}:${typed.entry.envelope.producerSeq}`);
+    assertTurnScope(typed.entry.envelope.scope, binding, `${ownerLabel} accepted fact`);
+    if (typed.entry.envelope.execution.runtimeId !== binding.execution.runtimeId
+      || typed.entry.envelope.execution.executionEpoch !== binding.execution.executionEpoch) {
+      throw new JournalIntegrityError(`${ownerLabel} accepted fact execution does not match its binding`);
+    }
+  } else if (typed.kind === 'child-invocation') {
+    validateChildInvocationTransition(commitId, typed.record, commitIdFor, fold);
+  } else {
+    fold.deliveries.set(typed.entry.invocationId, typed.entry);
+    checkCommitId(commitId, `delivery:${typed.entry.invocationId}`);
+  }
+}
+
 function validateRecordIdentity(
   commitId: string,
   typed: ActiveTurnJournalRecord,
@@ -273,32 +300,12 @@ function validateRecordIdentity(
     assertTurnScope(typed.content.ref.scope, binding, 'active turn initial input');
     return { record: typed, turnId, scope: binding.scope };
   }
-  if (typed.kind === 'request') {
-    const turnId = turnIdFromCommitId(commitId, `request:${typed.record.request.requestId}:${typed.record.phase}`, admittedTurnId);
-    assertTurnScope(typed.record.scope, binding, 'active turn request');
-    return { record: typed, turnId, scope: binding.scope };
-  }
-  if (typed.kind === 'accepted-fact') {
-    const turnId = turnIdFromCommitId(commitId, `fact:${typed.entry.envelope.request.requestId}:${typed.entry.envelope.producerSeq}`, admittedTurnId);
-    assertTurnScope(typed.entry.envelope.scope, binding, 'active turn accepted fact');
-    if (typed.entry.envelope.execution.runtimeId !== binding.execution.runtimeId
-      || typed.entry.envelope.execution.executionEpoch !== binding.execution.executionEpoch) {
-      throw new JournalIntegrityError('active turn accepted fact execution does not match its binding');
-    }
-    return { record: typed, turnId, scope: binding.scope };
-  }
-  if (typed.kind === 'child-invocation') {
-    validateChildInvocationTransition(
-      commitId,
-      typed.record,
-      (discriminator) => activeTurnCommitId(admittedTurnId, discriminator),
-      fold,
-    );
-    return { record: typed, turnId: admittedTurnId, scope: binding.scope };
-  }
-  fold.deliveries.set(typed.entry.invocationId, typed.entry);
-  const turnId = turnIdFromCommitId(commitId, `delivery:${typed.entry.invocationId}`, admittedTurnId);
-  return { record: typed, turnId, scope: binding.scope };
+  validateSharedRecordIdentity(
+    commitId, typed, 'active turn', binding, fold,
+    (d) => activeTurnCommitId(admittedTurnId, d),
+    (cid, d) => { turnIdFromCommitId(cid, d, admittedTurnId); },
+  );
+  return { record: typed, turnId: admittedTurnId, scope: binding.scope };
 }
 
 interface ValidatedRecords {
@@ -570,11 +577,6 @@ function assertSegmentRecordKind(kind: string): asserts kind is ActiveTurnSegmen
   }
 }
 
-/**
- * Validate one segment-scoped record against its opened segment binding. The
- * commit id carries the segment id, so a repeated request id or producer
- * sequence is legal across segments and a conflict is confined to one segment.
- */
 function validateSegmentRecordIdentity(
   commitId: string,
   typed: ActiveTurnSegmentJournalRecord,
@@ -582,31 +584,11 @@ function validateSegmentRecordIdentity(
   binding: ActiveTurnSegmentBinding,
   fold: ChildInvocationFold,
 ): ScopeRef {
-  if (typed.kind === 'request') {
-    segmentIdFromCommitId(commitId, `request:${typed.record.request.requestId}:${typed.record.phase}`, segmentId);
-    assertTurnScope(typed.record.scope, binding, 'active turn segment request');
-    return binding.scope;
-  }
-  if (typed.kind === 'accepted-fact') {
-    segmentIdFromCommitId(commitId, `fact:${typed.entry.envelope.request.requestId}:${typed.entry.envelope.producerSeq}`, segmentId);
-    assertTurnScope(typed.entry.envelope.scope, binding, 'active turn segment accepted fact');
-    if (typed.entry.envelope.execution.runtimeId !== binding.execution.runtimeId
-      || typed.entry.envelope.execution.executionEpoch !== binding.execution.executionEpoch) {
-      throw new JournalIntegrityError('active turn segment accepted fact execution does not match its segment binding');
-    }
-    return binding.scope;
-  }
-  if (typed.kind === 'child-invocation') {
-    validateChildInvocationTransition(
-      commitId,
-      typed.record,
-      (discriminator) => activeTurnSegmentCommitId(segmentId, discriminator),
-      fold,
-    );
-    return binding.scope;
-  }
-  fold.deliveries.set(typed.entry.invocationId, typed.entry);
-  segmentIdFromCommitId(commitId, `delivery:${typed.entry.invocationId}`, segmentId);
+  validateSharedRecordIdentity(
+    commitId, typed, 'active turn segment', binding, fold,
+    (d) => activeTurnSegmentCommitId(segmentId, d),
+    (cid, d) => { segmentIdFromCommitId(cid, d, segmentId); },
+  );
   return binding.scope;
 }
 

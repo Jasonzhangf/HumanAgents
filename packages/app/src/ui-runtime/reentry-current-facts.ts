@@ -803,24 +803,28 @@ function buildCorrectionFromRecords(
  * committed business refs, grant, operation control and CAS all come from the
  * same locked Journal records.
  */
+function openConfirmedPortJournal(filePath: string, journal: JsonlOrganJournal | undefined, label: string) {
+  if (!filePath.trim()) throw new Error(`${label} journal path is required`);
+  const resolved = journal ?? new JsonlOrganJournal(filePath);
+  return {
+    journal: resolved,
+    async records(): Promise<readonly JournalRecord[]> {
+      const verification = await resolved.verify();
+      if (!verification.valid) throw new Error(verification.error ?? `${label} Journal is invalid`);
+      return verification.records;
+    },
+  };
+}
+
 export function createJsonlContextCorrectionSubmissionPort(input: {
   readonly filePath: string;
   readonly journal?: JsonlOrganJournal;
 }): ContextCorrectionSubmissionPort {
-  if (!input.filePath.trim()) throw new Error('context correction journal path is required');
-  const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
-
-  async function records(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) throw new Error(verification.error ?? 'context correction Journal is invalid');
-    return verification.records;
-  }
-
+  const { journal, records } = openConfirmedPortJournal(input.filePath, input.journal, 'context correction');
   return {
     async prepare(command: ConfirmedContextCorrectionCommand): Promise<ContextCorrectionRecord> {
       return buildCorrectionFromRecords(await records(), command);
     },
-
     async commitContextCorrectionRecord(
       record: ContextCorrectionRecord,
       expectedCurrentControlCommitRef: JournalCommitRef,
@@ -849,11 +853,7 @@ export function createJsonlContextCorrectionSubmissionPort(input: {
         },
       });
     },
-
-    async readContextCorrection(
-      taskScope: ScopeRef,
-      commandId: string,
-    ): Promise<ContextCorrectionReadback | null> {
+    async readContextCorrection(taskScope: ScopeRef, commandId: string): Promise<ContextCorrectionReadback | null> {
       return readContextCorrectionFromRecords(await records(), taskScope, commandId);
     },
   };
@@ -1041,20 +1041,11 @@ export function createJsonlConditionalReentrySubmissionPort(input: {
   readonly filePath: string;
   readonly journal?: JsonlOrganJournal;
 }): ConditionalReentrySubmissionPort {
-  if (!input.filePath.trim()) throw new Error('conditional reentry journal path is required');
-  const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
-
-  async function records(): Promise<readonly JournalRecord[]> {
-    const verification = await journal.verify();
-    if (!verification.valid) throw new Error(verification.error ?? 'conditional reentry Journal is invalid');
-    return verification.records;
-  }
-
+  const { journal, records } = openConfirmedPortJournal(input.filePath, input.journal, 'conditional reentry');
   return {
     async prepare(command: ConfirmedReentryCommand): Promise<ConditionalReentryRecord> {
       return buildReentryFromRecords(await records(), command);
     },
-
     async commitReentryRecord(
       record: ConditionalReentryRecord,
       expectedCurrentControlCommitRef: JournalCommitRef,
@@ -1080,11 +1071,7 @@ export function createJsonlConditionalReentrySubmissionPort(input: {
         },
       });
     },
-
-    async readReentry(
-      taskScope: ScopeRef,
-      commandId: string,
-    ): Promise<ConditionalReentryReadback | null> {
+    async readReentry(taskScope: ScopeRef, commandId: string): Promise<ConditionalReentryReadback | null> {
       return readReentryFromRecords(await records(), taskScope, commandId);
     },
   };

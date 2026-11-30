@@ -388,56 +388,13 @@ function sameScopedId(left: { readonly scope: string; readonly value: string } |
 }
 
 export function sameEvidenceRef(left: EvidenceRef, right: EvidenceRef): boolean {
-  return sameScopedId(left.evidenceId, right.evidenceId)
-    && left.kind === right.kind
-    && left.source === right.source
-    && left.locator === right.locator
-    && left.digest === right.digest
-    && sameScopedId(left.scope.organId, right.scope.organId)
-    && sameScopedId(left.scope.taskId, right.scope.taskId)
-    && sameScopedId(left.scope.cycleId, right.scope.cycleId)
-    && sameScopedId(left.scope.operationId, right.scope.operationId);
-}
-
-export function sameReentryDecision(left: CheckpointReentryDecision, right: CheckpointReentryDecision): boolean {
-  return left.allowed === right.allowed
-    && left.reason === right.reason
-    && JSON.stringify(left.blockedBy) === JSON.stringify(right.blockedBy);
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 export function sameCheckpointClosureRecord(left: CheckpointClosureRecord, right: CheckpointClosureRecord): boolean {
-  return left.closureKind === right.closureKind
-    && left.closureId === right.closureId
-    && left.checkpointId.scope === right.checkpointId.scope
-    && left.checkpointId.value === right.checkpointId.value
-    && left.source === right.source
-    && left.outcome === right.outcome
-    && left.summary === right.summary
-    && left.next.kind === right.next.kind
-    && left.next.ref === right.next.ref
-    && left.evidenceRefs.length === right.evidenceRefs.length
-    && left.evidenceRefs.every((evidenceRef, index) => sameEvidenceRef(evidenceRef, right.evidenceRefs[index]!))
-    && JSON.stringify(left.recoveryBinding) === JSON.stringify(right.recoveryBinding)
-    && sameReentryDecision(left.reentry, right.reentry);
-}
-
-export function sameReentryRecord(left: ReentryRecord, right: ReentryRecord): boolean {
-  if ('schemaVersion' in left || 'schemaVersion' in right) {
-    return 'schemaVersion' in left
-      && 'schemaVersion' in right
-      && JSON.stringify(left) === JSON.stringify(right);
-  }
-  return left.closureKind === right.closureKind
-    && left.closureId === right.closureId
-    && left.checkpointId.scope === right.checkpointId.scope
-    && left.checkpointId.value === right.checkpointId.value
-    && left.checkpointExecutionEpoch === right.checkpointExecutionEpoch
-    && left.previousExecutionEpoch === right.previousExecutionEpoch
-    && left.newExecutionEpoch === right.newExecutionEpoch
-    && left.deadEndRef === right.deadEndRef
-    && left.nextAction.kind === right.nextAction.kind
-    && left.nextAction.ref === right.nextAction.ref
-    && sameReentryDecision(left.reentry, right.reentry);
+  const { compatibilityVersion: _l, ...l } = left;
+  const { compatibilityVersion: _r, ...r } = right;
+  return JSON.stringify(l) === JSON.stringify(r);
 }
 
 export function sameOperationId(left: OperationId, right: OperationId): boolean {

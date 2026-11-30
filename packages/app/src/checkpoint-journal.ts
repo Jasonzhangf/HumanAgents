@@ -110,8 +110,6 @@ import type {
   LatestCheckpointRecord,
 } from '../../runtime/src/checkpoints/ports.js';
 import {
-  sameCheckpointClosureRecord,
-  sameReentryRecord,
   checkpointClosurePreparationId,
   type ClosureRecord,
   type CheckpointClosureRecord,
@@ -1389,30 +1387,27 @@ export async function readCheckpointEvidence(input: {
  * SessionStore records only reference checkpoint ids and never become a
  * second source of task state.
  */
+function parsePageQuery(limit: number, cursorValue: string | undefined, prefix: string): { readonly limit: number; readonly cursor: number } {
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    failApp(`${prefix}-limit-invalid`, `${prefix} limit must be a positive safe integer`);
+  }
+  const cursor = cursorValue === undefined ? 0 : Number.parseInt(cursorValue, 10);
+  if (!Number.isSafeInteger(cursor) || cursor < 0) {
+    failApp(`${prefix}-cursor-invalid`, `${prefix} cursor must be a non-negative journal sequence`);
+  }
+  return { limit, cursor };
+}
+
 export function createJsonlCheckpointJournal(input: {
   readonly filePath: string;
   readonly journal?: JsonlOrganJournal;
 }): NativeCheckpointJournalPort {
-  if (!input.filePath.trim()) {
-    throw new AppLifecycleError(
-      'checkpoint-journal-invalid',
-      'checkpoint journal path is required',
-      'provide the runtime checkpoint journal path',
-      'app-checkpoint-journal',
-    );
-  }
+  if (!input.filePath.trim()) failApp('checkpoint-journal-invalid', 'checkpoint journal path is required', 'provide the runtime checkpoint journal path');
   const journal = input.journal ?? new JsonlOrganJournal(input.filePath);
 
   async function verifyJournal(): Promise<readonly JournalRecord[]> {
     const verification = await journal.verify();
-    if (!verification.valid) {
-      throw new AppLifecycleError(
-        'checkpoint-journal-corrupt',
-        verification.error ?? 'checkpoint journal is invalid',
-        'preserve the checkpoint journal and repair its committed history before committing or reading a checkpoint',
-        'app-checkpoint-journal',
-      );
-    }
+    if (!verification.valid) failApp('checkpoint-journal-corrupt', verification.error ?? 'checkpoint journal is invalid');
     return verification.records;
   }
 
@@ -1437,14 +1432,7 @@ export function createJsonlCheckpointJournal(input: {
   ): Promise<CheckpointReceiptRelationshipV1> {
     const checkpoint = record.checkpoint;
     const envelope = record.nativeCheckpointEnvelope;
-    if (!checkpoint || !envelope) {
-      throw new AppLifecycleError(
-        'checkpoint-native-envelope-missing',
-        `checkpoint record is not a native checkpoint-v2 commit: ${expectedIdentity}`,
-        'preserve the committed record; do not upgrade legacy checkpoint evidence in place',
-        'app-checkpoint-journal',
-      );
-    }
+    if (!checkpoint || !envelope) failApp('checkpoint-native-envelope-missing', `checkpoint record is not a native checkpoint-v2 commit: ${expectedIdentity}`);
     await validateCheckpointCommitEnvelopeV1(envelope, { checkpoint, identity: expectedIdentity });
     const relationship: CheckpointReceiptRelationshipV1 = {
       checkpoint,
@@ -1466,11 +1454,7 @@ export function createJsonlCheckpointJournal(input: {
 
   function latestCheckpoint(records: readonly JournalRecord[], scope: ScopeRef): LatestCheckpointRecord | null {
     const checkpoints = records.filter((record) =>
-      record.kind === 'checkpoint'
-      && record.scope.organId.value === scope.organId.value
-      && record.scope.taskId?.value === scope.taskId?.value
-      && record.scope.cycleId?.value === scope.cycleId?.value
-      && record.scope.operationId?.value === scope.operationId?.value);
+      record.kind === 'checkpoint' && sameScope(record.scope, scope));
     const latest = checkpoints.at(-1);
     if (!latest?.checkpoint) return null;
     const previous = checkpoints.at(-2)?.checkpoint ?? null;
@@ -1482,7 +1466,7 @@ export function createJsonlCheckpointJournal(input: {
   }
 
   return {
-    async verify(scope: ScopeRef): Promise<CheckpointChainVerification> {
+    async verify(): Promise<CheckpointChainVerification> {
       const verification = await journal.verify();
       if (!verification.valid) {
         return {
@@ -1490,33 +1474,15 @@ export function createJsonlCheckpointJournal(input: {
           reason: verification.error ?? 'journal verification failed',
         };
       }
-      // The physical chain is verified across every scope above; a filtered
-      // per-scope adjacency check is invalid once other scopes interleave.
       return { valid: true };
     },
 
     async readLatest(scope: ScopeRef): Promise<LatestCheckpointRecord | null> {
-      const verification = await journal.verify();
-      if (!verification.valid) {
-        throw new AppLifecycleError(
-          'checkpoint-journal-corrupt',
-          verification.error ?? 'checkpoint journal is invalid',
-          'preserve the journal and repair its committed tail before recovery',
-          'app-checkpoint-journal',
-        );
-      }
-      return latestCheckpoint(verification.records, scope);
+      return latestCheckpoint(await verifyJournal(), scope);
     },
 
     async append(input: CheckpointAppendRequest): Promise<CheckpointAppendReceipt> {
-      if (!input.ownerId.trim()) {
-        throw new AppLifecycleError(
-          'checkpoint-owner-missing',
-          'checkpoint append requires an owner',
-          'provide the runtime checkpoint owner',
-          'app-checkpoint-journal',
-        );
-      }
+      if (!input.ownerId.trim()) failApp('checkpoint-owner-missing', 'checkpoint append requires an owner');
       const record = await journal.transaction(
         ({ records }) => {
           assertPublicationNotFenced(records, {
@@ -1532,14 +1498,7 @@ export function createJsonlCheckpointJournal(input: {
           checkpoint: input.checkpoint,
         }),
       );
-      if (!record.checkpoint) {
-        throw new AppLifecycleError(
-          'checkpoint-append-mismatch',
-          'journal append did not return the committed checkpoint',
-          'inspect the checkpoint journal owner',
-          'app-checkpoint-journal',
-        );
-      }
+      if (!record.checkpoint) failApp('checkpoint-append-mismatch', 'journal append did not return the committed checkpoint');
       return {
         checkpointId: record.checkpoint.id,
         seq: record.checkpoint.seq,
@@ -1548,14 +1507,7 @@ export function createJsonlCheckpointJournal(input: {
     },
 
     async commitNativeCheckpoint(input: NativeCheckpointCommitRequest): Promise<CheckpointReceiptRelationshipV1> {
-      if (!input.ownerId.trim()) {
-        throw new AppLifecycleError(
-          'checkpoint-owner-missing',
-          'native checkpoint commit requires an owner',
-          'provide the runtime checkpoint owner',
-          'app-checkpoint-journal',
-        );
-      }
+      if (!input.ownerId.trim()) failApp('checkpoint-owner-missing', 'native checkpoint commit requires an owner');
       const identity = await checkpointCommitIdentityV2({ checkpoint: input.checkpoint });
       const timeAuthority: CheckpointTimeAuthorityMetadata = {
         source: input.timeAuthority.source,
@@ -1583,22 +1535,12 @@ export function createJsonlCheckpointJournal(input: {
         async ({ native, legacy }, append) => {
           if (native) {
             if (native.nativeCheckpointEnvelope?.intentDigest !== intentDigest) {
-              throw new AppLifecycleError(
-                'checkpoint-native-conflict',
-                `checkpoint identity is already committed with a different intent: ${identity}`,
-                'preserve the committed native checkpoint and use the original intent or a new checkpoint identity',
-                'app-checkpoint-journal',
-              );
+              failApp('checkpoint-native-conflict', `checkpoint identity is already committed with a different intent: ${identity}`);
             }
             return await committedNativeRelationship(native, identity);
           }
           if (legacy) {
-            throw new AppLifecycleError(
-              'checkpoint-native-envelope-missing',
-              `legacy checkpoint record occupies native identity: ${identity}`,
-              'preserve the legacy record and choose a new checkpoint identity',
-              'app-checkpoint-journal',
-            );
+            failApp('checkpoint-native-envelope-missing', `legacy checkpoint record occupies native identity: ${identity}`);
           }
 
           const committedAt = await input.timeAuthority.sampleCommittedAt();
@@ -1629,12 +1571,7 @@ export function createJsonlCheckpointJournal(input: {
       const existing = nativeRecord(records, identity);
       if (existing) return await committedNativeRelationship(existing, identity);
       if (records.some((record) => sameCheckpointIdentity(record, input.checkpoint))) {
-        throw new AppLifecycleError(
-          'checkpoint-native-envelope-missing',
-          `checkpoint record has no native envelope: ${identity}`,
-          'preserve the legacy record and do not treat it as a native checkpoint-v2 commit',
-          'app-checkpoint-journal',
-        );
+        failApp('checkpoint-native-envelope-missing', `checkpoint record has no native envelope: ${identity}`);
       }
       return null;
     },
@@ -1657,30 +1594,9 @@ export function createJsonlCheckpointJournal(input: {
 
     async listCommitted(query: CheckpointListQuery): Promise<CheckpointListResult> {
       if (query.occurrenceRef !== undefined) {
-        throw new AppLifecycleError(
-          'checkpoint-occurrence-unavailable',
-          'occurrence checkpoint filter is unavailable: no occurrence binding producer',
-          'omit the occurrence filter or produce the occurrence binding first',
-          'app-checkpoint-journal',
-        );
+        failApp('checkpoint-occurrence-unavailable', 'occurrence checkpoint filter is unavailable: no occurrence binding producer');
       }
-      if (!Number.isSafeInteger(query.limit) || query.limit < 1) {
-        throw new AppLifecycleError(
-          'checkpoint-list-limit-invalid',
-          'checkpoint list limit must be a positive safe integer',
-          'provide a positive checkpoint list limit',
-          'app-checkpoint-journal',
-        );
-      }
-      const cursor = query.cursor === undefined ? 0 : Number.parseInt(query.cursor, 10);
-      if (!Number.isSafeInteger(cursor) || cursor < 0) {
-        throw new AppLifecycleError(
-          'checkpoint-list-cursor-invalid',
-          'checkpoint list cursor must be a non-negative journal sequence',
-          'restart the enumeration without a cursor',
-          'app-checkpoint-journal',
-        );
-      }
+      const { limit, cursor } = parsePageQuery(query.limit, query.cursor, 'checkpoint-list');
       const records = await verifiedJournalRecords(journal);
       const index = checkpointIndex(records);
       const matches = records.filter((record) => {
@@ -1695,7 +1611,7 @@ export function createJsonlCheckpointJournal(input: {
         return true;
       });
       const afterCursor = matches.filter((record) => record.seq > cursor);
-      const page = afterCursor.slice(0, query.limit);
+      const page = afterCursor.slice(0, limit);
       const checkpoints: CommittedCheckpointRecord[] = page.map((record) => {
         const checkpoint = record.checkpoint as Checkpoint;
         return {
@@ -1791,59 +1707,7 @@ export function closureFromRecord(record: JournalRecord): ClosureRecord | null {
 }
 
 function closureMatches(left: ClosureRecord, right: ClosureRecord): boolean {
-  if (!('closureKind' in left) || !('closureKind' in right)) {
-    return !('closureKind' in left)
-      && !('closureKind' in right)
-      && left.deadEndRef === right.deadEndRef
-      && left.scope.organId.value === right.scope.organId.value
-      && left.scope.taskId?.value === right.scope.taskId?.value
-      && left.scope.cycleId?.value === right.scope.cycleId?.value
-      && left.scope.operationId?.value === right.scope.operationId?.value
-      && left.failedPathRefs.length === right.failedPathRefs.length
-      && left.failedPathRefs.every((ref, index) => ref === right.failedPathRefs[index])
-      && left.conclusion === right.conclusion
-      && left.invalidatedAssumptions.length === right.invalidatedAssumptions.length
-      && left.invalidatedAssumptions.every((assumption, index) => assumption === right.invalidatedAssumptions[index])
-      && left.evidenceRefs.length === right.evidenceRefs.length
-      && left.evidenceRefs.every((ref, index) => JSON.stringify(ref) === JSON.stringify(right.evidenceRefs[index]))
-      && JSON.stringify(left.suggestedAlternatives) === JSON.stringify(right.suggestedAlternatives);
-  }
-  if (left.closureKind !== right.closureKind) return false;
-  if (left.closureKind === 'checkpoint-closure-preparation' && right.closureKind === 'checkpoint-closure-preparation') {
-    return JSON.stringify(left) === JSON.stringify(right);
-  }
-  if (left.closureKind === 'checkpoint' && right.closureKind === 'checkpoint') {
-    return sameCheckpointClosureRecord(left, right);
-  }
-  if (left.closureKind === 'reentry' && right.closureKind === 'reentry') {
-    const leftVersion = closureSchemaVersion(left);
-    const rightVersion = closureSchemaVersion(right);
-    if (leftVersion === CONTEXT_CORRECTION_SCHEMA_VERSION
-      || rightVersion === CONTEXT_CORRECTION_SCHEMA_VERSION) {
-      return leftVersion === rightVersion && JSON.stringify(left) === JSON.stringify(right);
-    }
-    return sameReentryRecord(left, right);
-  }
-  if (left.closureKind === 'interaction' && right.closureKind === 'interaction') {
-    return left.closureId === right.closureId
-      && left.scope.organId.value === right.scope.organId.value
-      && left.scope.taskId?.value === right.scope.taskId?.value
-      && left.scope.cycleId?.value === right.scope.cycleId?.value
-      && left.scope.operationId?.value === right.scope.operationId?.value
-      && left.reason === right.reason
-      && JSON.stringify(left.evidenceRefs) === JSON.stringify(right.evidenceRefs)
-      && JSON.stringify(left.next) === JSON.stringify(right.next);
-  }
-  if (left.closureKind === 'turn-closure' && right.closureKind === 'turn-closure') {
-    return JSON.stringify(left) === JSON.stringify(right);
-  }
-  if (left.closureKind === 'turn-recovery' && right.closureKind === 'turn-recovery') {
-    return JSON.stringify(left) === JSON.stringify(right);
-  }
-  if (left.closureKind === 'planner-alignment' && right.closureKind === 'planner-alignment') {
-    return JSON.stringify(left) === JSON.stringify(right);
-  }
-  return false;
+  return canonicalJsonStringify(left) === canonicalJsonStringify(right);
 }
 
 function checkpointScope(records: readonly JournalRecord[], checkpointId: Checkpoint['id']): ScopeRef | null {
@@ -2243,23 +2107,7 @@ export function createJsonlContextHistoryPort(input: { readonly filePath: string
     },
 
     async readContextHistory(query: ContextHistoryReadQuery): Promise<ContextHistoryReadResult> {
-      if (!Number.isSafeInteger(query.limit) || query.limit < 1) {
-        throw new AppLifecycleError(
-          'context-history-limit-invalid',
-          'context history limit must be a positive safe integer',
-          'provide a positive context history limit',
-          'app-checkpoint-journal',
-        );
-      }
-      const cursor = query.cursor === undefined ? 0 : Number.parseInt(query.cursor, 10);
-      if (!Number.isSafeInteger(cursor) || cursor < 0) {
-        throw new AppLifecycleError(
-          'context-history-cursor-invalid',
-          'context history cursor must be a non-negative journal sequence',
-          'restart the context history read without a cursor',
-          'app-checkpoint-journal',
-        );
-      }
+      const { limit, cursor } = parsePageQuery(query.limit, query.cursor, 'context-history');
       const records = await verifiedJournalRecords(journal);
       const matching = records.filter((record) => {
         const value = contextHistoryFromRecord(record);
@@ -2270,7 +2118,7 @@ export function createJsonlContextHistoryPort(input: { readonly filePath: string
         return true;
       });
       const afterCursor = matching.filter((record) => record.seq > cursor);
-      const page = afterCursor.slice(0, query.limit);
+      const page = afterCursor.slice(0, limit);
       const views: ContextView[] = [];
       const replacements: ContextReplacement[] = [];
       for (const record of page) {
