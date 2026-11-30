@@ -3390,15 +3390,23 @@ export class RuntimeTaskCoordinator {
           };
         }
       }
-      if (record.state !== 'stopped' && record.error?.code?.startsWith('inspection.stop-settlement') === true) {
+      if (record.state !== 'stopped' || record.error?.code === 'provider.close.failed'
+        || record.error?.code?.startsWith('inspection.stop-settlement') === true) {
         return {
           snapshot: this.snapshot(record),
           diagnosis: buildTaskDiagnosis(record),
           resolved: false,
-          actionTaken: 'stop-settlement-incomplete',
-          message: '检查停止结算尚未收拢完成，无法直接跳过结算，请先重试收拢或显式关闭。',
+          actionTaken: 'stop-cleanup-unresolved',
+          message: '停止或资源关闭清理尚未收拢完成，无法跳过底层关闭，请重试停止结算或明确关闭。',
         };
       }
+      return {
+        snapshot: this.snapshot(record),
+        diagnosis: buildTaskDiagnosis(record),
+        resolved: true,
+        actionTaken: 'settled-stop-cleanup',
+        message: '已确认停止清理完成，任务处于 stopped。',
+      };
     }
     if (initialDiagnosis.blockerCategory === 'restart-recovery-required') {
       if (record.postCommitRecoveryPending === true || record.error?.code === 'execution.context-commit-hook.blocked') {
@@ -3410,24 +3418,57 @@ export class RuntimeTaskCoordinator {
           message: '上下文提交后恢复义务尚未完成，请先恢复或以非完成态关闭任务。',
         };
       }
-      if (this.options.currentStateFacts !== undefined && record.operationId !== undefined) {
-        const factsRead = await this.options.currentStateFacts.read({
-          taskId,
-          scope: this.taskScopeFor(record),
-          ...(record.executionEpoch === undefined ? {} : { executionEpoch: record.executionEpoch }),
-        });
-        if (factsRead.state === 'known'
-          && (factsRead.value.turn.phase === 'open'
-            || factsRead.value.turn.phase === 'recovering'
-            || factsRead.value.turn.unresolvedOperationRefs.length > 0)) {
-          return {
-            snapshot: this.snapshot(record),
-            diagnosis: initialDiagnosis,
-            resolved: false,
-            actionTaken: 'turn-recovery-still-open',
-            message: `底层执行轮次仍处于 ${factsRead.value.turn.phase} 状态（未收拢操作 ${factsRead.value.turn.unresolvedOperationRefs.length} 个），不能直接解除重启阻塞。`,
-          };
-        }
+      if (this.options.currentStateFacts === undefined || record.operationId === undefined) {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: initialDiagnosis,
+          resolved: false,
+          actionTaken: 'facts-unavailable-cannot-unblock',
+          message: '缺少底层执行状态事实端口（currentStateFacts），无法确认旧进程或 turn 已释放；禁止解除为可重跑状态，请以 stopped/cancelled 关闭任务。',
+        };
+      }
+      const factsRead = await this.options.currentStateFacts.read({
+        taskId,
+        scope: this.taskScopeFor(record),
+        ...(record.executionEpoch === undefined ? {} : { executionEpoch: record.executionEpoch }),
+      });
+      if (factsRead.state !== 'known'
+        || factsRead.value.turn.phase !== 'aligned'
+        || factsRead.value.turn.unresolvedOperationRefs.length > 0) {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: initialDiagnosis,
+          resolved: false,
+          actionTaken: factsRead.state !== 'known' ? 'facts-unknown-cannot-unblock' : 'turn-recovery-still-open',
+          message: factsRead.state !== 'known'
+            ? `无法核实底层执行状态（${factsRead.reason}），禁止解除为可重跑状态，请先完成恢复确认或以 stopped/cancelled 关闭任务。`
+            : `底层执行轮次尚未对齐（phase=${factsRead.value.turn.phase}, unresolved=${factsRead.value.turn.unresolvedOperationRefs.length}），不能解除重启阻塞。`,
+        };
+      }
+    }
+    if (initialDiagnosis.blockerCategory === 'review-gate-waiting'
+      || initialDiagnosis.blockerCategory === 'orchestration-blocked') {
+      if (record.checkpoint === undefined) {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: initialDiagnosis,
+          resolved: false,
+          actionTaken: 'orchestration-gate-uncheckpointed',
+          message: '缺少已提交 checkpoint，编排门禁阻塞无法直接解除为可重跑状态，请以 stopped/cancelled 关闭任务。',
+        };
+      }
+    }
+    if (initialDiagnosis.blockerCategory === 'execution-failed'
+      || initialDiagnosis.blockerCategory === 'unknown-blocker') {
+      const startable = record.checkpoint !== undefined && settledBlockedAllowedActions(record).includes('start');
+      if (!startable) {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: initialDiagnosis,
+          resolved: false,
+          actionTaken: 'unsettled-blocker-requires-close',
+          message: `阻塞原因（${initialDiagnosis.blockerCategory}）未完成终态收拢或无 checkpoint 证据，禁止解除为可重跑状态，请以 stopped/cancelled/failed 关闭任务。`,
+        };
       }
     }
     if (initialDiagnosis.blockerCategory === 'none'
@@ -3444,10 +3485,10 @@ export class RuntimeTaskCoordinator {
     const resolvedAt = this.now().toISOString();
     const resolution = input.resolution?.trim()
       || (initialDiagnosis.blockerCategory === 'review-gate-waiting'
-        ? '已清理受阻门禁与挂起状态，可按已核实产出关闭或重新派发执行'
+        ? '已清理受阻编排门禁（未补审放行）并停靠为 stopped，可关闭或重新派发执行'
         : initialDiagnosis.blockerCategory === 'restart-recovery-required'
-          ? '已核实无活动进程并释放重启挂起槽位'
-          : `已核实并解除阻塞类型 ${initialDiagnosis.blockerCategory}`);
+          ? '已通过 currentStateFacts 核实执行轮次对齐并释放重启挂起槽位'
+          : `已核实终态收拢并解除阻塞类型 ${initialDiagnosis.blockerCategory}`);
     const journalRecord: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.blocker-resolved' }> = {
       kind: 'task.blocker-resolved',
       taskId,

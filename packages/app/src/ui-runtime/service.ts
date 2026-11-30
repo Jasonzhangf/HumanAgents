@@ -7384,7 +7384,7 @@ export class UiRuntimeService {
     interaction: ExplicitInteractionSnapshot,
     rawTaskId: string,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
-    allowTurnCreated = false,
+    turnCreatedTaskIds?: Set<string>,
     allowContinueVerifiedClose = false,
   ): Promise<
     | { readonly kind: 'ambiguous'; readonly response: Record<string, unknown> }
@@ -7416,8 +7416,7 @@ export class UiRuntimeService {
         },
       };
     }
-    const turnCreated = allowTurnCreated && readSelectors?.has(execution.taskId.value) === true
-      && readSelectors.get(execution.taskId.value)?.expectedOperationId === undefined
+    const turnCreated = turnCreatedTaskIds?.has(execution.taskId.value) === true
       && execution.operationId === undefined;
     const allTasks = this.coordinator.taskSnapshots();
     const authorized = turnCreated
@@ -7462,10 +7461,11 @@ export class UiRuntimeService {
   private explicitTaskOrganizer(
     interaction: ExplicitInteractionSnapshot,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+    turnCreatedTaskIds?: Set<string>,
   ): (input: { readonly taskId?: string; readonly title?: string; readonly directive?: string }) => Promise<unknown> {
     return async (input) => {
       if (input.taskId !== undefined) {
-        const resolved = await this.resolveAuthorizedExplicitExecution('organize', interaction, input.taskId, readSelectors, true);
+        const resolved = await this.resolveAuthorizedExplicitExecution('organize', interaction, input.taskId, readSelectors, turnCreatedTaskIds);
         if (resolved.kind !== 'ready') return resolved.response;
         const updated = this.updateTask(resolved.execution.taskId, {
           ...(input.title === undefined ? {} : { title: input.title }),
@@ -7496,6 +7496,7 @@ export class UiRuntimeService {
       });
       const createdSnap = this.coordinator.taskSnapshot(created.taskId);
       readSelectors?.set(created.taskId.value, { executionTaskId: created.taskId.value });
+      turnCreatedTaskIds?.add(created.taskId.value);
       return {
         taskId: created.taskId.value,
         executionTaskId: created.taskId.value,
@@ -7546,9 +7547,10 @@ export class UiRuntimeService {
   private explicitTaskDispatcher(
     interaction: ExplicitInteractionSnapshot,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+    turnCreatedTaskIds?: Set<string>,
   ): (input: { readonly taskId: string; readonly prompt?: string }) => Promise<unknown> {
     return async (input) => {
-      const resolved = await this.resolveAuthorizedExplicitExecution('dispatch', interaction, input.taskId, readSelectors, true);
+      const resolved = await this.resolveAuthorizedExplicitExecution('dispatch', interaction, input.taskId, readSelectors, turnCreatedTaskIds);
       if (resolved.kind !== 'ready') return resolved.response;
       const { task, execution, selector } = resolved;
       if (['running', 'settling', 'admitted'].includes(execution.state)) {
@@ -7595,6 +7597,7 @@ export class UiRuntimeService {
   private explicitTaskCloser(
     interaction: ExplicitInteractionSnapshot,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+    turnCreatedTaskIds?: Set<string>,
   ): (input: { readonly taskId: string; readonly outcome: TaskCloseOutcome; readonly reason: string }) => Promise<unknown> {
     return async (input) => {
       const resolved = await this.resolveAuthorizedExplicitExecution(
@@ -7602,7 +7605,7 @@ export class UiRuntimeService {
         interaction,
         input.taskId,
         readSelectors,
-        true,
+        turnCreatedTaskIds,
         input.outcome === 'succeeded',
       );
       if (resolved.kind !== 'ready') return resolved.response;
@@ -7628,9 +7631,10 @@ export class UiRuntimeService {
   private explicitTaskRemover(
     interaction: ExplicitInteractionSnapshot,
     readSelectors?: Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>,
+    turnCreatedTaskIds?: Set<string>,
   ): (taskId: string) => Promise<unknown> {
     return async (rawTaskId) => {
-      const resolved = await this.resolveAuthorizedExplicitExecution('remove', interaction, rawTaskId, readSelectors, true);
+      const resolved = await this.resolveAuthorizedExplicitExecution('remove', interaction, rawTaskId, readSelectors, turnCreatedTaskIds);
       if (resolved.kind !== 'ready') return resolved.response;
       const diagnosis = this.diagnoseTask(resolved.execution.taskId);
       if (diagnosis.hasUnknownMutatingEffect
@@ -10790,6 +10794,7 @@ export class UiRuntimeService {
       || this.isExplicitTaskCommandAuthorized('close', snapshot, undefined, undefined, taskSnapshots);
     const allowsRemove = this.isExplicitTaskCommandAuthorized('remove', snapshot, undefined, undefined, taskSnapshots);
     const readSelectors = new Map<string, { readonly executionTaskId: string; readonly expectedOperationId?: string; readonly expectedExecutionEpoch?: number }>();
+    const turnCreatedTaskIds = new Set<string>();
     if (snapshot.failure !== undefined && this.explicitIntake.clearActiveFailure(snapshot.interactionId)) {
       const beforeClear = snapshot.failure;
       try {
@@ -10809,11 +10814,11 @@ export class UiRuntimeService {
       requestCandidates: requestCandidateContext.candidates,
       readTaskResult: this.explicitTaskResultReader(snapshot, readSelectors),
       diagnoseTask: this.explicitTaskDiagnoser(snapshot, readSelectors),
-      ...(allowsOrganize ? { organizeTask: this.explicitTaskOrganizer(snapshot, readSelectors) } : {}),
-      ...(allowsDispatch ? { dispatchTask: this.explicitTaskDispatcher(snapshot, readSelectors) } : {}),
+      ...(allowsOrganize ? { organizeTask: this.explicitTaskOrganizer(snapshot, readSelectors, turnCreatedTaskIds) } : {}),
+      ...(allowsDispatch ? { dispatchTask: this.explicitTaskDispatcher(snapshot, readSelectors, turnCreatedTaskIds) } : {}),
       ...(allowsResolve ? { resolveTaskBlocker: this.explicitTaskBlockerResolver(snapshot, readSelectors) } : {}),
-      ...(allowsClose ? { closeTask: this.explicitTaskCloser(snapshot, readSelectors) } : {}),
-      ...(allowsRemove ? { removeTask: this.explicitTaskRemover(snapshot, readSelectors) } : {}),
+      ...(allowsClose ? { closeTask: this.explicitTaskCloser(snapshot, readSelectors, turnCreatedTaskIds) } : {}),
+      ...(allowsRemove ? { removeTask: this.explicitTaskRemover(snapshot, readSelectors, turnCreatedTaskIds) } : {}),
       ...(allowsContinuation ? { resumeTask: this.explicitTaskResumer(snapshot, readSelectors) } : {}),
       readProjectSnapshot: this.explicitProjectSnapshotReader(snapshot),
       onStep: (step: ExplicitInteractionStepInput) => this.recordExplicitStep(snapshot.interactionId, step),

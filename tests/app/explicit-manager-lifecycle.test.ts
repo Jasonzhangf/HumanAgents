@@ -204,8 +204,41 @@ test('explicit manager diagnose -> resolve_blocker -> close -> delete persists c
     const rawDiag = service2.diagnoseTask(rawRestartTaskId);
     assert.equal(rawDiag.blockerCategory, 'restart-recovery-required');
 
-    // Explicit manager resolves blocker -> becomes stopped & startable -> survives cold restart!
-    const resolved = await service2.resolveTaskBlocker(rawRestartTaskId, { resolution: '已核对无活跃进程，解除重启卡点' });
+    // Without currentStateFacts, restart-recovery-required MUST refuse automatic unblock (fail closed)!
+    const refusedWithoutFacts = await service2.resolveTaskBlocker(rawRestartTaskId, { resolution: 'no facts port' });
+    assert.equal(refusedWithoutFacts.resolved, false);
+    assert.equal(refusedWithoutFacts.actionTaken, 'facts-unavailable-cannot-unblock');
+
+    // When currentStateFacts verifies aligned turn with zero unresolved operations, resolution succeeds & persists!
+    const coordWithFacts = new RuntimeTaskCoordinator({
+      organId,
+      createDriver: async () => { throw new Error('unused'); },
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      journal,
+      checkpointStoreFor: (tid, cid) => new FileCheckpointStore(join(root, `task-${tid.value}-cycle-${cid.value}.jsonl`)),
+      currentStateFacts: {
+        async read({ scope }) {
+          return {
+            state: 'known',
+            value: {
+              turn: {
+                phase: 'aligned',
+                nextAction: { kind: 'continue', ref: 'ready' },
+                ownerRef: scope.organId.value,
+                laterErrorRefs: [],
+                unresolvedOperationRefs: [],
+              },
+              stages: { state: 'known', stages: [] },
+            },
+          };
+        },
+      },
+    });
+    await coordWithFacts.hydrate();
+    const resolved = await coordWithFacts.resolveTaskBlocker(rawRestartTaskId, { resolution: '已核对无活跃进程，解除重启卡点' });
     assert.equal(resolved.resolved, true);
     assert.equal(resolved.snapshot.state, 'stopped');
     assert.deepEqual(resolved.snapshot.allowedActions, ['start']);
@@ -619,6 +652,25 @@ test('authorization accepts Chinese manager/continuation inputs while rejecting 
     await removeCheckService.closeTask(blockedCoordTask, { outcome: 'stopped', reason: 'close before remove' });
     const removedClosed = await remover(blockedCoordTask.value) as { readonly deleted?: boolean };
     assert.equal(removedClosed.deleted, true);
+
+    // Waiting task with NO operationId diagnosed during a continue-only request must NOT be closable as cancelled!
+    const waitingCreated = await removeCheckService.createTask({ title: '等待队列检查', directive: 'stay created' });
+    const svcCloserCheck = removeCheckService as unknown as {
+      explicitTaskDiagnoser(interaction: { readonly rawInput: string }, readSelectors?: Map<string, unknown>): (taskId: string) => Promise<unknown>;
+      explicitTaskCloser(interaction: { readonly rawInput: string }, readSelectors?: Map<string, unknown>, turnCreatedTaskIds?: Set<string>): (input: { readonly taskId: string; readonly outcome: 'cancelled'; readonly reason: string }) => Promise<unknown>;
+    };
+    const inspectMap = new Map<string, unknown>();
+    const createdSet = new Set<string>();
+    const continueInteraction = { rawInput: '继续执行本任务，汇报结果' };
+    await svcCloserCheck.explicitTaskDiagnoser(continueInteraction, inspectMap)(waitingCreated.taskId.value);
+    await assert.rejects(
+      () => svcCloserCheck.explicitTaskCloser(continueInteraction, inspectMap, createdSet)({
+        taskId: waitingCreated.taskId.value,
+        outcome: 'cancelled',
+        reason: 'unauthorized cancel',
+      }),
+      (err: unknown) => err instanceof Error && (err as { readonly code?: string }).code === 'task.manage.unauthorized',
+    );
 
     // Also verify HTTP routes /diagnose, /resolve-blocker, /close directly via startUiRuntime.
     const httpRoot = join(root, 'http-server');
