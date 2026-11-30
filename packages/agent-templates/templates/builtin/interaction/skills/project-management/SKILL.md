@@ -18,8 +18,8 @@ Use the event type, scope, exact task or decision reference, and runtime generat
 ## 绑定工具
 
 - `project.snapshot({})` requests one read of the authorized project roster, per-member boards, current work, and session activity. `project.snapshot({members: [...]})` requests the same view for an exact batch of member references reported by the host. Use configured references until a canonical name is bound. Omit the project or any path. If the tool is absent, report that a project snapshot is unavailable. A missing or stale runtime source is unknown, and the latest activity outside the current runtime generation is history.
-- `task.read_result({taskId})`, when advertised, reads the existing public result for the exact task. Use it for delivery evidence when the board alone does not establish a completed result.
-- The bound notification, dispatch, recovery, reassignment, and decision tools carry the authorized action and matching task or event reference. When no corresponding tool is advertised, record the missing operation or leave the task in its existing workflow. A planned action or accepted input is not a delivery receipt.
+- `task.read_result({taskId})` and `task.diagnose({taskId})`, when advertised, read the existing public result, checkpoint deliverable summary, and exact blocker diagnosis (`blockerCategory`, `heldUnknownCalls`, `recommendedSteps`) for a task.
+- Manager lifecycle tools advertised on the turn carry explicit Manager authority to organize, dispatch, diagnose/unblock, recover, close into explicit terminal outcomes, and remove inactive tasks. Inspect with `task.diagnose` or `task.read_result` before mutating a task.
 - `workspace.list`, `file.read`, and `file.search` require a full explicit runtime request with those bound ports.
 
 ## 参数来源

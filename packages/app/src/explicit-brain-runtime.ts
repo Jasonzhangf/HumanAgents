@@ -157,12 +157,160 @@ const TASK_RESULT_READ_TOOL: ProviderToolDefinition = {
   inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'],
     properties: { taskId: NONEMPTY_STRING_SCHEMA } },
 };
-const TASK_RESUME_TOOL: ProviderToolDefinition = {
-  toolId: 'task.resume',
-  description: 'Continue or recover an existing task in the host-authorized project using only taskId. Use only after task.read_result when the user asks to continue a stopped, failed, or resumable blocked task. Reports actual released continuation state or exact blocker refusal.',
+const TASK_DIAGNOSE_TOOL: ProviderToolDefinition = {
+  toolId: 'task.diagnose',
+  description: 'Inspect full task diagnostics in the host-authorized project: blockerCategory, checkpoint deliverable summary, recovery hold calls, error owner/nextAction, recent events, and recommended manager steps.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'],
     properties: { taskId: NONEMPTY_STRING_SCHEMA } },
 };
+const TASK_ORGANIZE_TOOL: ProviderToolDefinition = {
+  toolId: 'task.organize',
+  description: 'Create a new task or refine/re-organize an existing non-running task title and directive inside the host-authorized project.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      taskId: NONEMPTY_STRING_SCHEMA,
+      title: NONEMPTY_STRING_SCHEMA,
+      directive: NONEMPTY_STRING_SCHEMA,
+    },
+  },
+};
+const TASK_DISPATCH_TOOL: ProviderToolDefinition = {
+  toolId: 'task.dispatch',
+  description: 'Dispatch or restart a ready/created/resolved task in the host-authorized project after reading/diagnosing it.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['taskId'],
+    properties: {
+      taskId: NONEMPTY_STRING_SCHEMA,
+      prompt: NONEMPTY_STRING_SCHEMA,
+    },
+  },
+};
+const TASK_RESOLVE_BLOCKER_TOOL: ProviderToolDefinition = {
+  toolId: 'task.resolve_blocker',
+  description: 'Resolve a non-active blocker (such as review-gate-waiting, restart-recovery-required, stop-cleanup-pending, or effect-ledger reconciliation) after task.diagnose so the task can resume or close cleanly.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['taskId'],
+    properties: {
+      taskId: NONEMPTY_STRING_SCHEMA,
+      resolution: NONEMPTY_STRING_SCHEMA,
+      confirmUnknownEffectsHandled: { type: 'boolean' },
+    },
+  },
+};
+const TASK_RESUME_TOOL: ProviderToolDefinition = {
+  toolId: 'task.resume',
+  description: 'Continue or recover an existing task in the host-authorized project using only taskId. Use only after task.read_result or task.diagnose when the user asks to continue a stopped, failed, or resumable blocked task. Reports actual released continuation state or exact blocker refusal.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'],
+    properties: { taskId: NONEMPTY_STRING_SCHEMA } },
+};
+const TASK_CLOSE_TOOL: ProviderToolDefinition = {
+  toolId: 'task.close',
+  description: 'Explicitly close a non-running task into a terminal outcome (succeeded, failed, cancelled, stopped) with a concrete reason after verifying facts via task.diagnose or task.read_result.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['taskId', 'outcome', 'reason'],
+    properties: {
+      taskId: NONEMPTY_STRING_SCHEMA,
+      outcome: { type: 'string', enum: ['succeeded', 'failed', 'cancelled', 'stopped'] },
+      reason: NONEMPTY_STRING_SCHEMA,
+    },
+  },
+};
+const TASK_REMOVE_TOOL: ProviderToolDefinition = {
+  toolId: 'task.remove',
+  description: 'Remove an inactive or closed task from the current project board after inspecting it via task.diagnose or task.read_result.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['taskId'],
+    properties: { taskId: NONEMPTY_STRING_SCHEMA } },
+};
+
+function rejectExplicitToolCall(
+  call: { readonly callId: string; readonly toolId: string },
+  code: string,
+  message: string,
+): ProviderToolExecutionResult {
+  return {
+    output: JSON.stringify({ status: 'failed', code, callId: call.callId, toolId: call.toolId, message, recoverable: true }),
+    outputRefs: [],
+    evidenceRefs: [],
+    status: 'failed',
+    error: {
+      errorId: `${code}:${call.callId}`,
+      code,
+      message,
+      category: 'validation',
+      phase: 'tool',
+      ownerId: 'humanagent.app',
+      retryable: 'retryable',
+      attention: 'foreground',
+      evidenceRefs: [],
+      nextAction: { kind: 'continue', ref: call.toolId },
+    },
+  };
+}
+
+function recordExplicitTaskToolDetail(
+  key: string,
+  rawTaskId: string | undefined,
+  value: unknown,
+  toolDetails: Map<string, NonNullable<import('../../contracts/src/index.js').ExplicitInteractionToolActivity['detail']>>,
+  managerAction?: string,
+): void {
+  if (value === null || typeof value !== 'object') return;
+  const result = value as Record<string, unknown>;
+  const { blocker, resultAvailable, continuation } = result;
+  const failure = blocker !== null && typeof blocker === 'object' ? blocker as Record<string, unknown> : undefined;
+  const continuationKind = continuation === 'released'
+    || continuation === 'in-progress'
+    || continuation === 'complete'
+    || continuation === 'blocked'
+    ? continuation
+    : undefined;
+  const effectiveStatus = typeof result.status === 'string'
+    ? result.status
+    : typeof result.outcome === 'string' ? result.outcome : undefined;
+  toolDetails.set(key, {
+    kind: 'task-result',
+    ...(typeof result.title === 'string' && result.title !== rawTaskId ? { title: result.title.slice(0, 160) } : {}),
+    ...(effectiveStatus !== undefined ? { taskState: effectiveStatus } : {}),
+    ...(continuationKind !== undefined ? { continuation: continuationKind } : {}),
+    ...(typeof result.publicationState === 'string' ? { publicationState: result.publicationState } : {}),
+    ...(typeof resultAvailable === 'boolean' ? { resultAvailable } : {}),
+    ...(typeof result.outcome === 'string' ? { closedOutcome: result.outcome } : {}),
+    ...(typeof result.resolved === 'boolean' ? { resolved: result.resolved } : {}),
+    ...(managerAction === undefined ? {} : { managerAction }),
+    ...(typeof failure?.code === 'string' && typeof failure.reason === 'string' && typeof failure.nextStep === 'string' ? {
+      blocker: { code: failure.code, reason: failure.reason, nextStep: failure.nextStep },
+    } : {}),
+  });
+}
+
+function trackVerifiedTaskIds(rawTaskId: string, value: unknown, verifiedIds: Set<string>): void {
+  if (value === null || typeof value !== 'object') return;
+  const resultObj = value as {
+    readonly publicationState?: unknown;
+    readonly ambiguous?: unknown;
+    readonly executionTaskId?: unknown;
+    readonly executionTaskIds?: unknown;
+    readonly taskId?: unknown;
+  };
+  if (resultObj.publicationState === 'ambiguous' || resultObj.ambiguous === true || Array.isArray(resultObj.executionTaskIds)) {
+    return;
+  }
+  if (rawTaskId) verifiedIds.add(rawTaskId);
+  if (typeof resultObj.executionTaskId === 'string' && resultObj.executionTaskId.trim().length > 0) {
+    verifiedIds.add(resultObj.executionTaskId);
+  }
+  if (typeof resultObj.taskId === 'string' && resultObj.taskId.trim().length > 0) {
+    verifiedIds.add(resultObj.taskId);
+  }
+}
 const STRING_LIST_SCHEMA = { type: 'array', items: NONEMPTY_STRING_SCHEMA, uniqueItems: true };
 const PROJECT_SNAPSHOT_TOOL: ProviderToolDefinition = {
   toolId: 'project.snapshot',
@@ -370,7 +518,28 @@ export interface ExplicitBrainInterpretationInput {
   readonly requestCandidates?: readonly ExplicitBrainRequestCandidate[];
   /** Host-bound service read authority. Never serialized into business input. */
   readonly readTaskResult?: (taskId: string) => Promise<unknown>;
+  readonly diagnoseTask?: (taskId: string) => Promise<unknown>;
+  readonly organizeTask?: (input: {
+    readonly taskId?: string;
+    readonly title?: string;
+    readonly directive?: string;
+  }) => Promise<unknown>;
+  readonly dispatchTask?: (input: {
+    readonly taskId: string;
+    readonly prompt?: string;
+  }) => Promise<unknown>;
+  readonly resolveTaskBlocker?: (input: {
+    readonly taskId: string;
+    readonly resolution?: string;
+    readonly confirmUnknownEffectsHandled?: boolean;
+  }) => Promise<unknown>;
   readonly resumeTask?: (taskId: string) => Promise<unknown>;
+  readonly closeTask?: (input: {
+    readonly taskId: string;
+    readonly outcome: 'succeeded' | 'failed' | 'cancelled' | 'stopped';
+    readonly reason: string;
+  }) => Promise<unknown>;
+  readonly removeTask?: (taskId: string) => Promise<unknown>;
   readonly readProjectSnapshot?: (members?: readonly string[]) => Promise<unknown>;
   /**
    * Conversation project target carried by the input. When present the explicit
@@ -1608,11 +1777,17 @@ export function createProviderExplicitBrainInterpreter(input: {
           },
           ...(continuation?.acceptedEnd !== undefined || continuation?.partialDrain !== undefined ? {} : { tools: [SKILL_SELECTION_TOOL, ...(useEndProtocol ? [EXPLICIT_END_TOOL] : []),
             ...(request.readTaskResult === undefined ? [] : [TASK_RESULT_READ_TOOL]),
+            ...(request.diagnoseTask === undefined ? [] : [TASK_DIAGNOSE_TOOL]),
+            ...(request.organizeTask === undefined ? [] : [TASK_ORGANIZE_TOOL]),
+            ...(request.dispatchTask === undefined ? [] : [TASK_DISPATCH_TOOL]),
+            ...(request.resolveTaskBlocker === undefined ? [] : [TASK_RESOLVE_BLOCKER_TOOL]),
             ...(request.resumeTask === undefined
               || (!effectiveRequest.taskCandidates.some((c) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting', 'awaiting-clarification', 'paused'].includes(c.status))
                 && !(effectiveRequest.requestCandidates ?? []).some((c) => c.taskId !== undefined))
               ? []
               : [TASK_RESUME_TOOL]),
+            ...(request.closeTask === undefined ? [] : [TASK_CLOSE_TOOL]),
+            ...(request.removeTask === undefined ? [] : [TASK_REMOVE_TOOL]),
             ...(readProjectSnapshot === undefined ? [] : [PROJECT_SNAPSHOT_TOOL])] }),
           ...(!useEndProtocol ? {} : {
             onMalformedToolCallResult: async ({ requestId, call }) => {
@@ -1669,76 +1844,159 @@ export function createProviderExplicitBrainInterpreter(input: {
                 }
               }
               if ((call.toolId === TASK_RESULT_READ_TOOL.toolId && request.readTaskResult !== undefined)
-                || (call.toolId === TASK_RESUME_TOOL.toolId && request.resumeTask !== undefined)) {
+                || (call.toolId === TASK_DIAGNOSE_TOOL.toolId && request.diagnoseTask !== undefined)
+                || (call.toolId === TASK_ORGANIZE_TOOL.toolId && request.organizeTask !== undefined)
+                || (call.toolId === TASK_DISPATCH_TOOL.toolId && request.dispatchTask !== undefined)
+                || (call.toolId === TASK_RESOLVE_BLOCKER_TOOL.toolId && request.resolveTaskBlocker !== undefined)
+                || (call.toolId === TASK_RESUME_TOOL.toolId && request.resumeTask !== undefined)
+                || (call.toolId === TASK_CLOSE_TOOL.toolId && request.closeTask !== undefined)
+                || (call.toolId === TASK_REMOVE_TOOL.toolId && request.removeTask !== undefined)) {
                 const args = call.arguments;
-                const rejected = (code: string, message: string): ProviderToolExecutionResult => ({
-                  output: JSON.stringify({ status: 'failed', code, callId: call.callId, toolId: call.toolId, message, recoverable: true }),
-                  outputRefs: [], evidenceRefs: [], status: 'failed',
-                  error: { errorId: `${code}:${call.callId}`, code, message, category: 'validation', phase: 'tool',
-                    ownerId: 'humanagent.app', retryable: 'retryable', attention: 'foreground', evidenceRefs: [],
-                    nextAction: { kind: 'continue', ref: call.toolId } },
-                });
-                if (args === null || typeof args !== 'object' || Array.isArray(args)
-                  || Object.keys(args).length !== 1 || !('taskId' in args)
-                  || typeof args.taskId !== 'string' || args.taskId.trim().length === 0) {
-                  return rejected(`${call.toolId}.invalid-arguments`, `${call.toolId} requires only a non-empty taskId`);
+                if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+                  return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, `${call.toolId} requires an object payload`);
                 }
-                if (call.toolId === TASK_RESUME_TOOL.toolId && !readTaskResultIds.has(args.taskId)) {
-                  return rejected(
-                    'task.resume.read-required',
-                    'Read the target task with task.read_result before calling task.resume so its state and blocker are verified.',
+                const recordArgs = args as Record<string, unknown>;
+                const isNonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+                const allowedKeysByTool: Readonly<Record<string, readonly string[]>> = {
+                  [TASK_RESULT_READ_TOOL.toolId]: ['taskId'],
+                  [TASK_DIAGNOSE_TOOL.toolId]: ['taskId'],
+                  [TASK_ORGANIZE_TOOL.toolId]: ['taskId', 'title', 'directive'],
+                  [TASK_DISPATCH_TOOL.toolId]: ['taskId', 'prompt'],
+                  [TASK_RESOLVE_BLOCKER_TOOL.toolId]: ['taskId', 'resolution', 'confirmUnknownEffectsHandled'],
+                  [TASK_RESUME_TOOL.toolId]: ['taskId'],
+                  [TASK_CLOSE_TOOL.toolId]: ['taskId', 'outcome', 'reason'],
+                  [TASK_REMOVE_TOOL.toolId]: ['taskId'],
+                };
+                const allowedKeys = new Set(allowedKeysByTool[call.toolId] ?? []);
+                if (Object.keys(recordArgs).some((prop) => !allowedKeys.has(prop))) {
+                  return rejectExplicitToolCall(
+                    call,
+                    `${call.toolId}.invalid-arguments`,
+                    `${call.toolId} rejected unsupported extra fields`,
                   );
                 }
+                const taskIdArg = recordArgs.taskId;
+                if (call.toolId !== TASK_ORGANIZE_TOOL.toolId) {
+                  if (!isNonEmpty(taskIdArg)) {
+                    return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, `${call.toolId} requires a non-empty taskId`);
+                  }
+                } else {
+                  const hasTaskId = taskIdArg !== undefined;
+                  if (hasTaskId && !isNonEmpty(taskIdArg)) {
+                    return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, 'task.organize taskId must be non-empty when provided');
+                  }
+                  if (recordArgs.title !== undefined && !isNonEmpty(recordArgs.title)) {
+                    return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, 'task.organize title must be non-empty');
+                  }
+                  if (recordArgs.directive !== undefined && !isNonEmpty(recordArgs.directive)) {
+                    return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, 'task.organize directive must be non-empty');
+                  }
+                  if (!hasTaskId && (!isNonEmpty(recordArgs.title) || !isNonEmpty(recordArgs.directive))) {
+                    return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, 'creating a task with task.organize requires title and directive');
+                  }
+                  if (hasTaskId && recordArgs.title === undefined && recordArgs.directive === undefined) {
+                    return rejectExplicitToolCall(call, `${call.toolId}.invalid-arguments`, 'updating a task with task.organize requires title or directive');
+                  }
+                }
+                const requirePriorInspection = call.toolId === TASK_RESUME_TOOL.toolId
+                  || call.toolId === TASK_RESOLVE_BLOCKER_TOOL.toolId
+                  || call.toolId === TASK_DISPATCH_TOOL.toolId
+                  || call.toolId === TASK_CLOSE_TOOL.toolId
+                  || call.toolId === TASK_REMOVE_TOOL.toolId;
+                if (requirePriorInspection && isNonEmpty(taskIdArg) && !readTaskResultIds.has(taskIdArg)) {
+                  const errCode = call.toolId === TASK_RESUME_TOOL.toolId ? 'task.resume.read-required' : `${call.toolId}.read-required`;
+                  return rejectExplicitToolCall(
+                    call,
+                    errCode,
+                    `Inspect the target task with task.diagnose or task.read_result before calling ${call.toolId} so its state and blocker are verified.`,
+                  );
+                }
+                if (call.toolId === TASK_CLOSE_TOOL.toolId) {
+                  const outcome = recordArgs.outcome;
+                  if (outcome !== 'succeeded' && outcome !== 'failed' && outcome !== 'cancelled' && outcome !== 'stopped') {
+                    return rejectExplicitToolCall(call, 'task.close.invalid-arguments', 'task.close outcome must be succeeded, failed, cancelled, or stopped');
+                  }
+                  if (!isNonEmpty(recordArgs.reason)) {
+                    return rejectExplicitToolCall(call, 'task.close.invalid-arguments', 'task.close requires a non-empty reason');
+                  }
+                }
                 try {
-                  const value = call.toolId === TASK_RESUME_TOOL.toolId
-                    ? await request.resumeTask!(args.taskId)
-                    : await request.readTaskResult!(args.taskId);
-                  if (call.toolId === TASK_RESULT_READ_TOOL.toolId && value !== null && typeof value === 'object') {
-                    const resultObj = value as {
-                      readonly publicationState?: unknown;
-                      readonly executionTaskId?: unknown;
-                      readonly executionTaskIds?: unknown;
-                    };
-                    if (resultObj.publicationState !== 'ambiguous' && !Array.isArray(resultObj.executionTaskIds)) {
-                      readTaskResultIds.add(args.taskId);
-                      if (typeof resultObj.executionTaskId === 'string' && resultObj.executionTaskId.trim().length > 0) {
-                        readTaskResultIds.add(resultObj.executionTaskId);
-                      }
-                    }
-                  }
-                  if (value !== null && typeof value === 'object') {
-                    const result = value as Record<string, unknown>;
-                    const { blocker, resultAvailable, continuation } = result;
-                    const failure = blocker !== null && typeof blocker === 'object' ? blocker as Record<string, unknown> : undefined;
-                    const continuationKind = continuation === 'released'
-                      || continuation === 'in-progress'
-                      || continuation === 'complete'
-                      || continuation === 'blocked'
-                      ? continuation
-                      : undefined;
-                    toolDetails.set(key, { kind: 'task-result',
-                      ...(typeof result.title === 'string' && result.title !== args.taskId ? { title: result.title.slice(0, 160) } : {}),
-                      ...(typeof result.status === 'string' ? { taskState: result.status } : {}),
-                      ...(continuationKind !== undefined ? { continuation: continuationKind } : {}),
-                      ...(typeof result.publicationState === 'string' ? { publicationState: result.publicationState } : {}),
-                      ...(typeof resultAvailable === 'boolean' ? { resultAvailable } : {}),
-                      ...(typeof failure?.code === 'string' && typeof failure.reason === 'string' && typeof failure.nextStep === 'string' ? {
-                        blocker: { code: failure.code, reason: failure.reason, nextStep: failure.nextStep },
-                      } : {}),
+                  let value: unknown;
+                  let managerAction: string | undefined;
+                  if (call.toolId === TASK_RESULT_READ_TOOL.toolId) {
+                    value = await request.readTaskResult!(taskIdArg as string);
+                    trackVerifiedTaskIds(taskIdArg as string, value, readTaskResultIds);
+                  } else if (call.toolId === TASK_DIAGNOSE_TOOL.toolId) {
+                    managerAction = 'diagnose';
+                    value = await request.diagnoseTask!(taskIdArg as string);
+                    trackVerifiedTaskIds(taskIdArg as string, value, readTaskResultIds);
+                  } else if (call.toolId === TASK_ORGANIZE_TOOL.toolId) {
+                    managerAction = 'organize';
+                    value = await request.organizeTask!({
+                      ...(isNonEmpty(taskIdArg) ? { taskId: taskIdArg } : {}),
+                      ...(isNonEmpty(recordArgs.title) ? { title: recordArgs.title } : {}),
+                      ...(isNonEmpty(recordArgs.directive) ? { directive: recordArgs.directive } : {}),
                     });
+                    trackVerifiedTaskIds(isNonEmpty(taskIdArg) ? taskIdArg : '', value, readTaskResultIds);
+                  } else if (call.toolId === TASK_DISPATCH_TOOL.toolId) {
+                    managerAction = 'dispatch';
+                    value = await request.dispatchTask!({
+                      taskId: taskIdArg as string,
+                      ...(isNonEmpty(recordArgs.prompt) ? { prompt: recordArgs.prompt } : {}),
+                    });
+                  } else if (call.toolId === TASK_RESOLVE_BLOCKER_TOOL.toolId) {
+                    managerAction = 'resolve-blocker';
+                    value = await request.resolveTaskBlocker!({
+                      taskId: taskIdArg as string,
+                      ...(isNonEmpty(recordArgs.resolution) ? { resolution: recordArgs.resolution } : {}),
+                      ...(typeof recordArgs.confirmUnknownEffectsHandled === 'boolean'
+                        ? { confirmUnknownEffectsHandled: recordArgs.confirmUnknownEffectsHandled }
+                        : {}),
+                    });
+                  } else if (call.toolId === TASK_RESUME_TOOL.toolId) {
+                    managerAction = 'resume';
+                    value = await request.resumeTask!(taskIdArg as string);
+                  } else if (call.toolId === TASK_CLOSE_TOOL.toolId) {
+                    managerAction = 'close';
+                    value = await request.closeTask!({
+                      taskId: taskIdArg as string,
+                      outcome: recordArgs.outcome as 'succeeded' | 'failed' | 'cancelled' | 'stopped',
+                      reason: recordArgs.reason as string,
+                    });
+                  } else {
+                    managerAction = 'remove';
+                    value = await request.removeTask!(taskIdArg as string);
                   }
-                  return { output: JSON.stringify(value),
-                    outputRefs: [], evidenceRefs: [], status: 'succeeded' };
+                  recordExplicitTaskToolDetail(
+                    key,
+                    isNonEmpty(taskIdArg) ? taskIdArg : undefined,
+                    value,
+                    toolDetails,
+                    managerAction,
+                  );
+                  return { output: JSON.stringify(value), outputRefs: [], evidenceRefs: [], status: 'succeeded' };
                 } catch (error) {
-                  if (error instanceof RuntimeTaskControlError && error.code === 'task.not.found') {
-                    return rejected(`${call.toolId}.task-not-found`, 'No such task in the current host scope; select an available taskId or ask for clarification');
+                  if (error instanceof RuntimeTaskControlError) {
+                    if (error.code === 'task.not.found') {
+                      return rejectExplicitToolCall(call, `${call.toolId}.task-not-found`, 'No such task in the current host scope; select an available taskId or ask for clarification');
+                    }
+                    if (['task.busy', 'task.close.invalid', 'task.close.reason.required', 'task.not.startable'].includes(error.code)) {
+                      return rejectExplicitToolCall(call, error.code, error.message);
+                    }
                   }
                   if (error instanceof UiRuntimeApiError
                     && (error.code === 'explicit-brain.task-outside-serve-scope'
-                      || error.code === 'task.continue.unauthorized')) {
-                    return rejected(error.code, error.code === 'task.continue.unauthorized'
-                      ? error.message
-                      : 'Task result is outside this conversation project; select a task in the current project or ask for clarification');
+                      || error.code === 'task.continue.unauthorized'
+                      || error.code === 'task.manage.unauthorized'
+                      || error.code === 'task.busy'
+                      || error.code === 'task.close.invalid')) {
+                    return rejectExplicitToolCall(
+                      call,
+                      error.code,
+                      error.code === 'explicit-brain.task-outside-serve-scope'
+                        ? 'Task result is outside this conversation project; select a task in the current project or ask for clarification'
+                        : error.message,
+                    );
                   }
                   throw error;
                 }
@@ -1834,7 +2092,13 @@ export function createProviderExplicitBrainInterpreter(input: {
               const call = result ?? providerEvent.toolCall;
               const kind = call?.toolId === SKILL_SELECTION_TOOL.toolId ? 'select-skills'
                 : call?.toolId === TASK_RESULT_READ_TOOL.toolId ? 'read-task-result'
+                : call?.toolId === TASK_DIAGNOSE_TOOL.toolId ? 'diagnose-task'
+                : call?.toolId === TASK_ORGANIZE_TOOL.toolId ? 'organize-task'
+                : call?.toolId === TASK_DISPATCH_TOOL.toolId ? 'dispatch-task'
+                : call?.toolId === TASK_RESOLVE_BLOCKER_TOOL.toolId ? 'resolve-blocker'
                 : call?.toolId === TASK_RESUME_TOOL.toolId ? 'resume-task'
+                : call?.toolId === TASK_CLOSE_TOOL.toolId ? 'close-task'
+                : call?.toolId === TASK_REMOVE_TOOL.toolId ? 'remove-task'
                 : call?.toolId === PROJECT_SNAPSHOT_TOOL.toolId ? 'project-snapshot'
                 : call?.toolId === EXPLICIT_END_TOOL.toolId ? 'submit-turn' : undefined;
               if (kind !== undefined && call !== undefined) {

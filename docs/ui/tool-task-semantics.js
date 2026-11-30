@@ -156,6 +156,42 @@ export function taskSemantics(toolId, args, report) {
   } else if (toolId === 'humanagent.internal.project-snapshot') {
     title = '查看项目进展'
     explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.diagnose-task') {
+    title = '诊断任务阻塞'
+    field('任务', input.title)
+    field('状态', ownLabel(TASK_STATE_LABELS, input.taskState, input.taskState))
+    if (input.blocker && typeof input.blocker === 'object') {
+      field('阻塞原因', string(input.blocker.reason))
+      field('下一步', string(input.blocker.nextStep))
+    }
+    explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.organize-task') {
+    title = '整理任务'
+    field('任务', input.title)
+    field('状态', ownLabel(TASK_STATE_LABELS, input.taskState, input.taskState))
+    explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.dispatch-task') {
+    title = '派发任务'
+    field('任务', input.title)
+    field('调度状态', ownLabel(CONTINUATION_LABELS, input.continuation, input.continuation))
+    field('状态', ownLabel(TASK_STATE_LABELS, input.taskState, input.taskState))
+    explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.resolve-blocker') {
+    title = '解除任务阻塞'
+    field('任务', input.title)
+    if (input.resolved === true) add('阻塞已解决')
+    else if (input.resolved === false) add('需进一步确认')
+    field('状态', ownLabel(TASK_STATE_LABELS, input.taskState, input.taskState))
+    explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.close-task') {
+    title = '关闭任务'
+    field('任务', input.title)
+    field('关闭结果', ownLabel(TASK_STATE_LABELS, input.closedOutcome ?? input.taskState, input.closedOutcome ?? input.taskState))
+    explained = Object.keys(input).length > 0
+  } else if (toolId === 'humanagent.internal.remove-task') {
+    title = '移除任务'
+    field('任务', input.title)
+    explained = Object.keys(input).length > 0
   } else if (toolId === 'humanagent.internal.resume-task') {
     title = '继续原任务'
     field('任务', input.title)

@@ -1,0 +1,150 @@
+{
+  "graph": "humanagent-explicit-manager-task-lifecycle",
+  "implementationStatus": "PARTIAL",
+  "labels": {
+    "bind_manager_authority": "校验显式 Manager 身份、作用域与可管理任务边界",
+    "organize_or_target_task": "整理新任务需求文档，或精准定位既有待处理/受阻任务",
+    "diagnose_blocker_and_facts": "读取任务状态、发布正文、checkpoint 摘要与精确阻塞诊断",
+    "execute_manager_lifecycle_step": "按状态机执行投递、阻塞解决、恢复继续、终态关闭或安全移除",
+    "commit_manager_receipt": "提交本轮状态迁移回执、总结与下一步行动指引"
+  },
+  "owners": {
+    "bind_manager_authority": "packages/app/src/explicit-brain-runtime.ts + packages/app/src/ui-runtime/service.ts",
+    "organize_or_target_task": "packages/runtime/src/intake/explicit-intake.ts + packages/runtime/src/ui-runtime/coordinator.ts",
+    "diagnose_blocker_and_facts": "packages/runtime/src/ui-runtime/coordinator.ts + packages/app/src/ui-runtime/service.ts",
+    "execute_manager_lifecycle_step": "packages/core/src/lifecycle.ts + packages/runtime/src/ui-runtime/coordinator.ts + packages/app/src/ui-runtime/service.ts",
+    "commit_manager_receipt": "packages/runtime/src/explicit-brain/explicit-turn-end.ts + packages/app/src/explicit-brain-runtime.ts"
+  },
+  "stateMachine": {
+    "states": [
+      "未建立草稿",
+      "已创建待派发 (created)",
+      "已准入执行 (admitted)",
+      "执行中 (running)",
+      "收拢结算中 (settling)",
+      "等待中 (waiting)",
+      "受阻待解阻 (blocked)",
+      "未知待核实 (unknown)",
+      "已完成关闭 (succeeded)",
+      "已失败关闭 (failed)",
+      "已取消关闭 (cancelled)",
+      "已停止关闭 (stopped)"
+    ],
+    "terminalStates": [
+      "已完成关闭 (succeeded)",
+      "已失败关闭 (failed)",
+      "已取消关闭 (cancelled)",
+      "已停止关闭 (stopped)"
+    ],
+    "transitions": [
+      {
+        "from": "未建立草稿",
+        "event": "Manager 整理并投递新任务",
+        "to": "已创建待派发 (created)",
+        "owner": "packages/app/src/ui-runtime/service.ts",
+        "guard": "需求结构合法且所属项目/Topic 作用域已授权"
+      },
+      {
+        "from": "已创建待派发 (created)",
+        "event": "Manager 发起或自动触发准入投递",
+        "to": "已准入执行 (admitted)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "TaskGrant 与执行计划门禁满足"
+      },
+      {
+        "from": "已准入执行 (admitted)",
+        "event": "执行器开始运行",
+        "to": "执行中 (running)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "执行槽位与 Provider 驱动就绪"
+      },
+      {
+        "from": "执行中 (running)",
+        "event": "到达收拢边界",
+        "to": "收拢结算中 (settling)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "Provider 结束或停止控制生效"
+      },
+      {
+        "from": "收拢结算中 (settling)",
+        "event": "执行完成且结果已验证发布",
+        "to": "已完成关闭 (succeeded)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "checkpoint 与公开输出提交读回一致"
+      },
+      {
+        "from": "收拢结算中 (settling)",
+        "event": "执行触发阻塞条件（评审等待、派发失败、清理失败、未知副作用或重启中断）",
+        "to": "受阻待解阻 (blocked)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "保留原错误码、checkpoint 与恢复责任"
+      },
+      {
+        "from": "受阻待解阻 (blocked)",
+        "event": "Manager 诊断阻塞原因并执行合法解阻（清理评审/派发/重启孤立挂起或重试停止结算）",
+        "to": "等待中 (waiting)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "无未核实真实进程租约占用；若存在未知变更副作用须先经事实对账"
+      },
+      {
+        "from": "受阻待解阻 (blocked)",
+        "event": "Manager 确认既有 checkpoint 与交付物已满足目标并关闭",
+        "to": "已完成关闭 (succeeded)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "必须存在已提交成功 checkpoint 或已提交公开交付"
+      },
+      {
+        "from": "受阻待解阻 (blocked)",
+        "event": "Manager 裁决终止并关闭任务（放弃/取消/停止/失败结案）",
+        "to": "已停止关闭 (stopped)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "已提交关闭记录并取消关联的未来调度计划"
+      },
+      {
+        "from": "等待中 (waiting)",
+        "event": "Manager 调整任务说明或恢复派发执行",
+        "to": "已准入执行 (admitted)",
+        "owner": "packages/app/src/ui-runtime/service.ts",
+        "guard": "已读取任务最新状态并核验操作代次"
+      },
+      {
+        "from": "已创建待派发 (created)",
+        "event": "Manager 取消未启动任务并关闭",
+        "to": "已取消关闭 (cancelled)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "无在途活跃执行"
+      },
+      {
+        "from": "等待中 (waiting)",
+        "event": "Manager 取消或停止等待中的任务",
+        "to": "已取消关闭 (cancelled)",
+        "owner": "packages/runtime/src/ui-runtime/coordinator.ts",
+        "guard": "已清理挂起等待并撤销关联未来计划"
+      },
+      {
+        "from": "已完成关闭 (succeeded)",
+        "event": "Manager 归档或清理已关闭任务",
+        "to": "已完成关闭 (succeeded)",
+        "owner": "packages/app/src/ui-runtime/service.ts",
+        "guard": "仅终态关闭的任务允许被移除出当前活跃视图"
+      }
+    ],
+    "invalidTransitions": [
+      {
+        "from": "受阻待解阻 (blocked)",
+        "to": "已移除",
+        "reason": "未经过诊断解阻或明确关闭的任务不能直接被静默删除"
+      },
+      {
+        "from": "执行中 (running)",
+        "to": "已完成关闭 (succeeded)",
+        "reason": "运行中的任务必须先经过收拢与结果验证，禁止跳过结算"
+      },
+      {
+        "from": "受阻待解阻 (blocked)",
+        "to": "已完成关闭 (succeeded)",
+        "reason": "缺失成功 checkpoint 与有效交付物的阻塞任务禁止伪造完成关闭"
+      }
+    ]
+  }
+}

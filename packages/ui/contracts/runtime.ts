@@ -490,6 +490,18 @@ export type RuntimeRawRecordBody =
     }
   | { readonly kind: 'task.deleted'; readonly deletedAt: string }
   | {
+      readonly kind: 'task.blocker-resolved';
+      readonly category: string;
+      readonly resolution: string;
+      readonly resolvedAt: string;
+    }
+  | {
+      readonly kind: 'task.closed';
+      readonly outcome: 'succeeded' | 'failed' | 'cancelled' | 'stopped';
+      readonly reason: string;
+      readonly closedAt: string;
+    }
+  | {
       readonly kind: 'task.reassigned';
       readonly from?: { readonly scope: 'ceo' | 'project'; readonly projectId?: string; readonly actorId: string };
       readonly to: { readonly scope: 'ceo' | 'project'; readonly projectId?: string; readonly actorId: string };

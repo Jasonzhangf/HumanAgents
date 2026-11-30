@@ -10,6 +10,7 @@ const skills = { 'task-intake': '任务接单', 'task-follow-through': '任务�
 const taskStates = { succeeded: '任务已完成', running: '任务执行中', waiting: '任务正在等待', blocked: '任务受阻', failed: '任务失败', stopped: '任务已停止', cancelled: '任务已取消', queued: '任务已入队' }
 const publications = { pending: '正式结果尚待发布', unavailable: '暂无已发布结果', ambiguous: '存在多个执行记录，需要确认', unknown: '结果发布状态未知' }
 const continuations = { released: '已恢复原任务执行', 'in-progress': '原任务正在推进', complete: '原任务已完成', blocked: '原任务待处理' }
+const managerActions = { diagnose: '诊断状态', organize: '整理任务', dispatch: '派发执行', 'resolve-blocker': '解决阻塞', resume: '恢复任务', close: '关闭任务', remove: '移除任务' }
 const decisions = { answer: '直接答复', 'status-query': '汇报任务状态', clarification: '请用户补充信息',
   create: '整理新任务', append: '整理追加要求', change: '整理变更要求', partial: '本轮部分完成，可继续' }
 const label = (values, key) => Object.hasOwn(values, key) ? values[key] : undefined
@@ -20,7 +21,9 @@ function detailText(detail) {
     const publication = detail.publicationState === 'committed'
       ? detail.resultAvailable === true ? '已取得已发布结果' : '暂无可显示的已发布结果'
       : label(publications, detail.publicationState)
-    return [detail.title, label(continuations, detail.continuation) || label(taskStates, detail.taskState), publication].filter(Boolean).join(' · ')
+    const resolutionText = detail.resolved === true ? '已解除阻塞' : detail.resolved === false ? '待进一步确认' : undefined
+    const closeText = detail.closedOutcome ? `关闭状态：${label(taskStates, detail.closedOutcome) || detail.closedOutcome}` : undefined
+    return [detail.title, label(managerActions, detail.managerAction), resolutionText, closeText, label(continuations, detail.continuation) || label(taskStates, detail.taskState), publication].filter(Boolean).join(' · ')
   }
   if (detail?.kind === 'decision') return [label(decisions, detail.decision), detail.title].filter(Boolean).join(' · ')
 }
@@ -47,8 +50,14 @@ export function explicitRequestMetadata(steps = []) {
 export function explicitStepsWithToolEvents(steps = [], interactionId) {
   const internalToolIds = {
     'read-task-result': 'humanagent.internal.read-task-result',
+    'diagnose-task': 'humanagent.internal.diagnose-task',
+    'organize-task': 'humanagent.internal.organize-task',
+    'dispatch-task': 'humanagent.internal.dispatch-task',
+    'resolve-blocker': 'humanagent.internal.resolve-blocker',
     'project-snapshot': 'humanagent.internal.project-snapshot',
     'resume-task': 'humanagent.internal.resume-task',
+    'close-task': 'humanagent.internal.close-task',
+    'remove-task': 'humanagent.internal.remove-task',
     'submit-turn': 'humanagent.internal.submit-turn',
   }
   return steps.flatMap(step => {

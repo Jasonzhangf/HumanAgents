@@ -130,6 +130,13 @@ export interface ExplicitBrainAdmissionReceipt {
 const TOOL_PERMISSIONS: Readonly<Record<ExplicitBrainModelTool, string>> = {
   'task.query': 'task.read',
   'task.match': 'task.read',
+  'task.diagnose': 'task.read',
+  'task.organize': 'task.manage',
+  'task.dispatch': 'task.manage',
+  'task.resolve_blocker': 'task.manage',
+  'task.resume': 'task.manage',
+  'task.close': 'task.manage',
+  'task.remove': 'task.manage',
   'runtime.status': 'runtime.read',
   'queue.inspect': 'queue.read',
   'resource.query': 'resource.read',
@@ -257,6 +264,11 @@ function validateToolArguments(toolRef: ExplicitBrainModelTool, args: Readonly<R
   }
   if (toolRef === 'task.query' || toolRef === 'task.match') {
     assertString(args.queryRef ?? args.taskRef ?? args.scopeRef, `${toolRef} queryRef, taskRef, or scopeRef`);
+    return;
+  }
+  if (toolRef === 'task.diagnose' || toolRef === 'task.resume' || toolRef === 'task.dispatch'
+    || toolRef === 'task.organize' || toolRef === 'task.resolve_blocker' || toolRef === 'task.close' || toolRef === 'task.remove') {
+    assertString(args.taskId ?? args.taskRef, `${toolRef} taskId`);
     return;
   }
   if (toolRef === 'runtime.status' || toolRef === 'queue.inspect' || toolRef === 'resource.query') {

@@ -231,3 +231,30 @@ test('all previews are bounded plain data and do not mutate production inputs', 
     assert.ok(view.lines.every((line) => ['text', 'add', 'remove', 'context'].includes(line.kind) && typeof line.text === 'string' && line.text.length <= 240))
   }
 })
+
+test('explicit manager internal lifecycle tools render readable Chinese task explanations', () => {
+  const diagnose = taskSemantics('humanagent.internal.diagnose-task', {
+    title: '目录评审',
+    taskState: 'blocked',
+    blocker: { code: 'orchestration.dispatch.failed', reason: 'review gate is waiting', nextStep: '解除评审阻塞' },
+  })
+  assert.equal(diagnose.title, '诊断任务阻塞')
+  assert.match(text(diagnose), /目录评审/)
+  assert.match(text(diagnose), /阻塞原因/)
+
+  const resolve = taskSemantics('humanagent.internal.resolve-blocker', {
+    title: '目录评审',
+    resolved: true,
+    taskState: 'stopped',
+  })
+  assert.equal(resolve.title, '解除任务阻塞')
+  assert.match(text(resolve), /阻塞已解决/)
+
+  const close = taskSemantics('humanagent.internal.close-task', {
+    title: '目录评审',
+    closedOutcome: 'succeeded',
+    taskState: 'succeeded',
+  })
+  assert.equal(close.title, '关闭任务')
+  assert.match(text(close), /关闭结果.*已完成/)
+})

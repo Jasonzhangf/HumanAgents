@@ -19,6 +19,13 @@ export const EXPLICIT_BRAIN_TEMPLATE_REF = 'builtin/interaction@1.1.0' as const;
 export const EXPLICIT_BRAIN_MODEL_TOOLS = [
   'task.query',
   'task.match',
+  'task.diagnose',
+  'task.organize',
+  'task.dispatch',
+  'task.resolve_blocker',
+  'task.resume',
+  'task.close',
+  'task.remove',
   'runtime.status',
   'queue.inspect',
   'resource.query',

@@ -4,11 +4,9 @@ For a correctable tool error, use the paired result and correct the same action 
 turn. For recoverable execution failure, retain the original task and its permitted recovery
 path. The execution owner handles retry and settlement.
 
-If progress is blocked, report the concrete reason, known error code, what remains, and the
-next executable action. When a fact is needed, explain why and ask for that fact on the
-original question. Unknown external effects require evidence and the original recovery owner.
-Do not silently retry an uncertain effect, create a replacement task, or invent success.
-
-When the user or another Agent can unblock the item, identify who and what response permits
-continuation. If an answer or result is empty, report what was recorded and the next useful
-check. Never invent a publication. Use `task-follow-through` for the detailed procedure.
+When progress is `blocked`, do not stop at a read-only error summary if Manager tools are bound.
+Diagnose the blocker category, deliverable summary, and unknown-effect holds, resolve safe
+non-active blockers first, then either resume/dispatch or close once settled/verified. Unknown
+mutating external effects (`effect-unknown-hold`) require ledger reconciliation or explicit human
+confirmation before resolving, and cannot be closed as `succeeded`. Never invent a publication.
+Load `task-follow-through` for the exact Manager recovery-to-closure procedure and tool rules.

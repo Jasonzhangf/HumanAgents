@@ -442,6 +442,25 @@ function validateJournalRecord(
     requireRecordString(record, 'deletedAt', filePath, line);
     return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
   }
+  if (kind === 'task.blocker-resolved') {
+    requireScopedId(record, 'taskId', 'task', filePath, line);
+    requireRecordString(record, 'category', filePath, line);
+    requireRecordString(record, 'resolution', filePath, line);
+    requireRecordString(record, 'resolvedAt', filePath, line);
+    if (record.operationId !== undefined) requireScopedId(record, 'operationId', 'operation', filePath, line);
+    if (record.executionEpoch !== undefined) requirePositiveInteger(record, 'executionEpoch', filePath, line);
+    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
+  }
+  if (kind === 'task.closed') {
+    requireScopedId(record, 'taskId', 'task', filePath, line);
+    const outcome = requireRecordString(record, 'outcome', filePath, line);
+    if (!['succeeded', 'failed', 'cancelled', 'stopped'].includes(outcome)) {
+      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: invalid task.closed outcome`);
+    }
+    requireRecordString(record, 'reason', filePath, line);
+    requireRecordString(record, 'closedAt', filePath, line);
+    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
+  }
   if (kind === 'task.input-answered') {
     requireScopedId(record, 'taskId', 'task', filePath, line);
     const request = requireRecordObject(record, 'request', filePath, line);

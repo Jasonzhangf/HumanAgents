@@ -129,6 +129,14 @@ import type { DispatchInput } from '../orchestration/types.js';
 import { currentColdSegment, resumeColdExecution, type ColdExecutionLifecycleBinding, type PreparedColdExecution,
   type RuntimeColdExecutionProducer, type RuntimeColdExecutionResumeRequest } from './cold-execution-resume.js';
 import { classifyErrorPolicy } from '../../../core/src/error-policy.js';
+import {
+  assertTaskCloseTransition,
+  classifyTaskBlocker,
+  planBlockedManagerSteps,
+  type ManagerLifecycleStep,
+  type TaskBlockerCategory,
+  type TaskCloseOutcome,
+} from '../../../core/src/lifecycle.js';
 import { planBlockedRecovery } from '../../../core/src/tool-execution-lifecycle.js';
 
 const STEP_OWNER = 'humanagent.runtime';
@@ -327,6 +335,70 @@ export interface RuntimeTaskSnapshot {
    */
   readonly requestIdentity?: RuntimeTaskRequestIdentity;
   readonly error?: RuntimeTaskError;
+}
+
+export interface RuntimeTaskDiagnosis {
+  readonly taskId: TaskId;
+  readonly title: string;
+  readonly state: LifecycleState;
+  readonly currentState: string;
+  readonly nextStep: string;
+  readonly allowedActions: readonly string[];
+  readonly running: boolean;
+  readonly stopping: boolean;
+  readonly blockerCategory: TaskBlockerCategory;
+  readonly hasVerifiedDeliverable: boolean;
+  readonly hasUnknownMutatingEffect: boolean;
+  readonly hasPendingStop: boolean;
+  readonly recommendedSteps: readonly ManagerLifecycleStep[];
+  readonly deliverableSummary?: string;
+  readonly publicOutputState?: string;
+  readonly checkpoint?: {
+    readonly checkpointId: string;
+    readonly seq: number;
+    readonly outcome: string;
+    readonly summary: string;
+    readonly recoveryOutcome?: TurnSegmentRecoveryOutcome;
+    readonly heldUnknownCalls?: readonly {
+      readonly callId: string;
+      readonly toolName: string;
+      readonly state: string;
+    }[];
+  };
+  readonly error?: RuntimeTaskError;
+  readonly recentEvents: readonly {
+    readonly kind: string;
+    readonly state?: string;
+    readonly summary: string;
+    readonly occurredAt: string;
+  }[];
+  readonly inputRequest?: TaskInputRequest;
+  readonly blockerResolution?: {
+    readonly category: TaskBlockerCategory;
+    readonly resolution: string;
+    readonly resolvedAt: string;
+  };
+  readonly closed?: {
+    readonly outcome: TaskCloseOutcome;
+    readonly reason: string;
+    readonly closedAt: string;
+  };
+}
+
+export interface RuntimeTaskResolveBlockerResult {
+  readonly snapshot: RuntimeTaskSnapshot;
+  readonly diagnosis: RuntimeTaskDiagnosis;
+  readonly resolved: boolean;
+  readonly actionTaken: string;
+  readonly message: string;
+}
+
+export interface RuntimeTaskCloseResult {
+  readonly snapshot: RuntimeTaskSnapshot;
+  readonly diagnosis: RuntimeTaskDiagnosis;
+  readonly outcome: TaskCloseOutcome;
+  readonly reason: string;
+  readonly closedAt: string;
 }
 
 export type RuntimeTaskBoardOwner =
@@ -589,6 +661,23 @@ export type RuntimeTaskJournalRecord =
       readonly kind: 'task.deleted';
       readonly taskId: TaskId;
       readonly deletedAt: string;
+    }
+  | {
+      readonly kind: 'task.blocker-resolved';
+      readonly taskId: TaskId;
+      readonly category: TaskBlockerCategory;
+      readonly resolution: string;
+      readonly resolvedAt: string;
+      readonly operationId?: OperationId;
+      readonly executionEpoch?: number;
+    }
+  | {
+      readonly kind: 'task.closed';
+      readonly taskId: TaskId;
+      readonly outcome: TaskCloseOutcome;
+      readonly reason: string;
+      readonly closedAt: string;
+      readonly deliverableSummary?: string;
     }
   | {
       /** One exact question-answer pair consumed by this task, in ask order. */
@@ -1210,6 +1299,19 @@ export interface TaskRecord {
     readonly reason: string;
     readonly actorKind: 'human-operator' | 'harness-control';
   };
+  blockerResolution?: {
+    readonly category: TaskBlockerCategory;
+    readonly resolution: string;
+    readonly resolvedAt: string;
+    readonly operationId?: OperationId;
+    readonly executionEpoch?: number;
+  };
+  closedRecord?: {
+    readonly outcome: TaskCloseOutcome;
+    readonly reason: string;
+    readonly closedAt: string;
+    readonly deliverableSummary?: string;
+  };
   postCommitRecoveryPending?: boolean;
   recoveryPromise?: Promise<RuntimeTaskSnapshot>;
   executionReady?: Promise<boolean>;
@@ -1436,6 +1538,216 @@ function applySettledTaskProjection(
   }
 }
 
+function closedLifecycleLabel(outcome: TaskCloseOutcome): string {
+  switch (outcome) {
+    case 'succeeded': return '已完成（已关闭）';
+    case 'failed': return '已失败（已关闭）';
+    case 'cancelled': return '已取消（已关闭）';
+    case 'stopped': return '已停止（已关闭）';
+  }
+}
+
+function taskDeliverableSummary(record: Pick<TaskRecord, 'output' | 'checkpoint' | 'closedRecord'>): string | undefined {
+  const closed = record.closedRecord?.deliverableSummary?.trim();
+  if (closed) return closed;
+  const output = record.output?.trim();
+  if (output) return output;
+  if (record.checkpoint?.outcome === 'succeeded') {
+    const summary = record.checkpoint.summary?.trim();
+    if (summary) return summary;
+  }
+  return undefined;
+}
+
+function taskHasVerifiedDeliverable(
+  record: Pick<TaskRecord, 'state' | 'output' | 'checkpoint' | 'blockerResolution' | 'closedRecord'>,
+): boolean {
+  const unknownHeld = record.checkpoint?.recoveryOutcome === 'recovery-hold-effect-unknown'
+    && record.blockerResolution === undefined;
+  if (unknownHeld) return false;
+  if (record.state === 'succeeded') return true;
+  return record.checkpoint?.outcome === 'succeeded' && taskDeliverableSummary(record) !== undefined;
+}
+
+function applyClosedTaskProjection(
+  record: TaskRecord,
+  closed: NonNullable<TaskRecord['closedRecord']>,
+): void {
+  record.state = closed.outcome;
+  record.running = false;
+  record.stopping = false;
+  record.release = undefined;
+  record.releasePending = undefined;
+  record.postCommitRecoveryPending = false;
+  if (closed.outcome !== 'failed') {
+    record.error = undefined;
+  }
+  record.inputRequest = undefined;
+  if (closed.outcome === 'succeeded' && !record.output.trim() && closed.deliverableSummary?.trim()) {
+    record.output = closed.deliverableSummary.trim();
+  }
+  record.currentState = closedLifecycleLabel(closed.outcome);
+  record.nextStep = closed.reason;
+  record.allowedActions = ['start'];
+  record.updatedAt = closed.closedAt;
+}
+
+function applyBlockerResolutionProjection(
+  record: TaskRecord,
+  resolved: NonNullable<TaskRecord['blockerResolution']>,
+): void {
+  if (resolved.operationId !== undefined && record.operationId !== undefined
+    && resolved.operationId.value !== record.operationId.value) {
+    return;
+  }
+  if (resolved.executionEpoch !== undefined && record.executionEpoch !== undefined
+    && resolved.executionEpoch !== record.executionEpoch) {
+    return;
+  }
+  record.error = undefined;
+  record.postCommitRecoveryPending = false;
+  record.recoveryPromise = undefined;
+  record.release = undefined;
+  record.releasePending = undefined;
+  record.running = false;
+  record.stopping = false;
+  if (record.state === 'blocked' || record.state === 'unknown') {
+    record.state = 'stopped';
+    record.currentState = '阻塞已解除';
+    record.nextStep = taskHasVerifiedDeliverable(record)
+      ? '已核对完成产物，可关闭任务或重新调度执行'
+      : '阻塞已解决，可恢复调度或关闭任务';
+    record.allowedActions = ['start'];
+    record.updatedAt = resolved.resolvedAt;
+  }
+}
+
+function applyManagerTaskOverrides(record: TaskRecord): void {
+  if (record.closedRecord !== undefined) {
+    applyClosedTaskProjection(record, record.closedRecord);
+    return;
+  }
+  if (record.blockerResolution !== undefined) {
+    applyBlockerResolutionProjection(record, record.blockerResolution);
+  }
+}
+
+function applyTaskControlJournalRecord(
+  task: TaskRecord,
+  record: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.blocker-resolved' | 'task.closed' }>,
+): void {
+  if (record.kind === 'task.blocker-resolved') {
+    task.blockerResolution = {
+      category: record.category,
+      resolution: record.resolution,
+      resolvedAt: record.resolvedAt,
+      ...(record.operationId === undefined ? {} : { operationId: record.operationId }),
+      ...(record.executionEpoch === undefined ? {} : { executionEpoch: record.executionEpoch }),
+    };
+    if (!task.operationId) {
+      applyBlockerResolutionProjection(task, task.blockerResolution);
+    }
+    return;
+  }
+  task.closedRecord = {
+    outcome: record.outcome,
+    reason: record.reason,
+    closedAt: record.closedAt,
+    ...(record.deliverableSummary === undefined ? {} : { deliverableSummary: record.deliverableSummary }),
+  };
+  if (!task.operationId) {
+    applyClosedTaskProjection(task, task.closedRecord);
+  }
+}
+
+function buildTaskDiagnosis(record: TaskRecord): RuntimeTaskDiagnosis {
+  const hasUnknownMutatingEffect = record.checkpoint?.recoveryOutcome === 'recovery-hold-effect-unknown'
+    && record.blockerResolution === undefined;
+  const hasPendingStop = record.stopping || record.allowedActions.includes('retry-stop');
+  const deliverableSummary = taskDeliverableSummary(record);
+  const hasVerifiedDeliverable = taskHasVerifiedDeliverable(record);
+  const blockerCategory = classifyTaskBlocker({
+    state: record.state,
+    errorCode: record.error?.code,
+    errorMessage: record.error?.message,
+    recoveryOutcome: hasUnknownMutatingEffect ? record.checkpoint?.recoveryOutcome : undefined,
+    postCommitRecoveryPending: record.postCommitRecoveryPending,
+    hasPendingInputRequest: record.inputRequest !== undefined,
+    currentState: record.currentState,
+    allowedActions: record.allowedActions,
+  });
+  const recommendedSteps = planBlockedManagerSteps({
+    state: record.state,
+    category: blockerCategory,
+    hasVerifiedDeliverable,
+  });
+  const heldUnknownCalls = record.checkpoint?.recoveryFact?.toolEffects
+    .filter((entry) => entry.state === 'dispatched-effect-unknown'
+      || record.checkpoint?.recoveryFact?.unknownMutatingCallIds?.includes(entry.callId) === true)
+    .map((entry) => ({
+      callId: entry.callId,
+      toolName: entry.toolName,
+      state: entry.state,
+    }));
+  return {
+    taskId: record.taskId,
+    title: record.title,
+    state: record.state,
+    currentState: record.currentState,
+    nextStep: record.nextStep,
+    allowedActions: record.allowedActions,
+    running: record.running,
+    stopping: record.stopping,
+    blockerCategory,
+    hasVerifiedDeliverable,
+    hasUnknownMutatingEffect,
+    hasPendingStop,
+    recommendedSteps,
+    ...(deliverableSummary === undefined ? {} : { deliverableSummary }),
+    ...(record.publicOutput === undefined ? {} : { publicOutputState: record.publicOutput.state }),
+    ...(record.checkpoint === undefined
+      ? {}
+      : {
+          checkpoint: {
+            checkpointId: record.checkpoint.id.value,
+            seq: record.checkpoint.seq,
+            outcome: record.checkpoint.outcome,
+            summary: record.checkpoint.summary,
+            ...(record.checkpoint.recoveryOutcome === undefined
+              ? {}
+              : { recoveryOutcome: record.checkpoint.recoveryOutcome }),
+            ...(heldUnknownCalls === undefined || heldUnknownCalls.length === 0 ? {} : { heldUnknownCalls }),
+          },
+        }),
+    ...(record.error === undefined ? {} : { error: record.error }),
+    recentEvents: record.events.slice(-8).map((event) => ({
+      kind: event.kind,
+      ...(event.state === undefined ? {} : { state: event.state }),
+      summary: event.summary,
+      occurredAt: event.occurredAt,
+    })),
+    ...(record.inputRequest === undefined ? {} : { inputRequest: record.inputRequest }),
+    ...(record.blockerResolution === undefined
+      ? {}
+      : {
+          blockerResolution: {
+            category: record.blockerResolution.category,
+            resolution: record.blockerResolution.resolution,
+            resolvedAt: record.blockerResolution.resolvedAt,
+          },
+        }),
+    ...(record.closedRecord === undefined
+      ? {}
+      : {
+          closed: {
+            outcome: record.closedRecord.outcome,
+            reason: record.closedRecord.reason,
+            closedAt: record.closedRecord.closedAt,
+          },
+        }),
+  };
+}
+
 /**
  * Mutable projection state rebuilt from task Journal records. It is the exact
  * shape the coordinator's own replay writes, so a cold read-only consumer gets
@@ -1601,6 +1913,14 @@ export function replayTaskJournalRecords(
         if (deleted) deleted.boardOwner = record.to;
         break;
       }
+      case 'task.blocker-resolved':
+      case 'task.closed': {
+        const task = state.tasks.get(record.taskId.value);
+        if (task !== undefined) {
+          applyTaskControlJournalRecord(task, record);
+        }
+        break;
+      }
       case 'operation.prepared': {
         state.operationCounter = Math.max(state.operationCounter, record.operationCounter);
         state.cycleCounter = Math.max(state.cycleCounter, record.cycleCounter);
@@ -1703,6 +2023,8 @@ export function replayTaskJournalRecords(
         if (startedTask) {
           startedTask.cycleId = record.scope.cycleId;
           if (!existing?.allocation) startedTask.lastExecutionSeq = nextSeq();
+          startedTask.blockerResolution = undefined;
+          startedTask.closedRecord = undefined;
           attachReplayedOperationIdentity(startedTask, operation);
           delete startedTask.unstartedPreparedRestore;
         }
@@ -1995,21 +2317,30 @@ export async function projectDurableTaskInventory(input: {
   }
   const entries: DurableTaskInventoryEntry[] = [];
   const failures: DurableTaskInventoryFailure[] = [];
+  const pushProjectedEntry = (
+    record: TaskRecord,
+    entry: Omit<DurableTaskInventoryEntry, 'snapshot'>,
+  ): void => {
+    applyManagerTaskOverrides(record);
+    entries.push({
+      ...entry,
+      snapshot: taskSnapshotFromRecord(record, state.scopes),
+    });
+  };
   for (const record of state.tasks.values()) {
     if (record.operationId === undefined) {
-      entries.push({ snapshot: taskSnapshotFromRecord(record, state.scopes), durableState: 'unstarted' });
+      pushProjectedEntry(record, { durableState: record.closedRecord || record.blockerResolution ? 'checkpoint' : 'unstarted' });
       continue;
     }
     const operation = state.operations.get(record.operationId.value);
     const scope = state.scopes.get(record.operationId.value);
     if (!operation || !scope?.cycleId) {
-      entries.push({ snapshot: taskSnapshotFromRecord(record, state.scopes), durableState: 'recovery-required' });
+      pushProjectedEntry(record, { durableState: record.closedRecord || record.blockerResolution ? 'checkpoint' : 'recovery-required' });
       continue;
     }
     if (operation.zeroEffectAdmissionDenial === true && record.executionEpoch === operation.executionEpoch) {
       applyZeroEffectAdmissionDenial(record);
-      entries.push({
-        snapshot: taskSnapshotFromRecord(record, state.scopes),
+      pushProjectedEntry(record, {
         organId: scope.organId,
         durableState: 'admission-denied',
       });
@@ -2120,8 +2451,7 @@ export async function projectDurableTaskInventory(input: {
             record.publicOutput = { state: 'unknown', commits: record.publicOutput?.commits ?? [] };
           }
         }
-        entries.push({
-          snapshot: taskSnapshotFromRecord(record, state.scopes),
+        pushProjectedEntry(record, {
           organId: scope.organId,
           durableState: inspectionRecoveryRequired ? 'recovery-required' : 'checkpoint',
         });
@@ -2142,10 +2472,9 @@ export async function projectDurableTaskInventory(input: {
         record.currentState = '需要恢复确认';
         record.nextStep = '从权威 checkpoint 恢复状态';
         record.allowedActions = [];
-        entries.push({
-          snapshot: taskSnapshotFromRecord(record, state.scopes),
+        pushProjectedEntry(record, {
           organId: scope.organId,
-          durableState: 'recovery-required',
+          durableState: record.closedRecord || record.blockerResolution ? 'checkpoint' : 'recovery-required',
         });
       }
     } catch (error) {
@@ -2161,10 +2490,9 @@ export async function projectDurableTaskInventory(input: {
       record.currentState = '需要恢复确认';
       record.nextStep = '从权威 checkpoint 恢复状态';
       record.allowedActions = [];
-      entries.push({
-        snapshot: taskSnapshotFromRecord(record, state.scopes),
+      pushProjectedEntry(record, {
         organId: scope.organId,
-        durableState: 'recovery-required',
+        durableState: record.closedRecord || record.blockerResolution ? 'checkpoint' : 'recovery-required',
       });
     }
   }
@@ -2972,6 +3300,196 @@ export class RuntimeTaskCoordinator {
     return { taskId, deleted: true };
   }
 
+  /** Inspect a task's blocker classification, verified deliverable, and allowed manager transitions. */
+  diagnoseTask(taskId: TaskId): RuntimeTaskDiagnosis {
+    return buildTaskDiagnosis(this.requireTask(taskId));
+  }
+
+  /** Diagnose and resolve a non-active blocker so a wedged task can resume or close cleanly. */
+  async resolveTaskBlocker(
+    taskId: TaskId,
+    input: {
+      readonly resolution?: string;
+      readonly confirmUnknownEffectsHandled?: boolean;
+    } = {},
+  ): Promise<RuntimeTaskResolveBlockerResult> {
+    const record = this.requireTask(taskId);
+    if (record.release?.state === 'prepared' || record.stopping || record.running
+      || record.state === 'admitted' || record.state === 'running' || record.state === 'settling') {
+      throw new RuntimeTaskControlError(
+        'task.busy',
+        RUNTIME_OWNER,
+        'active or stopping task cannot resolve blocker until settled',
+        'stop and settle the current execution first',
+      );
+    }
+    const initialDiagnosis = buildTaskDiagnosis(record);
+    if (initialDiagnosis.blockerCategory === 'awaiting-user-input') {
+      return {
+        snapshot: this.snapshot(record),
+        diagnosis: initialDiagnosis,
+        resolved: false,
+        actionTaken: 'awaiting-user-input',
+        message: '任务正在等待用户补充输入，请先收集并回传用户答案或关闭任务。',
+      };
+    }
+    if (initialDiagnosis.blockerCategory === 'effect-unknown-hold') {
+      let reconcileError: string | undefined;
+      try {
+        await this.recoverTask(taskId);
+      } catch (failure) {
+        reconcileError = failure instanceof Error ? failure.message : String(failure);
+      }
+      const afterRecover = buildTaskDiagnosis(record);
+      if ((afterRecover.hasUnknownMutatingEffect || reconcileError !== undefined)
+        && input.confirmUnknownEffectsHandled !== true) {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: afterRecover,
+          resolved: false,
+          actionTaken: reconcileError ? 'reconcile-unavailable-requires-confirmation' : 'reconcile-attempted-requires-confirmation',
+          message: reconcileError
+            ? `无法自动核销未知副作用（${reconcileError}），需确认外部副作用状态或以 stopped/cancelled 关闭任务。`
+            : '存在未确认副作用的恢复挂起（recovery-hold-effect-unknown），需确认外部副作用状态或以 stopped/cancelled 关闭任务。',
+        };
+      }
+      const resolution = input.resolution?.trim() || '通过副作用账本核销解阻';
+      const resolvedAt = this.now().toISOString();
+      const journalRecord: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.blocker-resolved' }> = {
+        kind: 'task.blocker-resolved',
+        taskId,
+        category: initialDiagnosis.blockerCategory,
+        resolution,
+        resolvedAt,
+        ...(record.operationId === undefined ? {} : { operationId: record.operationId }),
+        ...(record.executionEpoch === undefined ? {} : { executionEpoch: record.executionEpoch }),
+      };
+      this.journal?.append(journalRecord);
+      applyTaskControlJournalRecord(record, journalRecord);
+      applyBlockerResolutionProjection(record, record.blockerResolution!);
+      return {
+        snapshot: this.snapshot(record),
+        diagnosis: buildTaskDiagnosis(record),
+        resolved: true,
+        actionTaken: afterRecover.hasUnknownMutatingEffect ? 'confirmed-unknown-effects-resolved' : 'reconciled-effect-ledger',
+        message: resolution,
+      };
+    }
+    if (initialDiagnosis.blockerCategory === 'stop-cleanup-pending' && record.allowedActions.includes('retry-stop')) {
+      try {
+        await this.retryStop(taskId);
+      } catch (failure) {
+        return {
+          snapshot: this.snapshot(record),
+          diagnosis: buildTaskDiagnosis(record),
+          resolved: false,
+          actionTaken: 'retry-stop-failed',
+          message: failure instanceof Error ? failure.message : String(failure),
+        };
+      }
+    }
+    if (initialDiagnosis.blockerCategory === 'none'
+      && record.state !== 'blocked'
+      && record.state !== 'unknown') {
+      return {
+        snapshot: this.snapshot(record),
+        diagnosis: initialDiagnosis,
+        resolved: true,
+        actionTaken: 'already-unblocked',
+        message: `任务当前处于 ${record.state}，无需解阻。`,
+      };
+    }
+    const resolvedAt = this.now().toISOString();
+    const resolution = input.resolution?.trim()
+      || (initialDiagnosis.blockerCategory === 'review-gate-waiting'
+        ? '已核实评审阻塞状态并解除未放行卡点'
+        : initialDiagnosis.blockerCategory === 'restart-recovery-required'
+          ? '已核实进程重启恢复状态并释放执行槽位'
+          : `已处理阻塞类型 ${initialDiagnosis.blockerCategory}`);
+    const journalRecord: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.blocker-resolved' }> = {
+      kind: 'task.blocker-resolved',
+      taskId,
+      category: initialDiagnosis.blockerCategory,
+      resolution,
+      resolvedAt,
+      ...(record.operationId === undefined ? {} : { operationId: record.operationId }),
+      ...(record.executionEpoch === undefined ? {} : { executionEpoch: record.executionEpoch }),
+    };
+    this.journal?.append(journalRecord);
+    applyTaskControlJournalRecord(record, journalRecord);
+    applyBlockerResolutionProjection(record, record.blockerResolution!);
+    return {
+      snapshot: this.snapshot(record),
+      diagnosis: buildTaskDiagnosis(record),
+      resolved: true,
+      actionTaken: `resolved:${initialDiagnosis.blockerCategory}`,
+      message: resolution,
+    };
+  }
+
+  /** Transition a settled or resolved task into an explicit closed terminal state. */
+  closeTask(
+    taskId: TaskId,
+    input: {
+      readonly outcome: TaskCloseOutcome;
+      readonly reason: string;
+    },
+  ): RuntimeTaskCloseResult {
+    const record = this.requireTask(taskId);
+    if (record.release?.state === 'prepared' || record.stopping || record.running
+      || record.state === 'admitted' || record.state === 'running' || record.state === 'settling') {
+      throw new RuntimeTaskControlError(
+        'task.busy',
+        RUNTIME_OWNER,
+        'active or stopping task cannot be closed directly',
+        'stop and settle the current execution first',
+      );
+    }
+    const reason = input.reason.trim();
+    if (!reason) {
+      throw new RuntimeTaskControlError('task.close.reason.required', RUNTIME_OWNER, 'close reason cannot be empty', 'provide a close reason');
+    }
+    const diagnosis = buildTaskDiagnosis(record);
+    let outcome: TaskCloseOutcome;
+    try {
+      outcome = assertTaskCloseTransition({
+        from: record.state,
+        outcome: input.outcome,
+        hasVerifiedDeliverable: diagnosis.hasVerifiedDeliverable,
+        hasPendingStop: diagnosis.hasPendingStop,
+        hasUnknownMutatingEffect: diagnosis.hasUnknownMutatingEffect,
+      });
+    } catch (error) {
+      throw new RuntimeTaskControlError(
+        'task.close.invalid',
+        RUNTIME_OWNER,
+        error instanceof Error ? error.message : String(error),
+        diagnosis.hasUnknownMutatingEffect
+          ? 'reconcile or confirm unknown mutating effects before closing as succeeded'
+          : 'diagnose and resolve the task blocker or supply a valid terminal close outcome',
+      );
+    }
+    const closedAt = this.now().toISOString();
+    const journalRecord: Extract<RuntimeTaskJournalRecord, { readonly kind: 'task.closed' }> = {
+      kind: 'task.closed',
+      taskId,
+      outcome,
+      reason,
+      closedAt,
+      ...(diagnosis.deliverableSummary === undefined ? {} : { deliverableSummary: diagnosis.deliverableSummary }),
+    };
+    this.journal?.append(journalRecord);
+    applyTaskControlJournalRecord(record, journalRecord);
+    applyClosedTaskProjection(record, record.closedRecord!);
+    return {
+      snapshot: this.snapshot(record),
+      diagnosis: buildTaskDiagnosis(record),
+      outcome,
+      reason,
+      closedAt,
+    };
+  }
+
   taskSnapshot(taskId: TaskId): RuntimeTaskSnapshot {
     return this.snapshot(this.requireTask(taskId));
   }
@@ -3485,6 +4003,8 @@ export class RuntimeTaskCoordinator {
         ...(operation.orchestrated ? { orchestrated: true } : {}),
       });
       operation.startedRecorded = true;
+      record.blockerResolution = undefined;
+      record.closedRecord = undefined;
       record.allocation = allocation;
       record.operationId = operation.operationId;
       record.executionEpoch = operation.executionEpoch;
@@ -3562,6 +4082,8 @@ export class RuntimeTaskCoordinator {
         ...(operation.orchestrated ? { orchestrated: true } : {}),
       });
       operation.startedRecorded = true;
+      record.blockerResolution = undefined;
+      record.closedRecord = undefined;
       record.allocation = allocation;
       record.operationId = operationId;
       record.executionEpoch = executionEpoch;
@@ -9079,6 +9601,14 @@ export class RuntimeTaskCoordinator {
           if (deleted) deleted.boardOwner = record.to;
           break;
         }
+        case 'task.blocker-resolved':
+        case 'task.closed': {
+          const task = this.tasks.get(record.taskId.value);
+          if (task !== undefined) {
+            applyTaskControlJournalRecord(task, record);
+          }
+          break;
+        }
         case 'operation.prepared': {
           this.operationCounter = Math.max(this.operationCounter, record.operationCounter);
           this.cycleCounter = Math.max(this.cycleCounter, record.cycleCounter);
@@ -9183,6 +9713,8 @@ export class RuntimeTaskCoordinator {
           if (task) {
             task.cycleId = record.scope.cycleId;
             if (!existing?.allocation) task.lastExecutionSeq = ++this.mutationSeq;
+            task.blockerResolution = undefined;
+            task.closedRecord = undefined;
             attachReplayedOperationIdentity(task, operation);
             delete task.unstartedPreparedRestore;
           }
@@ -9683,6 +10215,9 @@ export class RuntimeTaskCoordinator {
         this.markRecoveryRequired(task);
         continue;
       }
+    }
+    for (const task of this.tasks.values()) {
+      applyManagerTaskOverrides(task);
     }
   }
 

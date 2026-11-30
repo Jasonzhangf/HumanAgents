@@ -1168,3 +1168,35 @@ test('failed matching turn settles both explicitToolActivityFinished and isTurnT
   assert.equal(explicitToolActivityFinished(failedTurn), true)
   assert.equal(isTurnToolActivityFinished(failedTurn), true)
 })
+
+test('explicit manager lifecycle tool steps map cleanly to semantic rows and internal events', () => {
+  const managerSteps = [
+    step('tool.finished', 1, 'm1', 'c1', {
+      kind: 'diagnose-task', status: 'succeeded',
+      detail: { kind: 'task-result', title: '评估目录结构', taskState: 'blocked', managerAction: 'diagnose' },
+    }),
+    step('tool.finished', 2, 'm1', 'c2', {
+      kind: 'resolve-blocker', status: 'succeeded',
+      detail: { kind: 'task-result', title: '评估目录结构', taskState: 'stopped', resolved: true, managerAction: 'resolve-blocker' },
+    }),
+    step('tool.finished', 3, 'm1', 'c3', {
+      kind: 'close-task', status: 'succeeded',
+      detail: { kind: 'task-result', title: '评估目录结构', taskState: 'succeeded', closedOutcome: 'succeeded', managerAction: 'close' },
+    }),
+    step('tool.finished', 4, 'm1', 'c4', {
+      kind: 'remove-task', status: 'succeeded',
+      detail: { kind: 'task-result', title: '评估目录结构', managerAction: 'remove' },
+    }),
+  ]
+  const rows = explicitToolRows(managerSteps, true)
+  assert.deepEqual(rows.map(row => row.label), ['诊断任务阻塞', '解除任务阻塞', '关闭任务', '移除任务'])
+  assert.match(rows[1].explanation, /已解除阻塞/)
+  assert.match(rows[2].explanation, /关闭状态：任务已完成/)
+  const events = explicitStepsWithToolEvents(managerSteps, 'interaction-mgr')
+  assert.deepEqual(events.map(event => event.toolId), [
+    'humanagent.internal.diagnose-task',
+    'humanagent.internal.resolve-blocker',
+    'humanagent.internal.close-task',
+    'humanagent.internal.remove-task',
+  ])
+})

@@ -1,0 +1,80 @@
+{
+  "id": "humanagent-explicit-manager-task-lifecycle",
+  "version": "1",
+  "meta": {
+    "title": "显式 Manager 任务全生命周期与受阻解决关闭状态机",
+    "designStatus": "CANDIDATE",
+    "implementationStatus": "PARTIAL",
+    "entry": "用户输入或显式管理请求进入显式 Manager：包含新任务整理与投递、既有受阻/等待/停止任务排查恢复、任务修改整理、终态关闭或安全移除。",
+    "managerAuthority": "显式 Agent 在授权项目与 CEO 作用域内拥有完整任务管理权限：整理任务 (organize)、投递任务 (dispatch)、诊断阻塞 (diagnose)、解决阻塞 (resolve_blocker)、恢复执行 (recover/resume)、终态关闭 (close)、安全移除 (remove)。显式 Agent 仍不直接执行业务代码修改、shell 或替代 worker/review 角色。",
+    "blockedResolutionContract": "已投递任务进入 blocked 后，Manager 必须先读取权威诊断与最近检查点，定位阻塞分类（review-gate-waiting / restart-recovery-required / effect-unknown-hold / stop-cleanup-pending / orchestration-blocked / awaiting-user-input / execution-failed）；在权限范围内解决阻断（清理孤立阻塞、重试停止结算、核对安全副作用、调整指令）并恢复/重投原任务；无法或无需继续时先执行规范关闭（close）再决定是否移除（remove）。",
+    "stateMachineRef": "docs/dagpipe/explicit-manager-task-lifecycle.graph.semantic.json#stateMachine",
+    "relatedGraphs": [
+      "humanagent-explicit-agent-action-routing",
+      "humanagent-explicit-requirement",
+      "humanagent-serve-task"
+    ]
+  },
+  "inputs": [
+    { "id": "manager_turn_input", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "bind_manager_authority",
+      "operator": "humanagent-explicit-manager-bind-authority",
+      "operator_version": "1",
+      "inputs": ["manager_turn_input"],
+      "output": { "id": "bound_manager_scope", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "organize_or_target_task",
+      "operator": "humanagent-explicit-manager-organize-target",
+      "operator_version": "1",
+      "inputs": ["bound_manager_scope"],
+      "output": { "id": "targeted_task_context", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "diagnose_blocker_and_facts",
+      "operator": "humanagent-explicit-manager-diagnose-blocker",
+      "operator_version": "1",
+      "inputs": ["targeted_task_context"],
+      "output": { "id": "diagnosed_task_facts", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "execute_manager_lifecycle_step",
+      "operator": "humanagent-explicit-manager-lifecycle-step",
+      "operator_version": "1",
+      "inputs": ["diagnosed_task_facts"],
+      "output": { "id": "manager_action_receipt", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "commit_manager_receipt",
+      "operator": "humanagent-explicit-manager-commit-receipt",
+      "operator_version": "1",
+      "inputs": ["manager_action_receipt"],
+      "output": { "id": "manager_lifecycle_receipt", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "bind_manager_authority", "to": "organize_or_target_task", "arc_id": "bound_manager_scope" },
+    { "from": "organize_or_target_task", "to": "diagnose_blocker_and_facts", "arc_id": "targeted_task_context" },
+    { "from": "diagnose_blocker_and_facts", "to": "execute_manager_lifecycle_step", "arc_id": "diagnosed_task_facts" },
+    { "from": "execute_manager_lifecycle_step", "to": "commit_manager_receipt", "arc_id": "manager_action_receipt" }
+  ],
+  "outputs": ["manager_lifecycle_receipt"]
+}

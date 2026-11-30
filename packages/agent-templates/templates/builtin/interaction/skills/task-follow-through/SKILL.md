@@ -23,11 +23,21 @@ current execution, original goal, pending question, and committed results.
 | Provider or task failure can recover | The original owner retries or recovers. Preserve the task, context, original error and recovery condition. |
 | No authorized action remains | State the exact reason, the available next step, and the person or evidence needed. Advance any independent work. |
 
-Use only advertised tools. `task.read_result` reads by exact task ID. When `task.resume` is
-advertised and the user asks to continue an eligible stopped, failed, or blocked task,
-first read its state with `task.read_result` and then call `task.resume` on that exact
-task ID; report continued execution only after actual release. When the host provides a
-continuation operation with current-user authority, use it on that same task.
-A recovery refusal is evidence. It does not authorize a new task, external effect, or
-an unconditional retry. Never consider an ordinary status message or a model-generated
-answer proof that an external effect took place.
+Use only advertised tools. First inspect the exact task with `task.diagnose` and/or
+`task.read_result` (`taskId`):
+- If `hasVerifiedDeliverable` is true and the task is blocked only on an internal gate (such as
+  `review-gate-waiting` or `restart-recovery-required`) and no extra execution is required: call
+  `task.resolve_blocker`, report the verified deliverable summary, or call `task.close`
+  (`outcome: "succeeded"`) when closure is appropriate.
+- If the task still needs execution to complete (`blocked`, `stopped`, or `failed`), call
+  `task.resolve_blocker` when `blockerCategory` is non-active, then call `task.resume` (or
+  `task.dispatch`) on that exact `taskId`.
+- If `blockerCategory === "effect-unknown-hold"` (`recovery-hold-effect-unknown`), first call
+  `task.resolve_blocker` without forcing confirmation so the effect ledger can reconcile; if unknown
+  mutating tool calls remain unconfirmed, report exact `heldUnknownCalls` and ask the user whether
+  external side effects succeeded or to close as `stopped`/`cancelled`.
+- When closing an unwanted or finished task, call `task.close` with explicit terminal outcome
+  (`succeeded`, `failed`, `cancelled`, or `stopped`) and clear `reason`, then `task.remove` only
+  when removal from the active board is requested.
+A recovery refusal or unresolved `awaiting-user-input` / `effect-unknown-hold` is evidence. Never
+fabricate a completed result or bypass unknown side-effect confirmation.

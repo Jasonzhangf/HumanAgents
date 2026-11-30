@@ -50,6 +50,9 @@ export interface ScopedConversationSession {
   readonly listTasks?: () => ReturnType<UiRuntimeService['listTasks']>;
   readonly resumeExecution?: UiRuntimeService['resumeExecution'];
   readonly recoverTask?: UiRuntimeService['recoverTask'];
+  readonly diagnoseTask?: UiRuntimeService['diagnoseTask'];
+  readonly resolveTaskBlocker?: UiRuntimeService['resolveTaskBlocker'];
+  readonly closeTask?: UiRuntimeService['closeTask'];
   readonly continueTask?: UiRuntimeService['continueTask'];
   readonly stop?: UiRuntimeService['stop'];
   readonly removeMainTopicHistory?: UiRuntimeService['removeMainTopicHistory'];
@@ -295,6 +298,38 @@ export class ScopedConversationBackend {
       await this.engine.appendCheckpoints(scope, [result.checkpoint.checkpointId]);
     }
     return result;
+  }
+
+  async diagnoseTask(
+    scope: ConversationScope,
+    taskId: Parameters<UiRuntimeService['diagnoseTask']>[0],
+  ): Promise<ReturnType<UiRuntimeService['diagnoseTask']>> {
+    const { session } = await this.session(scope);
+    await this.requireTaskOwnership(scope, taskId);
+    if (session.diagnoseTask === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'task diagnosis is not available for this scope');
+    return session.diagnoseTask(taskId);
+  }
+
+  async resolveTaskBlocker(
+    scope: ConversationScope,
+    taskId: Parameters<UiRuntimeService['resolveTaskBlocker']>[0],
+    options?: Parameters<UiRuntimeService['resolveTaskBlocker']>[1],
+  ): ReturnType<UiRuntimeService['resolveTaskBlocker']> {
+    const { session } = await this.session(scope);
+    await this.requireTaskOwnership(scope, taskId);
+    if (session.resolveTaskBlocker === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'task blocker resolution is not available for this scope');
+    return session.resolveTaskBlocker(taskId, options);
+  }
+
+  async closeTask(
+    scope: ConversationScope,
+    taskId: Parameters<UiRuntimeService['closeTask']>[0],
+    input: Parameters<UiRuntimeService['closeTask']>[1],
+  ): ReturnType<UiRuntimeService['closeTask']> {
+    const { session } = await this.session(scope);
+    await this.requireTaskOwnership(scope, taskId);
+    if (session.closeTask === undefined) throw new ScopedConversationBackendError('scope.operation-unavailable', 'task closing is not available for this scope');
+    return session.closeTask(taskId, input);
   }
 
   async continueTask(
@@ -765,6 +800,9 @@ export function scopedSessionFromUiRuntime(service: UiRuntimeService): ScopedCon
     listTasks: () => service.listTasks(),
     resumeExecution: (taskId, input) => service.resumeExecution(taskId, input),
     recoverTask: (taskId, options) => service.recoverTask(taskId, options),
+    diagnoseTask: (taskId) => service.diagnoseTask(taskId),
+    resolveTaskBlocker: (taskId, options) => service.resolveTaskBlocker(taskId, options),
+    closeTask: (taskId, input) => service.closeTask(taskId, input),
     continueTask: (taskId, options) => service.continueTask(taskId, options),
     stop: (taskId) => service.stop(taskId),
     operationTask: (operationId) => service.operationTask(operationId),

@@ -2695,6 +2695,56 @@ async function handleRequest(
       });
       return;
     }
+    const taskDiagnose = /^\/api\/tasks\/([^/]+)\/diagnose$/.exec(path);
+    if (taskDiagnose && method === 'GET') {
+      const taskId = id('task', decodeURIComponent(taskDiagnose[1]!));
+      const diagnosis = requestedScope === undefined
+        ? service.diagnoseTask(taskId)
+        : await scopedConversationBackend!.diagnoseTask(requestedScope, taskId);
+      writeJson(response, 200, diagnosis);
+      return;
+    }
+    const taskResolveBlocker = /^\/api\/tasks\/([^/]+)\/resolve-blocker$/.exec(path);
+    if (taskResolveBlocker && method === 'POST') {
+      const body = await readBody(request);
+      const resolution = typeof body.resolution === 'string' && body.resolution.trim().length > 0
+        ? body.resolution.trim()
+        : undefined;
+      const confirmUnknownEffectsHandled = typeof body.confirmUnknownEffectsHandled === 'boolean'
+        ? body.confirmUnknownEffectsHandled
+        : undefined;
+      const taskId = id('task', decodeURIComponent(taskResolveBlocker[1]!));
+      const options = {
+        ...(resolution === undefined ? {} : { resolution }),
+        ...(confirmUnknownEffectsHandled === undefined ? {} : { confirmUnknownEffectsHandled }),
+      };
+      const resolved = requestedScope === undefined
+        ? await service.resolveTaskBlocker(taskId, options)
+        : await scopedConversationBackend!.resolveTaskBlocker(requestedScope, taskId, options);
+      writeJson(response, 200, resolved);
+      return;
+    }
+    const taskClose = /^\/api\/tasks\/([^/]+)\/close$/.exec(path);
+    if (taskClose && method === 'POST') {
+      const body = await readBody(request);
+      const outcomeRaw = requireString(body, 'outcome');
+      if (outcomeRaw !== 'succeeded' && outcomeRaw !== 'failed' && outcomeRaw !== 'cancelled' && outcomeRaw !== 'stopped') {
+        throw new UiRuntimeApiError(
+          'request.invalid-field',
+          APP_OWNER,
+          'outcome must be succeeded, failed, cancelled, or stopped',
+          'provide a valid task close outcome',
+          400,
+        );
+      }
+      const reason = requireString(body, 'reason');
+      const taskId = id('task', decodeURIComponent(taskClose[1]!));
+      const closed = requestedScope === undefined
+        ? await service.closeTask(taskId, { outcome: outcomeRaw, reason })
+        : await scopedConversationBackend!.closeTask(requestedScope, taskId, { outcome: outcomeRaw, reason });
+      writeJson(response, 200, closed);
+      return;
+    }
     const taskStop = /^\/api\/tasks\/([^/]+)\/stop$/.exec(path);
     if (taskStop && method === 'POST') {
       const taskId = id('task', decodeURIComponent(taskStop[1]!));

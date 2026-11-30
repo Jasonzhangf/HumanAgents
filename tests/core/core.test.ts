@@ -32,6 +32,7 @@ import {
   assertRuntimeBindingPermission,
   assertRuntimeProviderBindingLocked,
   assertSteerPermission,
+  assertTaskCloseTransition,
   assertTerminalOperationStatus,
   assertTransitionOperationStatus,
   assertVerifyOnlyRecovery,
@@ -42,6 +43,7 @@ import {
   classifyErrorPolicy,
   classifyHealth,
   classifyHealthSnapshot,
+  classifyTaskBlocker,
   fenceExecutionEvent,
   fenceOperationEvent,
   isLateEventRejection,
@@ -49,6 +51,7 @@ import {
   isTerminalLifecycleState,
   isTerminalOperationStatus,
   operationStatusToLifecycleState,
+  planBlockedManagerSteps,
   planBlockedRecovery,
   planOperationCancellation,
   planReconcileRequiredResolution,
@@ -1044,4 +1047,71 @@ test('inspection definition transition preserves same-version content and deleti
       checks: [{ ...inspectionDefinition.checks[0], criterion: 'next version criterion' }],
     },
   })));
+});
+
+test('explicit manager blocker classification, close guardrails, and lifecycle planning', () => {
+  assert.equal(classifyTaskBlocker({ state: 'blocked', recoveryOutcome: 'recovery-hold-effect-unknown' }), 'effect-unknown-hold');
+  assert.equal(
+    classifyTaskBlocker({ state: 'blocked', errorCode: 'orchestration.dispatch.failed', errorMessage: 'review gate is waiting' }),
+    'review-gate-waiting',
+  );
+  assert.equal(
+    classifyTaskBlocker({ state: 'blocked', currentState: '进程已重启或缺少终态 checkpoint' }),
+    'restart-recovery-required',
+  );
+  assert.equal(classifyTaskBlocker({ state: 'blocked', allowedActions: ['retry-stop'] }), 'stop-cleanup-pending');
+  assert.equal(
+    assertTaskCloseTransition({
+      from: 'blocked',
+      outcome: 'succeeded',
+      hasVerifiedDeliverable: true,
+      hasPendingStop: false,
+      hasUnknownMutatingEffect: false,
+    }),
+    'succeeded',
+  );
+  assert.equal(
+    assertTaskCloseTransition({
+      from: 'stopped',
+      outcome: 'succeeded',
+      hasVerifiedDeliverable: true,
+      hasPendingStop: false,
+      hasUnknownMutatingEffect: false,
+    }),
+    'succeeded',
+  );
+  assert.throws(
+    () => assertTaskCloseTransition({
+      from: 'blocked',
+      outcome: 'succeeded',
+      hasVerifiedDeliverable: false,
+      hasPendingStop: false,
+      hasUnknownMutatingEffect: false,
+    }),
+    LifecycleError,
+  );
+  assert.throws(
+    () => assertTaskCloseTransition({
+      from: 'blocked',
+      outcome: 'succeeded',
+      hasVerifiedDeliverable: true,
+      hasPendingStop: false,
+      hasUnknownMutatingEffect: true,
+    }),
+    LifecycleError,
+  );
+  assert.throws(
+    () => assertTaskCloseTransition({
+      from: 'running',
+      outcome: 'cancelled',
+      hasVerifiedDeliverable: false,
+      hasPendingStop: false,
+      hasUnknownMutatingEffect: false,
+    }),
+    LifecycleError,
+  );
+  assert.deepEqual(
+    planBlockedManagerSteps({ state: 'blocked', category: 'review-gate-waiting', hasVerifiedDeliverable: true }),
+    ['diagnose', 'resolve', 'organize', 'recover', 'dispatch', 'close'],
+  );
 });

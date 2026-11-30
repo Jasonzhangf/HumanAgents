@@ -74,8 +74,14 @@ const toolLabels = Object.freeze({
 const explicitToolLabels = Object.freeze({
   'select-skills': '加载本轮技能',
   'read-task-result': '读取任务结果',
+  'diagnose-task': '诊断任务阻塞',
+  'organize-task': '整理任务',
+  'dispatch-task': '派发任务',
+  'resolve-blocker': '解除任务阻塞',
   'project-snapshot': '查看项目进展',
-  'resume-task': '继续原任务',
+  'resume-task': '恢复执行任务',
+  'close-task': '关闭任务',
+  'remove-task': '移除任务',
   'submit-turn': '提交本轮结果',
 })
 export const explicitToolLabel = kind => Object.hasOwn(explicitToolLabels, kind) ? explicitToolLabels[kind] : undefined

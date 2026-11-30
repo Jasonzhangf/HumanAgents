@@ -26,6 +26,13 @@ const INTERACTION_1_1_CAPABILITIES = [
   'input.normalize',
   'task.match',
   'task.query',
+  'task.diagnose',
+  'task.organize',
+  'task.dispatch',
+  'task.resolve_blocker',
+  'task.resume',
+  'task.close',
+  'task.remove',
   'status.explain',
   'intent.confirm',
   'runtime.status',
@@ -68,7 +75,7 @@ const INTERACTION_1_1_CAPABILITIES = [
 ] as const;
 
 const ROLE_CAPABILITIES: Readonly<Record<AgentRole, readonly string[]>> = {
-  interaction: [...INTERACTION_1_0_CAPABILITIES, ...INTERACTION_1_1_CAPABILITIES.slice(INTERACTION_1_0_CAPABILITIES.length)],
+  interaction: [...INTERACTION_1_0_CAPABILITIES, ...INTERACTION_1_1_CAPABILITIES.filter((cap) => !INTERACTION_1_0_CAPABILITIES.includes(cap as never))],
   orchestration: ['plan', 'resource.allocate', 'queue.query', 'task.query', 'assignment.create', 'result.submit', 'review.orchestrate'],
   execution: ['worker.execute', 'search', 'coding', 'test', 'build'],
   review: ['audit.read', 'architecture.review', 'baseline.review', 'quality.review', 'security.review', 'delivery.review'],
@@ -78,6 +85,7 @@ const ROLE_CAPABILITIES: Readonly<Record<AgentRole, readonly string[]>> = {
 const INTERACTION_1_0_SKILLS = ['input-normalization', 'task-matching', 'status-explanation', 'confirmation'] as const;
 const INTERACTION_1_1_SKILLS = [
   'task-intake',
+  'task-follow-through',
   'project-management',
   'agent-addressing',
   'agent-communication',
@@ -104,6 +112,13 @@ const INTERACTION_1_0_TOOLS = ['input.receive', 'task.query', 'proposal.render']
 const INTERACTION_1_1_TOOLS = [
   'task.query',
   'task.match',
+  'task.diagnose',
+  'task.organize',
+  'task.dispatch',
+  'task.resolve_blocker',
+  'task.resume',
+  'task.close',
+  'task.remove',
   'runtime.status',
   'queue.inspect',
   'resource.query',
@@ -189,6 +204,7 @@ const INTERACTION_1_0_PERMISSIONS = ['task.read', 'task.propose'] as const;
 const INTERACTION_1_1_PERMISSIONS = [
   'task.read',
   'task.propose',
+  'task.manage',
   'runtime.read',
   'queue.read',
   'resource.read',
@@ -219,7 +235,7 @@ const INTERACTION_1_1_PERMISSIONS = [
 ] as const;
 
 const ROLE_PERMISSIONS: Readonly<Record<AgentRole, readonly string[]>> = {
-  interaction: [...INTERACTION_1_0_PERMISSIONS, ...INTERACTION_1_1_PERMISSIONS.slice(INTERACTION_1_0_PERMISSIONS.length)],
+  interaction: [...INTERACTION_1_0_PERMISSIONS, ...INTERACTION_1_1_PERMISSIONS.filter((perm) => !INTERACTION_1_0_PERMISSIONS.includes(perm as never))],
   orchestration: ['task.read', 'assignment.create', 'review.schedule'],
   execution: ['task.read', 'assignment.execute', 'workspace.read', 'workspace.write'],
   review: ['task.read', 'review.read'],
