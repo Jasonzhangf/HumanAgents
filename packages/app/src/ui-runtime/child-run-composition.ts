@@ -497,8 +497,12 @@ export function createChildRunComposition(input: ChildRunCompositionInput): {
           // The parent-scoped accepted raw-output citation is also a legal delivery
           // reference. It is added only when its accepted scope exactly matches the
           // child's own admitted scope; no task equality or alias substitutes for it.
-          if (canonicalJsonStringify(fact.rawOutput.ref.scope) === canonicalJsonStringify(entry.envelope.scope)
-            && canonicalJsonStringify(fact.rawOutput.ref.scope) === canonicalJsonStringify(childScope)) {
+          if (fact.rawOutput.ref.scope.organId.value === entry.envelope.scope.organId.value
+            && fact.rawOutput.ref.scope.taskId?.value === entry.envelope.scope.taskId?.value
+            && fact.rawOutput.ref.scope.operationId?.value === entry.envelope.scope.operationId?.value
+            && fact.rawOutput.ref.scope.organId.value === childScope.organId.value
+            && fact.rawOutput.ref.scope.taskId?.value === childScope.taskId?.value
+            && fact.rawOutput.ref.scope.operationId?.value === childScope.operationId?.value) {
             candidates.push(fact.rawOutput.ref);
           }
         }
@@ -561,7 +565,9 @@ export function createChildRunComposition(input: ChildRunCompositionInput): {
         },
         childBindingFor: async (driverRequest) => {
           if (canonicalJsonStringify(driverRequest.execution) !== canonicalJsonStringify(childExecution)
-            || canonicalJsonStringify(driverRequest.scope) !== canonicalJsonStringify(childScope)) return null;
+            || driverRequest.scope.organId.value !== childScope.organId.value
+            || driverRequest.scope.taskId?.value !== childScope.taskId?.value
+            || driverRequest.scope.operationId?.value !== childScope.operationId?.value) return null;
           return { execution: childExecution, scope: childScope, binding: parentBinding };
         },
         admitToolOperation: input.admission.admitToolOperation,

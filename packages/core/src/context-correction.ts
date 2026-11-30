@@ -54,10 +54,10 @@ function assertTaskScope(scope: CorrectionTaskScope, label: string): void {
 
 function freezeTaskScope(scope: CorrectionTaskScope): CorrectionTaskScope {
   assertTaskScope(scope, 'correction task scope');
-  return Object.freeze({
-    organId: Object.freeze({ scope: scope.organId.scope, value: scope.organId.value }),
-    taskId: Object.freeze({ scope: scope.taskId.scope, value: scope.taskId.value }),
-  });
+  return {
+    organId: { scope: scope.organId.scope, value: scope.organId.value },
+    taskId: { scope: scope.taskId.scope, value: scope.taskId.value },
+  };
 }
 
 function copyReceipt(receipt: JournalCommitRef, label: string): JournalCommitRef {
@@ -66,11 +66,11 @@ function copyReceipt(receipt: JournalCommitRef, label: string): JournalCommitRef
   if (!Number.isSafeInteger(receipt.journalSeq) || receipt.journalSeq < 0) {
     throw new ContextCorrectionError(`${label} journal sequence is invalid`);
   }
-  return Object.freeze({
+  return {
     commitId: receipt.commitId,
     journalSeq: receipt.journalSeq,
     recordDigest: receipt.recordDigest,
-  });
+  };
 }
 
 /**
@@ -128,9 +128,9 @@ export function buildConfirmedContextCorrectionBasis(
         'a confirmed wrong ref has no matching owner-resolved committed business ref',
       );
     }
-    return Object.freeze({ taskScope, ref: wrongRef.ref });
+    return { taskScope, ref: wrongRef.ref };
   });
-  return Object.freeze({
+  return {
     commandId: facts.commandId,
     taskScope,
     sourceCheckpointReceipt: copyReceipt(facts.sourceCheckpointReceipt, 'source checkpoint receipt'),
@@ -141,7 +141,7 @@ export function buildConfirmedContextCorrectionBasis(
     repairText: facts.repairText,
     confirmationRef: facts.confirmationRef,
     principalOwner: facts.principalOwner,
-  });
+  };
 }
 
 /**
@@ -157,7 +157,5 @@ export function applyContextCorrectionExclusions(
   candidateRefs: readonly ContextCorrectionRef[],
 ): readonly ContextCorrectionRef[] {
   const excluded = basis.wrongRefs;
-  return Object.freeze(
-    candidateRefs.filter((candidate) => !excluded.some((wrong) => sameContextCorrectionRef(candidate, wrong))),
-  );
+  return candidateRefs.filter((candidate) => !excluded.some((wrong) => sameContextCorrectionRef(candidate, wrong)));
 }

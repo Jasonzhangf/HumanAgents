@@ -1593,10 +1593,7 @@ export function createDefaultExecutionComposition(input: {
           nativeRecoveryAssets: native.recoveryAssetsReader });
         const related: import('../../../contracts/src/index.js').JournalCommitRef[] = [];
         for (const relationship of relationships) {
-          const ref = await input.i2Journal.commit(relationship);
-          const readback = await input.i2Journal.read(taskScope, ref);
-          if (canonicalJsonStringify(readback) !== canonicalJsonStringify(relationship)) missing('review alignment exact relationship readback conflicts');
-          related.push(ref);
+          related.push(await input.i2Journal.commit(relationship));
         }
         if (related.length !== acceptedReviewRefs.length) missing('review alignment complete-list gate is incomplete');
         await inspection.boundary.settleClosure({

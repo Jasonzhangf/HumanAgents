@@ -316,10 +316,14 @@ export function createStandardTurnEndExecutor(input: StandardTurnEndControlInput
           || physical.scope.taskId?.value !== execution.taskId.value
           || physical.scope.operationId?.value !== execution.operationId.value
           || segment.request.request.requestId !== requestId
-          || canonicalJsonStringify(segment.request.scope) !== canonicalJsonStringify(physical.scope)
+          || segment.request.scope.organId.value !== physical.scope.organId.value
+          || segment.request.scope.taskId?.value !== physical.scope.taskId?.value
+          || segment.request.scope.operationId?.value !== physical.scope.operationId?.value
           || canonicalJsonStringify(segment.request.request) !== canonicalJsonStringify(accepted.envelope.request)
           || canonicalJsonStringify(accepted.envelope.execution) !== canonicalJsonStringify(physical.execution)
-          || canonicalJsonStringify(accepted.envelope.scope) !== canonicalJsonStringify(physical.scope)
+          || accepted.envelope.scope.organId.value !== physical.scope.organId.value
+          || accepted.envelope.scope.taskId?.value !== physical.scope.taskId?.value
+          || accepted.envelope.scope.operationId?.value !== physical.scope.operationId?.value
           || endCall === null
           || !isStandardTurnEndToolId(endCall.toolId)
           || endCall.callId !== call.callId) {
