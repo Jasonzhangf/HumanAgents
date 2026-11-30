@@ -2199,12 +2199,18 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
         /disk full on operation\.started/,
       );
       const afterStartedFail = coordSvcAny.coordinator.taskSnapshot(failTask.taskId);
-      assert.ok(afterStartedFail.operationId && afterStartedFail.operationId !== beforeFailSnap.operationId);
+      assert.equal(afterStartedFail.operationId, beforeFailSnap.operationId);
+      assert.equal(afterStartedFail.executionRelease, undefined);
+      const failedStartedOpId = innerJournal.replay()
+        .filter((rec): rec is Extract<ReturnType<UiRuntimeJournal['replay']>[number], { readonly kind: 'operation.prepared' }> =>
+          rec.kind === 'operation.prepared' && rec.allocation.taskId.value === failTask.taskId.value)
+        .at(-1)?.allocation.operationId.value;
+      assert.ok(failedStartedOpId && failedStartedOpId !== beforeFailSnap.operationId);
       failKind = undefined;
       const siblingReceipt = await coordSvc.startExecution(siblingTask.taskId, { prompt: 'sibling' });
-      assert.equal(siblingReceipt.operationId.value !== afterStartedFail.operationId, true);
+      assert.equal(siblingReceipt.operationId.value !== failedStartedOpId, true);
       const retryFailTaskReceipt = await coordSvc.startExecution(failTask.taskId, { prompt: 'v2' });
-      assert.equal(retryFailTaskReceipt.operationId.value !== afterStartedFail.operationId, true);
+      assert.equal(retryFailTaskReceipt.operationId.value !== failedStartedOpId, true);
       assert.equal(retryFailTaskReceipt.operationId.value !== siblingReceipt.operationId.value, true);
       await waitFor(() => coordSvc.taskDashboard(siblingTask.taskId).state === 'blocked', 'sibling settled');
       await waitFor(() => coordSvc.taskDashboard(failTask.taskId).state === 'blocked', 'retried failTask settled');

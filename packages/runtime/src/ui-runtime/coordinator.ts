@@ -1244,6 +1244,9 @@ export interface OperationRecord {
    * instead of minting a second scope, runtime id or Harness epoch.
    */
   allocation?: RuntimeExecutionAllocation;
+  operationCounter?: number;
+  cycleCounter?: number;
+  startedRecorded?: boolean;
   executionCompletion?: Promise<void>;
   readonly events: RuntimeTaskEvent[];
   seq: number;
@@ -3379,7 +3382,36 @@ export class RuntimeTaskCoordinator {
         );
       }
       allocation = persisted;
-      return allocation;
+      if (operation.startedRecorded !== false) {
+        return allocation;
+      }
+      if (record.running || record.release?.state === 'prepared') {
+        throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
+      }
+      if (!record.allowedActions.includes('start')) {
+        throw new RuntimeTaskControlError('task.not.startable', RUNTIME_OWNER, 'task is not in a state that allows starting an execution', record.nextStep);
+      }
+      const retryCycleId = scope.cycleId ?? id('cycle', `ui-cycle-${operation.cycleCounter ?? this.cycleCounter}`);
+      const retryOperationCounter = operation.operationCounter ?? this.operationCounter;
+      const retryCycleCounter = operation.cycleCounter ?? this.cycleCounter;
+      this.journal?.append({
+        kind: 'operation.started',
+        operationId: operation.operationId,
+        taskId,
+        cycleId: retryCycleId,
+        scope,
+        executionEpoch: operation.executionEpoch,
+        operationCounter: retryOperationCounter,
+        cycleCounter: retryCycleCounter,
+        startedAt: this.now().toISOString(),
+        input: prompt,
+        ...(operation.orchestrated ? { orchestrated: true } : {}),
+      });
+      operation.startedRecorded = true;
+      record.allocation = allocation;
+      record.operationId = operation.operationId;
+      record.executionEpoch = operation.executionEpoch;
+      record.lastExecutionSeq = ++this.mutationSeq;
     } else {
       if (record.running || record.release?.state === 'prepared') {
         throw new RuntimeTaskControlError('task.busy', RUNTIME_OWNER, 'task already has an active execution', 'stop the current execution first');
@@ -3404,6 +3436,9 @@ export class RuntimeTaskCoordinator {
         ...(input.planStepBinding === undefined ? {} : { planStepBinding: input.planStepBinding }),
         ...(input.orchestratorPrivateContext === undefined ? {} : { orchestratorPrivateContext: input.orchestratorPrivateContext }),
         ...(input.dynamicStepSequence === undefined ? {} : { dynamicStepSequence: input.dynamicStepSequence }),
+        operationCounter,
+        cycleCounter,
+        startedRecorded: false,
         events: [],
         seq: 0,
       };
@@ -3436,12 +3471,6 @@ export class RuntimeTaskCoordinator {
       operation.allocation = allocation;
       this.operations.set(operationId.value, operation);
       this.scopes.set(operationId.value, scope);
-      record.allocation = allocation;
-      record.operationId = operationId;
-      record.executionEpoch = executionEpoch;
-      record.lastExecutionSeq = nextMutationSeq;
-      record.input = prompt;
-      record.orchestrated = operation.orchestrated;
       this.journal?.append({
         kind: 'operation.started',
         operationId,
@@ -3455,6 +3484,13 @@ export class RuntimeTaskCoordinator {
         input: prompt,
         ...(operation.orchestrated ? { orchestrated: true } : {}),
       });
+      operation.startedRecorded = true;
+      record.allocation = allocation;
+      record.operationId = operationId;
+      record.executionEpoch = executionEpoch;
+      record.lastExecutionSeq = nextMutationSeq;
+      record.input = prompt;
+      record.orchestrated = operation.orchestrated;
     }
 
     record.release = { state: 'prepared' };
