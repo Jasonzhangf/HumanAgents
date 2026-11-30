@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   canonicalJsonStringify,
   id,
@@ -520,7 +521,7 @@ interface ChildRunState {
 // ---------------------------------------------------------------------------
 
 function sha256Hex(value: string): string {
-  return value;
+  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 function digestOf(value: string): string {

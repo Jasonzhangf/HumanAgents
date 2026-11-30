@@ -3731,6 +3731,17 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
     limit: 10,
   })).length, 0);
 
+  // Conflicting submission with same submissionId must be rejected WITHOUT deleting A's durable recovery file
+  await assert.rejects(
+    () => first.composition.submissions.submitCandidate({
+      ...submission,
+      inputDigest: `sha256:${createHash('sha256').update('conflicting-submission-b').digest('hex')}`,
+      observation: 'conflicting retry observation',
+    }),
+    (error: unknown) => error instanceof AppLifecycleError && error.code === 'memory-explicit-submission-conflict',
+  );
+  assert.equal((await pendingFiles()).length, 1, 'conflicting retry must preserve original pending recovery record');
+
   const restarted = await compose();
   assert.equal((await restarted.journal.readEvents({
     streamId: `memory-boundaries:${taskId.value}`,

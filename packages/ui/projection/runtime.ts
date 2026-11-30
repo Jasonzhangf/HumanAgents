@@ -372,6 +372,8 @@ function isFailed(state: LifecycleState): boolean {
 }
 
 const THINKING_TAG_PATTERN = /<\/?think(?:ing)?(?:\s[^>]*)?>/giu;
+const THINKING_BLOCK_PATTERN = /<think(?:ing)?(?:\s[^>]*)?>[\s\S]*?<\/think(?:ing)?>/giu;
+const THINKING_UNCLOSED_PATTERN = /<think(?:ing)?(?:\s[^>]*)?>[\s\S]*$/giu;
 const TOOL_RESULT_ID_PATTERN = /\bprovider-[a-z0-9]+-tool-result-output-provider-tool-result-call-[a-z0-9-]+\b/giu;
 const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s·]*)?/giu;
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu;
@@ -388,6 +390,14 @@ export function sanitizeUserVisibleOutput(value: string): string {
       return /^证据[：:]\s*$/u.test(line.trim()) ? '' : line;
     });
   return lines.join('\n').replace(/\n{3,}/gu, '\n\n');
+}
+
+export function sanitizeSummaryOutput(value: string): string {
+  return sanitizeUserVisibleOutput(
+    value
+      .replace(THINKING_BLOCK_PATTERN, '')
+      .replace(THINKING_UNCLOSED_PATTERN, ''),
+  );
 }
 
 function toRow(source: RuntimeTaskSnapshotInput): RuntimeTaskRowProjection {

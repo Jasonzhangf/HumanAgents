@@ -275,6 +275,8 @@ export interface RuntimeTaskSnapshot {
   readonly directive: string;
   readonly directiveRevision: number;
   readonly executedDirectiveRevision?: number;
+  readonly directiveSeq?: number;
+  readonly lastExecutionSeq?: number;
   readonly boardOwner?: RuntimeTaskBoardOwner;
   readonly taskKind: 'work' | 'inspection';
   readonly state: LifecycleState;
@@ -1083,6 +1085,8 @@ export interface TaskRecord {
   title: string;
   directive: string;
   directiveRevision: number;
+  directiveSeq?: number;
+  lastExecutionSeq?: number;
   boardOwner?: RuntimeTaskBoardOwner;
   taskKind: 'work' | 'inspection';
   deletedAt?: string;
@@ -1423,6 +1427,7 @@ export interface TaskJournalReplayState {
   taskCounter: number;
   operationCounter: number;
   cycleCounter: number;
+  mutationSeq?: number;
   tasks: Map<string, TaskRecord>;
   operations: Map<string, OperationRecord>;
   scopes: Map<string, ScopeRef>;
@@ -1503,6 +1508,10 @@ export function replayTaskJournalRecords(
   state: TaskJournalReplayState,
   records: readonly RuntimeTaskJournalRecord[],
 ): void {
+  const nextSeq = (): number => {
+    state.mutationSeq = (state.mutationSeq ?? 0) + 1;
+    return state.mutationSeq;
+  };
   for (const record of records) {
     switch (record.kind) {
       case 'task.created': {
@@ -1513,6 +1522,7 @@ export function replayTaskJournalRecords(
           title: record.title,
           directive: record.directive,
           directiveRevision: record.directiveRevision,
+          directiveSeq: nextSeq(),
           boardOwner: record.boardOwner,
           taskKind: record.taskKind ?? 'work',
           state: 'created',
@@ -1535,6 +1545,9 @@ export function replayTaskJournalRecords(
       case 'task.updated': {
         const task = state.tasks.get(record.taskId.value);
         if (task) {
+          if (record.directive !== task.directive || record.directiveRevision > task.directiveRevision) {
+            task.directiveSeq = nextSeq();
+          }
           task.title = record.title;
           task.directive = record.directive;
           task.directiveRevision = record.directiveRevision;
@@ -1611,6 +1624,7 @@ export function replayTaskJournalRecords(
           task.allocation = record.allocation;
           task.operationId = operation.operationId;
           task.executionEpoch = operation.executionEpoch;
+          task.lastExecutionSeq = nextSeq();
           task.input = operation.input;
           task.orchestrated = operation.orchestrated;
           task.release = { state: 'prepared' };
@@ -1649,6 +1663,7 @@ export function replayTaskJournalRecords(
         const startedTask = state.tasks.get(record.taskId.value);
         if (startedTask) {
           startedTask.cycleId = record.scope.cycleId;
+          if (!existing?.allocation) startedTask.lastExecutionSeq = nextSeq();
           attachReplayedOperationIdentity(startedTask, operation);
         }
         break;
@@ -1743,6 +1758,8 @@ function taskSnapshotFromRecord(record: TaskRecord, scopes: ReadonlyMap<string, 
     ...(record.allocation?.directiveRevision === undefined
       ? {}
       : { executedDirectiveRevision: record.allocation.directiveRevision }),
+    ...(record.directiveSeq === undefined ? {} : { directiveSeq: record.directiveSeq }),
+    ...(record.lastExecutionSeq === undefined ? {} : { lastExecutionSeq: record.lastExecutionSeq }),
     boardOwner: record.boardOwner,
     taskKind: record.taskKind,
     state: record.state,
@@ -2702,6 +2719,7 @@ export class RuntimeTaskCoordinator {
   private readonly taskIdPrefix: string;
   private operationCounter = 0;
   private cycleCounter = 0;
+  private mutationSeq = 0;
   private readonly activeExecutions = new Set<string>();
 
   constructor(private readonly options: RuntimeTaskCoordinatorOptions) {
@@ -2741,6 +2759,7 @@ export class RuntimeTaskCoordinator {
       title,
       directive,
       directiveRevision: 1,
+      directiveSeq: ++this.mutationSeq,
       boardOwner: input.boardOwner ?? this.options.defaultBoardOwner,
       taskKind: input.taskKind ?? 'work',
       state: 'created',
@@ -2827,6 +2846,9 @@ export class RuntimeTaskCoordinator {
       directiveRevision,
       updatedAt,
     });
+    if (directive !== record.directive) {
+      record.directiveSeq = ++this.mutationSeq;
+    }
     record.title = title;
     record.directive = directive;
     record.directiveRevision = directiveRevision;
@@ -3402,6 +3424,7 @@ export class RuntimeTaskCoordinator {
       });
       operation.allocation = allocation;
       record.allocation = allocation;
+      record.lastExecutionSeq = ++this.mutationSeq;
       this.journal?.append({
         kind: 'operation.prepared',
         allocation,
@@ -8837,6 +8860,7 @@ export class RuntimeTaskCoordinator {
             title: record.title,
             directive: record.directive,
             directiveRevision: record.directiveRevision,
+            directiveSeq: ++this.mutationSeq,
             boardOwner: record.boardOwner,
             taskKind: record.taskKind ?? 'work',
             state: 'created',
@@ -8859,6 +8883,9 @@ export class RuntimeTaskCoordinator {
         case 'task.updated': {
           const task = this.tasks.get(record.taskId.value);
           if (task) {
+            if (record.directive !== task.directive || record.directiveRevision > task.directiveRevision) {
+              task.directiveSeq = ++this.mutationSeq;
+            }
             task.title = record.title;
             task.directive = record.directive;
             task.directiveRevision = record.directiveRevision;
@@ -8935,6 +8962,7 @@ export class RuntimeTaskCoordinator {
             task.allocation = record.allocation;
             task.operationId = operation.operationId;
             task.executionEpoch = operation.executionEpoch;
+            task.lastExecutionSeq = ++this.mutationSeq;
             task.cycleId = record.allocation.scope.cycleId;
             task.input = operation.input;
             task.originalInput = operation.input;
@@ -8975,6 +9003,7 @@ export class RuntimeTaskCoordinator {
           const task = this.tasks.get(record.taskId.value);
           if (task) {
             task.cycleId = record.scope.cycleId;
+            if (!existing?.allocation) task.lastExecutionSeq = ++this.mutationSeq;
             attachReplayedOperationIdentity(task, operation);
           }
           break;
@@ -9505,6 +9534,8 @@ export class RuntimeTaskCoordinator {
       ...(record.allocation?.directiveRevision === undefined
         ? {}
         : { executedDirectiveRevision: record.allocation.directiveRevision }),
+      ...(record.directiveSeq === undefined ? {} : { directiveSeq: record.directiveSeq }),
+      ...(record.lastExecutionSeq === undefined ? {} : { lastExecutionSeq: record.lastExecutionSeq }),
       boardOwner: record.boardOwner,
       taskKind: record.taskKind,
       state: record.state,

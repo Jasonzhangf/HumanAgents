@@ -1,6 +1,6 @@
 import type { ExplicitTurnPartialResult, OperationId, RequirementIntent, TaskId, TaskInputRequest } from '../../contracts/src/index.js'
 import type { RuntimeSseEvent, ExplicitInteractionStepProjection } from '../contracts/runtime.js'
-import { sanitizeUserVisibleOutput } from './runtime.js'
+import { sanitizeSummaryOutput } from './runtime.js'
 
 export interface ConversationStatusFacts {
   readonly state: string
@@ -198,7 +198,7 @@ const CLOSED_INTERACTION_STATES = new Set(['answered', 'status-only', 'closed', 
 export const REMOVABLE_INTERACTION_STATES = new Set([...CLOSED_INTERACTION_STATES, 'rejected'])
 
 function excerpt(text: string): string {
-  const normalized = sanitizeUserVisibleOutput(text).trim().replace(/\s+/g, ' ')
+  const normalized = sanitizeSummaryOutput(text).trim().replace(/\s+/g, ' ')
   if (normalized.length <= 180) return normalized
   const sentenceEnd = Math.max(normalized.lastIndexOf('。', 180), normalized.lastIndexOf('！', 180),
     normalized.lastIndexOf('？', 180), normalized.lastIndexOf('；', 180))

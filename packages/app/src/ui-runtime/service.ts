@@ -314,6 +314,7 @@ import {
   projectRuntimeTaskWaitingStatus,
   projectRuntimeTaskList,
   runtimeTaskStateLabel,
+  sanitizeSummaryOutput,
   sanitizeUserVisibleOutput,
 } from '../../../ui/projection/runtime.js';
 import {
@@ -3786,7 +3787,6 @@ export class UiRuntimeService {
   private readonly explicitInterpretations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly explicitPartialContinuations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly inFlightTaskContinuations = new Map<string, Promise<unknown>>();
-  private readonly lastContinuedParentDirectiveRevision = new Map<string, number>();
   private readonly taskContinuationReceipts = new Map<string, {
     readonly expectedOperationId?: string;
     readonly expectedExecutionEpoch?: number;
@@ -6846,6 +6846,10 @@ export class UiRuntimeService {
     const latestUtterance = utterances.at(-1)!;
     const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|cancel|stop|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume))\b|不要|别(?:再)?(?:继续|恢复|接续|重跑)|先不(?:要)?(?:继续|恢复)|无需(?:继续|恢复)|无须(?:继续|恢复)|不用(?:继续|恢复)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复)|如何(?:继续|恢复)|解释/i;
     if (negativeOrMeta.test(latestUtterance)) return false;
+    const conditionalOrDeferred = /\b(?:only\s+(?:after|if|when|once)|after\s+(?:i|we|you)\s+(?:approve|confirm|verify|review|check|sign\s+off|say\s+so)|once\s+(?:i|we)\s+(?:approve|confirm)|when\s+(?:i|we)\s+(?:approve|confirm|say)|if\s+(?:i|we)\s+(?:approve|confirm)|if\s+(?:approved|confirmed|needed|necessary|it\s+(?:passes|succeeds|fails|is\s+ready))|unless|provided\s+that|until\b|wait(?:ing)?\s+(?:for|until)|pending\s+(?:approval|confirmation|review|sign-?off)|before\s+(?:continuing|resuming|running|starting|(?:i|you)\s+(?:continue|resume|run|start))|hold\s+off|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若).*(?:才|再|之后)|等(?:我|你|到|一?下).*(?:再|批准|审批|同意|确认)|(?:批准|审批|同意|确认|核准|授权|说完|审核)(?:后|之后)(?:再|才)?|(?:先|暂)不(?:立即)?(?:继续|恢复|执行)/i;
+    if (conditionalOrDeferred.test(latestUtterance)) return false;
+    const unparsedAfterQuote = /["”」]\s+(?!(?:please|pls|now|immediately|today|asap)\b)[A-Za-z\u4e00-\u9fff]/i;
+    if (unparsedAfterQuote.test(latestUtterance)) return false;
     const explicitQuestion = /[?？]\s*$/.test(latestUtterance)
       || /^(?:what|why|how|when|where|who|which|should|could|would|can|do|does|did|is|are|may|might)\b/i.test(latestUtterance)
       || /^(?:什么是|什么叫|怎么理解|如何理解|为什么|是否|能否|可否)|吗[？?]?\s*$/.test(latestUtterance);
@@ -9529,6 +9533,15 @@ export class UiRuntimeService {
     readonly executionEpoch?: number;
   }> {
     try {
+      const preAsyncSnapshots = new Map(
+        this.coordinator.taskSnapshots().map((snapshot) => [
+          snapshot.taskId.value,
+          {
+            ...(snapshot.operationId === undefined ? {} : { operationId: snapshot.operationId }),
+            ...(snapshot.executionEpoch === undefined ? {} : { executionEpoch: snapshot.executionEpoch }),
+          },
+        ]),
+      );
       const resolved = await this.taskSnapshotWithParentExecutionTarget(taskId);
       if (resolved.executionTaskId === undefined) {
         throw new UiRuntimeApiError(
@@ -9590,11 +9603,28 @@ export class UiRuntimeService {
           const executionSnapshot = this.assertExpectedContinuationSource(executionId, expected);
           return { dashboard, executionSnapshot };
         };
-        const initial = checkReadyToContinue(options);
-        const noOperationYet = options?.expectedOperationId === undefined
+        const preSync = preAsyncSnapshots.get(executionId.value);
+        const preRequireNoOperation = options?.expectedOperationId === undefined
+          && options?.expectedExecutionEpoch === undefined
+          && preSync !== undefined
+          && preSync.operationId === undefined
+          && preSync.executionEpoch === undefined;
+        const initialExpected = options?.expectedOperationId === undefined
+          && options?.expectedExecutionEpoch === undefined
+          && preSync !== undefined
+          ? (preRequireNoOperation
+            ? { requireNoOperation: true }
+            : {
+                ...(preSync.operationId === undefined ? {} : { expectedOperationId: preSync.operationId }),
+                ...(preSync.executionEpoch === undefined ? {} : { expectedExecutionEpoch: preSync.executionEpoch }),
+              })
+          : options;
+        const initial = checkReadyToContinue(initialExpected);
+        const noOperationYet = (options?.expectedOperationId === undefined
           && options?.expectedExecutionEpoch === undefined
           && initial.executionSnapshot.operationId === undefined
-          && initial.executionSnapshot.executionEpoch === undefined;
+          && initial.executionSnapshot.executionEpoch === undefined)
+          || preRequireNoOperation;
         const effectiveExpected = {
           ...(noOperationYet ? { requireNoOperation: true } : {}),
           ...(options?.expectedOperationId === undefined
@@ -9675,16 +9705,15 @@ export class UiRuntimeService {
           const parent = snap.taskId.value === resolvedParentId.value
             ? snap
             : this.coordinator.taskSnapshot(resolvedParentId);
-          const recordedParentRev = this.lastContinuedParentDirectiveRevision.get(executionId.value);
+          const baselineSeq = snap.lastExecutionSeq ?? snap.directiveSeq ?? 0;
           const parentChanged = parent.taskId.value !== snap.taskId.value
-            && (recordedParentRev !== undefined
-              ? parent.directiveRevision > recordedParentRev
-              : (parent.directiveRevision > 1
-                && (parent.directive.trim() !== (snap.input ?? '').trim() || snap.executedDirectiveRevision === undefined)));
+            && parent.directiveSeq !== undefined
+            && parent.directiveSeq > baselineSeq;
           const childChanged = snap.executedDirectiveRevision !== undefined
             && snap.directiveRevision > snap.executedDirectiveRevision;
           const directiveChanged = parentChanged || childChanged;
-          const useParentDirective = parentChanged && !childChanged;
+          const useParentDirective = parentChanged
+            && (!childChanged || (parent.directiveSeq ?? 0) >= (snap.directiveSeq ?? 0));
           const currentDirective = useParentDirective
             ? ((parent.directive && parent.directive.trim()) || (snap.directive && snap.directive.trim()))
             : ((snap.directive && snap.directive.trim()) || (parent.directive && parent.directive.trim()));
@@ -9696,9 +9725,6 @@ export class UiRuntimeService {
             ...(snap.orchestrated === undefined ? {} : { orchestrate: snap.orchestrated }),
             ...effectiveExpected,
           });
-          if (parent.taskId.value !== snap.taskId.value) {
-            this.lastContinuedParentDirectiveRevision.set(executionId.value, parent.directiveRevision);
-          }
           return {
             snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
             continuation: 'released' as const,
@@ -10194,7 +10220,7 @@ export class UiRuntimeService {
         const message = error instanceof Error ? error.message : String(error);
         const beforeFailure = this.explicitIntake.exportState();
         try {
-          const cleanSummary = sanitizeUserVisibleOutput(message).trim();
+          const cleanSummary = sanitizeSummaryOutput(message).trim();
           this.explicitIntake.recordFailure(snapshot.interactionId, {
             code,
             message,

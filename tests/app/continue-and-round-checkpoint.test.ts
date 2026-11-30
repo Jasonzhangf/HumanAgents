@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,7 @@ import {
   type ExplicitBrainInterpretationInput,
 } from '../../packages/app/src/explicit-brain-runtime.js';
 import { acquireDaemonLease } from '../../packages/app/src/supervisor/index.js';
+import { appChildInvocationId, appChildOperationId } from '../../packages/app/src/ui-runtime/child-producer.js';
 import { FakeReplayExecutionRuntimePort, FileCheckpointStore, UiRuntimeJournal, UiRuntimeService } from '../../packages/app/src/ui-runtime/index.js';
 import { ensureControlLayout, resolveRuntimePaths } from '../../packages/config/src/index.js';
 import {
@@ -1696,7 +1698,89 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
       (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
     );
 
-    // 4. Failure summary strips internal markers
+    // 3e. Zero-op race BEFORE first async taskSnapshotWithParentExecutionTarget await also rejects stale-source
+    const preLookupTask = service.createTask({ title: 'Pre Lookup Race', directive: 'initial' });
+    let enteredResolveTarget: (() => void) | undefined;
+    const waitEnteredResolve = new Promise<void>((resolve) => {
+      enteredResolveTarget = resolve;
+    });
+    let releaseResolveTarget: (() => void) | undefined;
+    let interceptResolveOnce = true;
+    const origResolveTarget = (svcAny as unknown as {
+      taskSnapshotWithParentExecutionTarget: (tid: ReturnType<typeof id>) => Promise<unknown>;
+    }).taskSnapshotWithParentExecutionTarget.bind(service);
+    (svcAny as unknown as {
+      taskSnapshotWithParentExecutionTarget: (tid: ReturnType<typeof id>) => Promise<unknown>;
+    }).taskSnapshotWithParentExecutionTarget = async (tid) => {
+      if (interceptResolveOnce && tid.value === preLookupTask.taskId.value) {
+        interceptResolveOnce = false;
+        enteredResolveTarget?.();
+        await new Promise<void>((resolve) => {
+          releaseResolveTarget = resolve;
+        });
+      }
+      return origResolveTarget(tid);
+    };
+    const earlyRacePromise = service.continueTask(preLookupTask.taskId, {
+      idempotencyKey: 'early-zero-op-race',
+    });
+    await waitEnteredResolve;
+    await service.startExecution(preLookupTask.taskId, { prompt: 'early concurrent op 1' });
+    await waitFor(() => service.taskDashboard(preLookupTask.taskId).state === 'blocked', 'preLookup epoch 1 blocked');
+    releaseResolveTarget?.();
+    await assert.rejects(
+      () => earlyRacePromise,
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
+    );
+
+    // 3g. Conditional continuation phrasings must NOT grant continuation authority
+    const alphaReport = service.createTask({ title: 'Alpha report', directive: 'run alpha' });
+    await service.startExecution(alphaReport.taskId, { prompt: 'run alpha' });
+    await waitFor(() => service.taskDashboard(alphaReport.taskId).state === 'blocked', 'alpha report blocked');
+    const alphaSnap = svcAny.coordinator.taskSnapshot(alphaReport.taskId);
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-1', rawInput: 'Continue task "Alpha report" only after I approve.' },
+        alphaSnap,
+        alphaSnap,
+        [alphaSnap],
+      ),
+      false,
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized(
+        { interactionId: 'i-cond-2', rawInput: '等我批准后再继续 Alpha report 任务' },
+        alphaSnap,
+        alphaSnap,
+        [alphaSnap],
+      ),
+      false,
+    );
+
+    // 3h. Child producer invocationId & operationId match child-run-composition SHA-256 hash
+    const sampleParentExec = {
+      runtimeId: 'runtime-example',
+      taskId: id('task', 'task-example'),
+      operationId: id('operation', 'operation-example'),
+      executionEpoch: 1,
+    };
+    const childInvocation = appChildInvocationId({
+      turnId: 'turn-example',
+      parentExecution: sampleParentExec,
+      providerRequestId: 'request-example',
+      toolCallId: 'call-example',
+    });
+    assert.match(
+      childInvocation,
+      /^invocation:child:[0-9a-f]{64}$/,
+      'appChildInvocationId must produce SHA-256 hex digest',
+    );
+    assert.equal(
+      appChildOperationId(childInvocation).value,
+      `child-${createHash('sha256').update(childInvocation).digest('hex')}`,
+    );
+
+    // 4. Failure summary strips internal markers AND <thinking> private content
     const failInteract = await service.receiveExplicitInput({ sourceRef: 'ui:marker-fail', rawInput: 'trigger-marker-failure', channel: 'business' });
     await assert.rejects(() => service.interpretExplicitInput({ interactionId: failInteract }));
     const failedTopic = await service.readMainTopic();
@@ -1704,7 +1788,61 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     const summaryText = failRound?.summary?.text ?? '';
     assert.ok(summaryText.length > 0, 'failed interaction produces round summary');
     assert.equal(summaryText.includes('<thinking>'), false, 'round failure summary must strip thinking tags');
+    assert.equal(summaryText.includes('secret'), false, 'round failure summary must strip private thinking body');
+    assert.equal(summaryText.includes('boom'), true, 'round failure summary preserves visible failure text');
     assert.equal(summaryText.includes('provider-p1-tool-result-output'), false, 'round failure summary must strip internal tool result IDs');
+
+    // 3f (run last so shared journal stays monotonic with service).
+    // Cold restart preserves child's newer own directive instead of reverting to older parent revision.
+    await service.updateTask(lineageChild.taskId, { directive: 'child newer after parent rev 3' });
+    await service.startExecution(lineageChild.taskId, { prompt: 'child newer after parent rev 3' });
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'child newer settled before restart');
+    const coldJournalAfterChild = new UiRuntimeJournal(join(root, 'journal.jsonl'));
+    const coldServiceAfterChild = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 5,
+        replay: [{ kind: 'terminal', state: 'blocked', summary: 'cold blocked', terminalState: 'blocked' }],
+      }),
+      checkpointStoreFor: (tid, cid) => new FileCheckpointStore(join(root, `ckpt-${tid.value}-${cid.value}.jsonl`)),
+      closurePort: coldJournalAfterChild,
+      journal: coldJournalAfterChild,
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-strict',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+    const coldMutable = coldServiceAfterChild as unknown as {
+      options: { taskIdentity?: unknown };
+      subscriptionControl?: unknown;
+      coordinator: RuntimeTaskCoordinator;
+      continueTaskWithReceipt: (
+        tid: ReturnType<typeof id>,
+        opts?: { readonly idempotencyKey?: string },
+      ) => Promise<unknown>;
+    };
+    coldMutable.options.taskIdentity = mutableService.options.taskIdentity;
+    coldMutable.subscriptionControl = mutableService.subscriptionControl;
+    await (coldMutable.coordinator as unknown as { hydrate: () => Promise<void> }).hydrate();
+    await coldMutable.continueTaskWithReceipt(lineageChild.taskId, { idempotencyKey: 'cold-restart-keep-child-key' });
+    assert.equal(coldMutable.coordinator.taskSnapshot(lineageChild.taskId).input, 'child newer after parent rev 3');
+    await waitFor(() => coldServiceAfterChild.taskDashboard(lineageChild.taskId).state === 'blocked', 'cold continued settled');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

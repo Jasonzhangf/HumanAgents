@@ -9,6 +9,7 @@ import type {
 } from '../../runtime/src/events/index.js';
 import { consumeEvents, publishEvent } from '../../runtime/src/events/index.js';
 import {
+  canonicalJsonStringify,
   id,
   validateMemorySubmission,
   type Checkpoint,
@@ -2418,6 +2419,14 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
           scope: existingPending.scope,
           evidenceSource: explicitSubmissionEvidenceSource,
         });
+        if (canonicalJsonStringify(existingPending.submission) !== canonicalJsonStringify(submission)) {
+          throw new AppLifecycleError(
+            'memory-explicit-submission-conflict',
+            `pending explicit memory submission already exists for submissionId ${submission.submissionId} with different content`,
+            'preserve the existing pending submission until recovery completes or submit with a new submissionId',
+            OWNER,
+          );
+        }
         return;
       }
       const pending = createPendingExplicitSubmission({
@@ -2436,6 +2445,17 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
       });
     },
     explicitSubmissionAborter: async (submission) => {
+      const existingPending = await readPendingExplicitSubmissionByIdentity({
+        locksRoot: input.paths.locksRoot,
+        bindingRef: input.binding.bindingRef,
+        submissionId: submission.submissionId,
+      }).catch(() => undefined);
+      if (
+        existingPending !== undefined
+        && canonicalJsonStringify(existingPending.submission) !== canonicalJsonStringify(submission)
+      ) {
+        return;
+      }
       await clearPendingExplicitSubmission({
         locksRoot: input.paths.locksRoot,
         bindingRef: input.binding.bindingRef,
