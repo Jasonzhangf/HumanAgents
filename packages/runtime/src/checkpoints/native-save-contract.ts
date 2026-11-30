@@ -321,13 +321,13 @@ export function assertNativeSegmentSaveIntentV2(intent: NativeSegmentSaveIntentV
   validateNativeSegmentSaveSourceV2(intent.source);
   const source = intent.source;
   const turn = projectAdmittedTurnIdentityV1(source.originalAdmittedTurn);
-  if (canonicalJsonStringify(turn) !== canonicalJsonStringify(intent.key.turn)) {
+  if (turn.turnId !== intent.key.turn.turnId || turn.executionEpoch !== intent.key.turn.executionEpoch) {
     throw new Error('native segment save key turn does not match the source admission');
   }
   if (intent.key.segment.segmentId !== source.opened.segmentId) {
     throw new Error('native segment save key segment does not match the source opened record');
   }
-  if (canonicalJsonStringify(intent.key.segment.openedCommitRef) !== canonicalJsonStringify(source.openedCommitRef)) {
+  if (intent.key.segment.openedCommitRef.commitId !== source.openedCommitRef.commitId) {
     throw new Error('native segment save key opened commit does not match the source opened commit');
   }
   if (intent.recoveryAssets.boundaryId !== intent.key.boundaryId) {
@@ -336,17 +336,16 @@ export function assertNativeSegmentSaveIntentV2(intent: NativeSegmentSaveIntentV
   if (intent.checkpoint.checkpoint.executionEpoch !== source.opened.binding.execution.executionEpoch) {
     throw new Error('native segment save checkpoint epoch does not match the current segment epoch');
   }
-  if (canonicalJsonStringify(intent.checkpoint.checkpoint.scope) !== canonicalJsonStringify(turn.scopeRef)) {
+  if (intent.checkpoint.checkpoint.scope.organId.value !== turn.scopeRef.organId.value
+    || intent.checkpoint.checkpoint.scope.taskId?.value !== turn.scopeRef.taskId?.value) {
     throw new Error('native segment save checkpoint scope does not match the source admission');
   }
-  if (canonicalJsonStringify(intent.key.checkpoint) !== canonicalJsonStringify({
-    id: intent.checkpoint.checkpoint.id,
-    scope: intent.checkpoint.checkpoint.scope,
-  })) {
+  if (intent.key.checkpoint.id.value !== intent.checkpoint.checkpoint.id.value
+    || intent.key.checkpoint.scope.organId.value !== intent.checkpoint.checkpoint.scope.organId.value) {
     throw new Error('native segment save key checkpoint does not match the checkpoint selectors');
   }
   if (intent.closure.checkpoint.id.value !== intent.key.checkpoint.id.value
-    || canonicalJsonStringify(intent.closure.checkpoint.scope) !== canonicalJsonStringify(intent.key.checkpoint.scope)) {
+    || intent.closure.checkpoint.scope.organId.value !== intent.key.checkpoint.scope.organId.value) {
     throw new Error('native segment save closure checkpoint does not match the save key');
   }
 }

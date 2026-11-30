@@ -20,7 +20,6 @@ import { canonicalJsonStringify } from '../../../contracts/src/explicit-brain.js
 import type { SemanticHistoryPersistencePort } from '../checkpoints/ports.js';
 import type { DeadEndRecord } from '../checkpoints/closure.js';
 import {
-  validateSemanticHistoryExactLookupV1,
   type CommittedSemanticCheckpoint,
   type SemanticHistoryExactLookupV1,
 } from './semantic-history.js';
@@ -531,7 +530,6 @@ async function resolvePriorCompletedTurns(
 ): Promise<readonly CommittedSemanticCheckpointProjection[]> {
   const semanticCheckpoints: CommittedSemanticCheckpointProjection[] = [];
   for (const lookup of lookups) {
-    validateSemanticHistoryExactLookupV1(lookup);
     const committed = await history.readCommittedSemanticCheckpoint(lookup);
     if (committed === null) {
       throw new SemanticTurnContextReaderError(

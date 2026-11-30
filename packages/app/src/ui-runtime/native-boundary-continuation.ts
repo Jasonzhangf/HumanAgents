@@ -4,7 +4,7 @@ import { isNativeSegmentSaveIntentV2, NATIVE_SAVE_PHASES } from '../../../runtim
 import { readCheckpointClosurePreparation } from '../../../runtime/src/checkpoints/closure.js';
 import { submitCheckpoint } from '../../../runtime/src/checkpoints/submission.js';
 import { createJsonlNativeTurnSave } from '../native-default-composition.js';
-import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal, createJsonlNativeSegmentSave } from '../checkpoint-journal.js';
+import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal } from '../checkpoint-journal.js';
 import { createNativeRecoveryAssets } from '../native-recovery-assets.js';
 import type { NativeExecutionInput } from './native-execution.js';
 import type { ActiveTurnSegmentJournalPort } from '../../../runtime/src/context/active-turn-journal.js';
@@ -45,9 +45,13 @@ export function createNativeBoundaryContinuation(input: Pick<NativeExecutionInpu
       return (await submitCheckpoint({ journal: checkpoints, closurePort: closures, ownerId: intent.ownerId,
         checkpoint: relationship.checkpoint, previous: committed.previous, source: intent.closure.source, ...prepared })).closure;
     } };
-  const owner = isNativeSegmentSaveIntentV2(intent)
-    ? createJsonlNativeSegmentSave({ ...common, readPreparedCapture: async (ref) => (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared })
-    : createJsonlNativeTurnSave({ ...common, readPreparedCapture: async (ref) => (await recovery.readRecoveryAssetsExact(ref)).prepared });
+  const owner = createJsonlNativeTurnSave({
+    ...common,
+    segmentJournal: input.segmentJournal,
+    readPreparedCapture: async (ref) => isNativeSegmentSaveIntentV2(intent)
+      ? (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared
+      : (await recovery.readRecoveryAssetsExact(ref)).prepared,
+  });
   return { prepareCapture, prepareTurnClosure, savePorts: owner.ports, saveProgress: owner.progress,
     recoveryAssetsReader: { readRecoveryAssetsExact: recovery.readRecoveryAssetsExact,
       async readBoundaryRecoveryAssetsExact(ref: string) {

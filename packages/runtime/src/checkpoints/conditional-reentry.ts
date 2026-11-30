@@ -393,7 +393,6 @@ export function buildContextCorrection(input: {
     currentTask: current.task,
     retainedDuties: current.retainedDuties,
   };
-  assertContextCorrectionRecord({ record });
   return record;
 }
 
@@ -525,8 +524,6 @@ export function buildConditionalReentry(input: {
     fencedBindings: current.fencedBindings, restoredContext,
     currentStateCommitRef: current.stateCommitRef, currentTask: current.task, retainedDuties: current.retainedDuties,
   };
-  assertConditionalReentryRecord({ record, command, targetExecutionEpoch: targetClosure.executionEpoch,
-    currentExecutionEpoch: current.position.executionEpoch, permissionRevision: command.permissionRevision, restoredContext });
   return record;
 }
 
@@ -613,147 +610,6 @@ export function conditionalCoreReentry(
  * epochs stay distinct, Core keeps fenced epochs below the new epoch, and the
  * restored context keeps an exact schema-1 body.
  */
-export function assertConditionalReentryRecord(input: {
-  readonly record: ConditionalReentryRecord;
-  readonly targetExecutionEpoch: number;
-  readonly currentExecutionEpoch: number;
-  readonly permissionRevision: string;
-  readonly command: ConfirmedReentryCommand;
-  readonly restoredContext: ContextHistoryRecord;
-}): void {
-  const { record } = input;
-  if (record.schemaVersion !== CONDITIONAL_REENTRY_SCHEMA_VERSION) {
-    throw new Error('conditional reentry schemaVersion must be 1');
-  }
-  if (record.scope.organId.value !== input.command.taskScope.organId.value
-    || record.scope.taskId?.value !== input.command.taskScope.taskId?.value) throw new Error('reentry target task scope conflicts');
-  nonEmpty(record.closureId, 'conditional reentry closure id');
-  nonEmpty(record.command.commandId, 'conditional reentry command id');
-
-  // Target, displaced and new epochs are three distinct facts.
-  if (record.checkpointExecutionEpoch !== input.targetExecutionEpoch) {
-    throw new Error('conditional reentry target epoch must match the committed target');
-  }
-  if (record.previousExecutionEpoch !== input.currentExecutionEpoch) {
-    throw new Error('conditional reentry displaced epoch must match the current execution position');
-  }
-  if (record.newExecutionEpoch <= record.previousExecutionEpoch) {
-    throw new Error('conditional reentry must create a new execution epoch');
-  }
-  if (record.newExecutionEpoch <= record.checkpointExecutionEpoch) {
-    throw new Error('conditional reentry new epoch must exceed the target epoch');
-  }
-
-  for (const fence of record.fencedBindings) {
-    assertFence(fence, 'conditional reentry fence');
-    if (fence.executionEpoch >= record.newExecutionEpoch) {
-      throw new Error('conditional reentry must fence epochs below the new execution epoch');
-    }
-  }
-
-  assertCommitRef(record.sourceCheckpointCommitRef, 'conditional reentry checkpoint');
-  assertCommitRef(record.sourceContextCommitRef, 'conditional reentry context');
-  assertCommitRef(record.grantCommitRef, 'conditional reentry grant');
-  assertCommitRef(record.operationControlCommitRef, 'conditional reentry operation control');
-  nonEmpty(record.sourceClosureRef, 'conditional reentry closure ref');
-
-  if (!sameCommitRef(record.command.targetCheckpointCommitRef, record.sourceCheckpointCommitRef)) {
-    throw new Error('conditional reentry command target must match the resolved target receipt');
-  }
-  if (!sameCommitRef(record.command.expectedCurrentControlCommitRef, record.expectedCurrentControlCommitRef)) {
-    throw new Error('conditional reentry current control token must match the command');
-  }
-  if (record.command.permissionRevision !== input.permissionRevision
-    || record.coreReentry.permissionRevision !== input.permissionRevision) {
-    throw new Error('conditional reentry permission revision must match the current grant');
-  }
-  if (!sameCommitRef(record.command.expectedGrantCommitRef, record.grantCommitRef)) {
-    throw new Error('conditional reentry grant token must match the resolved grant receipt');
-  }
-  if (!sameCommitRef(record.command.expectedOperationControlCommitRef, record.operationControlCommitRef)) {
-    throw new Error('conditional reentry operation control token must match the resolved control receipt');
-  }
-
-  if (record.restoredContext.previousContextCommitRef === null
-    || !sameCommitRef(record.restoredContext.previousContextCommitRef, record.expectedCurrentControlCommitRef)) {
-    throw new Error('conditional reentry restored context must follow the current control receipt');
-  }
-  if (record.restoredContext.scope.organId.value !== input.command.taskScope.organId.value
-    || record.restoredContext.scope.taskId?.value !== input.command.taskScope.taskId?.value) throw new Error('restored context task scope conflicts');
-  if (JSON.stringify(input.restoredContext) !== JSON.stringify(record.restoredContext)) {
-    throw new Error('conditional reentry restored context must match the resolved context body');
-  }
-}
-
-function sameScopeRef(left: ScopeRef, right: ScopeRef): boolean {
-  return left.organId.value === right.organId.value
-    && left.taskId?.value === right.taskId?.value
-    && left.cycleId?.value === right.cycleId?.value
-    && left.operationId?.value === right.operationId?.value;
-}
-
-export function assertContextCorrectionRecord(input: {
-  readonly record: ContextCorrectionRecord;
-}): void {
-  const { record } = input;
-  if (record.schemaVersion !== CONTEXT_CORRECTION_SCHEMA_VERSION) {
-    throw new Error('context correction schemaVersion must be 2');
-  }
-  assertReentryRecord({ ...record, schemaVersion: 1 });
-  positiveSafeInteger(record.checkpointExecutionEpoch, 'context correction source epoch');
-  assertConfirmedContextCorrectionCommand({
-    basis: record.basis,
-    expectedOperationControlCommitRef: record.expectedOperationControlCommitRef,
-    expectedGrantCommitRef: record.expectedGrantCommitRef,
-    permissionRevision: record.permissionRevision,
-  });
-  if (record.closureId !== contextCorrectionIdentity({
-    basis: record.basis,
-    expectedOperationControlCommitRef: record.expectedOperationControlCommitRef,
-    expectedGrantCommitRef: record.expectedGrantCommitRef,
-    permissionRevision: record.permissionRevision,
-  })) {
-    throw new Error('context correction command identity conflicts');
-  }
-  const taskScope = correctionTaskScope(record.scope);
-  if (!sameCorrectionTaskScope(taskScope, record.basis.taskScope)) {
-    throw new Error('context correction record scope conflicts with its basis');
-  }
-  if (record.previousExecutionEpoch !== record.basis.expectedExecutionEpoch) {
-    throw new Error('context correction displaced epoch differs from its confirmed basis');
-  }
-  assertCommitRef(record.currentStateCommitRef, 'context correction current state');
-  if (!sameScopeRef(record.correctedContext.scope, record.scope)
-    || record.correctedContext.contextView.executionEpoch !== record.newExecutionEpoch
-    || record.correctedContext.loopCheckpoint.executionEpoch !== record.newExecutionEpoch) {
-    throw new Error('context correction Context body does not match its transition epoch or scope');
-  }
-  if (record.correctedContext.previousContextCommitRef === null
-    || !sameCommitRef(record.correctedContext.previousContextCommitRef, record.basis.expectedContextReceipt)) {
-    throw new Error('context correction Context body must follow the confirmed current Context receipt');
-  }
-  for (const wrongRef of record.basis.wrongRefs) {
-    if (record.correctedContext.contextView.activeRefs.includes(wrongRef.ref)) {
-      throw new Error('context correction Context still contains a confirmed wrong ref');
-    }
-    if (!record.correctedContext.contextView.omittedRefs.includes(wrongRef.ref)) {
-      throw new Error('context correction Context does not persist the exact omission');
-    }
-  }
-  if (record.coreReentry.reentryId !== record.closureId
-    || record.coreReentry.previousExecutionEpoch !== record.previousExecutionEpoch
-    || record.coreReentry.newExecutionEpoch !== record.newExecutionEpoch
-    || record.coreReentry.permissionRevision !== record.permissionRevision
-    || record.coreReentry.contextViewRef !== record.correctedContext.contextView.contextViewRef) {
-    throw new Error('context correction Core relation conflicts with its Context transition');
-  }
-  for (const fence of record.fencedBindings) {
-    assertFence(fence, 'context correction fence');
-    if (fence.executionEpoch >= record.newExecutionEpoch) {
-      throw new Error('context correction fence epoch must be below the new execution epoch');
-    }
-  }
-}
 
 export function sameContextCorrectionCommand(
   left: ConfirmedContextCorrectionCommand,

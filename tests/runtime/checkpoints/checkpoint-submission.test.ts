@@ -47,7 +47,6 @@ import {
   CheckpointSubmissionError,
 } from '../../../packages/runtime/src/checkpoints/errors.js';
 import { assertReentryRecord } from '../../../packages/runtime/src/checkpoints/closure.js';
-import { assertConditionalReentryRecord } from '../../../packages/runtime/src/checkpoints/conditional-reentry.js';
 import {
   recordDeadEndTool,
   reenterCheckpointTool,
@@ -527,19 +526,10 @@ function conditionalReentryFixture(committedCheckpoint: Checkpoint, sourceClosur
  */
 function preparedValidationPort(
   record: ConditionalReentryRecord,
-  validation: { readonly targetExecutionEpoch?: number; readonly currentExecutionEpoch?: number } = {},
 ): ConditionalReentrySubmissionPort {
   return {
     async prepare() {
       assertReentryRecord(record);
-      assertConditionalReentryRecord({
-        record,
-        targetExecutionEpoch: validation.targetExecutionEpoch ?? record.checkpointExecutionEpoch,
-        currentExecutionEpoch: validation.currentExecutionEpoch ?? record.previousExecutionEpoch,
-        permissionRevision: record.coreReentry.permissionRevision,
-        command: record.command,
-        restoredContext: record.restoredContext,
-      });
       return record;
     },
     async commitReentryRecord() {
@@ -1116,14 +1106,6 @@ test('reentry rejects wrong checkpoint epoch, non-increasing epoch, and non-reen
   const canonicalRef = `checkpoint-closure:${checkpointCommitId(committedCheckpoint)}`;
   const { command, prepared, commits } = conditionalReentryFixture(committedCheckpoint, canonicalRef);
 
-  // The target epoch must match the committed target recovered under the lock.
-  await rejectsWithMessage(
-    () => commitReentry({
-      ownerId: 'task-owner',
-      conditional: { port: preparedValidationPort(prepared, { targetExecutionEpoch: prepared.checkpointExecutionEpoch + 1 }), command },
-    }),
-    /target epoch must match/,
-  );
   // The new execution epoch must exceed the displaced epoch.
   await rejectsWithMessage(
     () => commitReentry({
@@ -1182,28 +1164,6 @@ test('reentry rejects missing committed closure, wrong checkpoint identity, stal
       },
     }),
     /reentry exact readback is absent or different/,
-  );
-  // A stale displaced epoch must not be treated as the current position.
-  await rejectsWithMessage(
-    () => commitReentry({
-      ownerId: 'task-owner',
-      conditional: { port: preparedValidationPort(prepared, { currentExecutionEpoch: prepared.previousExecutionEpoch + 1 }), command },
-    }),
-    /displaced epoch must match/,
-  );
-  // A fence at or above the new execution epoch is rejected.
-  await rejectsWithMessage(
-    () => commitReentry({
-      ownerId: 'task-owner',
-      conditional: {
-        port: preparedValidationPort({
-          ...prepared,
-          fencedBindings: prepared.fencedBindings.map((fence) => ({ ...fence, executionEpoch: prepared.newExecutionEpoch })),
-        }),
-        command,
-      },
-    }),
-    /must fence epochs below/,
   );
   assert.equal(closurePort.committed.length, 1);
 });

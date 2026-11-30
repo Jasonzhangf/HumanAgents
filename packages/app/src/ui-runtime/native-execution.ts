@@ -28,7 +28,7 @@ import type { OperationControlReadback, OperationControlSelector } from '../../.
 import type { OperationCompletionJournalPort } from '../../../runtime/src/gateway/operation-completion.js';
 import { createJsonlNativeTurnSave } from '../native-default-composition.js';
 import { createNativeRecoveryAssets } from '../native-recovery-assets.js';
-import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal, createJsonlNativeSegmentSave,
+import { createJsonlCheckpointClosurePort, createJsonlCheckpointJournal,
   createJsonlSemanticHistoryJournal, createNativeSegmentRequestContext,
   verifiedDeadEndContextUnits } from '../checkpoint-journal.js';
 
@@ -297,10 +297,13 @@ export function createNativeExecution(input: NativeExecutionInput) {
     activeTurnJournal: input.activeTurnJournal, rawContent: input.rawContent, timeAuthority: input.timeAuthority, prepareClosure,
     ...(input.activeTurnJournalFor === undefined ? {} : { activeTurnJournalFor: input.activeTurnJournalFor }),
     ...(input.completionJournal === undefined ? {} : { completionJournal: input.completionJournal }) };
-  const saveOwner = admitted.version === 1
-    ? createJsonlNativeTurnSave({ ...common, readPreparedCapture: async (ref) => (await recovery.readRecoveryAssetsExact(ref)).prepared })
-    : createJsonlNativeSegmentSave({ ...common, segmentJournal: admitted.segmentJournal,
-      readPreparedCapture: async (ref) => (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared });
+  const saveOwner = createJsonlNativeTurnSave({
+    ...common,
+    ...(admitted.version === 2 ? { segmentJournal: admitted.segmentJournal } : {}),
+    readPreparedCapture: async (ref) => admitted.version === 1
+      ? (await recovery.readRecoveryAssetsExact(ref)).prepared
+      : (await recovery.readSegmentRecoveryAssetsExact(ref)).prepared,
+  });
   let saveIntent: NativeSaveIntent | undefined;
   return { driver, requestContext, prepareCapture, prepareTurnClosure, drainCurrentTurn,
     recoveryAssetsReader: ({ readRecoveryAssetsExact: recovery.readRecoveryAssetsExact,

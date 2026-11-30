@@ -65,11 +65,6 @@ import {
   projectCommittedSemanticCheckpointV2,
   semanticAssetDigestV1,
   semanticAssetIdV1,
-  validateSemanticContextViewBodyV1,
-  validateSemanticContextViewBody,
-  validateSemanticHistoryExactLookupV1,
-  validateSemanticHistoryPublicationBodyV1,
-  validateSemanticHistoryPublicationBody,
   type AdoptedChildSourceV1,
   type AdoptedChildSourceV2,
   type CommittedSemanticCheckpointV1,
@@ -131,8 +126,6 @@ import {
   type DeadEndRecord,
 } from '../../runtime/src/checkpoints/closure.js';
 import {
-  assertContextCorrectionRecord,
-  assertConditionalReentryRecord,
   CONDITIONAL_REENTRY_SCHEMA_VERSION,
   CONTEXT_CORRECTION_SCHEMA_VERSION,
   contextCorrectionIdentity,
@@ -195,7 +188,10 @@ function exactSemanticJournalRecord(
 }
 
 function sameSemanticPhaseReceipt(left: SemanticPhaseReceiptV1, right: SemanticPhaseReceiptV1): boolean {
-  return canonicalJsonStringify(left) === canonicalJsonStringify(right);
+  return left.journalReceiptRef === right.journalReceiptRef
+    && left.journalSeq === right.journalSeq
+    && left.recordDigest === right.recordDigest
+    && left.commitIdentity === right.commitIdentity;
 }
 
 async function assertCompleteSegmentAdoptions(input: {
@@ -433,7 +429,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         'app-checkpoint-journal',
       );
     }
-    await validateSemanticContextViewBody(record.payload);
     const body = record.payload as unknown as SemanticContextViewBodyV1 | SemanticContextViewBodyV2;
     if (record.commitId !== body.identity) {
       throw new AppLifecycleError(
@@ -455,7 +450,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         'app-checkpoint-journal',
       );
     }
-    await validateSemanticHistoryPublicationBody(record.payload);
     const body = record.payload as unknown as SemanticHistoryPublicationBodyV1 | SemanticHistoryPublicationBodyV2;
     if (record.commitId !== body.identity) {
       throw new AppLifecycleError(
@@ -851,7 +845,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
     async readCommittedSemanticCheckpoint(
       lookup: SemanticHistoryExactLookupV1,
     ): Promise<CommittedSemanticCheckpoint | null> {
-      validateSemanticHistoryExactLookupV1(lookup);
       const records = await verifiedRecords();
       const parsed = parseJournalReceipt(lookup.publicationReceiptRef);
       if (parsed.scopeDigest !== await scopeDigest(lookup.scope)) {
@@ -1034,175 +1027,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
 }
 
 /** Five real phase adapters. Progress projects receipts from these same Journal owners. */
-export function createJsonlNativeSegmentSave(input: {
-  readonly filePath: string;
-  readonly journal: JsonlOrganJournal;
-  readonly artifactsRoot: string;
-  readonly activeTurnJournal: ActiveTurnJournalPort;
-  readonly activeTurnJournalFor?: (turnId: string) => Pick<ActiveTurnJournalPort, 'replay'>;
-  readonly segmentJournal: ActiveTurnSegmentJournalPort;
-  /** Actual shared completion port; recovery-assets cold reads resolve real completion truth through it. */
-  readonly completionJournal?: OperationCompletionJournalPort;
-  readonly rawContent: RawContentReadPort;
-  readonly timeAuthority: CheckpointTimeAuthority;
-  /** Exact frozen producer capture, selected by the intent's pre-existing captureRef. */
-  readonly readPreparedCapture: (captureRef: string) => Promise<PreparedActiveTurnSegmentCaptureV2>;
-  /** Runtime closure owner supplies the actual closure decision after checkpoint commit. */
-  readonly prepareClosure: (intent: NativeSegmentSaveIntentV2, checkpoint: CheckpointReceiptRelationshipV1) => Promise<CheckpointClosureRecord>;
-}) {
-  const journal = input.journal;
-  const checkpoints = createJsonlCheckpointJournal({ filePath: input.filePath, journal });
-  const closures = createJsonlCheckpointClosurePort({ filePath: input.filePath, journal });
-  const recovery = createNativeRecoveryAssets({ journalPath: input.filePath, journal, assetRoot: input.artifactsRoot,
-    ...(input.completionJournal === undefined ? {} : { completionJournal: input.completionJournal }) });
-  const semantic = createJsonlSemanticHistoryJournal({ ...input, journal });
-  const progress = createJsonlNativeSaveProgressPort({ journal });
-
-  function segmentIntent(intent: NativeSaveIntent): NativeSegmentSaveIntentV2 {
-    if (!isNativeSegmentSaveIntentV2(intent)) throw new Error('segment save requires a version 2 intent');
-    return intent;
-  }
-
-  async function checkpoint(intent: NativeSegmentSaveIntentV2) {
-    const relationship = await checkpoints.readNativeCheckpoint({ checkpoint: intent.key.checkpoint });
-    if (!relationship) throw new Error('native stage requires the exact committed checkpoint');
-    return relationship;
-  }
-
-  async function receipt(phase: NativeSavePhase, intent: NativeSegmentSaveIntentV2, record: JournalRecord,
-    committedAt: string, authority: CheckpointTimeAuthorityMetadata): Promise<NativeSavePhaseReceipt> {
-    if (!record.commitId || !sameScope(record.scope, intent.key.turn.scopeRef)) throw new Error('native phase record identity/scope mismatch');
-    return {
-      phase, commitIdentity: record.commitId,
-      journalReceiptRef: `humanagent://journal-record/v1/${await scopeDigest(record.scope)}/${record.seq}/${record.recordDigest.slice(7)}`,
-      journalSeq: record.seq, recordDigest: record.recordDigest, committedAt,
-      intentDigest: intent.inputIntentDigest, timeAuthority: authority,
-    };
-  }
-
-  async function capture(intent: NativeSegmentSaveIntentV2) {
-    const prepared = await input.readPreparedCapture(intent.recoveryAssets.captureRef);
-    if (prepared.body.segmentId !== intent.source.opened.segmentId
-      || prepared.body.cut.pauseId !== intent.key.boundaryId
-      || prepared.body.binding.execution.runtimeId !== intent.source.opened.binding.execution.runtimeId
-      || prepared.body.binding.execution.executionEpoch !== intent.source.opened.binding.execution.executionEpoch) {
-      throw new Error('native capture does not match the fixed segment source');
-    }
-    const ref = segmentRecoveryAssetsReceiptRef({
-      businessTurnId: intent.key.turn.turnId, segmentId: prepared.body.segmentId,
-      boundaryId: intent.key.boundaryId, cut: prepared.body.cut,
-      captureDigest: `sha256:${createHash('sha256').update(canonicalJsonStringify(prepared.body)).digest('hex')}`,
-      controlRecordCount: prepared.controlRecordCount,
-    });
-    return { prepared, ref };
-  }
-
-  async function exact(phase: NativeSavePhase, value: NativeSaveIntent): Promise<NativeSavePhaseReceipt | null> {
-    const intent = segmentIntent(value);
-    if (phase === 'recovery-assets') {
-      const selected = await capture(intent);
-      const record = (await verifiedJournalRecords(journal)).find((record) => record.commitId === selected.ref);
-      if (!record) return null;
-      const read = await recovery.readSegmentRecoveryAssetsExact(selected.ref);
-      return receipt(phase, intent, record, read.prepared.body.cut.frozenAt, intent.checkpoint.timeAuthority);
-    }
-    if (phase === 'checkpoint') {
-      const relationship = await checkpoints.readNativeCheckpoint({ checkpoint: intent.key.checkpoint });
-      if (!relationship) return null;
-      const record = (await verifiedJournalRecords(journal)).find((record) => record.commitId === relationship.envelope.identity);
-      if (!record) throw new Error('native checkpoint receipt has no Journal record');
-      return receipt(phase, intent, record, relationship.envelope.committedAt, relationship.envelope.timeAuthority);
-    }
-    const relationship = await checkpoint(intent);
-    if (phase === 'closure') {
-      const closure = await closures.read(intent.closure.closureId);
-      if (!closure) return null;
-      if (!('closureKind' in closure) || closure.closureKind !== 'checkpoint'
-        || closure.checkpointId.value !== intent.key.checkpoint.id.value
-        || closure.source !== intent.closure.source || closure.summary !== intent.closure.closureSummary
-        || closure.evidenceRefs.length !== intent.closure.closureEvidenceRefs.length
-        || closure.evidenceRefs.some((e, i) => e.evidenceId.value !== intent.closure.closureEvidenceRefs[i]?.evidenceId.value)) {
-        throw new Error('native closure does not match the fixed closure selectors');
-      }
-      const record = (await verifiedJournalRecords(journal)).find((record) => record.commitId === closureJournalCommitId(closure.closureId));
-      if (!record) throw new Error('native closure has no Journal record');
-      return receipt(phase, intent, record, relationship.envelope.committedAt, relationship.envelope.timeAuthority);
-    }
-    const key = { turn: intent.key.turn, checkpoint: intent.key.checkpoint };
-    const identity = phase === 'context-view' ? await contextViewIdentityV1(key) : await historyPublicationIdentityV1(key);
-    const body = phase === 'context-view'
-      ? await semantic.readContextViewByIdentity!({ scope: intent.key.turn.scopeRef, identity: await contextViewIdentityV1(key) })
-      : await semantic.readHistoryPublicationByIdentity!({ scope: intent.key.turn.scopeRef, identity: await historyPublicationIdentityV1(key) });
-    if (!body) return null;
-    const record = (await verifiedJournalRecords(journal)).find((record) => record.commitId === identity);
-    if (!record) throw new Error('semantic phase body has no Journal record');
-    return receipt(phase, intent, record, body.committedAt, body.timeAuthority);
-  }
-
-  async function commit(phase: NativeSavePhase, value: NativeSaveIntent): Promise<NativeSavePhaseReceipt> {
-    const intent = segmentIntent(value);
-    if (phase === 'recovery-assets') {
-      const selected = await capture(intent);
-      await recovery.writeSegmentCapturePhase({ businessTurnId: intent.key.turn.turnId,
-        segmentId: intent.key.segment.segmentId, boundaryId: intent.key.boundaryId, prepared: selected.prepared });
-    } else if (phase === 'checkpoint') {
-      await checkpoints.commitNativeCheckpoint({ ownerId: intent.ownerId,
-        checkpoint: intent.checkpoint.checkpoint, timeAuthority: input.timeAuthority });
-    } else if (phase === 'closure') {
-      const closure = await input.prepareClosure(intent, await checkpoint(intent));
-      await closures.commit(closure);
-    } else if (phase === 'context-view') {
-      await semantic.commitContextViewV2!({ ownerId: intent.ownerId, accepted: {
-        version: 2, segment: intent.source, checkpoint: await checkpoint(intent),
-        acceptance: intent.contextView.acceptance, semantics: intent.contextView.semantics,
-        adoptedChildren: intent.contextView.adoptedChildren, recovery: intent.contextView.recovery,
-      } });
-    } else {
-      const view = await exact('context-view', intent);
-      if (!view) throw new Error('history publication requires an actual context-view receipt');
-      await semantic.commitHistoryPublicationV2!({ ownerId: intent.ownerId, turn: intent.key.turn, segment: intent.source,
-        checkpoint: await checkpoint(intent), contextView: {
-          identity: await contextViewIdentityV1({ turn: intent.key.turn, checkpoint: intent.key.checkpoint }),
-          receipt: { phase: 'context-view', commitIdentity: view.commitIdentity, journalReceiptRef: view.journalReceiptRef,
-            journalSeq: view.journalSeq, recordDigest: assertSemanticRecordDigest(view.recordDigest),
-            committedAt: view.committedAt, timeAuthority: view.timeAuthority },
-        } });
-    }
-    const actual = await exact(phase, intent);
-    if (!actual) throw new Error(`native ${phase} owner returned without an exact receipt`);
-    return actual;
-  }
-
-  const ports: NativeSavePorts = {
-    'recovery-assets': { commit: (intent) => commit('recovery-assets', intent), readExact: (intent) => exact('recovery-assets', intent) },
-    checkpoint: { commit: (intent) => commit('checkpoint', intent), readExact: (intent) => exact('checkpoint', intent) },
-    closure: { commit: (intent) => commit('closure', intent), readExact: (intent) => exact('closure', intent) },
-    'context-view': { commit: (intent) => commit('context-view', intent), readExact: (intent) => exact('context-view', intent) },
-    'history-publication': { commit: (intent) => commit('history-publication', intent), readExact: (intent) => exact('history-publication', intent) },
-  };
-  const controller = createNativeBoundarySaveController(progress, ports);
-  return { ports, progress, semantic, controller: {
-    async run(value: NativeSaveIntent) {
-      const intent = segmentIntent(value);
-      const initialSource = await input.segmentJournal.readInitialSegmentSource(intent.key.turn.turnId);
-      const opened = (await input.segmentJournal.readSegments(intent.key.turn.turnId))
-        .find((record) => record.segmentId === intent.key.segment.segmentId);
-      const openedRecord = (await verifiedJournalRecords(journal)).find((record) =>
-        record.commitId === activeTurnSegmentCommitId(intent.key.segment.segmentId, 'segment-opened'));
-      if (!initialSource || !opened || !openedRecord) {
-        throw new Error('native save source does not match the actual original binding and opened segment');
-      }
-      if (opened.segmentId !== intent.source.opened.segmentId
-        || openedRecord.commitId !== intent.source.openedCommitRef.commitId) {
-        throw new Error('native save source does not match the actual original binding and opened segment');
-      }
-      await assertCompleteSegmentAdoptions({ segment: intent.source, children: intent.contextView.adoptedChildren,
-        records: await input.segmentJournal.readSegmentRecords({ businessTurnId: intent.key.turn.turnId, segmentId: intent.key.segment.segmentId }),
-        rawContent: input.rawContent });
-      return controller.run(intent);
-    },
-  } };
-}
 
 /**
  * Provider units for the verified negative conclusions of the active lineage.
@@ -2276,7 +2100,6 @@ function assertClosureRecord(closure: ClosureRecord): void {
         })) {
           throw new Error('context correction command identity conflicts');
         }
-        assertContextCorrectionRecord({ record: correction });
         return;
       }
       assertReentryRecord(closure);
@@ -2287,14 +2110,6 @@ function assertClosureRecord(closure: ClosureRecord): void {
         if (closure.closureId !== conditionalReentryIdentity(closure.command)) {
           throw new Error('conditional reentry command identity conflicts');
         }
-        assertConditionalReentryRecord({
-          record: closure as ConditionalReentryRecord,
-          targetExecutionEpoch: closure.checkpointExecutionEpoch,
-          currentExecutionEpoch: closure.previousExecutionEpoch,
-          permissionRevision: closure.coreReentry.permissionRevision,
-          command: closure.command,
-          restoredContext: closure.restoredContext,
-        });
       }
       return;
     }

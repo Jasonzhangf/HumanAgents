@@ -1,10 +1,7 @@
 import {
-  assertEvidenceRef,
   canonicalJsonStringify,
   checkpointCommitIdentityV2,
   scopeDigest,
-  validateAdmittedTurn,
-  validateCheckpointReceiptRelationship,
   type AdmittedTurn,
   type AdmittedTurnIdentity,
   type CanonicalUtcInstant,
@@ -18,11 +15,7 @@ import {
   type RecoveryHoldFacts,
   type ScopeRef,
 } from '../../../contracts/src/index.js';
-import {
-  validateNativeSegmentSaveSourceV2,
-  type NativeSegmentSaveSourceV2,
-} from '../../../contracts/src/active-turn-segments.js';
-import { isCanonicalInstant } from '../../../contracts/src/time.js';
+import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import { activeTurnCommitId } from './active-turn-journal.js';
 
 /**
@@ -48,273 +41,6 @@ export class SemanticHistoryError extends Error {
 
 function fail(code: string, message: string): never {
   throw new SemanticHistoryError(code, message);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function assertPlainObject(value: unknown, label: string): asserts value is Record<string, unknown> {
-  if (!isPlainObject(value)) fail('semantic-history.input.invalid', `${label} must be a plain object`);
-}
-
-function assertExactKeys(
-  value: Record<string, unknown>,
-  required: readonly string[],
-  _optional: readonly string[],
-  label: string,
-): void {
-  for (const key of required) {
-    if (!Object.hasOwn(value, key)) fail('semantic-history.input.invalid', `${label} is missing ${key}`);
-  }
-}
-
-function assertNonEmptyString(value: unknown, label: string, code = 'semantic-history.input.invalid'): asserts value is string {
-  if (typeof value !== 'string' || !value.trim()) fail(code, `${label} must be a non-empty string`);
-}
-
-function assertPositiveSafeInteger(value: unknown, label: string, code = 'semantic-history.input.invalid'): asserts value is number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-    fail(code, `${label} must be a positive safe integer`);
-  }
-}
-
-function assertStringArray(value: unknown, label: string, unique = false): asserts value is readonly string[] {
-  if (!Array.isArray(value)) fail('semantic-history.input.invalid', `${label} must be an array`);
-  for (const entry of value) assertNonEmptyString(entry, label);
-  if (unique && new Set(value).size !== value.length) {
-    fail('semantic-history.input.invalid', `${label} must not contain duplicates`);
-  }
-}
-
-function assertScopedId(value: unknown, scope: 'organ' | 'task' | 'cycle' | 'operation' | 'checkpoint' | 'evidence', label: string): void {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['scope', 'value'], [], label);
-  if (value.scope !== scope) fail('semantic-history.input.invalid', `${label} must use ${scope} scope`);
-  assertNonEmptyString(value.value, `${label}.value`);
-}
-
-function assertScopeRefV1(value: unknown, label: string): asserts value is ScopeRef {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['organId'], ['taskId', 'cycleId', 'operationId'], label);
-  assertScopedId(value.organId, 'organ', `${label}.organId`);
-  if (Object.hasOwn(value, 'taskId')) assertScopedId(value.taskId, 'task', `${label}.taskId`);
-  if (Object.hasOwn(value, 'cycleId')) assertScopedId(value.cycleId, 'cycle', `${label}.cycleId`);
-  if (Object.hasOwn(value, 'operationId')) assertScopedId(value.operationId, 'operation', `${label}.operationId`);
-}
-
-function assertRawAssetV1(value: unknown, label: string): asserts value is RawAsset {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['ref', 'view'], [], label);
-  try {
-    assertEvidenceRef(value.ref as EvidenceRef);
-  } catch (error) {
-    fail('semantic-history.input.invalid', error instanceof Error ? error.message : `${label}.ref is invalid`);
-  }
-  assertPlainObject(value.view, `${label}.view`);
-  const kind = value.view.kind;
-  if (kind === 'content-part') {
-    const partIndex = value.view.partIndex;
-    if (typeof partIndex !== 'number' || !Number.isSafeInteger(partIndex) || partIndex < 0) {
-      fail('semantic-history.input.invalid', `${label}.view.partIndex must be a non-negative safe integer`);
-    }
-    return;
-  }
-  if (kind === 'utf8-text' || kind === 'arguments') return;
-  if (kind === 'text-field' && (value.view.field === 'text' || value.view.field === 'delta')) return;
-  if (kind === 'thinking-field' && (value.view.field === 'thinking' || value.view.field === 'signature')) return;
-  if (kind === 'reasoning-item' && (value.view.selector === 'item-text' || value.view.selector === 'summary')) return;
-  fail('semantic-history.input.invalid', `${label}.view kind is invalid`);
-}
-
-function assertEvidenceRefsV1(value: unknown, label: string): asserts value is readonly EvidenceRef[] {
-  if (!Array.isArray(value)) fail('semantic-history.input.invalid', `${label} must be an array`);
-  for (const evidence of value) {
-    try {
-      assertEvidenceRef(evidence as EvidenceRef);
-    } catch (error) {
-      fail('semantic-history.input.invalid', error instanceof Error ? error.message : `${label} entry is invalid`);
-    }
-  }
-}
-
-function assertTimeAuthorityV1(value: unknown, label: string): asserts value is CheckpointTimeAuthorityMetadata {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['source', 'owner', 'authorityRef'], [], label);
-  if (value.source !== 'harness') fail('semantic-history.input.invalid', `${label}.source must be harness`);
-  if (value.owner !== 'runtime-checkpoint-control-owner') {
-    fail('semantic-history.input.invalid', `${label}.owner is invalid`);
-  }
-  assertNonEmptyString(value.authorityRef, `${label}.authorityRef`);
-}
-
-function assertSha256DigestV1(value: unknown, label: string): asserts value is SemanticHistoryDigestV1 {
-  if (typeof value !== 'string' || !value.trim()) {
-    fail('semantic-history.input.invalid', `${label} must be a non-empty digest`);
-  }
-}
-
-function assertCanonicalInstantV1(value: unknown, label: string): asserts value is CanonicalUtcInstant {
-  if (!isCanonicalInstant(value)) fail('semantic-history.input.invalid', `${label} must be a canonical UTC instant`);
-}
-
-function assertFourPartSemanticViewV1(value: unknown, label = 'semantics'): asserts value is FourPartSemanticViewV1 {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['goal', 'actions', 'result', 'nextStep'], [], label);
-  assertNonEmptyString(value.goal, `${label}.goal`);
-  assertNonEmptyString(value.actions, `${label}.actions`);
-  assertNonEmptyString(value.result, `${label}.result`);
-  assertNonEmptyString(value.nextStep, `${label}.nextStep`);
-}
-
-function assertSemanticViewAcceptanceV1(value: unknown, label = 'acceptance'): asserts value is SemanticViewAcceptanceV1 {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['ownerId', 'acceptanceRef', 'sourceEvidenceRefs'], [], label);
-  assertNonEmptyString(value.ownerId, `${label}.ownerId`);
-  assertNonEmptyString(value.acceptanceRef, `${label}.acceptanceRef`);
-  assertEvidenceRefsV1(value.sourceEvidenceRefs, `${label}.sourceEvidenceRefs`);
-}
-
-function assertSemanticHistoryRecoveryV1(value: unknown, label = 'recovery'): asserts value is SemanticHistoryRecoveryV1 {
-  assertPlainObject(value, label);
-  assertExactKeys(
-    value,
-    ['recoveryStateRef', 'recoveryResponsibilityRef', 'unresolvedOperationRefs', 'laterErrorRefs'],
-    ['firstErrorRef'],
-    label,
-  );
-  assertNonEmptyString(value.recoveryStateRef, `${label}.recoveryStateRef`);
-  assertNonEmptyString(value.recoveryResponsibilityRef, `${label}.recoveryResponsibilityRef`);
-  assertStringArray(value.unresolvedOperationRefs, `${label}.unresolvedOperationRefs`, true);
-  assertStringArray(value.laterErrorRefs, `${label}.laterErrorRefs`, true);
-  if (Object.hasOwn(value, 'firstErrorRef')) assertNonEmptyString(value.firstErrorRef, `${label}.firstErrorRef`);
-}
-
-function assertSemanticAssetDescriptorV1(value: unknown, label = 'semanticAsset'): asserts value is SemanticAssetDescriptorV1 {
-  assertPlainObject(value, label);
-  assertExactKeys(value, ['assetId', 'digest', 'locator', 'size'], [], label);
-  if (typeof value.assetId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.assetId)) {
-    fail('semantic-history.input.invalid', `${label}.assetId is invalid`);
-  }
-  assertSha256DigestV1(value.digest, `${label}.digest`);
-  assertNonEmptyString(value.locator, `${label}.locator`);
-  if (typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0) {
-    fail('semantic-history.input.invalid', `${label}.size must be a non-negative safe integer`);
-  }
-}
-
-function assertAdmittedTurnIdentityV1(value: unknown, label = 'turn'): asserts value is AdmittedTurnIdentity {
-  assertPlainObject(value, label);
-  assertExactKeys(
-    value,
-    [
-      'turnId', 'workAssignmentRef', 'taskRef', 'scopeRef', 'cycleRef', 'inputRevision',
-      'directiveRevision', 'executionEpoch', 'runtimeBindingRef', 'permissionRevision',
-    ],
-    [],
-    label,
-  );
-  assertNonEmptyString(value.turnId, `${label}.turnId`);
-  assertNonEmptyString(value.workAssignmentRef, `${label}.workAssignmentRef`);
-  assertScopedId(value.taskRef, 'task', `${label}.taskRef`);
-  assertScopeRefV1(value.scopeRef, `${label}.scopeRef`);
-  assertScopedId(value.cycleRef, 'cycle', `${label}.cycleRef`);
-  assertPositiveSafeInteger(value.inputRevision, `${label}.inputRevision`);
-  assertPositiveSafeInteger(value.directiveRevision, `${label}.directiveRevision`);
-  assertPositiveSafeInteger(value.executionEpoch, `${label}.executionEpoch`);
-  assertNonEmptyString(value.runtimeBindingRef, `${label}.runtimeBindingRef`);
-  assertNonEmptyString(value.permissionRevision, `${label}.permissionRevision`);
-}
-
-function assertNativeSegmentSaveSourceV2(input: unknown, label: string): asserts input is NativeSegmentSaveSourceV2 {
-  try {
-    validateNativeSegmentSaveSourceV2(input);
-  } catch (error) {
-    fail('semantic-history.segment.invalid', error instanceof Error ? error.message : `${label} is invalid`);
-  }
-}
-
-function assertSemanticPhaseReceiptV1(
-  value: unknown,
-  expected?: { readonly phase?: SemanticPhase; readonly identity?: string },
-): asserts value is SemanticPhaseReceiptV1 {
-  assertPlainObject(value, 'phase receipt');
-  assertExactKeys(
-    value,
-    ['phase', 'commitIdentity', 'journalReceiptRef', 'journalSeq', 'recordDigest', 'committedAt', 'timeAuthority'],
-    [],
-    'phase receipt',
-  );
-  if (value.phase !== 'context-view' && value.phase !== 'history-publication') {
-    fail('semantic-history.phase.invalid', 'phase receipt phase is invalid');
-  }
-  if (expected?.phase !== undefined && value.phase !== expected.phase) {
-    fail('semantic-history.phase.mismatch', `phase receipt must be ${expected.phase}`);
-  }
-  assertNonEmptyString(value.commitIdentity, 'phase receipt commitIdentity');
-  if (expected?.identity !== undefined && value.commitIdentity !== expected.identity) {
-    fail('semantic-history.phase.identity-mismatch', 'phase receipt commit identity does not match the recomputed identity');
-  }
-  assertNonEmptyString(value.journalReceiptRef, 'phase receipt journalReceiptRef');
-  assertPositiveSafeInteger(value.journalSeq, 'phase receipt journalSeq');
-  assertSha256DigestV1(value.recordDigest, 'phase receipt recordDigest');
-  assertCanonicalInstantV1(value.committedAt, 'phase receipt committedAt');
-  assertTimeAuthorityV1(value.timeAuthority, 'phase receipt timeAuthority');
-}
-
-function assertAdoptedChildSourceV1(value: unknown, label = 'adoptedChildren entry'): asserts value is AdoptedChildSourceV1 {
-  assertPlainObject(value, label);
-  assertExactKeys(
-    value,
-    [
-      'parentTurn', 'invocationId', 'childTurnId', 'deliverySeq', 'adoptionCommitId',
-      'deliveryCommitId', 'kind', 'refinedDelivery', 'preCallCheckpointRef',
-    ],
-    ['postReviewCheckpointRef'],
-    label,
-  );
-  assertAdmittedTurnIdentityV1(value.parentTurn, `${label}.parentTurn`);
-  assertNonEmptyString(value.invocationId, `${label}.invocationId`);
-  assertNonEmptyString(value.childTurnId, `${label}.childTurnId`);
-  assertPositiveSafeInteger(value.deliverySeq, `${label}.deliverySeq`);
-  assertNonEmptyString(value.adoptionCommitId, `${label}.adoptionCommitId`);
-  assertNonEmptyString(value.deliveryCommitId, `${label}.deliveryCommitId`);
-  if (value.kind !== 'execution' && value.kind !== 'review') fail('semantic-history.input.invalid', `${label}.kind is invalid`);
-  assertRawAssetV1(value.refinedDelivery, `${label}.refinedDelivery`);
-  assertNonEmptyString(value.preCallCheckpointRef, `${label}.preCallCheckpointRef`);
-  if (Object.hasOwn(value, 'postReviewCheckpointRef')) {
-    if (value.kind !== 'review') {
-      fail('semantic-history.adoption.post-review-on-execution', `${label}.postReviewCheckpointRef requires a review invocation`);
-    }
-    assertNonEmptyString(value.postReviewCheckpointRef, `${label}.postReviewCheckpointRef`);
-    if (value.postReviewCheckpointRef === value.preCallCheckpointRef) {
-      fail('semantic-history.adoption.post-review-equals-pre-call', `${label} post-review checkpoint must differ from pre-call`);
-    }
-  }
-  if (value.adoptionCommitId !== adoptedChildAdoptionCommitIdV1(value.parentTurn.turnId, value.invocationId)) {
-    fail('semantic-history.adoption.commit-mismatch', `${label}.adoptionCommitId does not match the parent turn and invocation`);
-  }
-  if (value.deliveryCommitId !== adoptedChildDeliveryCommitIdV1(value.parentTurn.turnId, value.invocationId)) {
-    fail('semantic-history.adoption.commit-mismatch', `${label}.deliveryCommitId does not match the parent turn and invocation`);
-  }
-}
-
-function assertAdoptedChildSourceV2(value: unknown, label = 'adoptedChildren entry'): asserts value is AdoptedChildSourceV2 {
-  assertPlainObject(value, label);
-  assertExactKeys(
-    value,
-    [
-      'parentTurn', 'invocationId', 'childTurnId', 'deliverySeq', 'adoptionCommitId',
-      'deliveryCommitId', 'kind', 'refinedDelivery', 'preCallCheckpointRef', 'segmentId',
-    ],
-    ['postReviewCheckpointRef'],
-    label,
-  );
-  const { segmentId, ...v1 } = value;
-  assertNonEmptyString(segmentId, `${label}.segmentId`);
-  assertAdoptedChildSourceV1(v1, label);
 }
 
 function sameAdmittedTurnIdentity(left: AdmittedTurnIdentity, right: AdmittedTurnIdentity): boolean {
@@ -807,7 +533,6 @@ export interface CommittedSemanticCheckpointInputV2 {
 
 /** Explicit projection of the immutable semantic asset body. */
 export function projectSemanticAssetBodyV1(semantics: FourPartSemanticViewV1): SemanticAssetBodyV1 {
-  assertFourPartSemanticViewV1(semantics);
   return {
     version: 1,
     semantics: {
@@ -830,25 +555,19 @@ export async function semanticAssetDigestV1(semantics: FourPartSemanticViewV1): 
 
 /** Stable asset id derived from the actual content digest. */
 export function semanticAssetIdV1(digest: SemanticHistoryDigestV1): string {
-  assertSha256DigestV1(digest, 'semantic asset digest');
   return `semantic-view-v1-${digest.slice('sha256:'.length)}`;
 }
 
 export function adoptedChildAdoptionCommitIdV1(parentTurnId: string, invocationId: string): string {
-  assertNonEmptyString(parentTurnId, 'parentTurnId');
-  assertNonEmptyString(invocationId, 'invocationId');
   return activeTurnCommitId(parentTurnId, `adopted:${invocationId}`);
 }
 
 export function adoptedChildDeliveryCommitIdV1(parentTurnId: string, invocationId: string): string {
-  assertNonEmptyString(parentTurnId, 'parentTurnId');
-  assertNonEmptyString(invocationId, 'invocationId');
   return activeTurnCommitId(parentTurnId, `delivery:${invocationId}`);
 }
 
 /** Explicit AdmittedTurn identity projection; never a whole-object spread. */
 export function projectAdmittedTurnIdentityV1(turn: AdmittedTurn): AdmittedTurnIdentity {
-  validateAdmittedTurn(turn);
   return {
     turnId: turn.turnId,
     workAssignmentRef: turn.workAssignmentRef,
@@ -869,13 +588,6 @@ export function projectAdmittedTurnIdentityV1(turn: AdmittedTurn): AdmittedTurnI
 }
 
 export async function semanticHistoryKeyV1(input: SemanticHistoryKeyInputV1): Promise<SemanticHistoryKeyV1> {
-  assertAdmittedTurnIdentityV1(input.turn, 'key.turn');
-  assertPlainObject(input.checkpoint, 'key.checkpoint');
-  if (!Object.hasOwn(input.checkpoint, 'id') || !Object.hasOwn(input.checkpoint, 'scope')) {
-    fail('semantic-history.input.invalid', 'key.checkpoint requires id and scope');
-  }
-  assertScopedId(input.checkpoint.id, 'checkpoint', 'key.checkpoint.id');
-  assertScopeRefV1(input.checkpoint.scope, 'key.checkpoint.scope');
   const checkpointIdentity = await checkpointCommitIdentityV2({ checkpoint: input.checkpoint });
   return {
     version: 'semantic-history-key/v1',
@@ -897,14 +609,6 @@ export async function historyPublicationIdentityV1(input: SemanticHistoryKeyInpu
 export async function contextViewIntentDigestV1(
   input: SemanticContextViewIntentInputV1,
 ): Promise<SemanticHistoryDigestV1> {
-  assertAdmittedTurnIdentityV1(input.turn, 'viewIntent.turn');
-  assertSemanticViewAcceptanceV1(input.acceptance, 'viewIntent.acceptance');
-  assertSemanticAssetDescriptorV1(input.semanticAsset, 'viewIntent.semanticAsset');
-  assertEvidenceRefsV1(input.evidenceRefs, 'viewIntent.evidenceRefs');
-  assertSemanticHistoryRecoveryV1(input.recovery, 'viewIntent.recovery');
-  if (!Array.isArray(input.adoptedChildren)) fail('semantic-history.input.invalid', 'viewIntent.adoptedChildren must be an array');
-  for (const child of input.adoptedChildren) assertAdoptedChildSourceV1(child, 'viewIntent.adoptedChildren entry');
-  await assertTurnCheckpointRelationshipV1(input.turn, input.checkpoint);
   const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
   const tuple = [
     'humanagent.semantic-context-view-intent.v1',
@@ -922,15 +626,6 @@ export async function contextViewIntentDigestV1(
 export async function historyPublicationIntentDigestV1(
   input: SemanticHistoryPublicationIntentInputV1,
 ): Promise<SemanticHistoryDigestV1> {
-  assertAdmittedTurnIdentityV1(input.turn, 'publicationIntent.turn');
-  assertPlainObject(input.contextView, 'publicationIntent.contextView');
-  assertExactKeys(input.contextView, ['identity', 'receipt'], [], 'publicationIntent.contextView');
-  assertNonEmptyString(input.contextView.identity, 'publicationIntent.contextView.identity');
-  assertSemanticPhaseReceiptV1(input.contextView.receipt, { phase: 'context-view' });
-  if (input.contextView.receipt.commitIdentity !== input.contextView.identity) {
-    fail('semantic-history.phase.identity-mismatch', 'publicationIntent contextView receipt identity does not match its identity');
-  }
-  await assertTurnCheckpointRelationshipV1(input.turn, input.checkpoint);
   const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
   const tuple = [
     'humanagent.semantic-history-publication-intent.v1',
@@ -944,14 +639,6 @@ export async function historyPublicationIntentDigestV1(
 export async function contextViewIntentDigestV2(
   input: SemanticContextViewIntentInputV2,
 ): Promise<SemanticHistoryDigestV1> {
-  assertNativeSegmentSaveSourceV2(input.segment, 'viewIntent.segment');
-  await assertSegmentCheckpointRelationshipV2(input.segment, input.checkpoint);
-  assertSemanticViewAcceptanceV1(input.acceptance, 'viewIntent.acceptance');
-  assertSemanticAssetDescriptorV1(input.semanticAsset, 'viewIntent.semanticAsset');
-  assertEvidenceRefsV1(input.evidenceRefs, 'viewIntent.evidenceRefs');
-  assertSemanticHistoryRecoveryV1(input.recovery, 'viewIntent.recovery');
-  if (!Array.isArray(input.adoptedChildren)) fail('semantic-history.input.invalid', 'viewIntent.adoptedChildren must be an array');
-  for (const child of input.adoptedChildren) assertAdoptedChildSourceV2(child, 'viewIntent.adoptedChildren entry');
   const turn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
   const key = await semanticHistoryKeyV1({ turn, checkpoint: input.checkpoint.checkpoint });
   const tuple = [
@@ -971,20 +658,6 @@ export async function contextViewIntentDigestV2(
 export async function historyPublicationIntentDigestV2(
   input: SemanticHistoryPublicationIntentInputV2,
 ): Promise<SemanticHistoryDigestV1> {
-  assertAdmittedTurnIdentityV1(input.turn, 'publicationIntent.turn');
-  assertNativeSegmentSaveSourceV2(input.segment, 'publicationIntent.segment');
-  const originalTurn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
-  if (!sameAdmittedTurnIdentity(input.turn, originalTurn)) {
-    fail('semantic-history.segment.turn-mismatch', 'publication intent turn does not match the segment original admission');
-  }
-  await assertSegmentCheckpointRelationshipV2(input.segment, input.checkpoint);
-  assertPlainObject(input.contextView, 'publicationIntent.contextView');
-  assertExactKeys(input.contextView, ['identity', 'receipt'], [], 'publicationIntent.contextView');
-  assertNonEmptyString(input.contextView.identity, 'publicationIntent.contextView.identity');
-  assertSemanticPhaseReceiptV1(input.contextView.receipt, { phase: 'context-view' });
-  if (input.contextView.receipt.commitIdentity !== input.contextView.identity) {
-    fail('semantic-history.phase.identity-mismatch', 'publicationIntent contextView receipt identity does not match its identity');
-  }
   const key = await semanticHistoryKeyV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
   const tuple = [
     'humanagent.semantic-history-publication-intent.v2',
@@ -999,10 +672,6 @@ export async function historyPublicationIntentDigestV2(
 export async function buildSemanticContextViewBodyV1(
   input: SemanticContextViewBodyInputV1,
 ): Promise<SemanticContextViewBodyV1> {
-  await validateAcceptedSemanticViewInputV1(input.accepted);
-  assertSemanticAssetDescriptorV1(input.semanticAsset, 'viewBody.semanticAsset');
-  assertCanonicalInstantV1(input.committedAt, 'viewBody.committedAt');
-  assertTimeAuthorityV1(input.timeAuthority, 'viewBody.timeAuthority');
   const turn = projectAdmittedTurnIdentityV1(input.accepted.admittedTurn);
   const identity = await contextViewIdentityV1({ turn, checkpoint: input.accepted.checkpoint.checkpoint });
   const evidenceRefs = input.accepted.acceptance.sourceEvidenceRefs;
@@ -1049,8 +718,6 @@ export async function buildSemanticContextViewBodyV1(
 export async function buildSemanticHistoryPublicationBodyV1(
   input: SemanticHistoryPublicationBodyInputV1,
 ): Promise<SemanticHistoryPublicationBodyV1> {
-  assertCanonicalInstantV1(input.committedAt, 'publicationBody.committedAt');
-  assertTimeAuthorityV1(input.timeAuthority, 'publicationBody.timeAuthority');
   const identity = await historyPublicationIdentityV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
   const intentDigest = await historyPublicationIntentDigestV1({
     turn: input.turn,
@@ -1080,10 +747,6 @@ export async function buildSemanticHistoryPublicationBodyV1(
 export async function buildSemanticContextViewBodyV2(
   input: SemanticContextViewBodyInputV2,
 ): Promise<SemanticContextViewBodyV2> {
-  await validateAcceptedSemanticViewInputV2(input.accepted);
-  assertSemanticAssetDescriptorV1(input.semanticAsset, 'viewBody.semanticAsset');
-  assertCanonicalInstantV1(input.committedAt, 'viewBody.committedAt');
-  assertTimeAuthorityV1(input.timeAuthority, 'viewBody.timeAuthority');
   const turn = projectAdmittedTurnIdentityV1(input.accepted.segment.originalAdmittedTurn);
   const identity = await contextViewIdentityV1({ turn, checkpoint: input.accepted.checkpoint.checkpoint });
   const evidenceRefs = input.accepted.acceptance.sourceEvidenceRefs;
@@ -1131,15 +794,6 @@ export async function buildSemanticContextViewBodyV2(
 export async function buildSemanticHistoryPublicationBodyV2(
   input: SemanticHistoryPublicationBodyInputV2,
 ): Promise<SemanticHistoryPublicationBodyV2> {
-  assertAdmittedTurnIdentityV1(input.turn, 'publicationBody.turn');
-  assertNativeSegmentSaveSourceV2(input.segment, 'publicationBody.segment');
-  const originalTurn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
-  if (!sameAdmittedTurnIdentity(input.turn, originalTurn)) {
-    fail('semantic-history.segment.turn-mismatch', 'publication body turn does not match the segment original admission');
-  }
-  await assertSegmentCheckpointRelationshipV2(input.segment, input.checkpoint);
-  assertCanonicalInstantV1(input.committedAt, 'publicationBody.committedAt');
-  assertTimeAuthorityV1(input.timeAuthority, 'publicationBody.timeAuthority');
   const identity = await historyPublicationIdentityV1({ turn: input.turn, checkpoint: input.checkpoint.checkpoint });
   const intentDigest = await historyPublicationIntentDigestV2({
     turn: input.turn,
@@ -1168,403 +822,10 @@ export async function buildSemanticHistoryPublicationBodyV2(
   };
 }
 
-async function assertCheckpointRelationshipAgainstEpoch(
-  turn: AdmittedTurnIdentity,
-  relationship: CheckpointReceiptRelationshipV1,
-  expectedExecutionEpoch: number,
-): Promise<void> {
-  assertAdmittedTurnIdentityV1(turn, 'turn');
-  assertPlainObject(relationship, 'checkpoint relationship');
-  assertExactKeys(
-    relationship,
-    ['checkpoint', 'envelope', 'receipt', 'checkpointSeq', 'journalSeq', 'recordDigest'],
-    [],
-    'checkpoint relationship',
-  );
-  try {
-    await validateCheckpointReceiptRelationship(relationship);
-  } catch (error) {
-    fail('semantic-history.relationship.invalid', error instanceof Error ? error.message : 'checkpoint relationship is invalid');
-  }
-  const checkpoint = relationship.checkpoint;
-  if (!sameScopeRef(turn.scopeRef, checkpoint.scope)) {
-    fail('semantic-history.relationship.scope-mismatch', 'checkpoint scope does not match the admitted turn scope');
-  }
-  if (!checkpoint.scope.taskId || checkpoint.scope.taskId.value !== turn.taskRef.value) {
-    fail('semantic-history.relationship.task-mismatch', 'checkpoint scope task does not match the admitted turn task');
-  }
-  if (!checkpoint.scope.cycleId
-    || checkpoint.scope.cycleId.value !== turn.cycleRef.value
-    || checkpoint.cycleId.value !== turn.cycleRef.value) {
-    fail('semantic-history.relationship.cycle-mismatch', 'checkpoint cycle does not match the admitted turn cycle');
-  }
-  if (checkpoint.executionEpoch !== expectedExecutionEpoch) {
-    fail('semantic-history.relationship.epoch-mismatch', 'checkpoint execution epoch does not match the expected execution epoch');
-  }
-  if (checkpoint.directiveRevision !== turn.directiveRevision) {
-    fail('semantic-history.relationship.directive-mismatch', 'checkpoint directive revision does not match the admitted turn');
-  }
-  const recomputed = await checkpointCommitIdentityV2({ checkpoint });
-  if (relationship.envelope.identity !== recomputed) {
-    fail('semantic-history.relationship.identity-mismatch', 'checkpoint identity cannot be recomputed from its id and scope');
-  }
-}
-
-export async function assertTurnCheckpointRelationshipV1(
-  turn: AdmittedTurnIdentity,
-  relationship: CheckpointReceiptRelationshipV1,
-): Promise<void> {
-  await assertCheckpointRelationshipAgainstEpoch(turn, relationship, turn.executionEpoch);
-}
-
-/**
- * Current-segment checkpoint relationship. Scope, task, cycle and directive
- * reuse the neutral v1 checks. The execution epoch is the opened segment
- * binding epoch, not the original admission epoch.
- */
-export async function assertSegmentCheckpointRelationshipV2(
-  segment: NativeSegmentSaveSourceV2,
-  relationship: CheckpointReceiptRelationshipV1,
-): Promise<void> {
-  assertNativeSegmentSaveSourceV2(segment, 'segment source');
-  const original = segment.originalAdmittedTurn;
-  const opened = segment.opened;
-  const turn = projectAdmittedTurnIdentityV1(original);
-  if (opened.businessTurnRef.businessTurnId !== segment.originalBusinessTurnRef.businessTurnId) {
-    fail('semantic-history.segment.business-turn-mismatch', 'opened segment does not reference the original business turn');
-  }
-  if (!sameScopeRef(opened.binding.scope, original.scopeRef)) {
-    fail('semantic-history.segment.scope-mismatch', 'opened segment scope does not match the original admission scope');
-  }
-  if (opened.binding.assignment.taskId.value !== original.taskRef.value) {
-    fail('semantic-history.segment.task-mismatch', 'opened segment assignment task does not match the original admission task');
-  }
-  if (opened.binding.assignment.executionEpoch !== original.executionEpoch) {
-    fail('semantic-history.segment.assignment-epoch-mismatch', 'opened segment assignment must keep the original admission execution epoch');
-  }
-  if (opened.binding.execution.executionEpoch <= original.executionEpoch) {
-    fail('semantic-history.segment.epoch-not-advanced', 'opened segment execution epoch must advance past the original admission');
-  }
-  await assertCheckpointRelationshipAgainstEpoch(turn, relationship, opened.binding.execution.executionEpoch);
-}
-
-export function assertSegmentOriginalTurnIdentityV2(
-  segment: NativeSegmentSaveSourceV2,
-  turn: AdmittedTurnIdentity,
-): void {
-  assertAdmittedTurnIdentityV1(turn, 'turn');
-  assertNativeSegmentSaveSourceV2(segment, 'segment source');
-  const originalTurn = projectAdmittedTurnIdentityV1(segment.originalAdmittedTurn);
-  if (!sameAdmittedTurnIdentity(turn, originalTurn)) {
-    fail('semantic-history.segment.turn-mismatch', 'turn does not match the segment original admission');
-  }
-}
-
-export async function validateAcceptedSemanticViewInputV1(input: AcceptedSemanticViewInputV1): Promise<void> {
-  assertPlainObject(input, 'accepted semantic view input');
-  assertExactKeys(
-    input,
-    ['version', 'admittedTurn', 'checkpoint', 'acceptance', 'semantics', 'adoptedChildren', 'recovery'],
-    [],
-    'accepted semantic view input',
-  );
-  if (input.version !== 1) fail('semantic-history.input.version', 'accepted semantic view input version must be 1');
-  try {
-    validateAdmittedTurn(input.admittedTurn);
-  } catch (error) {
-    fail('semantic-history.input.invalid', error instanceof Error ? error.message : 'admitted turn is invalid');
-  }
-  const turn = projectAdmittedTurnIdentityV1(input.admittedTurn);
-  await assertTurnCheckpointRelationshipV1(turn, input.checkpoint);
-  assertSemanticViewAcceptanceV1(input.acceptance);
-  assertFourPartSemanticViewV1(input.semantics);
-  if (!Array.isArray(input.adoptedChildren)) fail('semantic-history.input.invalid', 'adoptedChildren must be an array');
-  for (const child of input.adoptedChildren) {
-    assertAdoptedChildSourceV1(child);
-    if (!sameAdmittedTurnIdentity(child.parentTurn, turn)) {
-      fail('semantic-history.adoption.parent-mismatch', 'adopted child parent turn does not match the accepted view turn');
-    }
-  }
-  assertSemanticHistoryRecoveryV1(input.recovery);
-  if (input.recovery.recoveryStateRef !== input.admittedTurn.recoveryStateRef) {
-    fail('semantic-history.recovery.state-mismatch', 'recovery state reference does not match the admitted turn');
-  }
-}
-
-export async function validateAcceptedSemanticViewInputV2(input: AcceptedSemanticViewInputV2): Promise<void> {
-  assertPlainObject(input, 'accepted semantic view input v2');
-  assertExactKeys(
-    input,
-    ['version', 'segment', 'checkpoint', 'acceptance', 'semantics', 'adoptedChildren', 'recovery'],
-    [],
-    'accepted semantic view input v2',
-  );
-  if (input.version !== 2) fail('semantic-history.input.version', 'accepted semantic view input version must be 2');
-  assertNativeSegmentSaveSourceV2(input.segment, 'accepted semantic view input segment');
-  await assertSegmentCheckpointRelationshipV2(input.segment, input.checkpoint);
-  assertSemanticViewAcceptanceV1(input.acceptance);
-  assertFourPartSemanticViewV1(input.semantics);
-  if (!Array.isArray(input.adoptedChildren)) fail('semantic-history.input.invalid', 'adoptedChildren must be an array');
-  const turn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
-  for (const child of input.adoptedChildren) {
-    assertAdoptedChildSourceV2(child);
-    if (!sameAdmittedTurnIdentity(child.parentTurn, turn)) {
-      fail('semantic-history.adoption.parent-mismatch', 'adopted child parent turn does not match the original admission');
-    }
-    if (child.segmentId !== input.segment.opened.segmentId) {
-      fail('semantic-history.adoption.segment-mismatch', 'adopted child segment selector does not match the opened segment');
-    }
-  }
-  assertSemanticHistoryRecoveryV1(input.recovery);
-}
-
-export function validateSemanticHistoryExactLookupV1(input: SemanticHistoryExactLookupV1): void {
-  assertPlainObject(input, 'semantic history exact lookup');
-  assertExactKeys(input, ['scope', 'checkpoint', 'publicationReceiptRef'], [], 'semantic history exact lookup');
-  assertScopeRefV1(input.scope, 'exact lookup scope');
-  assertPlainObject(input.checkpoint, 'exact lookup checkpoint');
-  assertExactKeys(input.checkpoint, ['id', 'scope'], [], 'exact lookup checkpoint');
-  assertScopedId(input.checkpoint.id, 'checkpoint', 'exact lookup checkpoint.id');
-  assertScopeRefV1(input.checkpoint.scope, 'exact lookup checkpoint.scope');
-  if (!sameScopeRef(input.scope, input.checkpoint.scope)) {
-    fail('semantic-history.lookup.scope-mismatch', 'exact lookup scope does not match the checkpoint scope');
-  }
-  if (typeof input.publicationReceiptRef !== 'string'
-    || !/^humanagent:\/\/journal-record\/v1\/[^/]+\/\d+\/[^/]+$/.test(input.publicationReceiptRef)) {
-    fail('semantic-history.lookup.receipt-invalid', 'publicationReceiptRef must be an actual Journal receipt reference');
-  }
-}
-
-export async function validateSemanticPhaseReceiptV1(
-  receipt: SemanticPhaseReceiptV1,
-  expected: { readonly phase: SemanticPhase; readonly identity?: string; readonly scope: ScopeRef },
-): Promise<void> {
-  assertSemanticPhaseReceiptV1(receipt, expected);
-  assertScopeRefV1(expected.scope, 'phase receipt scope');
-  const scopeHash = await scopeDigest(expected.scope);
-  const expectedRef = `humanagent://journal-record/v1/${scopeHash}/${receipt.journalSeq}/${receipt.recordDigest.slice('sha256:'.length)}`;
-  if (receipt.journalReceiptRef !== expectedRef) {
-    fail('semantic-history.phase.receipt-mismatch', 'phase receipt reference does not match scope, sequence, and digest');
-  }
-}
-
-export async function validateSemanticContextViewBodyV1(value: unknown): Promise<void> {
-  assertPlainObject(value, 'context view body');
-  assertExactKeys(
-    value,
-    ['kind', 'version', 'identity', 'intentDigest', 'committedAt', 'timeAuthority', 'turn', 'checkpoint',
-      'acceptance', 'semanticAsset', 'adoptedChildren', 'evidenceRefs', 'recovery'],
-    [],
-    'context view body',
-  );
-  if (value.kind !== 'native-semantic-context-view') fail('semantic-history.body.kind', 'context view body kind is invalid');
-  if (value.version !== 1) fail('semantic-history.body.version', 'context view body version must be 1');
-  assertAdmittedTurnIdentityV1(value.turn, 'context view body turn');
-  assertSemanticViewAcceptanceV1(value.acceptance, 'context view body acceptance');
-  assertSemanticAssetDescriptorV1(value.semanticAsset, 'context view body semanticAsset');
-  assertEvidenceRefsV1(value.evidenceRefs, 'context view body evidenceRefs');
-  assertSemanticHistoryRecoveryV1(value.recovery, 'context view body recovery');
-  assertCanonicalInstantV1(value.committedAt, 'context view body committedAt');
-  assertTimeAuthorityV1(value.timeAuthority, 'context view body timeAuthority');
-  assertSha256DigestV1(value.intentDigest, 'context view body intentDigest');
-  if (!Array.isArray(value.adoptedChildren)) fail('semantic-history.input.invalid', 'context view body adoptedChildren must be an array');
-  for (const child of value.adoptedChildren) assertAdoptedChildSourceV1(child, 'context view body adoptedChildren entry');
-  const turn = value.turn as AdmittedTurnIdentity;
-  const relationship = value.checkpoint as CheckpointReceiptRelationshipV1;
-  await assertTurnCheckpointRelationshipV1(turn, relationship);
-  const identity = await contextViewIdentityV1({ turn, checkpoint: relationship.checkpoint });
-  if (value.identity !== identity) fail('semantic-history.body.identity-mismatch', 'context view body identity does not match its turn and checkpoint');
-  const intentDigest = await contextViewIntentDigestV1({
-    turn,
-    checkpoint: relationship,
-    acceptance: value.acceptance as SemanticViewAcceptanceV1,
-    semanticAsset: value.semanticAsset as SemanticAssetDescriptorV1,
-    adoptedChildren: value.adoptedChildren as readonly AdoptedChildSourceV1[],
-    evidenceRefs: value.evidenceRefs as readonly EvidenceRef[],
-    recovery: value.recovery as SemanticHistoryRecoveryV1,
-  });
-  if (value.intentDigest !== intentDigest) fail('semantic-history.body.intent-mismatch', 'context view body intent digest does not match its facts');
-}
-
-export async function validateSemanticContextViewBodyV2(value: unknown): Promise<void> {
-  assertPlainObject(value, 'context view body');
-  assertExactKeys(
-    value,
-    ['kind', 'version', 'identity', 'intentDigest', 'committedAt', 'timeAuthority', 'turn', 'segment', 'checkpoint',
-      'acceptance', 'semanticAsset', 'adoptedChildren', 'evidenceRefs', 'recovery'],
-    [],
-    'context view body',
-  );
-  if (value.kind !== 'native-semantic-context-view') fail('semantic-history.body.kind', 'context view body kind is invalid');
-  if (value.version !== 2) fail('semantic-history.body.version', 'context view body version must be 2');
-  assertAdmittedTurnIdentityV1(value.turn, 'context view body turn');
-  assertNativeSegmentSaveSourceV2(value.segment, 'context view body segment');
-  const originalTurn = projectAdmittedTurnIdentityV1(value.segment.originalAdmittedTurn);
-  if (!sameAdmittedTurnIdentity(value.turn, originalTurn)) {
-    fail('semantic-history.segment.turn-mismatch', 'context view body turn does not match the segment original admission');
-  }
-  assertSemanticViewAcceptanceV1(value.acceptance, 'context view body acceptance');
-  assertSemanticAssetDescriptorV1(value.semanticAsset, 'context view body semanticAsset');
-  assertEvidenceRefsV1(value.evidenceRefs, 'context view body evidenceRefs');
-  assertSemanticHistoryRecoveryV1(value.recovery, 'context view body recovery');
-  assertCanonicalInstantV1(value.committedAt, 'context view body committedAt');
-  assertTimeAuthorityV1(value.timeAuthority, 'context view body timeAuthority');
-  assertSha256DigestV1(value.intentDigest, 'context view body intentDigest');
-  if (!Array.isArray(value.adoptedChildren)) fail('semantic-history.input.invalid', 'context view body adoptedChildren must be an array');
-  for (const child of value.adoptedChildren) {
-    assertAdoptedChildSourceV2(child, 'context view body adoptedChildren entry');
-    if (child.segmentId !== value.segment.opened.segmentId) {
-      fail('semantic-history.adoption.segment-mismatch', 'context view body adopted child segment selector does not match the opened segment');
-    }
-  }
-  const turn = value.turn as AdmittedTurnIdentity;
-  const relationship = value.checkpoint as CheckpointReceiptRelationshipV1;
-  await assertSegmentCheckpointRelationshipV2(value.segment, relationship);
-  const identity = await contextViewIdentityV1({ turn, checkpoint: relationship.checkpoint });
-  if (value.identity !== identity) fail('semantic-history.body.identity-mismatch', 'context view body identity does not match its turn and checkpoint');
-  const intentDigest = await contextViewIntentDigestV2({
-    segment: value.segment,
-    checkpoint: relationship,
-    acceptance: value.acceptance as SemanticViewAcceptanceV1,
-    semanticAsset: value.semanticAsset as SemanticAssetDescriptorV1,
-    adoptedChildren: value.adoptedChildren as readonly AdoptedChildSourceV2[],
-    evidenceRefs: value.evidenceRefs as readonly EvidenceRef[],
-    recovery: value.recovery as SemanticHistoryRecoveryV1,
-  });
-  if (value.intentDigest !== intentDigest) fail('semantic-history.body.intent-mismatch', 'context view body intent digest does not match its facts');
-}
-
-export async function validateSemanticContextViewBody(value: unknown): Promise<void> {
-  assertPlainObject(value, 'context view body');
-  if (value.version === 1) {
-    await validateSemanticContextViewBodyV1(value);
-    return;
-  }
-  if (value.version === 2) {
-    await validateSemanticContextViewBodyV2(value);
-    return;
-  }
-  fail('semantic-history.body.version', 'context view body version must be 1 or 2');
-}
-
-export async function validateSemanticHistoryPublicationBodyV1(value: unknown): Promise<void> {
-  assertPlainObject(value, 'history publication body');
-  assertExactKeys(
-    value,
-    ['kind', 'version', 'identity', 'intentDigest', 'committedAt', 'timeAuthority', 'turn', 'checkpoint', 'contextView'],
-    [],
-    'history publication body',
-  );
-  if (value.kind !== 'native-semantic-history-publication') {
-    fail('semantic-history.body.kind', 'history publication body kind is invalid');
-  }
-  if (value.version !== 1) fail('semantic-history.body.version', 'history publication body version must be 1');
-  assertAdmittedTurnIdentityV1(value.turn, 'history publication body turn');
-  assertCanonicalInstantV1(value.committedAt, 'history publication body committedAt');
-  assertTimeAuthorityV1(value.timeAuthority, 'history publication body timeAuthority');
-  assertSha256DigestV1(value.intentDigest, 'history publication body intentDigest');
-  assertPlainObject(value.contextView, 'history publication body contextView');
-  assertExactKeys(value.contextView, ['identity', 'receipt'], [], 'history publication body contextView');
-  assertNonEmptyString(value.contextView.identity, 'history publication body contextView.identity');
-  assertSemanticPhaseReceiptV1(value.contextView.receipt, { phase: 'context-view' });
-  if (value.contextView.receipt.commitIdentity !== value.contextView.identity) {
-    fail('semantic-history.phase.identity-mismatch', 'history publication body contextView receipt identity does not match its identity');
-  }
-  const turn = value.turn as AdmittedTurnIdentity;
-  const relationship = value.checkpoint as CheckpointReceiptRelationshipV1;
-  await assertTurnCheckpointRelationshipV1(turn, relationship);
-  const identity = await historyPublicationIdentityV1({ turn, checkpoint: relationship.checkpoint });
-  if (value.identity !== identity) fail('semantic-history.body.identity-mismatch', 'history publication body identity does not match its turn and checkpoint');
-  const contextView = value.contextView as SemanticHistoryPublicationBodyV1['contextView'];
-  const intentDigest = await historyPublicationIntentDigestV1({ turn, checkpoint: relationship, contextView });
-  if (value.intentDigest !== intentDigest) fail('semantic-history.body.intent-mismatch', 'history publication body intent digest does not match its facts');
-}
-
-export async function validateSemanticHistoryPublicationBodyV2(value: unknown): Promise<void> {
-  assertPlainObject(value, 'history publication body');
-  assertExactKeys(
-    value,
-    ['kind', 'version', 'identity', 'intentDigest', 'committedAt', 'timeAuthority', 'turn', 'segment', 'checkpoint', 'contextView'],
-    [],
-    'history publication body',
-  );
-  if (value.kind !== 'native-semantic-history-publication') {
-    fail('semantic-history.body.kind', 'history publication body kind is invalid');
-  }
-  if (value.version !== 2) fail('semantic-history.body.version', 'history publication body version must be 2');
-  assertAdmittedTurnIdentityV1(value.turn, 'history publication body turn');
-  assertNativeSegmentSaveSourceV2(value.segment, 'history publication body segment');
-  const originalTurn = projectAdmittedTurnIdentityV1(value.segment.originalAdmittedTurn);
-  if (!sameAdmittedTurnIdentity(value.turn, originalTurn)) {
-    fail('semantic-history.segment.turn-mismatch', 'history publication body turn does not match the segment original admission');
-  }
-  assertCanonicalInstantV1(value.committedAt, 'history publication body committedAt');
-  assertTimeAuthorityV1(value.timeAuthority, 'history publication body timeAuthority');
-  assertSha256DigestV1(value.intentDigest, 'history publication body intentDigest');
-  assertPlainObject(value.contextView, 'history publication body contextView');
-  assertExactKeys(value.contextView, ['identity', 'receipt'], [], 'history publication body contextView');
-  assertNonEmptyString(value.contextView.identity, 'history publication body contextView.identity');
-  assertSemanticPhaseReceiptV1(value.contextView.receipt, { phase: 'context-view' });
-  if (value.contextView.receipt.commitIdentity !== value.contextView.identity) {
-    fail('semantic-history.phase.identity-mismatch', 'history publication body contextView receipt identity does not match its identity');
-  }
-  const turn = value.turn as AdmittedTurnIdentity;
-  const relationship = value.checkpoint as CheckpointReceiptRelationshipV1;
-  await assertSegmentCheckpointRelationshipV2(value.segment, relationship);
-  const identity = await historyPublicationIdentityV1({ turn, checkpoint: relationship.checkpoint });
-  if (value.identity !== identity) fail('semantic-history.body.identity-mismatch', 'history publication body identity does not match its turn and checkpoint');
-  const contextView = value.contextView as SemanticHistoryPublicationBodyV2['contextView'];
-  const intentDigest = await historyPublicationIntentDigestV2({
-    turn,
-    segment: value.segment,
-    checkpoint: relationship,
-    contextView,
-  });
-  if (value.intentDigest !== intentDigest) fail('semantic-history.body.intent-mismatch', 'history publication body intent digest does not match its facts');
-}
-
-export async function validateSemanticHistoryPublicationBody(value: unknown): Promise<void> {
-  assertPlainObject(value, 'history publication body');
-  if (value.version === 1) {
-    await validateSemanticHistoryPublicationBodyV1(value);
-    return;
-  }
-  if (value.version === 2) {
-    await validateSemanticHistoryPublicationBodyV2(value);
-    return;
-  }
-  fail('semantic-history.body.version', 'history publication body version must be 1 or 2');
-}
 
 export async function projectCommittedSemanticCheckpointV1(
   input: CommittedSemanticCheckpointInputV1,
 ): Promise<CommittedSemanticCheckpointV1> {
-  assertPlainObject(input, 'committed semantic checkpoint input');
-  assertAdmittedTurnIdentityV1(input.turn, 'committed checkpoint turn');
-  assertFourPartSemanticViewV1(input.semantics, 'committed checkpoint semantics');
-  assertEvidenceRefsV1(input.evidenceRefs, 'committed checkpoint evidenceRefs');
-  assertSemanticHistoryRecoveryV1(input.recovery, 'committed checkpoint recovery');
-  if (!Array.isArray(input.adoptedChildren)) fail('semantic-history.input.invalid', 'committed checkpoint adoptedChildren must be an array');
-  for (const child of input.adoptedChildren) assertAdoptedChildSourceV1(child, 'committed checkpoint adoptedChildren entry');
-  await assertTurnCheckpointRelationshipV1(input.turn, input.checkpoint);
-  const expectedViewIdentity = await contextViewIdentityV1({
-    turn: input.turn,
-    checkpoint: input.checkpoint.checkpoint,
-  });
-  const expectedPublicationIdentity = await historyPublicationIdentityV1({
-    turn: input.turn,
-    checkpoint: input.checkpoint.checkpoint,
-  });
-  await validateSemanticPhaseReceiptV1(input.contextView, {
-    phase: 'context-view',
-    identity: expectedViewIdentity,
-    scope: input.checkpoint.checkpoint.scope,
-  });
-  await validateSemanticPhaseReceiptV1(input.historyPublication, {
-    phase: 'history-publication',
-    identity: expectedPublicationIdentity,
-    scope: input.checkpoint.checkpoint.scope,
-  });
   if (input.contextView.journalReceiptRef === input.historyPublication.journalReceiptRef
     || input.contextView.journalSeq === input.historyPublication.journalSeq) {
     fail('semantic-history.phase.shared-receipt', 'context-view and history-publication must be different durable records');
@@ -1602,42 +863,6 @@ export async function projectCommittedSemanticCheckpointV1(
 export async function projectCommittedSemanticCheckpointV2(
   input: CommittedSemanticCheckpointInputV2,
 ): Promise<CommittedSemanticCheckpointV2> {
-  assertPlainObject(input, 'committed semantic checkpoint input v2');
-  assertAdmittedTurnIdentityV1(input.turn, 'committed checkpoint turn');
-  assertNativeSegmentSaveSourceV2(input.segment, 'committed checkpoint segment');
-  const originalTurn = projectAdmittedTurnIdentityV1(input.segment.originalAdmittedTurn);
-  if (!sameAdmittedTurnIdentity(input.turn, originalTurn)) {
-    fail('semantic-history.segment.turn-mismatch', 'committed checkpoint turn does not match the segment original admission');
-  }
-  assertFourPartSemanticViewV1(input.semantics, 'committed checkpoint semantics');
-  assertEvidenceRefsV1(input.evidenceRefs, 'committed checkpoint evidenceRefs');
-  assertSemanticHistoryRecoveryV1(input.recovery, 'committed checkpoint recovery');
-  if (!Array.isArray(input.adoptedChildren)) fail('semantic-history.input.invalid', 'committed checkpoint adoptedChildren must be an array');
-  for (const child of input.adoptedChildren) {
-    assertAdoptedChildSourceV2(child, 'committed checkpoint adoptedChildren entry');
-    if (child.segmentId !== input.segment.opened.segmentId) {
-      fail('semantic-history.adoption.segment-mismatch', 'committed checkpoint adopted child segment selector does not match the opened segment');
-    }
-  }
-  await assertSegmentCheckpointRelationshipV2(input.segment, input.checkpoint);
-  const expectedViewIdentity = await contextViewIdentityV1({
-    turn: input.turn,
-    checkpoint: input.checkpoint.checkpoint,
-  });
-  const expectedPublicationIdentity = await historyPublicationIdentityV1({
-    turn: input.turn,
-    checkpoint: input.checkpoint.checkpoint,
-  });
-  await validateSemanticPhaseReceiptV1(input.contextView, {
-    phase: 'context-view',
-    identity: expectedViewIdentity,
-    scope: input.checkpoint.checkpoint.scope,
-  });
-  await validateSemanticPhaseReceiptV1(input.historyPublication, {
-    phase: 'history-publication',
-    identity: expectedPublicationIdentity,
-    scope: input.checkpoint.checkpoint.scope,
-  });
   if (input.contextView.journalReceiptRef === input.historyPublication.journalReceiptRef
     || input.contextView.journalSeq === input.historyPublication.journalSeq) {
     fail('semantic-history.phase.shared-receipt', 'context-view and history-publication must be different durable records');

@@ -1,0 +1,35 @@
+# HumanAgent MVP 大块结构性消融审计与 Checklist（2026-11-30）
+
+- 基线：`origin/main` @ `2f87c1bc4`（`packages/` 共 **182,074 行 / 374 个 `.ts` 文件**）
+- 原则：**从大往小按整块模块裁撤**，严格保留 MVP 不可触碰红线（唯一 owner 分层、控制/业务隔离、`~/.humanagent` 单一 Organ Journal 真源、steer 标准停止、最多 10 次同任务退避重试、显式/隐式 Brain 与 RCC 4444 直连、`context-events`/`filesystem`/`config`/`jsonl` 基础能力），同步精简或重写绑定旧中间态/旧内部协议的测试。
+
+---
+
+## 一、全仓 7 大消融模块与进度 Checklist
+
+- [ ] **第 1 刀：五阶段 Checkpoint + Segment 续跑 + Semantic History 折叠**（基线 **24,761 行 / 54 文件** → Phase 1 已净减 **-1,095 行**至 **23,666 行**，目标净减 **-18,000 ~ -20,000 行**）
+  - Phase 1 已完成：裁撤 `semantic-history.ts` 内部反射校验器、`conditional-reentry.ts` 内部校验器、统一 `createJsonlNativeTurnSave`（删除重复 `createJsonlNativeSegmentSave`）、消除 `native-save-contract.ts` / `checkpoint-journal.ts` 同进程整树 `canonicalJsonStringify` 自比对。
+  - 剩余待切：`checkpoint-journal.ts`、`reentry-current-facts.ts`、`active-turn.ts`、`native-recovery-assets.ts`、`boundary-save.ts`、`native-save-progress.ts` 等五跳状态机与 V1/V2 物理分片续跑核心（需同步精简/重写 `cold-execution-resume-public-consumer.test.ts` 等旧五阶段测试）。
+  - 核心对象：`checkpoint-journal.ts`(2,839)、`semantic-history.ts`(1,674)、`reentry-current-facts.ts`(1,368)、`active-turn.ts`(1,265)、`active-turn-context.ts`(1,144)、`native-recovery-assets.ts`(929)、`contracts/active-turn-context.ts`(906)、`semantic-turn-context-reader.ts`(845)、`conditional-reentry.ts`(802)、`contracts/active-turn-segments.ts`(779)、`effect-ledger-recovery.ts`(743)、`closure.ts`(705)、`native-default-composition.ts`(396)、`native-save-contract.ts`(386)、`boundary-save.ts`(317)、`native-save-progress.ts`(239) 等。
+  - 目标形态：裁撤五跳分布式提交状态机（`recovery-assets`→`checkpoint`→`closure`→`context-view`→`history-publication`）与 V1/V2 物理分片续跑，收敛为「写不可变资产 + 单次原子写 Checkpoint/恢复状态」。
+- [ ] **第 2 刀：`ui-runtime` 巨石门面 + 平行回放 + 预备停止链**（当前 **41,297 行 / 22 文件**，目标净减 **-18,000 ~ -22,000 行**）
+  - 核心对象：`service.ts`(12,552)、`coordinator.ts`(9,849)、`server.ts`(3,308)、`execution-composition.ts`(2,060)、`agent-activity.ts`(1,690)、`prepared-execution-stop.ts`(1,566)、`agent-activity-read.ts`(1,358)。
+- [ ] **第 3 刀：显式 Brain 双层镜像账本 + Helper + C07 结束仪式**（当前 **16,984 行 / 23 文件**，目标净减 **-11,000 ~ -12,000 行**）
+  - 核心对象：`interaction-parent-turn-raw.ts`(2,405)、`explicit-brain-runtime.ts`(2,380)、`explicit-intake.ts`(1,757)、`interaction-parent-turn-journal.ts`(1,283)、`interaction-helper-journal.ts`(888)、`router.ts`(1,108)。
+- [ ] **第 4 刀：Child Producer / Inspection / Review / I2 History 编排栈**（当前 **15,993 行 / 35 文件**，目标净减 **-10,000 ~ -12,000 行**）
+  - 核心对象：`child-producer.ts`(2,455)、`orchestration/manager.ts`(1,891)、`inspection-runtime-helpers.ts`(1,135)、`runtime-pool.ts`(765)、`inspection-turn-boundary.ts`(723)、`i2-history.ts`(704)。
+- [ ] **第 5 刀：独立 Memory 子系统（记忆 Agent / 自动 Patch / 边界事件消费）**（当前 **11,847 行 / 11 文件**，目标净减 **-9,000 ~ -11,000 行**）
+  - 核心对象：`memory-runtime.ts`(3,291)、`runtime/memory/agent.ts`(1,914)、`adapters/memory/index.ts`(1,778)、`runtime/memory/index.ts`(1,578)、`memory-composition.ts`(1,317)、`runtime/memory/events.ts`(1,168)。
+- [ ] **第 6 刀：通用 Agent-Loop / 13 节点注册表 / 自建 EventBus / 7 层 Tool Gateway & Hand**（当前 **19,071 行 / 75 文件**，目标净减 **-10,000 ~ -13,000 行**）
+  - 核心对象：`agent-loop/runtime.ts`(2,216)、`gateway/gateway.ts`(1,494)、`events/coordinator.ts`(922)、`operation-control-journal.ts`(827)、`agent-io/request.ts`(791)、`nodes/agent-runtime.ts`(703)、`hand-runtime.ts`(526)。
+- [ ] **第 7 刀：分布式风格 Scheduler / Subscription + 重型 CLI/Supervisor/AccessControl + 膨胀契约**（当前 **25,000+ 行**，目标净减 **-14,000 ~ -18,000 行**）
+  - 核心对象：`cli.ts`(2,728)、`contracts/tool-execution.ts`(2,142)、`supervisor.ts`(1,625)、`subscriptions/index.ts`(1,122)、`core/subscription.ts`(921)、`closed-turn-planner-call.ts`(861)、`occurrence-consumer.ts`(799)、`access-control.ts`(750)、`agent-operation.ts`(696)。
+
+---
+
+## 二、每刀完成后的重评估记录
+
+| 刀次 | 合入 Commit | 消融前 `packages/` LOC | 消融后 `packages/` LOC | 本刀净减 | 验证门禁 |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| 基线 | `2f87c1bc4` | 182,074 | 182,074 | 0 | 全量测试 + `appsdk verify .` |
+| 第 1 刀（Phase 1） | _待合入_ | 182,074 | 180,979 | -1,095 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` |

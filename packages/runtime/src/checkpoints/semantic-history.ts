@@ -4,14 +4,7 @@ import type {
 } from '../../../contracts/src/index.js';
 import type { NativeSegmentSaveSourceV2 } from '../../../contracts/src/active-turn-segments.js';
 import {
-  assertSegmentCheckpointRelationshipV2,
-  assertSegmentOriginalTurnIdentityV2,
-  assertTurnCheckpointRelationshipV1,
   SemanticHistoryError,
-  validateAcceptedSemanticViewInputV2,
-  validateAcceptedSemanticViewInputV1,
-  validateSemanticHistoryExactLookupV1,
-  validateSemanticPhaseReceiptV1,
   type AcceptedSemanticViewInput,
   type AcceptedSemanticViewInputV1,
   type AcceptedSemanticViewInputV2,
@@ -36,7 +29,6 @@ export async function commitSemanticContextViewV1(input: {
   readonly port: SemanticHistoryPersistencePort;
   readonly accepted: AcceptedSemanticViewInputV1;
 }): Promise<SemanticPhaseReceiptV1> {
-  await validateAcceptedSemanticViewInputV1(input.accepted);
   return await input.port.commitContextView({
     ownerId: input.accepted.acceptance.ownerId,
     accepted: input.accepted,
@@ -47,7 +39,6 @@ export async function commitSemanticContextViewV2(input: {
   readonly port: SemanticHistoryPersistencePort;
   readonly accepted: AcceptedSemanticViewInputV2;
 }): Promise<SemanticPhaseReceiptV1> {
-  await validateAcceptedSemanticViewInputV2(input.accepted);
   if (!input.port.commitContextViewV2) {
     throw new SemanticHistoryError(
       'semantic-history.port.v2-unavailable',
@@ -83,12 +74,6 @@ export async function commitSemanticHistoryPublicationV1(input: {
     readonly receipt: SemanticPhaseReceiptV1;
   };
 }): Promise<SemanticPhaseReceiptV1> {
-  await assertTurnCheckpointRelationshipV1(input.turn, input.checkpoint);
-  await validateSemanticPhaseReceiptV1(input.contextView.receipt, {
-    phase: 'context-view',
-    identity: input.contextView.identity,
-    scope: input.checkpoint.checkpoint.scope,
-  });
   return await input.port.commitHistoryPublication({
     ownerId: input.ownerId,
     turn: input.turn,
@@ -108,13 +93,6 @@ export async function commitSemanticHistoryPublicationV2(input: {
     readonly receipt: SemanticPhaseReceiptV1;
   };
 }): Promise<SemanticPhaseReceiptV1> {
-  assertSegmentOriginalTurnIdentityV2(input.segment, input.turn);
-  await assertSegmentCheckpointRelationshipV2(input.segment, input.checkpoint);
-  await validateSemanticPhaseReceiptV1(input.contextView.receipt, {
-    phase: 'context-view',
-    identity: input.contextView.identity,
-    scope: input.checkpoint.checkpoint.scope,
-  });
   if (!input.port.commitHistoryPublicationV2) {
     throw new SemanticHistoryError(
       'semantic-history.port.v2-unavailable',
@@ -184,7 +162,6 @@ export async function readCommittedSemanticCheckpointV1(input: {
   readonly port: SemanticHistoryPersistencePort;
   readonly lookup: SemanticHistoryExactLookupV1;
 }): Promise<CommittedSemanticCheckpointV1 | null> {
-  validateSemanticHistoryExactLookupV1(input.lookup);
   const checkpoint = await input.port.readCommittedSemanticCheckpoint(input.lookup);
   if (checkpoint && checkpoint.version !== 1) {
     throw new SemanticHistoryError(
@@ -199,6 +176,5 @@ export async function readCommittedSemanticCheckpoint(input: {
   readonly port: SemanticHistoryPersistencePort;
   readonly lookup: SemanticHistoryExactLookupV1;
 }): Promise<CommittedSemanticCheckpoint | null> {
-  validateSemanticHistoryExactLookupV1(input.lookup);
   return await input.port.readCommittedSemanticCheckpoint(input.lookup);
 }

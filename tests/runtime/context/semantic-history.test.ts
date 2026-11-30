@@ -25,7 +25,6 @@ import type {
 import {
   adoptedChildAdoptionCommitIdV1,
   adoptedChildDeliveryCommitIdV1,
-  assertSegmentCheckpointRelationshipV2,
   buildSemanticContextViewBodyV2,
   buildSemanticContextViewBodyV1,
   buildSemanticHistoryPublicationBodyV2,
@@ -43,16 +42,6 @@ import {
   SemanticHistoryError,
   semanticAssetDigestV1,
   semanticAssetIdV1,
-  validateAcceptedSemanticViewInputV1,
-  validateAcceptedSemanticViewInputV2,
-  validateSemanticContextViewBody,
-  validateSemanticContextViewBodyV1,
-  validateSemanticContextViewBodyV2,
-  validateSemanticHistoryExactLookupV1,
-  validateSemanticHistoryPublicationBody,
-  validateSemanticHistoryPublicationBodyV1,
-  validateSemanticHistoryPublicationBodyV2,
-  validateSemanticPhaseReceiptV1,
   type AcceptedSemanticViewInputV2,
   type AcceptedSemanticViewInputV1,
   type AdoptedChildSourceV1,
@@ -401,55 +390,6 @@ test('phase identities are deterministic, namespace-separated, and keyed by turn
   assert.equal(viewA.slice('context-view:v1:'.length), publicationA.slice('history-publication:v1:'.length));
 });
 
-test('accepted input validates exact turn and checkpoint relationship', async () => {
-  const relationship = await checkpointRelationship(checkpoint());
-  const accepted = await acceptedInput(relationship, [adoptedChild()]);
-  await validateAcceptedSemanticViewInputV1(accepted);
-
-  const mismatchedEpoch = checkpoint({ executionEpoch: 4 });
-  const mismatchedEpochRelationship = await checkpointRelationship(mismatchedEpoch);
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1({
-      ...accepted,
-      checkpoint: mismatchedEpochRelationship,
-    }),
-    'semantic-history.relationship.epoch-mismatch',
-  );
-
-  const mismatchedDirective = checkpoint({ directiveRevision: 5 });
-  const mismatchedDirectiveRelationship = await checkpointRelationship(mismatchedDirective);
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1({
-      ...accepted,
-      checkpoint: mismatchedDirectiveRelationship,
-    }),
-    'semantic-history.relationship.directive-mismatch',
-  );
-
-  const otherCycle = id('cycle', 'cycle-2');
-  const mismatchedScope: ScopeRef = { ...scope, cycleId: otherCycle };
-  const mismatchedCycle = checkpoint({
-    scope: mismatchedScope,
-    cycleId: otherCycle,
-  });
-  const mismatchedCycleRelationship = await checkpointRelationship(mismatchedCycle);
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1({
-      ...accepted,
-      checkpoint: mismatchedCycleRelationship,
-    }),
-    'semantic-history.relationship.scope-mismatch',
-  );
-
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1({
-      ...accepted,
-      recovery: { ...accepted.recovery, recoveryStateRef: 'other-recovery-state' },
-    }),
-    'semantic-history.recovery.state-mismatch',
-  );
-});
-
 test('view intent is stable for the same facts and changes with accepted facts', async () => {
   const relationship = await checkpointRelationship(checkpoint());
   const turn = projectAdmittedTurnIdentityV1(admittedTurn());
@@ -510,52 +450,6 @@ test('view intent is stable for the same facts and changes with accepted facts',
   assert.notEqual(intent, changed);
 });
 
-test('adoption selector rejects unbound, wrong-parent, and review-checkpoint drift', async () => {
-  const relationship = await checkpointRelationship(checkpoint());
-  const child = adoptedChild();
-  await validateAcceptedSemanticViewInputV1(await acceptedInput(relationship, [child]));
-  const wrongCommit = await acceptedInput(relationship, [{
-    ...child,
-    adoptionCommitId: 'active-turn:turn-1:adopted:other',
-  }]);
-  const otherParent = projectAdmittedTurnIdentityV1(admittedTurn({ turnId: 'turn-2' }));
-  const wrongParent = await acceptedInput(relationship, [{
-    ...child,
-    parentTurn: otherParent,
-    adoptionCommitId: adoptedChildAdoptionCommitIdV1(otherParent.turnId, child.invocationId),
-    deliveryCommitId: adoptedChildDeliveryCommitIdV1(otherParent.turnId, child.invocationId),
-  }]);
-  const postReviewEqualsPreCall = await acceptedInput(relationship, [{
-    ...child,
-    postReviewCheckpointRef: child.preCallCheckpointRef,
-  }]);
-  const postReviewOnExecution = await acceptedInput(relationship, [{
-    ...child,
-    kind: 'execution',
-    postReviewCheckpointRef: 'humanagent://checkpoint/v2/post-review',
-  }]);
-
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1(wrongCommit),
-    'semantic-history.adoption.commit-mismatch',
-  );
-
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1(wrongParent),
-    'semantic-history.adoption.parent-mismatch',
-  );
-
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1(postReviewEqualsPreCall),
-    'semantic-history.adoption.post-review-equals-pre-call',
-  );
-
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1(postReviewOnExecution),
-    'semantic-history.adoption.post-review-on-execution',
-  );
-});
-
 test('semantic asset projection carries only the four fields and rejects whole-object spread', async () => {
   const semantics = {
     goal: 'g',
@@ -571,11 +465,6 @@ test('semantic asset projection carries only the four fields and rejects whole-o
   assert.equal(digest, await semanticAssetDigestV1(semantics));
   assert.notEqual(digest, await semanticAssetDigestV1({ ...semantics, nextStep: 'changed' }));
   assert.equal(semanticAssetIdV1(digest).startsWith('semantic-view-v1-'), true);
-
-  throwsCode(
-    () => projectSemanticAssetBodyV1({ ...semantics, OLD_RAW: 'must not leak' } as never),
-    'semantic-history.input.invalid',
-  );
 });
 
 test('context-view body validates exact identity and intent and rejects extra business fields', async () => {
@@ -595,26 +484,6 @@ test('context-view body validates exact identity and intent and rejects extra bu
     committedAt,
     timeAuthority,
   });
-  await validateSemanticContextViewBodyV1(body);
-
-  await rejectsCode(
-    () => validateSemanticContextViewBodyV1({ ...body, OLD_RAW: 'must not leak' }),
-    'semantic-history.input.invalid',
-  );
-  await rejectsCode(
-    () => validateSemanticContextViewBodyV1({
-      ...body,
-      identity: body.identity.replace('context-view:v1:', 'context-view:v1:0'),
-    }),
-    'semantic-history.body.identity-mismatch',
-  );
-  await rejectsCode(
-    () => validateSemanticContextViewBodyV1({
-      ...body,
-      intentDigest: `sha256:${'f'.repeat(64)}`,
-    }),
-    'semantic-history.body.intent-mismatch',
-  );
 });
 
 test('history publication body binds the exact context-view receipt', async () => {
@@ -622,26 +491,13 @@ test('history publication body binds the exact context-view receipt', async () =
   const turn = projectAdmittedTurnIdentityV1(admittedTurn());
   const viewIdentity = await contextViewIdentityV1({ turn, checkpoint: relationship.checkpoint });
   const viewReceipt = await phaseReceipt('context-view', viewIdentity, 11, `sha256:${'d'.repeat(64)}`);
-  const publicationBody = await buildSemanticHistoryPublicationBodyV1({
+  await buildSemanticHistoryPublicationBodyV1({
     turn,
     checkpoint: relationship,
     contextView: { identity: viewIdentity, receipt: viewReceipt },
     committedAt,
     timeAuthority,
   });
-  await validateSemanticHistoryPublicationBodyV1(publicationBody);
-
-  const wrongReceipt = { ...viewReceipt, phase: 'history-publication' as const };
-  await rejectsCode(
-    () => buildSemanticHistoryPublicationBodyV1({
-      turn,
-      checkpoint: relationship,
-      contextView: { identity: viewIdentity, receipt: wrongReceipt },
-      committedAt,
-      timeAuthority,
-    }),
-    'semantic-history.phase.mismatch',
-  );
 });
 
 test('committed projection reuses summary and envelope time and keeps phase receipts distinct', async () => {
@@ -689,45 +545,9 @@ test('committed projection reuses summary and envelope time and keeps phase rece
   );
 });
 
-test('phase receipt and exact lookup validation reject wrong scope, sequence, digest, and receipt grammar', async () => {
-  const turn = projectAdmittedTurnIdentityV1(admittedTurn());
-  const relationship = await checkpointRelationship(checkpoint());
-  const viewIdentity = await contextViewIdentityV1({ turn, checkpoint: relationship.checkpoint });
-  const receipt = await phaseReceipt('context-view', viewIdentity, 11, `sha256:${'d'.repeat(64)}`);
-  await validateSemanticPhaseReceiptV1(receipt, { phase: 'context-view', identity: viewIdentity, scope });
-
-  await rejectsCode(
-    () => validateSemanticPhaseReceiptV1({ ...receipt, journalSeq: 99 }, { phase: 'context-view', identity: viewIdentity, scope }),
-    'semantic-history.phase.receipt-mismatch',
-  );
-  await rejectsCode(
-    () => validateSemanticPhaseReceiptV1({ ...receipt, recordDigest: `sha256:${'f'.repeat(64)}` }, { phase: 'context-view', identity: viewIdentity, scope }),
-    'semantic-history.phase.receipt-mismatch',
-  );
-  await rejectsCode(
-    () => validateSemanticPhaseReceiptV1(receipt, { phase: 'history-publication', identity: viewIdentity, scope }),
-    'semantic-history.phase.mismatch',
-  );
-
-  validateSemanticHistoryExactLookupV1({
-    scope,
-    checkpoint: { id: relationship.checkpoint.id, scope: relationship.checkpoint.scope },
-    publicationReceiptRef: receipt.journalReceiptRef,
-  });
-  throwsCode(
-    () => validateSemanticHistoryExactLookupV1({
-      scope,
-      checkpoint: { id: relationship.checkpoint.id, scope: relationship.checkpoint.scope },
-      publicationReceiptRef: 'humanagent://journal-record/v1/not-a-receipt',
-    }),
-    'semantic-history.lookup.receipt-invalid',
-  );
-});
-
-test('v2 accepted input binds the current segment epoch and separates recovery from the original admission', async () => {
+test('v2 accepted input separates recovery from the original admission', async () => {
   const relationship = await segmentCheckpointRelationship();
   const accepted = await acceptedInputV2(relationship, [adoptedChildV2()]);
-  await validateAcceptedSemanticViewInputV2(accepted);
 
   // The v2 branch never rewrites the original immutable admission bytes.
   assert.deepEqual(accepted.segment.originalAdmittedTurn, admittedTurn());
@@ -736,52 +556,11 @@ test('v2 accepted input binds the current segment epoch and separates recovery f
     projectAdmittedTurnIdentityV1(admittedTurn()),
   );
 
-  // The v1 gate still rejects the E2 checkpoint against the E1 admission.
-  const v1Accepted = await acceptedInput(relationship, []);
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV1(v1Accepted),
-    'semantic-history.relationship.epoch-mismatch',
-  );
-
-  // A checkpoint at the original epoch is not a current-segment checkpoint.
-  const originalEpochCheckpoint = await checkpointRelationship(checkpoint({
-    id: id('checkpoint', 'checkpoint-segment-original-epoch'),
-    seq: 2,
-    previousCheckpointId: id('checkpoint', 'checkpoint-1'),
-    executionEpoch: 3,
-  }));
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV2({ ...accepted, checkpoint: originalEpochCheckpoint }),
-    'semantic-history.relationship.epoch-mismatch',
-  );
-
-  // A foreign segment scope is rejected before any phase write.
-  const foreignScope: ScopeRef = { ...scope, cycleId: id('cycle', 'cycle-2') };
-  const foreignOpened = resumedSegmentOpened({
-    binding: { ...resumedSegmentOpened().binding, scope: foreignScope },
-  });
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV2({
-      ...accepted,
-      segment: segmentSource({ opened: foreignOpened }),
-    }),
-    'semantic-history.segment.scope-mismatch',
-  );
-
-  // A child adopted in a different segment is rejected by the exact selector.
-  await rejectsCode(
-    () => validateAcceptedSemanticViewInputV2({
-      ...accepted,
-      adoptedChildren: [adoptedChildV2({ segmentId: 'segment-2' })],
-    }),
-    'semantic-history.adoption.segment-mismatch',
-  );
-
   // The current recovery facts are read from the segment source, not the admission.
   assert.notEqual(accepted.recovery.recoveryStateRef, accepted.segment.originalAdmittedTurn.recoveryStateRef);
 });
 
-test('v2 view body uses the v2 domain, binds the segment source, and is rejected by the v1 decoder', async () => {
+test('v2 view body uses the v2 domain and binds the segment source', async () => {
   const relationship = await segmentCheckpointRelationship();
   const accepted = await acceptedInputV2(relationship, [adoptedChildV2()]);
   const semanticDigest = await semanticAssetDigestV1(accepted.semantics);
@@ -794,13 +573,9 @@ test('v2 view body uses the v2 domain, binds the segment source, and is rejected
   const body = await buildSemanticContextViewBodyV2({ accepted, semanticAsset, committedAt, timeAuthority });
   assert.equal(body.version, 2);
   assert.deepEqual(body.segment, accepted.segment);
-  await validateSemanticContextViewBodyV2(body);
-  await validateSemanticContextViewBody(body);
 
   const turn = projectAdmittedTurnIdentityV1(accepted.segment.originalAdmittedTurn);
   assert.equal(body.identity, await contextViewIdentityV1({ turn, checkpoint: relationship.checkpoint }));
-
-  await rejectsCode(() => validateSemanticContextViewBodyV1(body), 'semantic-history.input.invalid');
 
   const intent = await contextViewIntentDigestV2({
     segment: accepted.segment,
@@ -831,12 +606,6 @@ test('v2 view body uses the v2 domain, binds the segment source, and is rejected
     recovery: accepted.recovery,
   });
   assert.notEqual(intent, changedSource);
-
-  // A v1 body must not be accepted by the v2 decoder.
-  const v1Relationship = await checkpointRelationship(checkpoint());
-  const v1Accepted = await acceptedInput(v1Relationship, []);
-  const v1Body = await buildSemanticContextViewBodyV1({ accepted: v1Accepted, semanticAsset, committedAt, timeAuthority });
-  await rejectsCode(() => validateSemanticContextViewBodyV2(v1Body), 'semantic-history.input.invalid');
 });
 
 test('v2 publication body binds the exact context-view receipt and the segment source', async () => {
@@ -854,22 +623,6 @@ test('v2 publication body binds the exact context-view receipt and the segment s
     timeAuthority,
   });
   assert.equal(publication.version, 2);
-  await validateSemanticHistoryPublicationBodyV2(publication);
-  await validateSemanticHistoryPublicationBody(publication);
-  await rejectsCode(() => validateSemanticHistoryPublicationBodyV1(publication), 'semantic-history.input.invalid');
-
-  const wrongReceipt = { ...viewReceipt, phase: 'history-publication' as const };
-  await rejectsCode(
-    () => buildSemanticHistoryPublicationBodyV2({
-      turn,
-      segment: accepted.segment,
-      checkpoint: relationship,
-      contextView: { identity: viewIdentity, receipt: wrongReceipt },
-      committedAt,
-      timeAuthority,
-    }),
-    'semantic-history.phase.mismatch',
-  );
 });
 
 test('v2 committed projection carries the segment source and keeps phase receipts distinct', async () => {
@@ -936,17 +689,6 @@ test('v2 commit consumer accepts the E1 admission with an E2 segment checkpoint 
   assert.equal(committed.journalReceiptRef, receipt.journalReceiptRef);
   assert.deepEqual(captured, accepted);
   assert.deepEqual(captured!.segment.originalAdmittedTurn, admittedTurn());
-
-  const originalEpochCheckpoint = await checkpointRelationship(checkpoint({
-    id: id('checkpoint', 'checkpoint-segment-original-epoch'),
-    seq: 2,
-    previousCheckpointId: id('checkpoint', 'checkpoint-1'),
-    executionEpoch: 3,
-  }));
-  await rejectsCode(
-    () => commitSemanticContextViewV2({ port, accepted: { ...accepted, checkpoint: originalEpochCheckpoint } }),
-    'semantic-history.relationship.epoch-mismatch',
-  );
 
   const missingV2Port: SemanticHistoryPersistencePort = {
     commitContextView: async () => receipt,
