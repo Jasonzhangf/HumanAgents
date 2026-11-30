@@ -335,4 +335,21 @@ test('clarification follow-up starts a fresh live turn total timer and failed ma
   const failedTerminal = failedRows.find((row) => row.phase === 'terminal')
   assert.equal(failedTerminal?.tone, 'danger')
   assert.equal(failedTerminal?.error?.code, 'provider.timeout')
+
+  const multiRequestAll = conversationStatus({
+    state: 'answered',
+    steps: [
+      { seq: 1, kind: 'request.dispatching', turnId: 'turn-m1', requestId: 'req-early', occurredAt: at(0) },
+      { seq: 2, kind: 'request.dispatched', turnId: 'turn-m1', requestId: 'req-early', occurredAt: at(2) },
+      { seq: 3, kind: 'request.dispatching', turnId: 'turn-m1', requestId: 'req-late', occurredAt: at(20) },
+      { seq: 4, kind: 'request.settled', turnId: 'turn-m1', requestId: 'req-late', occurredAt: at(25) },
+      { seq: 5, kind: 'turn.completed', turnId: 'turn-m1', occurredAt: at(26) },
+    ],
+  }, { allRequests: true })
+  const multiTotals = multiRequestAll.filter((row) => row.phase === 'total')
+  assert.equal(multiTotals.length, 2, 'allRequests mode renders both request total rows')
+  assert.equal(multiTotals[0]?.endedAt, undefined, 'earlier unsettled request must not borrow later request settlement timestamp')
+  assert.equal(multiTotals[0]?.running, false, 'earlier unsettled request stops running when turn completes')
+  assert.equal(multiTotals[0]?.label, '本次请求结束时间未记录')
+  assert.equal(multiTotals[1]?.endedAt, at(25), 'settled later request keeps its own settlement timestamp')
 })

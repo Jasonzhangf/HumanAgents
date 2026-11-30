@@ -559,6 +559,14 @@ function explicitSubmissionPendingRoot(locksRoot: string, bindingRef: string): s
   );
 }
 
+function legacyExplicitSubmissionPendingRoot(locksRoot: string, bindingRef: string): string {
+  return join(
+    locksRoot,
+    EXPLICIT_SUBMISSION_PENDING_ROOT,
+    encodeURIComponent(bindingRef),
+  );
+}
+
 function explicitSubmissionPendingPath(input: {
   readonly locksRoot: string;
   readonly bindingRef: string;
@@ -567,6 +575,17 @@ function explicitSubmissionPendingPath(input: {
   return join(
     explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef),
     `${createHash('sha256').update(input.submissionId).digest('hex')}.json`,
+  );
+}
+
+function legacyExplicitSubmissionPendingPath(input: {
+  readonly locksRoot: string;
+  readonly bindingRef: string;
+  readonly submissionId: string;
+}): string {
+  return join(
+    legacyExplicitSubmissionPendingRoot(input.locksRoot, input.bindingRef),
+    `${encodeURIComponent(input.submissionId)}.json`,
   );
 }
 
@@ -697,14 +716,17 @@ async function clearPendingExplicitSubmission(input: {
   readonly bindingRef: string;
   readonly submissionId: string;
 }): Promise<void> {
-  const root = explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef);
-  const path = explicitSubmissionPendingPath(input);
-  try {
-    await rm(path);
-    await syncDirectory(root);
-  } catch (error) {
-    if ((error as { readonly code?: string }).code === 'ENOENT') return;
-    throw error;
+  const candidates = [
+    { root: explicitSubmissionPendingRoot(input.locksRoot, input.bindingRef), path: explicitSubmissionPendingPath(input) },
+    { root: legacyExplicitSubmissionPendingRoot(input.locksRoot, input.bindingRef), path: legacyExplicitSubmissionPendingPath(input) },
+  ];
+  for (const candidate of candidates) {
+    try {
+      await rm(candidate.path);
+      await syncDirectory(candidate.root);
+    } catch (error) {
+      if ((error as { readonly code?: string }).code !== 'ENOENT') throw error;
+    }
   }
 }
 
@@ -872,29 +894,53 @@ function createPendingExplicitSubmission(input: {
   };
 }
 
+async function readPendingExplicitSubmissionByIdentity(input: {
+  readonly locksRoot: string;
+  readonly bindingRef: string;
+  readonly submissionId: string;
+}): Promise<PendingExplicitSubmission> {
+  const primary = explicitSubmissionPendingPath(input);
+  try {
+    return await readPendingExplicitSubmission(primary);
+  } catch (error) {
+    const code = (error as { readonly cause?: { readonly code?: string }; readonly code?: string }).cause?.code
+      ?? (error as { readonly code?: string }).code;
+    if (code !== 'ENOENT') throw error;
+    return await readPendingExplicitSubmission(legacyExplicitSubmissionPendingPath(input));
+  }
+}
+
 async function recoverPendingExplicitSubmissions(input: {
   readonly locksRoot: string;
   readonly binding: MemoryRuntimeInput['binding'];
   readonly consumer: EventConsumerBinding;
   readonly submit: (pending: PendingExplicitSubmission) => Promise<unknown>;
 }): Promise<void> {
-  const root = explicitSubmissionPendingRoot(input.locksRoot, input.binding.bindingRef);
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if ((error as { readonly code?: string }).code === 'ENOENT') return;
-    throw error;
-  }
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-    const pending = await readPendingExplicitSubmission(join(root, entry.name));
-    assertPendingExplicitSubmissionBinding({
-      pending,
-      binding: input.binding,
-      consumer: input.consumer,
-    });
-    await input.submit(pending);
+  const roots = [
+    explicitSubmissionPendingRoot(input.locksRoot, input.binding.bindingRef),
+    legacyExplicitSubmissionPendingRoot(input.locksRoot, input.binding.bindingRef),
+  ];
+  const seenSubmissionIds = new Set<string>();
+  for (const root of new Set(roots)) {
+    let entries;
+    try {
+      entries = await readdir(root, { withFileTypes: true });
+    } catch (error) {
+      if ((error as { readonly code?: string }).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const pending = await readPendingExplicitSubmission(join(root, entry.name));
+      assertPendingExplicitSubmissionBinding({
+        pending,
+        binding: input.binding,
+        consumer: input.consumer,
+      });
+      if (seenSubmissionIds.has(pending.submission.submissionId)) continue;
+      seenSubmissionIds.add(pending.submission.submissionId);
+      await input.submit(pending);
+    }
   }
 }
 
@@ -2317,11 +2363,11 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
           OWNER,
         );
       }
-      const pending = await readPendingExplicitSubmission(explicitSubmissionPendingPath({
+      const pending = await readPendingExplicitSubmissionByIdentity({
         locksRoot: input.paths.locksRoot,
         bindingRef: input.binding.bindingRef,
         submissionId: submission.submissionId,
-      }));
+      });
       assertPendingExplicitSubmissionBinding({
         pending,
         binding: input.binding,

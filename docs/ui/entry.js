@@ -564,8 +564,7 @@ function savePendingInputs() {
               try {
                 const parsed = JSON.parse(legacyRaw)
                 if (Array.isArray(parsed)) {
-                  const remaining = parsed.filter(entry =>
-                    !(entry?.key === attempt.key || (!entry?.key && entry?.rawInput === attempt.rawInput)))
+                  const remaining = parsed.filter(entry => entry?.key !== attempt.key)
                   if (remaining.length > 0) window.localStorage.setItem(legacyKey, JSON.stringify(remaining))
                   else window.localStorage.removeItem(legacyKey)
                 }
@@ -603,7 +602,28 @@ function restorePendingInputs() {
         try {
           const legacyItems = JSON.parse(legacyRaw)
           if (Array.isArray(legacyItems)) {
-            for (const entry of legacyItems) {
+            let legacyUpdated = false
+            const normalizedLegacy = legacyItems.map((entry) => {
+              if (!entry || typeof entry !== 'object') return entry
+              const existingKey = typeof entry.key === 'string' && entry.key.trim() ? entry.key : undefined
+              const stableKey = existingKey
+                ?? `legacy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+              const existingIdempotencyKey = typeof entry.submission?.idempotencyKey === 'string'
+                && entry.submission.idempotencyKey.trim()
+                ? entry.submission.idempotencyKey
+                : undefined
+              const nextSubmission = entry.submission && typeof entry.submission.rawInput === 'string'
+                ? (existingIdempotencyKey ? entry.submission : { ...entry.submission, idempotencyKey: `legacy-${stableKey}` })
+                : (typeof entry.rawInput === 'string' && entry.rawInput.trim()
+                  ? { rawInput: entry.rawInput, idempotencyKey: `legacy-${stableKey}` }
+                  : entry.submission)
+              if (existingKey === undefined || nextSubmission !== entry.submission) legacyUpdated = true
+              return { ...entry, key: stableKey, ...(nextSubmission === undefined ? {} : { submission: nextSubmission }) }
+            })
+            if (legacyUpdated) {
+              try { window.localStorage.setItem(legacyKey, JSON.stringify(normalizedLegacy)) } catch {}
+            }
+            for (const entry of normalizedLegacy) {
               if (entry && typeof entry === 'object') items.push({ ...entry, fromLegacyStorage: true })
             }
           }
@@ -611,9 +631,9 @@ function restorePendingInputs() {
       }
     }
     items.sort((left, right) => String(left?.startedAt ?? '').localeCompare(String(right?.startedAt ?? '')))
-    for (const [legacyIndex, item] of items.entries()) {
+    for (const item of items) {
       if (!item || typeof item.rawInput !== 'string' || !item.rawInput.trim()) continue
-      const itemKey = item.key ?? (item.fromLegacyStorage ? `legacy-${legacyIndex}:${item.rawInput.slice(0, 24)}` : undefined)
+      const itemKey = item.key
       if (itemKey && submissionAttempts.some(existing => existing?.key === itemKey)) continue
       const restoredSubmission = item.submission && typeof item.submission.rawInput === 'string'
         ? item.submission
@@ -770,7 +790,9 @@ function paintSubmission() {
         } else if (action === 'resume') {
           result = await api.resumeConversationTask(targetId, task.operationId?.value)
         } else if (action === 'start') {
+          const parentTaskId = taskIdValue(task.taskId)
           result = await api.continueConversationTask(targetId, {
+            ...(parentTaskId && parentTaskId !== targetId ? { parentTaskId } : {}),
             ...(task.operationId?.value ? { expectedOperationId: task.operationId.value } : {}),
             ...(Number.isSafeInteger(task.executionEpoch) ? { expectedExecutionEpoch: task.executionEpoch } : {}),
             idempotencyKey: `continue-${targetId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,

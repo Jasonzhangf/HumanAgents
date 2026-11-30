@@ -685,24 +685,42 @@ try {
     await pageE.addInitScript(() => {
       if (window.sessionStorage.getItem('legacySeeded')) return
       window.sessionStorage.setItem('legacySeeded', '1')
-      window.localStorage.setItem('humanagent.pending-inputs:scope:alex', JSON.stringify([{
-        rawInput: 'legacy raw-only item',
-        startedAt: '2026-11-28T00:00:00.000Z',
-      }]))
+      window.localStorage.setItem('humanagent.pending-inputs:scope:alex', JSON.stringify([
+        {
+          rawInput: 'legacy raw-only item',
+          startedAt: '2026-11-28T00:00:00.000Z',
+        },
+        {
+          rawInput: 'legacy raw-only item',
+          startedAt: '2026-11-28T00:00:05.000Z',
+        },
+      ]))
     })
     await pageE.goto(`http://127.0.0.1:${port}/index.html?scope=alex`)
     await pageE.waitForSelector('#entry-form textarea')
     const legacyRetry = pageE.locator('button:has-text("重新读取本轮状态")')
-    await legacyRetry.waitFor({ state: 'visible' })
-    assert.ok((await pageE.textContent('.mt-stream'))?.includes('legacy raw-only item'), 'legacy pending item without submission object must render')
-    await legacyRetry.click()
+    assert.equal(await legacyRetry.count(), 2, 'both duplicate-text unkeyed legacy items must render')
+    const persistedKeysFirstLoad = await pageE.evaluate(() =>
+      JSON.parse(window.localStorage.getItem('humanagent.pending-inputs:scope:alex') || '[]').map(item => ({
+        key: item.key,
+        idempotencyKey: item.submission?.idempotencyKey,
+      })))
+    assert.equal(persistedKeysFirstLoad.length, 2)
+    assert.ok(persistedKeysFirstLoad[0].key && persistedKeysFirstLoad[1].key && persistedKeysFirstLoad[0].key !== persistedKeysFirstLoad[1].key, 'unkeyed legacy items must persist distinct stable keys')
+    await pageE.reload()
+    await pageE.waitForSelector('#entry-form textarea')
+    const persistedKeysAfterReload = await pageE.evaluate(() =>
+      JSON.parse(window.localStorage.getItem('humanagent.pending-inputs:scope:alex') || '[]').map(item => item.key))
+    assert.deepEqual(persistedKeysAfterReload, persistedKeysFirstLoad.map(x => x.key), 'persisted keys must survive reload unchanged')
+    await pageE.locator('button:has-text("重新读取本轮状态")').first().click()
     await pageE.waitForTimeout(120)
     assert.ok(
       legacyPosts.some(p => p.rawInput === 'legacy raw-only item' && typeof p.idempotencyKey === 'string' && p.idempotencyKey.length > 0),
       `legacy pending-inputs raw-only item must synthesize submission and dispatch POST on retry (got ${JSON.stringify(legacyPosts)})`,
     )
-    const remainingLegacy = await pageE.evaluate(() => window.localStorage.getItem('humanagent.pending-inputs:scope:alex'))
-    assert.equal(remainingLegacy, null, 'accepted legacy pending item must be cleaned from legacy storage key')
+    const remainingLegacy = await pageE.evaluate(() => JSON.parse(window.localStorage.getItem('humanagent.pending-inputs:scope:alex') || '[]'))
+    assert.equal(remainingLegacy.length, 1, 'accepting first legacy item must remove only that item and keep identical-text sibling')
+    assert.equal(remainingLegacy[0].key, persistedKeysFirstLoad[1].key, 'remaining sibling must preserve its exact persisted key')
   } finally {
     await ctxE.close()
   }

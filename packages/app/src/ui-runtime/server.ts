@@ -2636,14 +2636,29 @@ async function handleRequest(
         }
         idempotencyKey = body.idempotencyKey;
       }
+      let parentTaskId: string | undefined;
+      if (Object.hasOwn(body, 'parentTaskId') && body.parentTaskId !== undefined) {
+        if (typeof body.parentTaskId !== 'string' || body.parentTaskId.trim() === '') {
+          throw new UiRuntimeApiError(
+            'request.invalid-field',
+            APP_OWNER,
+            'parentTaskId must be a non-empty string',
+            'provide a valid parentTaskId or omit it',
+            400,
+          );
+        }
+        parentTaskId = body.parentTaskId.trim();
+      }
       const continueOptions = expectedOperationId === undefined
         && expectedExecutionEpoch === undefined
         && idempotencyKey === undefined
+        && parentTaskId === undefined
         ? undefined
         : {
           ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
           ...(expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch }),
           ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          ...(parentTaskId === undefined ? {} : { parentTaskId }),
         };
       const taskId = id('task', decodeURIComponent(taskContinue[1]!));
       const task = requestedScope === undefined

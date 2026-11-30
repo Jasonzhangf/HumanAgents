@@ -314,6 +314,7 @@ import {
   projectRuntimeTaskWaitingStatus,
   projectRuntimeTaskList,
   runtimeTaskStateLabel,
+  sanitizeUserVisibleOutput,
 } from '../../../ui/projection/runtime.js';
 import {
   projectMainTopic,
@@ -3786,11 +3787,15 @@ export class UiRuntimeService {
   private readonly explicitPartialContinuations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly inFlightTaskContinuations = new Map<string, Promise<unknown>>();
   private readonly taskContinuationReceipts = new Map<string, {
-    readonly snapshot: RuntimeTaskSnapshotInput;
-    readonly continuation: 'released' | 'in-progress' | 'complete' | 'blocked';
-    readonly action?: 'recover' | 'resume' | 'start';
-    readonly operationId?: string;
-    readonly executionEpoch?: number;
+    readonly expectedOperationId?: string;
+    readonly expectedExecutionEpoch?: number;
+    readonly result: {
+      readonly snapshot: RuntimeTaskSnapshotInput;
+      readonly continuation: 'released' | 'in-progress' | 'complete' | 'blocked';
+      readonly action?: 'recover' | 'resume' | 'start';
+      readonly operationId?: string;
+      readonly executionEpoch?: number;
+    };
   }>();
   private readonly confirmationLedger = new ConfirmationLedger();
   private readonly requirementSubmissions: RequirementSubmissionOwner;
@@ -6901,27 +6906,73 @@ export class UiRuntimeService {
         sawExplicitTaskIdMention = true;
         if (resolvedIds !== undefined && !explicitTaskIdMatches.some((taskId) => resolvedIds.has(taskId))) return false;
       }
+      const continuableTasks = allTasks.filter((candidate) =>
+        ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
       if (resolvedTask !== undefined && matchedKnownTitles.length > 0) {
         const longestMatchLength = Math.max(...matchedKnownTitles.map((title) => title.length));
         const dominantTitles = new Set(matchedKnownTitles.filter((title) => title.length === longestMatchLength).map((title) => title.toLowerCase()));
         if (!resolvedTitles.some((title) => dominantTitles.has(title))) return false;
+        if (explicitTaskIdMatches.length === 0) {
+          const matchingContinuable = continuableTasks.filter((candidate) =>
+            dominantTitles.has(candidate.title.trim().toLowerCase()));
+          const matchingPool = matchingContinuable.length > 0
+            ? matchingContinuable
+            : allTasks.filter((candidate) => dominantTitles.has(candidate.title.trim().toLowerCase()));
+          if (resolvedIds !== undefined
+            ? matchingPool.some((candidate) => !resolvedIds.has(candidate.taskId.value))
+            : matchingPool.length > 1) {
+            return false;
+          }
+        }
       }
       if (resolvedTask !== undefined && namedEnTarget !== undefined) {
         if (!resolvedTargetValues.includes(namedEnTarget.toLowerCase())) return false;
+        if (explicitTaskIdMatches.length === 0 && !resolvedIds?.has(namedEnTarget)) {
+          const namedLower = namedEnTarget.toLowerCase();
+          const matchingContinuable = continuableTasks.filter((candidate) =>
+            candidate.title.trim().toLowerCase() === namedLower);
+          const matchingPool = matchingContinuable.length > 0
+            ? matchingContinuable
+            : allTasks.filter((candidate) => candidate.title.trim().toLowerCase() === namedLower);
+          if (matchingPool.some((candidate) => !resolvedIds!.has(candidate.taskId.value))) return false;
+        }
       }
       if (resolvedTask !== undefined && namedZhTarget !== undefined) {
         if (!resolvedTargetValues.includes(namedZhTarget.toLowerCase())) return false;
+        if (explicitTaskIdMatches.length === 0 && !resolvedIds?.has(namedZhTarget)) {
+          const namedLower = namedZhTarget.toLowerCase();
+          const matchingContinuable = continuableTasks.filter((candidate) =>
+            candidate.title.trim().toLowerCase() === namedLower);
+          const matchingPool = matchingContinuable.length > 0
+            ? matchingContinuable
+            : allTasks.filter((candidate) => candidate.title.trim().toLowerCase() === namedLower);
+          if (matchingPool.some((candidate) => !resolvedIds!.has(candidate.taskId.value))) return false;
+        }
+      }
+      if (resolvedTask === undefined && explicitTaskIdMatches.length === 0) {
+        const titleKeys = new Set<string>([
+          ...matchedKnownTitles.map((title) => title.toLowerCase()),
+          ...(namedEnTarget === undefined ? [] : [namedEnTarget.toLowerCase()]),
+          ...(namedZhTarget === undefined ? [] : [namedZhTarget.toLowerCase()]),
+        ]);
+        const matchingContinuable = continuableTasks.filter((candidate) =>
+          titleKeys.has(candidate.title.trim().toLowerCase()));
+        const matchingPool = matchingContinuable.length > 0
+          ? matchingContinuable
+          : allTasks.filter((candidate) => titleKeys.has(candidate.title.trim().toLowerCase()));
+        if (new Set(matchingPool.map((candidate) => candidate.taskId.value)).size > 1) return false;
       }
       break;
     }
 
     if (!sawExplicitTarget) {
-      const continuableTitles = new Set(
-        allTasks
-          .filter((candidate) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state))
-          .map((candidate) => candidate.title.trim()),
-      );
-      if (continuableTitles.size > 1) return false;
+      const continuableTasks = allTasks.filter((candidate) =>
+        ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
+      if (resolvedIds !== undefined) {
+        if (continuableTasks.some((candidate) => !resolvedIds.has(candidate.taskId.value))) return false;
+      } else if (new Set(continuableTasks.map((candidate) => candidate.taskId.value)).size > 1) {
+        return false;
+      }
     }
     const bareCommand = /^(?:请|麻烦|帮我)?(?:继续|恢复|接续|重跑|继续执行)(?:吧|一下|它|原(?:来|先)?的?任务|旧(?:的)?任务|之前(?:的)?任务|刚才(?:的)?任务)?[。！!.\s]*$/i;
     const directedZh = /^(?:我(?:现在)?|请|麻烦|帮我)?(?:继续|恢复|接续|重跑)(?:执行|处理)?(?:之前|刚才|上次|该|这(?:个|条)|那(?:个|条)|原|旧|未完成|阻塞|失败|停止|中断)?(?:的)?(?:任务|执行|评估|工作|流程)|^(?:请|麻烦|帮我)?(?:让|把)(?:它|旧(?:的)?任务|之前(?:的)?任务|这(?:个|条)任务)(?:继续|恢复)(?:执行|跑)?/;
@@ -8814,7 +8865,15 @@ export class UiRuntimeService {
     return { state, selector, current: view(after), ...(failure === undefined ? {} : { apiError: failure }) };
   }
 
-  async startExecution(taskId: TaskId, input: { readonly prompt: string; readonly orchestrate?: boolean }): Promise<{ readonly operationId: OperationId; readonly executionEpoch: number }> {
+  async startExecution(
+    taskId: TaskId,
+    input: {
+      readonly prompt: string;
+      readonly orchestrate?: boolean;
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+    },
+  ): Promise<{ readonly operationId: OperationId; readonly executionEpoch: number }> {
     try {
       const status = this.status();
       if (!this.canStartProviderExecution(status)) {
@@ -8827,6 +8886,7 @@ export class UiRuntimeService {
           409,
         );
       }
+      this.assertExpectedContinuationSource(taskId, input);
       const allocation = this.coordinator.prepareExecution(taskId, input);
       if (this.mode === 'fake') {
         const owner = this.options.principalOwner;
@@ -8994,7 +9054,11 @@ export class UiRuntimeService {
    */
   async resumeExecution(
     taskId: TaskId,
-    input: { readonly operationId: OperationId },
+    input: {
+      readonly operationId: OperationId;
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+    },
   ): Promise<UiRuntimeExecutionResumeReceipt> {
     try {
       const status = this.status();
@@ -9010,7 +9074,7 @@ export class UiRuntimeService {
       }
       // The retained task must exist before any selector runs; a missing task is
       // an explicit refusal, not a new allocation.
-      this.coordinator.taskSnapshot(taskId);
+      this.assertExpectedContinuationSource(taskId, input);
       const resolveRequest = this.resolveColdExecutionResumeRequest;
       if (resolveRequest === undefined) {
         throw new RuntimeTaskControlError(
@@ -9021,6 +9085,7 @@ export class UiRuntimeService {
         );
       }
       const request = await resolveRequest({ taskId, operationId: input.operationId });
+      this.assertExpectedContinuationSource(taskId, input);
       this.watchExecutionForImplicitWakeup(input.operationId);
       const release = await this.coordinator.resumeExecution(taskId, input.operationId, request);
       if (release.state !== 'released') {
@@ -9332,11 +9397,76 @@ export class UiRuntimeService {
     }
   }
 
+  private assertExpectedContinuationSource(
+    taskId: TaskId,
+    options?: {
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+    },
+  ): RuntimeTaskSnapshot {
+    const executionSnapshot = this.coordinator.taskSnapshot(taskId);
+    if (options?.expectedOperationId !== undefined
+      && executionSnapshot.operationId !== options.expectedOperationId) {
+      throw new UiRuntimeApiError(
+        'task.continue.stale-source',
+        RUNTIME_OWNER,
+        '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+        '刷新任务状态后再试',
+        409,
+      );
+    }
+    if (options?.expectedExecutionEpoch !== undefined
+      && executionSnapshot.executionEpoch !== options.expectedExecutionEpoch) {
+      throw new UiRuntimeApiError(
+        'task.continue.stale-source',
+        RUNTIME_OWNER,
+        '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+        '刷新任务状态后再试',
+        409,
+      );
+    }
+    return executionSnapshot;
+  }
+
+  private async resolveContinuationParentTaskId(
+    taskId: TaskId,
+    executionId: TaskId,
+    explicitParentTaskId?: string,
+  ): Promise<TaskId> {
+    if (explicitParentTaskId && explicitParentTaskId !== executionId.value) {
+      return id('task', explicitParentTaskId);
+    }
+    if (taskId.value !== executionId.value) {
+      return taskId;
+    }
+    const taskIdentity = this.options.taskIdentity;
+    if (taskIdentity === undefined || this.subscriptionControl === undefined) {
+      return taskId;
+    }
+    const snapshots = this.coordinator.taskSnapshots();
+    const identities = new Map<string, TaskIdentityRecord>();
+    await Promise.all(snapshots.map(async (snapshot) => {
+      const identity = await taskIdentity.read({ organId: this.options.organId, taskId: snapshot.taskId });
+      if (identity !== undefined) identities.set(snapshot.taskId.value, identity);
+    }));
+    const lineage = executionLineageByChildId(
+      snapshots.map((snapshot) => toRuntimeTaskSnapshotInput(snapshot)),
+      identities,
+      await this.subscriptionControl.list(),
+    );
+    return lineage.get(executionId.value)?.parentTaskId ?? taskId;
+  }
+
   async recoverTask(
     taskId: TaskId,
-    options?: { readonly operatorNote?: string },
+    options?: {
+      readonly operatorNote?: string;
+      readonly expectedOperationId?: string;
+      readonly expectedExecutionEpoch?: number;
+    },
   ): Promise<RuntimeTaskSnapshotInput> {
     try {
+      this.assertExpectedContinuationSource(taskId, options);
       const recovered = await this.coordinator.recoverTask(taskId, options);
       return toRuntimeTaskSnapshotInput(recovered);
     } catch (error) {
@@ -9354,6 +9484,7 @@ export class UiRuntimeService {
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
       readonly idempotencyKey?: string;
+      readonly parentTaskId?: string;
     },
   ): Promise<RuntimeTaskSnapshotInput> {
     return (await this.continueTaskWithReceipt(taskId, options)).snapshot;
@@ -9365,6 +9496,7 @@ export class UiRuntimeService {
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
       readonly idempotencyKey?: string;
+      readonly parentTaskId?: string;
     },
   ): Promise<{
     readonly snapshot: RuntimeTaskSnapshotInput;
@@ -9398,57 +9530,59 @@ export class UiRuntimeService {
       const cacheKey = idempotencyKey ? `${executionId.value}:${idempotencyKey}` : undefined;
       if (cacheKey !== undefined) {
         const cached = this.taskContinuationReceipts.get(cacheKey);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined) {
+          if (cached.expectedOperationId !== options?.expectedOperationId
+            || cached.expectedExecutionEpoch !== options?.expectedExecutionEpoch) {
+            throw new UiRuntimeApiError(
+              'task.continue.stale-source',
+              RUNTIME_OWNER,
+              '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+              '刷新任务状态后再试',
+              409,
+            );
+          }
+          return cached.result;
+        }
       }
       const run = (async () => {
-        const dashboard = this.taskDashboard(executionId);
-        if (dashboard.state === 'succeeded') {
-          throw new UiRuntimeApiError(
-            'task.already.succeeded',
-            RUNTIME_OWNER,
-            '已完成的任务不能从恢复继续入口重复发起；如需再次执行，请提交新请求。',
-            '发起新请求以重新执行该任务',
-            409,
-          );
-        }
-        const executionSnapshot = this.coordinator.taskSnapshot(executionId);
-        if (options?.expectedOperationId !== undefined
-          && executionSnapshot.operationId !== options.expectedOperationId) {
-          throw new UiRuntimeApiError(
-            'task.continue.stale-source',
-            RUNTIME_OWNER,
-            '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
-            '刷新任务状态后再试',
-            409,
-          );
-        }
-        if (options?.expectedExecutionEpoch !== undefined
-          && executionSnapshot.executionEpoch !== options.expectedExecutionEpoch) {
-          throw new UiRuntimeApiError(
-            'task.continue.stale-source',
-            RUNTIME_OWNER,
-            '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
-            '刷新任务状态后再试',
-            409,
-          );
-        }
-        if (['running', 'settling', 'admitted'].includes(dashboard.state)) {
+        const checkReadyToContinue = (): {
+          readonly dashboard: ReturnType<UiRuntimeService['taskDashboard']>;
+          readonly executionSnapshot: RuntimeTaskSnapshot;
+        } => {
+          const dashboard = this.taskDashboard(executionId);
+          if (dashboard.state === 'succeeded') {
+            throw new UiRuntimeApiError(
+              'task.already.succeeded',
+              RUNTIME_OWNER,
+              '已完成的任务不能从恢复继续入口重复发起；如需再次执行，请提交新请求。',
+              '发起新请求以重新执行该任务',
+              409,
+            );
+          }
+          const executionSnapshot = this.assertExpectedContinuationSource(executionId, options);
+          return { dashboard, executionSnapshot };
+        };
+        const initial = checkReadyToContinue();
+        if (['running', 'settling', 'admitted'].includes(initial.dashboard.state)) {
           return {
-            snapshot: toRuntimeTaskSnapshotInput(executionSnapshot),
+            snapshot: toRuntimeTaskSnapshotInput(initial.executionSnapshot),
             continuation: 'in-progress' as const,
           };
         }
-        if (executionSnapshot.state === 'waiting' && executionSnapshot.inputRequest !== undefined) {
+        if (initial.executionSnapshot.state === 'waiting' && initial.executionSnapshot.inputRequest !== undefined) {
           throw new UiRuntimeApiError(
             'task.input-request.pending',
             RUNTIME_OWNER,
-            executionSnapshot.currentState || '任务正在等待用户补充输入',
-            executionSnapshot.nextStep || '先回答原问题或处理等待条件后再继续',
+            initial.executionSnapshot.currentState || '任务正在等待用户补充输入',
+            initial.executionSnapshot.nextStep || '先回答原问题或处理等待条件后再继续',
             409,
           );
         }
-        if (dashboard.allowedActions.includes('recover')) {
-          const recovered = await this.recoverTask(executionId);
+        if (initial.dashboard.allowedActions.includes('recover')) {
+          const recovered = await this.recoverTask(executionId, {
+            ...(options?.expectedOperationId === undefined ? {} : { expectedOperationId: options.expectedOperationId }),
+            ...(options?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: options.expectedExecutionEpoch }),
+          });
           const recoveryOutcome = this.coordinator.taskSnapshot(executionId).checkpoint?.recoveryOutcome;
           const continuation = recovered.state === 'succeeded'
             ? ('complete' as const)
@@ -9464,7 +9598,14 @@ export class UiRuntimeService {
             ...(recovered.executionEpoch === undefined ? {} : { executionEpoch: recovered.executionEpoch }),
           };
         }
-        const resumeAction = await this.taskDashboardResumeAction(executionSnapshot, executionId);
+        const resumeAction = await this.taskDashboardResumeAction(initial.executionSnapshot, executionId);
+        const refreshed = checkReadyToContinue();
+        if (['running', 'settling', 'admitted'].includes(refreshed.dashboard.state)) {
+          return {
+            snapshot: toRuntimeTaskSnapshotInput(refreshed.executionSnapshot),
+            continuation: 'in-progress' as const,
+          };
+        }
         if (resumeAction.resumeIssue !== undefined) {
           throw new UiRuntimeApiError(
             resumeAction.resumeIssue.code,
@@ -9477,7 +9618,11 @@ export class UiRuntimeService {
         if (resumeAction.resumeTarget !== undefined) {
           const receipt = await this.resumeExecution(
             id('task', resumeAction.resumeTarget.taskId),
-            { operationId: id('operation', resumeAction.resumeTarget.operationId) },
+            {
+              operationId: id('operation', resumeAction.resumeTarget.operationId),
+              ...(options?.expectedOperationId === undefined ? {} : { expectedOperationId: options.expectedOperationId }),
+              ...(options?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: options.expectedExecutionEpoch }),
+            },
           );
           return {
             snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
@@ -9487,19 +9632,32 @@ export class UiRuntimeService {
             ...(receipt.executionEpoch === undefined ? {} : { executionEpoch: receipt.executionEpoch }),
           };
         }
-        if (dashboard.allowedActions.includes('start')) {
+        if (refreshed.dashboard.allowedActions.includes('start')) {
+          const resolvedParentId = await this.resolveContinuationParentTaskId(taskId, executionId, options?.parentTaskId);
+          checkReadyToContinue();
           const snap = this.coordinator.taskSnapshot(executionId);
-          const parent = snap.taskId.value === taskId.value ? snap : this.coordinator.taskSnapshot(taskId);
-          const currentDirective = (snap.directive && snap.directive.trim()) || (parent.directive && parent.directive.trim());
-          const directiveChanged = snap.executedDirectiveRevision !== undefined
-            && (parent.directiveRevision > snap.executedDirectiveRevision
-              || snap.directiveRevision > snap.executedDirectiveRevision);
+          const parent = snap.taskId.value === resolvedParentId.value
+            ? snap
+            : this.coordinator.taskSnapshot(resolvedParentId);
+          const parentChanged = parent.taskId.value !== snap.taskId.value
+            && snap.executedDirectiveRevision !== undefined
+            && parent.directiveRevision > snap.executedDirectiveRevision;
+          const childChanged = snap.executedDirectiveRevision !== undefined
+            && snap.directiveRevision > snap.executedDirectiveRevision;
+          const directiveChanged = parentChanged || childChanged;
+          const useParentDirective = parentChanged
+            && (!childChanged || parent.directiveRevision >= snap.directiveRevision);
+          const currentDirective = useParentDirective
+            ? ((parent.directive && parent.directive.trim()) || (snap.directive && snap.directive.trim()))
+            : ((snap.directive && snap.directive.trim()) || (parent.directive && parent.directive.trim()));
           const prompt = directiveChanged
             ? (currentDirective || (snap.input && snap.input.trim()) || parent.input)
             : ((snap.input && snap.input.trim()) || currentDirective || parent.input);
           const receipt = await this.startExecution(executionId, {
             prompt,
             ...(snap.orchestrated === undefined ? {} : { orchestrate: snap.orchestrated }),
+            ...(options?.expectedOperationId === undefined ? {} : { expectedOperationId: options.expectedOperationId }),
+            ...(options?.expectedExecutionEpoch === undefined ? {} : { expectedExecutionEpoch: options.expectedExecutionEpoch }),
           });
           return {
             snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
@@ -9512,8 +9670,8 @@ export class UiRuntimeService {
         throw new UiRuntimeApiError(
           'task.not.continuable',
           RUNTIME_OWNER,
-          `任务当前状态（${dashboard.stateLabel}）不允许继续执行。`,
-          dashboard.nextStep || '查看任务详情',
+          `任务当前状态（${refreshed.dashboard.stateLabel}）不允许继续执行。`,
+          refreshed.dashboard.nextStep || '查看任务详情',
           409,
         );
       })();
@@ -9521,7 +9679,11 @@ export class UiRuntimeService {
       try {
         const result = await run;
         if (cacheKey !== undefined) {
-          this.taskContinuationReceipts.set(cacheKey, result);
+          this.taskContinuationReceipts.set(cacheKey, {
+            expectedOperationId: options?.expectedOperationId,
+            expectedExecutionEpoch: options?.expectedExecutionEpoch,
+            result,
+          });
           if (this.taskContinuationReceipts.size > 256) {
             const oldestKey = this.taskContinuationReceipts.keys().next().value;
             if (oldestKey !== undefined) this.taskContinuationReceipts.delete(oldestKey);
@@ -9992,10 +10154,11 @@ export class UiRuntimeService {
         const message = error instanceof Error ? error.message : String(error);
         const beforeFailure = this.explicitIntake.exportState();
         try {
+          const cleanSummary = sanitizeUserVisibleOutput(message);
           this.explicitIntake.recordFailure(snapshot.interactionId, {
             code,
             message,
-            summary: `处理未完成：${message}`,
+            summary: cleanSummary ? `处理未完成：${cleanSummary}` : '处理未完成',
           });
           const commitRef = this.persistExplicitBrainState();
           if (commitRef !== undefined) {

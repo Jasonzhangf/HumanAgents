@@ -268,6 +268,7 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
     }
   }
   let lastExplicitTurnTotalKey
+  let lastExplicitTotalKey
   const completedTurnTotalKeys = new Set()
   const explicitTotalKeys = new Set()
   const explicitTotalKeyForStep = (step) => {
@@ -280,6 +281,7 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
   }
   const ensureTotal = (totalKey, at) => {
     explicitTotalKeys.add(totalKey)
+    lastExplicitTotalKey = totalKey
     const existing = executions.get(totalKey)
     if (existing) return existing
     const created = add(`${totalKey}:total`, 'total', '本次请求总耗时', at, 'active', true)
@@ -325,9 +327,10 @@ export function conversationStatus(facts = {}, { allRequests = false } = {}) {
     ?? [...(facts.steps ?? [])].reverse().find(step => validTime(step.occurredAt))?.occurredAt
   if (explicitDomainFinished && allRequests) {
     for (const [totalKey, row] of executions.entries()) {
-      if (explicitTotalKeys.has(totalKey) && row && row.endedAt === undefined && fallbackEnd !== undefined) {
-        row.endedAt = fallbackEnd
-        row.running = false
+      if (!explicitTotalKeys.has(totalKey) || !row) continue
+      row.running = false
+      if (row.endedAt === undefined && totalKey === lastExplicitTotalKey && errorEnd !== undefined) {
+        row.endedAt = errorEnd
       }
     }
   }

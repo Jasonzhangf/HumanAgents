@@ -1473,3 +1473,166 @@ test('review #3 edge cases: target mismatch, negative phrasing, held recover, pa
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('strict continuation hardening rejects duplicate-titled ambiguity, blocks async epoch-advance race & selector conflicts, prefers updated parent directive on child continue, and strips internal markers from failure summaries', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'humanagent-continue-strict-'));
+  try {
+    const journal = new UiRuntimeJournal(join(root, 'journal.jsonl'));
+    let resumeLookupGate: (() => void) | undefined;
+    let enteredResumeGate: (() => void) | undefined;
+    const waitEnteredGate = new Promise<void>((resolve) => {
+      enteredResumeGate = resolve;
+    });
+
+    const service = new UiRuntimeService({
+      mode: 'fake',
+      organId,
+      binding,
+      port: new FakeReplayExecutionRuntimePort({
+        binding,
+        stepDelayMs: 5,
+        replay: [{ kind: 'terminal', state: 'blocked', summary: 'blocked once', terminalState: 'blocked' }],
+      }),
+      checkpointStoreFor: (taskId, cycleId) => new FileCheckpointStore(join(root, `ckpt-${taskId.value}-${cycleId.value}.jsonl`)),
+      closurePort: journal,
+      journal,
+      attentionPort: {
+        async publish(input) { return { attentionId: input.attentionId, delivered: true }; },
+        async resolve(input) { return { attentionId: input.attentionId, delivered: true }; },
+      },
+      providerState: 'ready',
+      memory: {
+        coordinator: new MemoryCoordinator(),
+        backend: new DeterministicMemoryBackend(),
+        projectKey: 'project-continue-strict',
+        roleId: 'execution',
+      },
+      explicitBrainInterpreter: {
+        async interpret(input) {
+          if (input.rawInput.includes('trigger-marker-failure')) {
+            throw new Error('<thinking>secret</thinking> boom provider-p1-tool-result-output-provider-tool-result-call-1');
+          }
+          return { kind: 'answer', normalizedInput: input.rawInput, knownFacts: [], decisionRefs: [], answer: 'ok' };
+        },
+      },
+      runtimeComposition: { admitExecution: async () => {} },
+    });
+
+    // 1. Duplicate same-titled failed/blocked tasks must fail BOTH bare continue and title-only continue
+    const dupA = service.createTask({ title: 'Billing Audit', directive: 'run a' });
+    const dupB = service.createTask({ title: 'Billing Audit', directive: 'run b' });
+    const svcAny = service as unknown as {
+      coordinator: RuntimeTaskCoordinator;
+      taskDashboardResumeAction: (executionSnapshot: unknown, executionId: unknown) => Promise<{ readonly resumeIssue?: unknown; readonly resumeTarget?: unknown }>;
+      isExplicitTaskContinuationAuthorized: (interaction: unknown, resolvedTask?: unknown, resolvedExecution?: unknown, allTasks?: readonly unknown[]) => boolean;
+      continueTaskWithReceipt: (
+        taskId: ReturnType<typeof id>,
+        options?: {
+          readonly expectedOperationId?: string;
+          readonly expectedExecutionEpoch?: number;
+          readonly idempotencyKey?: string;
+          readonly parentTaskId?: string;
+        },
+      ) => Promise<{ readonly snapshot: { readonly directive: string }; readonly operationId?: string; readonly executionEpoch?: number }>;
+    };
+    await service.startExecution(dupA.taskId, { prompt: 'run a' });
+    await waitFor(() => service.taskDashboard(dupA.taskId).state === 'blocked', 'dupA blocked');
+    await service.startExecution(dupB.taskId, { prompt: 'run b' });
+    await waitFor(() => service.taskDashboard(dupB.taskId).state === 'blocked', 'dupB blocked');
+
+    const snapA = svcAny.coordinator.taskSnapshot(dupA.taskId);
+    const snapB = svcAny.coordinator.taskSnapshot(dupB.taskId);
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized({ interactionId: 'i-bare', rawInput: '继续' }, snapA, snapA, [snapA, snapB]),
+      false,
+      'bare continue must refuse when two distinct continuable tasks share the same title',
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized({ interactionId: 'i-title', rawInput: 'resume task Billing Audit' }, snapA, snapA, [snapA, snapB]),
+      false,
+      'title-only resume must refuse when two distinct continuable tasks share the same title',
+    );
+    assert.equal(
+      svcAny.isExplicitTaskContinuationAuthorized({ interactionId: 'i-exact', rawInput: `resume task ${dupB.taskId.value}` }, snapB, snapB, [snapA, snapB]),
+      true,
+      'exact taskId must authorize the matching task even when titles collide',
+    );
+
+    // 2. Concurrent epoch advance during async taskDashboardResumeAction + selector mismatch on idempotency replay
+    const racedTask = service.createTask({ title: 'Raced Task', directive: 'initial' });
+    const alloc1 = await service.startExecution(racedTask.taskId, { prompt: 'initial' });
+    await waitFor(() => service.taskDashboard(racedTask.taskId).state === 'blocked', 'raced epoch 1 blocked');
+    const origResumeAction = svcAny.taskDashboardResumeAction.bind(service);
+    let interceptOnce = true;
+    svcAny.taskDashboardResumeAction = async (snapshot, execId) => {
+      if (interceptOnce && (execId as { value?: string })?.value === racedTask.taskId.value) {
+        interceptOnce = false;
+        enteredResumeGate?.();
+        await new Promise<void>((resolve) => {
+          resumeLookupGate = resolve;
+        });
+      }
+      return origResumeAction(snapshot, execId);
+    };
+    const stalePromise = service.continueTask(racedTask.taskId, {
+      expectedOperationId: alloc1.operationId.value,
+      expectedExecutionEpoch: alloc1.executionEpoch,
+      idempotencyKey: 'race-key',
+    });
+    await waitEnteredGate;
+    const alloc2 = await service.startExecution(racedTask.taskId, { prompt: 'concurrent epoch 2' });
+    await waitFor(() => service.taskDashboard(racedTask.taskId).state === 'blocked', 'raced epoch 2 blocked');
+    resumeLookupGate?.();
+    await assert.rejects(
+      () => stalePromise,
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
+    );
+    const freshSuccess = await service.continueTask(racedTask.taskId, {
+      expectedOperationId: alloc2.operationId.value,
+      expectedExecutionEpoch: alloc2.executionEpoch,
+      idempotencyKey: 'shared-receipt-key',
+    });
+    assert.equal(freshSuccess.executionEpoch, 3);
+    await waitFor(() => service.taskDashboard(racedTask.taskId).state === 'blocked', 'raced epoch 3 settled');
+    await assert.rejects(
+      () => service.continueTask(racedTask.taskId, {
+        expectedOperationId: alloc1.operationId.value,
+        expectedExecutionEpoch: alloc1.executionEpoch,
+        idempotencyKey: 'shared-receipt-key',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
+    );
+
+    // 3. Continuing a child execution with parentTaskId prefers updated parent directive over stale child directive
+    const parentTask = service.createTask({ title: 'Parent', directive: 'old directive' });
+    const childTask = service.createTask({ title: 'Child', directive: 'old directive' });
+    const childAlloc = await service.startExecution(childTask.taskId, { prompt: 'old directive' });
+    await waitFor(() => service.taskDashboard(childTask.taskId).state === 'blocked', 'child epoch 1 blocked');
+    await service.updateTask(parentTask.taskId, { directive: 'updated parent directive' });
+    const childContinue = await svcAny.continueTaskWithReceipt(childTask.taskId, {
+      parentTaskId: parentTask.taskId.value,
+      expectedOperationId: childAlloc.operationId.value,
+      expectedExecutionEpoch: childAlloc.executionEpoch,
+      idempotencyKey: 'child-parent-dir-key',
+    });
+    assert.equal(
+      svcAny.coordinator.taskSnapshot(childTask.taskId).input,
+      'updated parent directive',
+      'continuing child execution must pick updated parent directive when parent revision > executedDirectiveRevision',
+    );
+    assert.equal(typeof childContinue.executionEpoch, 'number');
+    await waitFor(() => service.taskDashboard(childTask.taskId).state === 'blocked', 'child continued blocked');
+
+    // 4. Failure summary strips internal markers
+    const failInteract = await service.receiveExplicitInput({ sourceRef: 'ui:marker-fail', rawInput: 'trigger-marker-failure', channel: 'business' });
+    await assert.rejects(() => service.interpretExplicitInput({ interactionId: failInteract }));
+    const failedTopic = await service.readMainTopic();
+    const failRound = failedTopic.rounds.find((r) => r.roundKey === `interaction:${failInteract}`);
+    const summaryText = failRound?.summary?.text ?? '';
+    assert.ok(summaryText.length > 0, 'failed interaction produces round summary');
+    assert.equal(summaryText.includes('<thinking>'), false, 'round failure summary must strip thinking tags');
+    assert.equal(summaryText.includes('provider-p1-tool-result-output'), false, 'round failure summary must strip internal tool result IDs');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

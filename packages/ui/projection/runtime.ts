@@ -376,7 +376,7 @@ const TOOL_RESULT_ID_PATTERN = /\bprovider-[a-z0-9]+-tool-result-output-provider
 const MECHANICAL_STEP_PATTERN = /(?:^|[\s·])步骤\s*\d+(?:\s*\/\s*\d+)?(?:[\s·]*)?/giu;
 const ANSWER_MARKER_LINE_PATTERN = /^[ \t]*回答[ \t]*$/gmu;
 
-function sanitizeUserVisibleOutput(value: string): string {
+export function sanitizeUserVisibleOutput(value: string): string {
   const cleaned = value
     .replace(THINKING_TAG_PATTERN, '')
     .replace(TOOL_RESULT_ID_PATTERN, '')
@@ -387,7 +387,7 @@ function sanitizeUserVisibleOutput(value: string): string {
     .map((line) => {
       return /^证据[：:]\s*$/u.test(line.trim()) ? '' : line;
     });
-  return lines.join('\n').replace(/\n{3,}/gu, '\n\n');
+  return lines.join('\n').replace(/\n{3,}/gu, '\n\n').trim();
 }
 
 function toRow(source: RuntimeTaskSnapshotInput): RuntimeTaskRowProjection {
