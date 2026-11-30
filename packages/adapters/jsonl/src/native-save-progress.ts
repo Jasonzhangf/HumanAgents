@@ -92,6 +92,23 @@ async function exact(records: readonly JournalRecord[], locator: string): Promis
   return { intentRecord, intent, progress };
 }
 
+async function readKeyed<R>(
+  journal: JsonlOrganJournal,
+  key: NativeSaveKey,
+  pick: (saved: Awaited<ReturnType<typeof exact>>) => R | undefined,
+): Promise<R | { readonly state: 'absent'; readonly verifiedThrough: JournalCommitRef | null } | { readonly state: 'unknown'; readonly recoveryRef: string }> {
+  try {
+    const verification = await journal.verify();
+    if (!verification.valid) throw new JournalIntegrityError(verification.error ?? 'journal is corrupt');
+    const hit = pick(await exact(verification.records, await keyDigest(key)));
+    if (hit !== undefined) return hit;
+    const last = verification.records.at(-1);
+    return { state: 'absent', verifiedThrough: last ? commitRef(last) : null };
+  } catch (error) {
+    return { state: 'unknown', recoveryRef: `native-save:unknown:${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 /** Control projections share the supplied Organ Journal; phase receipts remain stage-owner truth. */
 export function createJsonlNativeSaveProgressPort({ journal }: { readonly journal: JsonlOrganJournal }): NativeSaveProgressPort {
   return {
@@ -130,32 +147,16 @@ export function createJsonlNativeSaveProgressPort({ journal }: { readonly journa
       });
     },
     async readIntentExact(key) {
-      try {
-        const verification = await journal.verify();
-        if (!verification.valid) throw new JournalIntegrityError(verification.error ?? 'journal is corrupt');
-        const saved = await exact(verification.records, await keyDigest(key));
-        if (saved.intent && saved.intentRecord) {
-          if (!saved.intent.completeIntent) return { state: 'unknown', recoveryRef: 'native-save:legacy-intent-incomplete' };
-          return { state: 'found', intent: saved.intent.completeIntent, commitRef: commitRef(saved.intentRecord) };
-        }
-        const last = verification.records.at(-1);
-        return { state: 'absent', verifiedThrough: last ? commitRef(last) : null };
-      } catch (error) {
-        return { state: 'unknown', recoveryRef: `native-save:unknown:${error instanceof Error ? error.message : String(error)}` };
-      }
+      return readKeyed(journal, key, (saved) => saved.intent && saved.intentRecord
+        ? saved.intent.completeIntent
+          ? { state: 'found' as const, intent: saved.intent.completeIntent, commitRef: commitRef(saved.intentRecord) }
+          : { state: 'unknown' as const, recoveryRef: 'native-save:legacy-intent-incomplete' }
+        : undefined);
     },
     async readExact(key) {
-      try {
-        const locator = await keyDigest(key);
-        const verification = await journal.verify();
-        if (!verification.valid) throw new JournalIntegrityError(verification.error ?? 'journal is corrupt');
-        const saved = await exact(verification.records, locator);
-        if (saved.progress) return { state: 'found', progress: saved.progress };
-        const last = verification.records.at(-1);
-        return { state: 'absent', verifiedThrough: last ? commitRef(last) : null };
-      } catch (error) {
-        return { state: 'unknown', recoveryRef: `native-save:unknown:${error instanceof Error ? error.message : String(error)}` };
-      }
+      return readKeyed(journal, key, (saved) => saved.progress
+        ? { state: 'found' as const, progress: saved.progress }
+        : undefined);
     },
     async recordProgress(progress) {
       const locator = await keyDigest(progress.key);

@@ -840,89 +840,55 @@ function assembleChildInvocations(input: {
   const sources: AgentActivityChildSource[] = [];
   const unavailableSources: TaskAgentActivityUnavailableSource[] = [];
 
+  const collect = (
+    entries: readonly ActiveTurnJournalRecord[],
+    carrierId: string,
+    isSegment: boolean,
+    parentLocation: AgentActivityCurrentLocation,
+  ): void => {
+    for (const record of invocationSnapshots(entries)) {
+      const envelope = isSegment
+        ? segmentChildInvocationEnvelope(input.controlRecords, carrierId, record.invocationId)
+        : childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
+      if (envelope === undefined) {
+        unavailableSources.push(missingSource(`child-invocation:${record.invocationId}`, 'child invocation has no committed invocation envelope'));
+        continue;
+      }
+      if (record.incarnation === undefined) {
+        unavailableSources.push(missingSource(`child-invocation:${record.invocationId}`, 'child invocation has no acquired incarnation'));
+        continue;
+      }
+      const objective = childObjective(record, input.work);
+      if (objective === undefined) {
+        unavailableSources.push(missingSource(`child-invocation:${record.invocationId}`, 'reviewed child invocation has no committed reviewed objective'));
+        continue;
+      }
+      sources.push(childSource({
+        record,
+        objective,
+        commitRef: envelope,
+        terminalCommitRefs: childReturnCommits(input.controlRecords, entries, record, carrierId, isSegment),
+        parentLocation,
+      }));
+    }
+  };
+
   for (const active of input.activeSources) {
     const turnId = active.binding.admittedTurn.turnId;
-    const entries = active.entries;
-    for (const record of invocationSnapshots(entries)) {
-      const envelope = childInvocationEnvelope(input.controlRecords, turnId, record.invocationId);
-      if (envelope === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${record.invocationId}`,
-          'child invocation has no committed invocation envelope',
-        ));
-        continue;
-      }
-      if (record.incarnation === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${record.invocationId}`,
-          'child invocation has no acquired incarnation',
-        ));
-        continue;
-      }
-      const objective = childObjective(record, input.work);
-      if (objective === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${record.invocationId}`,
-          'reviewed child invocation has no committed reviewed objective',
-        ));
-        continue;
-      }
-      sources.push(childSource({
-        record,
-        objective,
-        commitRef: envelope,
-        terminalCommitRefs: childReturnCommits(input.controlRecords, entries, record, turnId),
-        parentLocation: {
-          // The parent location is the admitted turn that committed this
-          // invocation; the child turn id is never used as the parent identity.
-          instance: { kind: 'native-execution', execution: active.binding.execution },
-          assignmentId: active.binding.assignment.assignmentId,
-          businessTurnId: turnId,
-        },
-      }));
-    }
+    collect(active.entries, turnId, false, {
+      instance: { kind: 'native-execution', execution: active.binding.execution },
+      assignmentId: active.binding.assignment.assignmentId,
+      businessTurnId: turnId,
+    });
   }
-
   for (const segment of input.segmentSources) {
     const segmentId = segment.opened.segmentId;
-    const entries = segment.entries;
-    for (const record of invocationSnapshots(entries)) {
-      const envelope = segmentChildInvocationEnvelope(input.controlRecords, segmentId, record.invocationId);
-      if (envelope === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${record.invocationId}`,
-          'child invocation has no committed invocation envelope',
-        ));
-        continue;
-      }
-      if (record.incarnation === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${record.invocationId}`,
-          'child invocation has no acquired incarnation',
-        ));
-        continue;
-      }
-      const objective = childObjective(record, input.work);
-      if (objective === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${record.invocationId}`,
-          'reviewed child invocation has no committed reviewed objective',
-        ));
-        continue;
-      }
-      sources.push(childSource({
-        record,
-        objective,
-        commitRef: envelope,
-        terminalCommitRefs: childReturnCommits(input.controlRecords, entries, record, segmentId, true),
-        parentLocation: {
-          instance: { kind: 'incarnation', incarnation: segment.opened.binding.incarnation },
-          assignmentId: segment.opened.binding.assignment.assignmentId,
-          businessTurnId: segment.opened.businessTurnRef.businessTurnId,
-          segmentId,
-        },
-      }));
-    }
+    collect(segment.entries, segmentId, true, {
+      instance: { kind: 'incarnation', incarnation: segment.opened.binding.incarnation },
+      assignmentId: segment.opened.binding.assignment.assignmentId,
+      businessTurnId: segment.opened.businessTurnRef.businessTurnId,
+      segmentId,
+    });
   }
 
   return { sources, unavailableSources };
@@ -1034,35 +1000,32 @@ function graphChildSources(input: {
     }
   };
 
-  for (const active of input.activeSources) {
-    const businessTurnId = active.binding.admittedTurn.turnId;
-    const containingLocation: TaskActualExecutionContainingLocation = {
-      kind: 'active-turn',
-      businessTurnId,
-      bindingCommitRef: active.bindingCommitRef,
-    };
-    const parentLocation: AgentActivityCurrentLocation = {
-      instance: { kind: 'native-execution', execution: active.binding.execution },
-      assignmentId: active.binding.assignment.assignmentId,
-      businessTurnId,
-    };
-    for (const record of invocationSnapshots(active.entries)) {
-      const envelope = childInvocationEnvelope(input.controlRecords, businessTurnId, record.invocationId);
+  const collectCarrier = (
+    entries: readonly ActiveTurnJournalRecord[],
+    carrierId: string,
+    isSegment: boolean,
+    containingLocation: TaskActualExecutionContainingLocation,
+    parentLocation: AgentActivityCurrentLocation,
+  ): void => {
+    for (const record of invocationSnapshots(entries)) {
+      const envelope = isSegment
+        ? segmentChildInvocationEnvelope(input.controlRecords, carrierId, record.invocationId)
+        : childInvocationEnvelope(input.controlRecords, carrierId, record.invocationId);
       if (envelope === undefined) {
         unavailableSources.push(missingSource(
-          `child-invocation:${businessTurnId}:${record.invocationId}`,
+          `child-invocation:${carrierId}:${record.invocationId}`,
           'child invocation has no committed invocation envelope',
         ));
         continue;
       }
       const objective = childObjective(record, input.work);
       rawChildInvocations.push({
-        sourceId: `child-invocation:${businessTurnId}:${record.invocationId}`,
+        sourceId: `child-invocation:${carrierId}:${record.invocationId}`,
         ownerId: OWNER_ID,
         commitRefs: [envelope],
         evidenceRefs: [],
         boundLive: undefined,
-        terminalCommitRefs: childReturnCommits(input.controlRecords, active.entries, record, businessTurnId),
+        terminalCommitRefs: childReturnCommits(input.controlRecords, entries, record, carrierId, isSegment),
         record,
         commitRef: envelope,
         containingLocation,
@@ -1070,49 +1033,38 @@ function graphChildSources(input: {
         parentLocation,
       });
     }
-    forwardDeliveries(active.entries, businessTurnId, containingLocation, false);
-  }
+    forwardDeliveries(entries, carrierId, containingLocation, isSegment);
+  };
 
+  for (const active of input.activeSources) {
+    const businessTurnId = active.binding.admittedTurn.turnId;
+    collectCarrier(
+      active.entries,
+      businessTurnId,
+      false,
+      { kind: 'active-turn', businessTurnId, bindingCommitRef: active.bindingCommitRef },
+      {
+        instance: { kind: 'native-execution', execution: active.binding.execution },
+        assignmentId: active.binding.assignment.assignmentId,
+        businessTurnId,
+      },
+    );
+  }
   for (const segment of input.segmentSources) {
     const businessTurnId = segment.opened.businessTurnRef.businessTurnId;
     const segmentId = segment.opened.segmentId;
-    const containingLocation: TaskActualExecutionContainingLocation = {
-      kind: 'resumed-segment',
-      businessTurnId,
+    collectCarrier(
+      segment.entries,
       segmentId,
-      openedCommitRef: segment.openedCommitRef,
-    };
-    const parentLocation: AgentActivityCurrentLocation = {
-      instance: { kind: 'incarnation', incarnation: segment.opened.binding.incarnation },
-      assignmentId: segment.opened.binding.assignment.assignmentId,
-      businessTurnId,
-      segmentId,
-    };
-    for (const record of invocationSnapshots(segment.entries)) {
-      const envelope = segmentChildInvocationEnvelope(input.controlRecords, segmentId, record.invocationId);
-      if (envelope === undefined) {
-        unavailableSources.push(missingSource(
-          `child-invocation:${segmentId}:${record.invocationId}`,
-          'child invocation has no committed invocation envelope',
-        ));
-        continue;
-      }
-      const objective = childObjective(record, input.work);
-      rawChildInvocations.push({
-        sourceId: `child-invocation:${segmentId}:${record.invocationId}`,
-        ownerId: OWNER_ID,
-        commitRefs: [envelope],
-        evidenceRefs: [],
-        boundLive: undefined,
-        terminalCommitRefs: childReturnCommits(input.controlRecords, segment.entries, record, segmentId, true),
-        record,
-        commitRef: envelope,
-        containingLocation,
-        ...(objective === undefined ? {} : { objective }),
-        parentLocation,
-      });
-    }
-    forwardDeliveries(segment.entries, segmentId, containingLocation, true);
+      true,
+      { kind: 'resumed-segment', businessTurnId, segmentId, openedCommitRef: segment.openedCommitRef },
+      {
+        instance: { kind: 'incarnation', incarnation: segment.opened.binding.incarnation },
+        assignmentId: segment.opened.binding.assignment.assignmentId,
+        businessTurnId,
+        segmentId,
+      },
+    );
   }
 
   const businessClosures: CommittedBusinessClosure[] = [];

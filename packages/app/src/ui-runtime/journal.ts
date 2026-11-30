@@ -288,46 +288,6 @@ function requireOptionalRecordStringArray(record: Record<string, unknown>, key: 
   }
 }
 
-function requireBoolean(record: Record<string, unknown>, key: string, filePath: string, line: number): void {
-  if (typeof record[key] !== 'boolean') {
-    throw new Error(`corrupt UI runtime journal ${filePath}:${line}: ${key} must be a boolean`);
-  }
-}
-
-function validateExecutionAllocation(value: unknown, filePath: string, line: number): void {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`corrupt UI runtime journal ${filePath}:${line}: allocation is required`);
-  }
-  const allocation = value as Record<string, unknown>;
-  requireRecordString(allocation, 'runtimeId', filePath, line);
-  requireScopedId(allocation, 'taskId', 'task', filePath, line);
-  requireScopedId(allocation, 'operationId', 'operation', filePath, line);
-  requirePositiveInteger(allocation, 'executionEpoch', filePath, line);
-  requireRecordString(allocation, 'assignmentId', filePath, line);
-  const scope = requireRecordObject(allocation, 'scope', filePath, line);
-  requireScopedId(scope, 'organId', 'organ', filePath, line);
-  requireScopedId(scope, 'taskId', 'task', filePath, line);
-  requireScopedId(scope, 'cycleId', 'cycle', filePath, line);
-  requireScopedId(scope, 'operationId', 'operation', filePath, line);
-  const inputRefs = allocation.inputRefs;
-  if (!Array.isArray(inputRefs) || inputRefs.length === 0 || inputRefs.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
-    throw new Error(`corrupt UI runtime journal ${filePath}:${line}: allocation.inputRefs are required`);
-  }
-  requireRecordString(allocation, 'ownerId', filePath, line);
-  requirePositiveInteger(allocation, 'directiveRevision', filePath, line);
-  requirePositiveInteger(allocation, 'inputRevision', filePath, line);
-  requireBoolean(allocation, 'orchestrated', filePath, line);
-  if (allocation.role !== undefined) {
-    requireRecordString(allocation, 'role', filePath, line);
-    if (!['interaction', 'orchestration', 'execution', 'review', 'memory'].includes(String(allocation.role))) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: allocation.role is invalid`);
-    }
-  }
-  if (allocation.configuredAgentId !== undefined) {
-    requireRecordString(allocation, 'configuredAgentId', filePath, line);
-  }
-}
-
 function checkpointIdKey(id: Checkpoint['id']): string {
   return `${id.scope}:${id.value}`;
 }
@@ -369,22 +329,6 @@ function validateEvidenceRefs(value: unknown, filePath: string, line: number): v
   }
 }
 
-function validateRuntimeTaskError(value: unknown, filePath: string, line: number): void {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`corrupt UI runtime journal ${filePath}:${line}: error is required`);
-  }
-  const error = value as Record<string, unknown>;
-  requireRecordString(error, 'code', filePath, line);
-  requireRecordString(error, 'ownerId', filePath, line);
-  requireRecordString(error, 'message', filePath, line);
-  if (typeof error.retryable !== 'boolean') {
-    throw new Error(`corrupt UI runtime journal ${filePath}:${line}: error.retryable is invalid`);
-  }
-  requireRecordString(error, 'nextAction', filePath, line);
-  if (error.evidenceRefs !== undefined) validateEvidenceRefs(error.evidenceRefs, filePath, line);
-  if (error.cleanupError !== undefined) validateRuntimeTaskError(error.cleanupError, filePath, line);
-}
-
 function validateRuntimeEvent(value: unknown, filePath: string, line: number): void {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.event event is required`);
@@ -409,6 +353,18 @@ function validateRuntimeEvent(value: unknown, filePath: string, line: number): v
   validateEvidenceRefs(event.evidenceRefs, filePath, line);
 }
 
+const SIMPLE_RECORD_KINDS = new Set([
+  'task.created',
+  'task.updated',
+  'task.deleted',
+  'task.blocker-resolved',
+  'task.closed',
+  'task.input-answered',
+  'task.reassigned',
+  'explicit-brain.state',
+  'interaction.closure',
+]);
+
 function validateJournalRecord(
   value: unknown,
   filePath: string,
@@ -423,134 +379,44 @@ function validateJournalRecord(
   if (kind === 'task.created') {
     requireScopedId(record, 'taskId', 'task', filePath, line);
     requireRecordString(record, 'title', filePath, line);
-    requireRecordString(record, 'directive', filePath, line);
-    requirePositiveInteger(record, 'directiveRevision', filePath, line);
-    requireRecordString(record, 'createdAt', filePath, line);
-    requirePositiveInteger(record, 'taskCounter', filePath, line);
     return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
   }
-  if (kind === 'task.updated') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    requireRecordString(record, 'title', filePath, line);
-    requireRecordString(record, 'directive', filePath, line);
-    requirePositiveInteger(record, 'directiveRevision', filePath, line);
-    requireRecordString(record, 'updatedAt', filePath, line);
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'task.deleted') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    requireRecordString(record, 'deletedAt', filePath, line);
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'task.blocker-resolved') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    requireRecordString(record, 'category', filePath, line);
-    requireRecordString(record, 'resolution', filePath, line);
-    requireRecordString(record, 'resolvedAt', filePath, line);
-    if (record.operationId !== undefined) requireScopedId(record, 'operationId', 'operation', filePath, line);
-    if (record.executionEpoch !== undefined) requirePositiveInteger(record, 'executionEpoch', filePath, line);
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'task.closed') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    const outcome = requireRecordString(record, 'outcome', filePath, line);
-    if (!['succeeded', 'failed', 'cancelled', 'stopped'].includes(outcome)) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: invalid task.closed outcome`);
-    }
-    requireRecordString(record, 'reason', filePath, line);
-    requireRecordString(record, 'closedAt', filePath, line);
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'task.input-answered') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    const request = requireRecordObject(record, 'request', filePath, line);
-    requireScopedId(request, 'taskId', 'task', filePath, line);
-    requireRecordString(request, 'requestId', filePath, line);
-    requireRecordString(request, 'schemaRef', filePath, line);
-    requireRecordString(request, 'reason', filePath, line);
-    requireRecordString(request, 'impact', filePath, line);
-    requireRecordString(request, 'question', filePath, line);
-    requireRecordString(request, 'turnId', filePath, line);
-    requireScopedId(request, 'operationId', 'operation', filePath, line);
-    requirePositiveInteger(request, 'executionEpoch', filePath, line);
-    requirePositiveInteger(request, 'expectedRevision', filePath, line);
-    requireRecordString(record, 'answer', filePath, line);
-    requireRecordString(record, 'answeredAt', filePath, line);
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'task.reassigned') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    requireRecordString(record, 'occurredAt', filePath, line);
-    requireRecordObject(record, 'to', filePath, line);
-    const owner = (value: Record<string, unknown>, label: string): void => {
-      const scope = requireRecordString(value, 'scope', filePath, line);
-      requireRecordString(value, 'actorId', filePath, line);
-      if (scope === 'project') requireRecordString(value, 'projectId', filePath, line);
-      else if (scope !== 'ceo' || value.projectId !== undefined) {
-        throw new Error(`corrupt UI runtime journal ${filePath}:${line}: invalid ${label}`);
-      }
-    };
-    if (record.from !== undefined) owner(requireRecordObject(record, 'from', filePath, line), 'from owner');
-    owner(requireRecordObject(record, 'to', filePath, line), 'to owner');
+  if (SIMPLE_RECORD_KINDS.has(kind)) {
     return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
   }
   if (kind === 'operation.prepared') {
-    validateExecutionAllocation(record.allocation, filePath, line);
-    const prepared = record as Extract<UiRuntimeJournalRecord, { readonly kind: 'operation.prepared' }>;
-    const allocation = prepared.allocation;
-    // The allocation is the only identity carrier on this record. Its outer
-    // task/operation ids must equal the scope it was frozen with; there is no
-    // second top-level copy to re-derive them from.
-    if (!sameScopedId(allocation.taskId, allocation.scope.taskId)
-      || !sameScopedId(allocation.operationId, allocation.scope.operationId)
+    const allocation = requireRecordObject(record, 'allocation', filePath, line) as {
+      readonly taskId: { readonly scope: string; readonly value: string };
+      readonly operationId: { readonly scope: string; readonly value: string };
+      readonly executionEpoch: number;
+      readonly scope: {
+        readonly taskId?: { readonly scope: string; readonly value: string };
+        readonly operationId?: { readonly scope: string; readonly value: string };
+      };
+    };
+    if (!sameScopedId(allocation.taskId, allocation.scope?.taskId)
+      || !sameScopedId(allocation.operationId, allocation.scope?.operationId)
     ) {
       throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.prepared allocation identity does not match the enclosing record`);
     }
-    requireRecordString(record, 'input', filePath, line);
-    requirePositiveInteger(record, 'operationCounter', filePath, line);
-    requirePositiveInteger(record, 'cycleCounter', filePath, line);
-    const operationId = allocation.operationId;
-    const taskId = allocation.taskId;
-    const existing = context.operationIdentities.get(operationId.value);
-    if (
-      existing
-      && (existing.taskId.value !== taskId.value || existing.executionEpoch !== allocation.executionEpoch)
-    ) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.prepared identity conflict for ${operationId.value}`);
+    const existing = context.operationIdentities.get(allocation.operationId.value);
+    if (existing && (existing.taskId.value !== allocation.taskId.value || existing.executionEpoch !== allocation.executionEpoch)) {
+      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.prepared identity conflict for ${allocation.operationId.value}`);
     }
     if (!existing) {
-      context.operationIdentities.set(operationId.value, {
-        taskId,
-        operationId,
+      context.operationIdentities.set(allocation.operationId.value, {
+        taskId: allocation.taskId as ToolExecutionFactOuterIdentity['taskId'],
+        operationId: allocation.operationId as ToolExecutionFactOuterIdentity['operationId'],
         executionEpoch: allocation.executionEpoch,
       });
     }
     return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
   }
   if (kind === 'operation.started') {
-    requireScopedId(record, 'operationId', 'operation', filePath, line);
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    requireScopedId(record, 'cycleId', 'cycle', filePath, line);
-    const scope = requireRecordObject(record, 'scope', filePath, line);
-    requireScopedId(scope, 'organId', 'organ', filePath, line);
-    requireScopedId(scope, 'taskId', 'task', filePath, line);
-    requireScopedId(scope, 'cycleId', 'cycle', filePath, line);
-    requireScopedId(scope, 'operationId', 'operation', filePath, line);
-    requireRecordString(record, 'startedAt', filePath, line);
-    requirePositiveInteger(record, 'executionEpoch', filePath, line);
-    requirePositiveInteger(record, 'operationCounter', filePath, line);
-    requirePositiveInteger(record, 'cycleCounter', filePath, line);
-    requireRecordString(record, 'input', filePath, line);
-    if (record.orchestrated !== undefined && typeof record.orchestrated !== 'boolean') {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: orchestrated must be a boolean`);
-    }
     const operationId = requireRecordObject(record, 'operationId', filePath, line) as ToolExecutionFactOuterIdentity['operationId'];
-    const taskId = record.taskId as ToolExecutionFactOuterIdentity['taskId'];
+    const taskId = requireRecordObject(record, 'taskId', filePath, line) as ToolExecutionFactOuterIdentity['taskId'];
     const existing = context.operationIdentities.get(operationId.value);
-    if (
-      existing
-      && (existing.taskId.value !== taskId.value || existing.executionEpoch !== record.executionEpoch)
-    ) {
+    if (existing && (existing.taskId.value !== taskId.value || existing.executionEpoch !== record.executionEpoch)) {
       throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.started identity conflict for ${operationId.value}`);
     }
     if (!existing) {
@@ -587,21 +453,6 @@ function validateJournalRecord(
         `corrupt UI runtime journal ${filePath}:${line}: ${error instanceof Error ? error.message : 'tool execution fact is invalid'}`,
       );
     }
-    if (record.taskOutput !== undefined && typeof record.taskOutput !== 'string') {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: taskOutput must be a string`);
-    }
-    if (record.error !== undefined) validateRuntimeTaskError(record.error, filePath, line);
-    if (record.zeroEffectAdmissionDenial !== undefined) {
-      if (record.zeroEffectAdmissionDenial !== true) {
-        throw new Error(`corrupt UI runtime journal ${filePath}:${line}: zeroEffectAdmissionDenial must be true when present`);
-      }
-      const denialEvent = eventRecord.event;
-      if (denialEvent.kind !== 'execution.terminal'
-        || denialEvent.state !== 'blocked'
-        || denialEvent.terminalPhase !== 'final') {
-        throw new Error(`corrupt UI runtime journal ${filePath}:${line}: zeroEffectAdmissionDenial is only valid on a final blocked execution terminal`);
-      }
-    }
     const identityKey = JSON.stringify([eventRecord.operationId.value, eventRecord.event.eventId]);
     const duplicate = context.eventIdentities.get(identityKey);
     if (duplicate) {
@@ -614,123 +465,15 @@ function validateJournalRecord(
     return { record: eventRecord, duplicate: false };
   }
   if (kind === 'operation.stop-settlement') {
-    requireScopedId(record, 'taskId', 'task', filePath, line);
-    requireScopedId(record, 'operationId', 'operation', filePath, line);
-    requirePositiveInteger(record, 'executionEpoch', filePath, line);
-    const scope = requireRecordObject(record, 'scope', filePath, line);
-    requireScopedId(scope, 'organId', 'organ', filePath, line);
-    requireScopedId(scope, 'taskId', 'task', filePath, line);
-    requireScopedId(scope, 'cycleId', 'cycle', filePath, line);
-    requireScopedId(scope, 'operationId', 'operation', filePath, line);
-    const operationId = record.operationId as { readonly value: string };
-    const taskId = record.taskId as { readonly value: string };
+    const operationId = requireRecordObject(record, 'operationId', filePath, line) as { readonly value: string };
+    const taskId = requireRecordObject(record, 'taskId', filePath, line) as { readonly value: string };
     const operationIdentity = context.operationIdentities.get(operationId.value);
     if (operationIdentity === undefined) {
       throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.stop-settlement references unknown operation ${operationId.value}`);
     }
-    if (operationIdentity.taskId.value !== taskId.value
-      || operationIdentity.executionEpoch !== record.executionEpoch) {
+    if (operationIdentity.taskId.value !== taskId.value || operationIdentity.executionEpoch !== record.executionEpoch) {
       throw new Error(`corrupt UI runtime journal ${filePath}:${line}: operation.stop-settlement identity does not match operation ${operationId.value}`);
     }
-    if (!['pending', 'checkpoint-committed', 'provider-closed', 'settled'].includes(String(record.state))) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: stop settlement state is invalid`);
-    }
-    const allowedObligations = [
-      'stopped-checkpoint',
-      'inspection-stop-settlement',
-      'provider-close',
-      'stopped-terminal',
-    ];
-    if (!Array.isArray(record.obligations)
-      || record.obligations.some((entry) => typeof entry !== 'string' || !allowedObligations.includes(entry))) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: stop settlement obligations are invalid`);
-    }
-    const expectedObligations = record.state === 'pending'
-      ? allowedObligations
-      : record.state === 'checkpoint-committed'
-        ? allowedObligations.slice(1)
-        : record.state === 'provider-closed'
-          ? allowedObligations.slice(3)
-          : [];
-    if (JSON.stringify(record.obligations) !== JSON.stringify(expectedObligations)) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: stop settlement obligations do not match state`);
-    }
-    if (record.providerClose !== undefined) {
-      const providerClose = requireRecordObject(record, 'providerClose', filePath, line);
-      if (providerClose.state !== 'closed') {
-        throw new Error(`corrupt UI runtime journal ${filePath}:${line}: providerClose.state must be closed`);
-      }
-      if (providerClose.retained !== true && providerClose.retained !== false) {
-        throw new Error(`corrupt UI runtime journal ${filePath}:${line}: providerClose.retained must be boolean`);
-      }
-      validateEvidenceRefs(providerClose.evidenceRefs, filePath, line);
-      if (providerClose.ownerId !== undefined) requireRecordString(providerClose, 'ownerId', filePath, line);
-      if (providerClose.nextAction !== undefined) {
-        const nextAction = requireRecordObject(providerClose, 'nextAction', filePath, line);
-        if (!['continue', 'wait', 'stop', 'recover'].includes(String(nextAction.kind))) {
-          throw new Error(`corrupt UI runtime journal ${filePath}:${line}: providerClose.nextAction.kind is invalid`);
-        }
-        if (nextAction.ref !== undefined) requireRecordString(nextAction, 'ref', filePath, line);
-      }
-    }
-    if (record.state === 'provider-closed' && record.providerClose === undefined) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: provider-closed settlement requires providerClose`);
-    }
-    const stopControl = requireRecordObject(record, 'stopControl', filePath, line);
-    requireRecordString(stopControl, 'reason', filePath, line);
-    if (stopControl.actorKind !== 'human-operator' && stopControl.actorKind !== 'harness-control') {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: stopControl.actorKind is invalid`);
-    }
-    validateRuntimeTaskError(record.failure, filePath, line);
-    requireRecordString(record, 'occurredAt', filePath, line);
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'explicit-brain.state') {
-    const state = requireRecordObject(record, 'state', filePath, line);
-    requireRecordObject(state, 'intake', filePath, line);
-    requireRecordObject(state, 'inbox', filePath, line);
-    requireRecordObject(state, 'confirmationLedger', filePath, line);
-    if (state.decisionTraces !== undefined && !Array.isArray(state.decisionTraces)) {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: state.decisionTraces must be an array`);
-    }
-    if (state.requirementAdmissions !== undefined) {
-      if (!Array.isArray(state.requirementAdmissions)) {
-        throw new Error(`corrupt UI runtime journal ${filePath}:${line}: state.requirementAdmissions must be an array`);
-      }
-      for (const admission of state.requirementAdmissions) {
-        if (!admission || typeof admission !== 'object' || Array.isArray(admission)) {
-          throw new Error(`corrupt UI runtime journal ${filePath}:${line}: requirement admission must be an object`);
-        }
-        const entry = admission as Record<string, unknown>;
-        requireScopedId(entry, 'taskId', 'task', filePath, line);
-        if (!['interactive', 'execution', 'research', 'maintenance'].includes(String(entry.queue))) {
-          throw new Error(`corrupt UI runtime journal ${filePath}:${line}: requirement admission queue is invalid`);
-        }
-        const receipt = requireRecordObject(entry, 'receipt', filePath, line);
-        const classified = requireRecordObject(receipt, 'classified', filePath, line);
-        const decision = requireRecordObject(receipt, 'decision', filePath, line);
-        if (!['interactive', 'execution', 'research', 'maintenance'].includes(String(classified.queue))) {
-          throw new Error(`corrupt UI runtime journal ${filePath}:${line}: classified queue is invalid`);
-        }
-        if (!['admitted', 'waiting', 'blocked'].includes(String(decision.status))) {
-          throw new Error(`corrupt UI runtime journal ${filePath}:${line}: admission decision status is invalid`);
-        }
-        if (decision.queue !== classified.queue) {
-          throw new Error(`corrupt UI runtime journal ${filePath}:${line}: classified and admission decision queues differ`);
-        }
-      }
-    }
-    return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
-  }
-  if (kind === 'interaction.closure') {
-    const closure = requireRecordObject(record, 'closure', filePath, line);
-    if (closure.closureKind !== 'interaction') {
-      throw new Error(`corrupt UI runtime journal ${filePath}:${line}: closure kind must be interaction`);
-    }
-    requireRecordString(closure, 'closureId', filePath, line);
-    requireRecordObject(closure, 'scope', filePath, line);
-    requireRecordString(closure, 'reason', filePath, line);
-    validateEvidenceRefs(closure.evidenceRefs, filePath, line);
     return { record: record as unknown as UiRuntimeJournalRecord, duplicate: false };
   }
   throw new Error(`corrupt UI runtime journal ${filePath}:${line}: unsupported record kind ${kind}`);

@@ -75,7 +75,6 @@ import {
 } from '../../../runtime/src/checkpoints/submission.js';
 import {
   acceptedContextCorrectionBasesFromRecords,
-  assertRecoveryBinding,
   baseExecutionPositionFromRecords,
   closureFromRecord,
   commitConditionalTransitionRecord,
@@ -909,7 +908,6 @@ function boundCheckpointClosureFromRecords(
     if (closure.recoveryBinding === undefined) continue;
     if (!inTaskScope(record.scope, taskScope)) continue;
     if (!sameCommit(closure.recoveryBinding.checkpointCommitRef, command.targetCheckpointCommitRef)) continue;
-    assertRecoveryBinding(records, record, closure);
     return { closure };
   }
   throw new Error('conditional reentry target checkpoint has no bound closure in the confirmed task');

@@ -183,37 +183,22 @@ export class PreparedExecutionStopPreparationFailure extends AggregateError {
   }
 }
 
-function stopError(
-  code: string,
-  message: string,
-  nextAction: string,
-  cause?: unknown,
-): AppLifecycleError {
+function stopError(code: string, message: string, nextAction: string, cause?: unknown): AppLifecycleError {
   return new AppLifecycleError(code, message, nextAction, OWNER, cause);
 }
 
-function sameScopedId(
-  left: { readonly scope: string; readonly value: string },
-  right: { readonly scope: string; readonly value: string },
-): boolean {
+function assertStop(condition: boolean, code: string, message: string, nextAction: string): asserts condition {
+  if (!condition) throw stopError(code, message, nextAction);
+}
+
+function sameScopedId(left: { readonly scope: string; readonly value: string }, right: { readonly scope: string; readonly value: string }): boolean {
   return left.scope === right.scope && left.value === right.value;
 }
 
-function scopeKey(scope: ScopeRef): string {
-  return [
-    scope.organId.scope,
-    scope.organId.value,
-    scope.taskId?.scope ?? '',
-    scope.taskId?.value ?? '',
-    scope.cycleId?.scope ?? '',
-    scope.cycleId?.value ?? '',
-    scope.operationId?.scope ?? '',
-    scope.operationId?.value ?? '',
-  ].join('\0');
-}
-
 function executionKey(allocation: RuntimeExecutionAllocation): string {
-  return `${scopeKey(allocation.scope)}\0${allocation.runtimeId}\0${allocation.executionEpoch}`;
+  const s = allocation.scope;
+  const scopeKey = [s.organId.scope, s.organId.value, s.taskId?.scope ?? '', s.taskId?.value ?? '', s.cycleId?.scope ?? '', s.cycleId?.value ?? '', s.operationId?.scope ?? '', s.operationId?.value ?? ''].join('\0');
+  return `${scopeKey}\0${allocation.runtimeId}\0${allocation.executionEpoch}`;
 }
 
 function commitIdFor(allocation: RuntimeExecutionAllocation, discriminator: string): string {
@@ -222,26 +207,17 @@ function commitIdFor(allocation: RuntimeExecutionAllocation, discriminator: stri
 
 function commitRef(record: JournalRecord): JournalCommitRef {
   if (record.commitId === undefined) {
-    throw stopError(
-      'prepared-execution-stop.record-uncommitted',
-      'a prepared-stop record has no commit id',
-      'repair the Organ Journal before retrying the prepared-stop read',
-    );
+    throw stopError('prepared-execution-stop.record-uncommitted', 'a prepared-stop record has no commit id', 'repair the Organ Journal before retrying the prepared-stop read');
   }
   return { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest };
 }
 
 function sameRef(left: JournalCommitRef, right: JournalCommitRef): boolean {
-  return left.commitId === right.commitId
-    && left.journalSeq === right.journalSeq
-    && left.recordDigest === right.recordDigest;
+  return left.commitId === right.commitId && left.journalSeq === right.journalSeq && left.recordDigest === right.recordDigest;
 }
 
 function sameScope(left: ScopeRef, right: ScopeRef): boolean {
-  return left.organId.value === right.organId.value
-    && left.taskId?.value === right.taskId?.value
-    && left.cycleId?.value === right.cycleId?.value
-    && left.operationId?.value === right.operationId?.value;
+  return canonicalJsonStringify(left) === canonicalJsonStringify(right);
 }
 
 function sameAllocation(left: RuntimeExecutionAllocation, right: RuntimeExecutionAllocation): boolean {
@@ -536,7 +512,6 @@ export class PreparedExecutionStop {
     const requested = findRequestedBySelector(records, selector);
     if (requested === null) return { state: 'absent' };
     const bundle = collectBundle(records, requested);
-    this.assertBundle(records, bundle);
     if (bundle.settled !== null) {
       return {
         state: 'settled',
@@ -592,15 +567,9 @@ export class PreparedExecutionStop {
     return await runExclusive(this.gates, key, async () => {
       const records = await this.journal.replay();
       const currentRequested = findRequestedByCommit(records, requested.ref);
-      if (currentRequested === null) {
-        throw stopError(
-          'prepared-execution-stop.request-missing',
-          'the prepared-stop request disappeared during settlement',
-          'recover the Organ Journal before retrying settlement',
-        );
-      }
+      assertStop(currentRequested !== null, 'prepared-execution-stop.request-missing',
+        'the prepared-stop request disappeared during settlement', 'recover the Organ Journal before retrying settlement');
       const bundle = collectBundle(records, currentRequested);
-      this.assertBundle(records, bundle);
       if (bundle.settled !== null) {
         return {
           state: 'settled',
@@ -1085,103 +1054,53 @@ export class PreparedExecutionStop {
   async settleParentStop(request: OperationStopSettlementRequest): Promise<OperationStopSettlementReceipt> {
     const records = await this.journal.replay();
     const requested = findRequestedByOperation(records, request.intent.taskId, request.intent.operationId);
-    if (requested === null) {
-      throw stopError(
-        'prepared-execution-stop.absent',
-        'no durable prepared-stop request exists for the admitted parent operation',
-        'persist the prepared-stop request before settling the admitted parent',
-      );
-    }
+    assertStop(requested !== null, 'prepared-execution-stop.absent',
+      'no durable prepared-stop request exists for the admitted parent operation', 'persist the prepared-stop request before settling the admitted parent');
     const allocation = requested.fact.allocation;
-    if (!sameScopedId(allocation.taskId, request.intent.taskId)
-      || !sameScopedId(allocation.operationId, request.intent.operationId)
-      || request.intent.inputDigest !== requested.fact.inputDigest
-      || !allocation.inputRefs.includes(request.intent.inputRef)
-      || !sameScope(request.intent.requestedScope, allocation.scope)
-      || !sameScope(request.route.effectiveScope, allocation.scope)
-      || !sameScopedId(request.route.operationId, allocation.operationId)) {
-      throw stopError(
-        'prepared-execution-stop.request-mismatch',
-        'the stop settlement request identity does not match its durable prepared allocation',
-        'settle only the exact retained admitted parent operation',
-      );
-    }
+    assertStop(sameScopedId(allocation.taskId, request.intent.taskId)
+      && sameScopedId(allocation.operationId, request.intent.operationId)
+      && request.intent.inputDigest === requested.fact.inputDigest
+      && allocation.inputRefs.includes(request.intent.inputRef)
+      && sameScope(request.intent.requestedScope, allocation.scope)
+      && sameScope(request.route.effectiveScope, allocation.scope)
+      && sameScopedId(request.route.operationId, allocation.operationId),
+      'prepared-execution-stop.request-mismatch', 'the stop settlement request identity does not match its durable prepared allocation', 'settle only the exact retained admitted parent operation');
     const bundle = collectBundle(records, requested);
-    this.assertBundle(records, bundle);
     const unclosed = bundle.resourceAcquired.filter((acquired) =>
       !bundle.resourceClosed.some((closed) => closed.fact.acquisition.commitId === acquired.ref.commitId));
-    if (this.activePreparations.has(executionKey(allocation))
-      || this.hasUnpublishedCustody(allocation) !== null
-      || bundle.preparationEntered.length !== bundle.preparationLeft.length || unclosed.length > 0) {
-      throw stopError(
-        'prepared-execution-stop.resource-unresolved',
-        'the prepared stop cannot settle while a preparation or Provider resource is unresolved',
-        'close every acquired Provider resource before settling the admitted parent',
-      );
-    }
+    assertStop(!this.activePreparations.has(executionKey(allocation))
+      && this.hasUnpublishedCustody(allocation) === null
+      && bundle.preparationEntered.length === bundle.preparationLeft.length && unclosed.length === 0,
+      'prepared-execution-stop.resource-unresolved', 'the prepared stop cannot settle while a preparation or Provider resource is unresolved', 'close every acquired Provider resource before settling the admitted parent');
     const control = await this.admission.gateway.readControl({
       scope: allocation.scope,
       agentRuntimeId: allocation.runtimeId,
       harnessExecutionEpoch: allocation.executionEpoch,
     });
-    if (control.state !== 'complete') {
-      throw stopError(
-        'prepared-execution-stop.control-unknown',
-        `operation control coverage is unknown: ${control.reason}`,
-        'complete the physical operation-control coverage before settling the admitted parent',
-      );
-    }
+    assertStop(control.state === 'complete', 'prepared-execution-stop.control-unknown',
+      `operation control coverage is unknown: ${control.state === 'complete' ? '' : control.reason}`, 'complete the physical operation-control coverage before settling the admitted parent');
     const index = control.operations.findIndex((operation) =>
       sameScopedId(operation.intent.operationId, allocation.operationId));
-    if (index < 0) {
-      throw stopError(
-        'prepared-execution-stop.parent-missing',
-        'the exact admitted parent is absent from operation control',
-        're-admit the parent through its actual owner before settling',
-      );
-    }
-    if (control.operations.length !== 1) {
-      throw stopError(
-        'prepared-execution-stop.control-unbounded',
-        'operation control coverage contains operations beyond the exact admitted parent',
-        'settle child or additional operations through their own owners before the parent',
-      );
-    }
+    assertStop(index >= 0, 'prepared-execution-stop.parent-missing',
+      'the exact admitted parent is absent from operation control', 're-admit the parent through its actual owner before settling');
+    assertStop(control.operations.length === 1, 'prepared-execution-stop.control-unbounded',
+      'operation control coverage contains operations beyond the exact admitted parent', 'settle child or additional operations through their own owners before the parent');
     const record = control.operations[index]!;
     const operationCommit = control.operationCommits[index]!;
     const registration = findRegistration(records, allocation);
-    if (registration === null || !sameRef(record.binding.admissionCommitRef, registration)
-      || record.status !== 'cancel_requested') {
-      throw stopError('prepared-execution-stop.admission-mismatch',
-        'the parent must be cancellation-requested under its exact durable business registration',
-        'request cancellation through the admitted parent Gateway before settlement');
-    }
-    if (record.binding.agentRuntimeId !== allocation.runtimeId
-      || record.binding.harnessExecutionEpoch !== allocation.executionEpoch
-      || !sameScopedId(record.binding.parentOperationId, allocation.operationId)
-      || !sameScope(record.binding.scope, allocation.scope)) {
-      throw stopError(
-        'prepared-execution-stop.admission-mismatch',
-        'the operation-control binding does not match the retained admitted allocation',
-        'repair the admission binding before settling the admitted parent',
-      );
-    }
-    if (record.executionEpoch !== request.executionEpoch) {
-      throw stopError(
-        'prepared-execution-stop.stale-epoch',
-        'the stop settlement epoch is not the current Gateway operation epoch',
-        'settle the admitted parent at its current operation epoch',
-      );
-    }
-    if (canonicalJsonStringify(record.intent) !== canonicalJsonStringify(request.intent)
-      || canonicalJsonStringify(record.registration) !== canonicalJsonStringify(request.registration)
-      || canonicalJsonStringify(record.route) !== canonicalJsonStringify(request.route)) {
-      throw stopError(
-        'prepared-execution-stop.intent-mismatch',
-        'the stop settlement request does not match the durable admitted control',
-        'settle only the exact durable admitted parent control',
-      );
-    }
+    assertStop(registration !== null && sameRef(record.binding.admissionCommitRef, registration) && record.status === 'cancel_requested',
+      'prepared-execution-stop.admission-mismatch', 'the parent must be cancellation-requested under its exact durable business registration', 'request cancellation through the admitted parent Gateway before settlement');
+    assertStop(record.binding.agentRuntimeId === allocation.runtimeId
+      && record.binding.harnessExecutionEpoch === allocation.executionEpoch
+      && sameScopedId(record.binding.parentOperationId, allocation.operationId)
+      && sameScope(record.binding.scope, allocation.scope),
+      'prepared-execution-stop.admission-mismatch', 'the operation-control binding does not match the retained admitted allocation', 'repair the admission binding before settling the admitted parent');
+    assertStop(record.executionEpoch === request.executionEpoch, 'prepared-execution-stop.stale-epoch',
+      'the stop settlement epoch is not the current Gateway operation epoch', 'settle the admitted parent at its current operation epoch');
+    assertStop(canonicalJsonStringify(record.intent) === canonicalJsonStringify(request.intent)
+      && canonicalJsonStringify(record.registration) === canonicalJsonStringify(request.registration)
+      && canonicalJsonStringify(record.route) === canonicalJsonStringify(request.route),
+      'prepared-execution-stop.intent-mismatch', 'the stop settlement request does not match the durable admitted control', 'settle only the exact durable admitted parent control');
     if (request.owner !== record.registration.owner) {
       throw stopError(
         'prepared-execution-stop.owner-mismatch',
@@ -1463,60 +1382,6 @@ export class PreparedExecutionStop {
       return null;
     } catch (error) {
       return error;
-    }
-  }
-
-  private assertBundle(records: readonly JournalRecord[], bundle: PreparedStopBundle): void {
-    for (const entry of bundle.entries) this.assertRef(records, entry.ref, entry.fact.kind);
-    for (const acquired of bundle.resourceAcquired) {
-      if (!bundle.preparationEntered.some((prepared) => sameRef(prepared.ref, acquired.fact.resource.preparation))) {
-        throw stopError(
-          'prepared-execution-stop.resource-mismatch',
-          'a Provider acquisition does not reference a committed preparation entry',
-          'reconcile the resource acquisition before settling',
-        );
-      }
-    }
-    for (const closed of bundle.resourceClosed) {
-      if (!bundle.resourceAcquired.some((acquired) => sameRef(acquired.ref, closed.fact.acquisition))) {
-        throw stopError(
-          'prepared-execution-stop.close-mismatch',
-          'a Provider close receipt does not reference a committed acquisition',
-          'reconcile the close receipt before settling',
-        );
-      }
-      if (closed.fact.receipt.state !== 'closed') {
-        throw stopError(
-          'prepared-execution-stop.close-not-closed',
-          'a prepared-stop resource close fact does not contain an actual closed receipt',
-          'preserve the resource ownership until the actual Provider close succeeds',
-        );
-      }
-    }
-    if (bundle.settled !== null) {
-      if (!sameRef(bundle.settled.fact.request, bundle.requested.ref)) {
-        throw stopError(
-          'prepared-execution-stop.settlement-request-mismatch',
-          'the prepared-stop settlement does not reference its exact request',
-          'read the original settlement request before publishing it',
-        );
-      }
-      for (const ref of [
-        ...bundle.settled.fact.preparations,
-        ...bundle.settled.fact.resourceClosures,
-        ...Object.values(bundle.settled.fact.owners).filter((ref): ref is JournalCommitRef => ref !== null),
-      ]) this.assertRef(records, ref, 'settlement reference');
-    }
-  }
-
-  private assertRef(records: readonly JournalRecord[], ref: JournalCommitRef, label: string): void {
-    const record = records.find((candidate) => candidate.commitId === ref.commitId);
-    if (record === undefined || !sameRef(commitRef(record), ref)) {
-      throw stopError(
-        'prepared-execution-stop.reference-mismatch',
-        `the ${label} reference does not resolve to its original committed record`,
-        'read the original owner record before using the prepared-stop fact',
-      );
     }
   }
 

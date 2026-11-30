@@ -2072,7 +2072,7 @@ export function replayTaskJournalRecords(
         task.events.push(record.event);
         task.updatedAt = record.event.occurredAt;
         if (record.event.kind === 'execution.started') {
-          attachReplayedOperationIdentity(task, operation);
+          attachReplayedOperationIdentity(task, operation, { state: 'released' });
           task.currentNode = RUNTIME_NODE_MARKERS.providerExecute;
         }
         if (record.taskOutput !== undefined) task.output = record.taskOutput;
@@ -7228,6 +7228,37 @@ export class RuntimeTaskCoordinator {
     record.boundPlanStepId = committed.steps[0]!.stepId;
   }
 
+  private installAttemptComposition(
+    record: TaskRecord,
+    operation: OperationRecord,
+    scope: ScopeRef,
+    driver: RuntimeExecutionDriver,
+    runtimeId: string,
+    executionEpoch: number,
+  ): RuntimeExecutionComposition {
+    const checkpointBoundary = new ContextCheckpointBoundary(
+      this.options.checkpointStoreFor(record.taskId, scope.cycleId!),
+      this.now,
+    );
+    record.checkpointBoundary = checkpointBoundary;
+    const composition = new HarnessExecutionComposition({
+      driver,
+      runtimeId,
+      taskId: record.taskId,
+      assignmentId: `assignment-${operation.operationId.value}`,
+      operationId: operation.operationId,
+      executionEpoch,
+      scope,
+      checkpointBoundary,
+      now: this.now,
+      hookRegistry: this.options.hookRegistry,
+    });
+    record.composition = composition;
+    record.driver = driver;
+    record.runtime = composition.runtime;
+    return composition;
+  }
+
   private async runExecution(
     record: TaskRecord,
     operation: OperationRecord,
@@ -7308,24 +7339,7 @@ export class RuntimeTaskCoordinator {
         selectedExecutionEpoch = decision.executionEpoch;
       }
       if (!this.options.providerRetry) {
-        const checkpointBoundary = new ContextCheckpointBoundary(
-          this.options.checkpointStoreFor(record.taskId, scope.cycleId!),
-          this.now,
-        );
-        record.checkpointBoundary = checkpointBoundary;
-        const preparationInput: RuntimeExecutionPreparationInput = {
-          ...allocation,
-          attemptExecutionEpoch: allocation.executionEpoch,
-        };
-        /**
-         * The bounded execution preparation seam. The driver factory may need
-         * to resolve the actual Provider for this execution (configured
-         * selection, own probe, own admission) before the driver exists, so
-         * the coordinator awaits it exactly once before any driver start. A
-         * stop that landed while this promise is pending must not start a
-         * Provider after the stop.
-         */
-        const prepared = await this.options.createDriver(preparationInput);
+        const prepared = await this.options.createDriver({ ...allocation, attemptExecutionEpoch: allocation.executionEpoch });
         driver = prepared;
         record.driver = prepared;
         if (record.stopping) {
@@ -7333,22 +7347,8 @@ export class RuntimeTaskCoordinator {
           await this.stopPreparedExecution(record, operation);
           return;
         }
-        composition = new HarnessExecutionComposition({
-          driver,
-          runtimeId,
-          taskId: record.taskId,
-          assignmentId: `assignment-${operation.operationId.value}`,
-          operationId: operation.operationId,
-          executionEpoch: operation.executionEpoch,
-          scope,
-          checkpointBoundary,
-          now: this.now,
-          hookRegistry: this.options.hookRegistry,
-        });
+        composition = this.installAttemptComposition(record, operation, scope, driver, runtimeId, operation.executionEpoch);
         runtime = composition.runtime;
-        record.composition = composition;
-        record.driver = driver;
-        record.runtime = runtime;
         if (driver.standardTurn) {
           // A native standard turn closes through `readClosureFacts`, which
           // requires the Runtime-owned current state to be already committed.
@@ -7424,12 +7424,7 @@ export class RuntimeTaskCoordinator {
               let attemptRuntime: AgentRuntime;
               let attemptDriver: RuntimeExecutionDriver | undefined;
               if (coordinator.options.providerRetry && retryCycle && attemptBindingId) {
-                const checkpointBoundary = new ContextCheckpointBoundary(
-                  coordinator.options.checkpointStoreFor(record.taskId, scope.cycleId!),
-                  coordinator.now,
-                );
-                record.checkpointBoundary = checkpointBoundary;
-                const attemptPreparationInput: RuntimeExecutionPreparationInput = {
+                attemptDriver = await coordinator.options.providerRetry.createDriverForBinding(attemptBindingId, {
                   ...allocation,
                   runtimeId: `retry-${assignmentId}-${attemptEpoch}`,
                   operationId: operation.operationId,
@@ -7438,11 +7433,7 @@ export class RuntimeTaskCoordinator {
                   scope,
                   attemptBindingId,
                   attemptExecutionEpoch: attemptEpoch,
-                };
-                attemptDriver = await coordinator.options.providerRetry.createDriverForBinding(
-                  attemptBindingId,
-                  attemptPreparationInput,
-                );
+                });
                 record.driver = attemptDriver;
                 coordinator.bindChildCallManager(attemptDriver, record.taskAssembly, record, operation, scope);
                 if (record.stopping) {
@@ -7464,35 +7455,15 @@ export class RuntimeTaskCoordinator {
                     nextAction: 'settle',
                   };
                 }
-                attemptComposition = new HarnessExecutionComposition({
-                  driver: attemptDriver,
-                  runtimeId: `retry-${assignmentId}-${attemptEpoch}`,
-                  taskId: record.taskId,
-                  assignmentId,
-                  operationId: operation.operationId,
-                  executionEpoch: attemptEpoch,
-                  scope,
-                  checkpointBoundary,
-                  now: coordinator.now,
-                  hookRegistry: coordinator.options.hookRegistry,
-                });
+                attemptComposition = coordinator.installAttemptComposition(record, operation, scope, attemptDriver, `retry-${assignmentId}-${attemptEpoch}`, attemptEpoch);
                 attemptRuntime = attemptComposition.runtime;
-                record.composition = attemptComposition;
-                record.driver = attemptDriver;
-                record.runtime = attemptRuntime;
                 if (record.release?.state === 'prepared') coordinator.markExecutionReleased(record, operation);
               } else if (attemptNumber > 1) {
-                // 纠正尝试必须使用全新的 driver / composition：前一次 attempt
-                // 已经 settle，对已 settle 的 composition 再次 start 会失败。
-                // 上一轮的 driver 已完成 settle，按 provider-retry 的惯例先将其
-                // 关闭并缓存，避免两轮 driver 残留；新轮 driver 绑定子调用
-                // 管理器，并在执行尾由 close 统一释放。
                 const previousDriver = driver ?? record.driver;
                 if (previousDriver !== undefined) {
-                  const previousCloseResult = await previousDriver.close();
-                  closedRetryDrivers.set(previousDriver, previousCloseResult);
+                  closedRetryDrivers.set(previousDriver, await previousDriver.close());
                 }
-                const retryPreparationInput: RuntimeExecutionPreparationInput = {
+                const retryDriver = await coordinator.options.createDriver({
                   ...allocation,
                   runtimeId: `${runtimeId}-corrective-${attemptNumber}`,
                   operationId: operation.operationId,
@@ -7500,34 +7471,14 @@ export class RuntimeTaskCoordinator {
                   assignmentId,
                   scope,
                   attemptExecutionEpoch: operation.executionEpoch,
-                };
-                const retryDriver = await coordinator.options.createDriver(retryPreparationInput);
-                coordinator.bindChildCallManager(retryDriver, record.taskAssembly, record, operation, scope);
-                const retryBoundary = new ContextCheckpointBoundary(
-                  coordinator.options.checkpointStoreFor(record.taskId, scope.cycleId!),
-                  coordinator.now,
-                );
-                const retryComposition = new HarnessExecutionComposition({
-                  driver: retryDriver,
-                  runtimeId: `${runtimeId}-corrective-${attemptNumber}`,
-                  taskId: record.taskId,
-                  assignmentId,
-                  operationId: operation.operationId,
-                  executionEpoch: operation.executionEpoch,
-                  scope,
-                  checkpointBoundary: retryBoundary,
-                  now: coordinator.now,
-                  hookRegistry: coordinator.options.hookRegistry,
                 });
+                coordinator.bindChildCallManager(retryDriver, record.taskAssembly, record, operation, scope);
+                attemptComposition = coordinator.installAttemptComposition(record, operation, scope, retryDriver, `${runtimeId}-corrective-${attemptNumber}`, operation.executionEpoch);
                 attemptDriver = retryDriver;
-                attemptComposition = retryComposition;
-                attemptRuntime = retryComposition.runtime;
-                record.driver = retryDriver;
-                record.composition = retryComposition;
-                record.runtime = retryComposition.runtime;
+                attemptRuntime = attemptComposition.runtime;
                 driver = retryDriver;
-                runtime = retryComposition.runtime;
-                composition = retryComposition;
+                runtime = attemptRuntime;
+                composition = attemptComposition;
                 if (record.release?.state === 'prepared') coordinator.markExecutionReleased(record, operation);
               } else {
                 attemptComposition = composition!;
@@ -9614,281 +9565,23 @@ export class RuntimeTaskCoordinator {
         'repair or discard the UI runtime journal before restarting',
       );
     }
-    for (const record of records) {
-      switch (record.kind) {
-        case 'task.created': {
-          this.taskCounter = Math.max(this.taskCounter, record.taskCounter);
-          if (this.tasks.has(record.taskId.value)) break;
-          this.tasks.set(record.taskId.value, {
-            taskId: record.taskId,
-            title: record.title,
-            directive: record.directive,
-            directiveRevision: record.directiveRevision,
-            directiveSeq: ++this.mutationSeq,
-            boardOwner: record.boardOwner,
-            taskKind: record.taskKind ?? 'work',
-            state: 'created',
-            currentState: '已创建',
-            nextStep: '选择模式并发起执行',
-            input: '',
-            output: '',
-            currentNode: RUNTIME_NODE_MARKERS.inputReceived,
-            createdAt: record.createdAt,
-            updatedAt: record.createdAt,
-            allowedActions: ['start'],
-            events: [],
-            checkpointSeq: 0,
-            orchestrated: false,
-            running: false,
-            stopping: false,
-          });
-          break;
-        }
-        case 'task.updated': {
-          const task = this.tasks.get(record.taskId.value);
-          if (task) {
-            if (record.directive !== task.directive || record.directiveRevision > task.directiveRevision) {
-              task.directiveSeq = ++this.mutationSeq;
-            }
-            task.title = record.title;
-            task.directive = record.directive;
-            task.directiveRevision = record.directiveRevision;
-            task.updatedAt = record.updatedAt;
-          }
-          break;
-        }
-        case 'task.deleted': {
-          this.deletedTaskIds.add(record.taskId.value);
-          const task = this.tasks.get(record.taskId.value);
-          if (task) {
-            task.deletedAt = record.deletedAt;
-            this.deletedBoardHistory.set(record.taskId.value, task);
-          }
-          this.tasks.delete(record.taskId.value);
-          retireTaskOperationBindings(this.operations, this.scopes, record.taskId.value);
-          break;
-        }
-        case 'task.input-answered': {
-          const task = this.tasks.get(record.taskId.value);
-          if (task === undefined) break;
-          task.consumedInputRequests = appendConsumedInputRequest(task.consumedInputRequests, record);
-          break;
-        }
-        case 'task.reassigned': {
-          const task = this.tasks.get(record.taskId.value);
-          const deleted = this.deletedBoardHistory.get(record.taskId.value);
-          const previousOwner = task?.boardOwner ?? deleted?.boardOwner;
-          if (!sameBoardOwner(previousOwner, record.from)) break;
-          if (sameBoardOwner(previousOwner, record.to)) break;
-          if (task && previousOwner) this.boardHistory.push({ task: this.snapshot(task), owner: previousOwner, previousOwner });
-          if (task) task.boardOwner = record.to;
-          if (deleted) deleted.boardOwner = record.to;
-          break;
-        }
-        case 'task.blocker-resolved':
-        case 'task.closed': {
-          const task = this.tasks.get(record.taskId.value);
-          if (task !== undefined) {
-            applyTaskControlJournalRecord(task, record);
-          }
-          break;
-        }
-        case 'operation.prepared': {
-          this.operationCounter = Math.max(this.operationCounter, record.operationCounter);
-          this.cycleCounter = Math.max(this.cycleCounter, record.cycleCounter);
-          // A late preparation for a task the Journal already deleted must not
-          // revive the execution, exactly like the `operation.event` guard below.
-          if (!this.tasks.has(record.allocation.taskId.value)
-            && this.deletedTaskIds.has(record.allocation.taskId.value)) break;
-          const existing = this.operations.get(record.allocation.operationId.value);
-          if (existing && existing.allocation !== undefined) {
-            if (
-              existing.allocation.taskId.value !== record.allocation.taskId.value
-              || existing.allocation.operationId.value !== record.allocation.operationId.value
-              || existing.allocation.executionEpoch !== record.allocation.executionEpoch
-            ) {
-              throw new RuntimeTaskControlError(
-                'journal.corrupt',
-                RUNTIME_OWNER,
-                `journal prepared allocation ${record.allocation.operationId.value} does not match its first allocation`,
-                'repair or discard the UI runtime journal before restarting',
-              );
-            }
-            break;
-          }
-          const operation = existing ?? {
-            operationId: record.allocation.operationId,
-            taskId: record.allocation.taskId,
-            executionEpoch: record.allocation.executionEpoch,
-            input: record.input,
-            orchestrated: record.allocation.orchestrated,
-            startedRecorded: false,
-            events: [],
-            seq: 0,
-            allocation: record.allocation,
-          };
-          operation.allocation = record.allocation;
-          if (operation.startedRecorded === undefined) operation.startedRecorded = false;
-          this.operations.set(operation.operationId.value, operation);
-          this.scopes.set(operation.operationId.value, record.allocation.scope);
-          const task = this.tasks.get(record.allocation.taskId.value);
-          if (task) {
-            if (task.unstartedPreparedRestore === undefined) {
-              task.unstartedPreparedRestore = {
-                allocation: task.allocation,
-                operationId: task.operationId,
-                executionEpoch: task.executionEpoch,
-                lastExecutionSeq: task.lastExecutionSeq,
-                cycleId: task.cycleId,
-                input: task.input,
-                originalInput: task.originalInput,
-                orchestrated: task.orchestrated,
-                release: task.release,
-                state: task.state,
-                currentState: task.currentState,
-                nextStep: task.nextStep,
-                allowedActions: [...task.allowedActions],
-              };
-            }
-            task.allocation = record.allocation;
-            task.operationId = operation.operationId;
-            task.executionEpoch = operation.executionEpoch;
-            task.lastExecutionSeq = ++this.mutationSeq;
-            task.cycleId = record.allocation.scope.cycleId;
-            task.input = operation.input;
-            task.originalInput = operation.input;
-            task.orchestrated = operation.orchestrated;
-            task.release = { state: 'prepared' };
-          }
-          break;
-        }
-        case 'operation.started': {
-          this.operationCounter = Math.max(this.operationCounter, record.operationCounter);
-          this.cycleCounter = Math.max(this.cycleCounter, record.cycleCounter);
-          // A late start for a task the Journal already deleted must not revive the
-          // execution, exactly like the `operation.event` guard below.
-          if (!this.tasks.has(record.taskId.value) && this.deletedTaskIds.has(record.taskId.value)) break;
-          const existing = this.operations.get(record.operationId.value);
-          if (
-            existing
-            && (existing.taskId.value !== record.taskId.value || existing.executionEpoch !== record.executionEpoch)
-          ) {
-            throw new RuntimeTaskControlError(
-              'journal.corrupt',
-              RUNTIME_OWNER,
-              `journal operation ${record.operationId.value} identity does not match its first start`,
-              'repair or discard the UI runtime journal before restarting',
-            );
-          }
-          const operation = existing ?? {
-            operationId: record.operationId,
-            taskId: record.taskId,
-            executionEpoch: record.executionEpoch,
-            input: record.input,
-            orchestrated: record.orchestrated === true,
-            startedRecorded: true,
-            events: [],
-            seq: 0,
-          };
-          operation.startedRecorded = true;
-          this.operations.set(record.operationId.value, operation);
-          this.scopes.set(record.operationId.value, record.scope);
-          const task = this.tasks.get(record.taskId.value);
-          if (task) {
-            task.cycleId = record.scope.cycleId;
-            if (!existing?.allocation) task.lastExecutionSeq = ++this.mutationSeq;
-            task.blockerResolution = undefined;
-            task.closedRecord = undefined;
-            attachReplayedOperationIdentity(task, operation);
-            delete task.unstartedPreparedRestore;
-          }
-          break;
-        }
-        case 'operation.event': {
-          const operation = this.operations.get(record.operationId.value);
-          if (!operation) {
-            throw new RuntimeTaskControlError(
-              'journal.corrupt',
-              RUNTIME_OWNER,
-              `journal event ${record.event.eventId} references unknown operation ${record.operationId.value}`,
-              'repair or discard the UI runtime journal before restarting',
-            );
-          }
-          operation.startedRecorded = true;
-          if (
-            record.event.operationId !== record.operationId.value
-            || record.event.taskId.value !== operation.taskId.value
-            || record.event.executionEpoch !== operation.executionEpoch
-          ) {
-            throw new RuntimeTaskControlError(
-              'journal.corrupt',
-              RUNTIME_OWNER,
-              `journal event ${record.event.eventId} identity does not match operation ${record.operationId.value}`,
-              'repair or discard the UI runtime journal before restarting',
-            );
-          }
-          const task = this.tasks.get(operation.taskId.value);
-          if (!task) {
-            if (this.deletedTaskIds.has(operation.taskId.value)) break;
-            throw new RuntimeTaskControlError(
-              'journal.corrupt',
-              RUNTIME_OWNER,
-              `journal event ${record.event.eventId} references unknown task ${operation.taskId.value}`,
-              'repair or discard the UI runtime journal before restarting',
-            );
-          }
-          operation.events.push(record.event);
-          operation.seq = Math.max(operation.seq, record.event.seq);
-          task.events.push(record.event);
-          if (task.operationId?.value === operation.operationId.value) {
-            delete task.unstartedPreparedRestore;
-          }
-          task.updatedAt = record.event.occurredAt;
-          if (record.event.kind === 'execution.started') {
-            attachReplayedOperationIdentity(task, operation, { state: 'released' });
-            task.currentNode = RUNTIME_NODE_MARKERS.providerExecute;
-          }
-          if (record.taskOutput !== undefined) task.output = record.taskOutput;
-          if (record.error) task.error = record.error;
-          if (record.zeroEffectAdmissionDenial === true) {
-            operation.zeroEffectAdmissionDenial = true;
-          }
-          if (record.event.kind === 'provider.tool') task.currentNode = RUNTIME_NODE_MARKERS.providerTool;
-          if (record.event.kind === 'provider.model') task.currentNode = RUNTIME_NODE_MARKERS.providerModel;
-          if (record.event.kind === 'execution.terminal'
-            && record.event.state === 'stopped'
-            && record.event.terminalPhase === 'final') {
-            task.transientRetryStopRecovery = undefined;
-            task.postCommitRecoveryPending = false;
-          }
-          break;
-        }
-        case 'operation.stop-settlement': {
-          const operation = this.operations.get(record.operationId.value);
-          const task = this.tasks.get(record.taskId.value);
-          if (!operation || !task) break;
-          if (operation.taskId.value !== record.taskId.value
-            || operation.executionEpoch !== record.executionEpoch
-            || !sameScope(operation.allocation?.scope ?? record.scope, record.scope)) {
-            throw new RuntimeTaskControlError(
-              'journal.corrupt',
-              RUNTIME_OWNER,
-              `journal stop settlement ${record.operationId.value} identity does not match its operation`,
-              'repair or discard the UI runtime journal before restarting',
-            );
-          }
-          applyPersistedTransientRetryStopFact(task, record);
-          task.updatedAt = record.occurredAt;
-          break;
-        }
-        case 'explicit-brain.state': {
-          break;
-        }
-      }
-    }
-    // Journal replay restores only disposable projection facts. Lifecycle,
-    // checkpoint truth, and allowed actions are reconciled from the
-    // authoritative checkpoint journal by hydrate().
+    const replayState: TaskJournalReplayState = {
+      tasks: this.tasks,
+      operations: this.operations,
+      scopes: this.scopes,
+      deletedTaskIds: this.deletedTaskIds,
+      deletedBoardHistory: this.deletedBoardHistory,
+      boardHistory: this.boardHistory,
+      taskCounter: this.taskCounter,
+      operationCounter: this.operationCounter,
+      cycleCounter: this.cycleCounter,
+      mutationSeq: this.mutationSeq,
+    };
+    replayTaskJournalRecords(replayState, records);
+    this.taskCounter = replayState.taskCounter;
+    this.operationCounter = replayState.operationCounter;
+    this.cycleCounter = replayState.cycleCounter;
+    this.mutationSeq = replayState.mutationSeq ?? this.mutationSeq;
     for (const task of this.tasks.values()) {
       if (!task.operationId) continue;
       const operation = this.operations.get(task.operationId.value);

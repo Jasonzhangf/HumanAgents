@@ -655,13 +655,55 @@ function requirePrompt(body: Record<string, unknown>): string {
   return value;
 }
 
-function optionalString(body: Record<string, unknown>, key: string): string | undefined {
+function optionalString(body: Record<string, unknown>, key: string, status?: number): string | undefined {
   const value = body[key];
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || !value.trim()) {
-    throw new UiRuntimeApiError('request.invalid-field', APP_OWNER, `request field ${key} must be a non-empty string`, `provide a valid ${key}`);
+    throw new UiRuntimeApiError('request.invalid-field', APP_OWNER, `request field ${key} must be a non-empty string`, `provide a valid ${key}`, status);
   }
   return value;
+}
+
+function optionalNonNegativeInteger(body: Record<string, unknown>, key: string): number | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (!Number.isSafeInteger(value) || Number(value) < 0) {
+    throw new UiRuntimeApiError('request.invalid-field', APP_OWNER, `request field ${key} must be a non-negative integer`, `provide a non-negative ${key}`, 400);
+  }
+  return value as number;
+}
+
+function optionalTypedString(body: Record<string, unknown>, key: string, code: string, nextAction: string): string | undefined {
+  const value = body[key];
+  if (value !== undefined && typeof value !== 'string') {
+    throw new UiRuntimeApiError(code, APP_OWNER, `${key} must be a string`, nextAction, 400);
+  }
+  return value;
+}
+
+function failRoute(code: string, message: string, nextAction: string, status = 400, owner = APP_OWNER): never {
+  throw new UiRuntimeApiError(code, owner, message, nextAction, status);
+}
+
+function memoryReadParams(url: URL, requireQuery: boolean): { readonly namespace?: 'project'; readonly query?: string; readonly limit?: number } {
+  const namespace = url.searchParams.get('namespace');
+  if (namespace === 'global') failRoute('memory-capability-denied', 'global memory access requires an authorized cross-project grant', 'request a cross-project grant or use the project namespace', 409, 'memory-coordinator');
+  if (namespace !== null && namespace !== 'project') failRoute('request.invalid-field', 'field namespace must be project or global', 'provide project or global');
+  const query = url.searchParams.get('query');
+  const limitRaw = url.searchParams.get('limit');
+  return {
+    ...(namespace === null ? {} : { namespace }),
+    ...(query !== null ? { query } : requireQuery ? { query: '' } : {}),
+    ...(limitRaw === null ? {} : { limit: requirePositiveInteger({ limit: Number(limitRaw) }, 'limit') }),
+  };
+}
+
+function validateAllowedQueryKeys(url: URL, allowed: ReadonlySet<string>, code: string, nextAction: string): void {
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) {
+      throw new UiRuntimeApiError(code, APP_OWNER, `unsupported or repeated query key: ${key}`, nextAction, 400);
+    }
+  }
 }
 
 function requirePositiveInteger(body: Record<string, unknown>, key: string): number {
@@ -1421,35 +1463,18 @@ async function handleRequest(
       return;
     }
     if (path === '/api/runtime/scheduler' && method === 'GET') {
-      if (schedulerStatus === undefined) {
-        throw new UiRuntimeApiError(
-          'scheduler.unsupported',
-          APP_OWNER,
-          'this runtime was started without a due-time patrol',
-          'start the runtime through the supervisor-owned serve entry',
-          501,
-        );
-      }
+      if (schedulerStatus === undefined) failRoute('scheduler.unsupported', 'this runtime was started without a due-time patrol', 'start the runtime through the supervisor-owned serve entry', 501);
       writeJson(response, 200, await schedulerStatus());
       return;
     }
-    // The only production entry to the persisted plan control edge. The plan is
-    // named by its own id; the expected revisions are read from the authoritative
-    // snapshot inside the service, so a client cannot declare a revision.
     const planControl = /^\/api\/plans\/([^/]+)\/control$/.exec(path);
     if (planControl && method === 'POST') {
       const body = await readBody(request);
       const action = requireString(body, 'action');
       if (action !== 'pause' && action !== 'resume' && action !== 'cancel-future') {
-        throw new UiRuntimeApiError(
-          'execution-plan.action-unsupported',
-          APP_OWNER,
-          action === 'modify'
-            ? 'the modify action has no production entry: no confirmationRef collection surface exists'
-            : `unsupported execution plan control action: ${action}`,
-          'use pause, resume or cancel-future',
-          400,
-        );
+        failRoute('execution-plan.action-unsupported', action === 'modify'
+          ? 'the modify action has no production entry: no confirmationRef collection surface exists'
+          : `unsupported execution plan control action: ${action}`, 'use pause, resume or cancel-future');
       }
       writeJson(response, 200, await service.controlExecutionPlan(decodeURIComponent(planControl[1]!), {
         action,
@@ -1459,32 +1484,14 @@ async function handleRequest(
       return;
     }
     if (path === '/api/runtime/identity' && method === 'GET') {
-      if (identity === undefined) {
-        throw new UiRuntimeApiError(
-          'daemon-identity.unsupported',
-          APP_OWNER,
-          'this runtime is not hosted by a supervisor with an identity endpoint',
-          'request identity from the original humanagent serve owner',
-          501,
-        );
-      }
+      if (identity === undefined) failRoute('daemon-identity.unsupported', 'this runtime is not hosted by a supervisor with an identity endpoint', 'request identity from the original humanagent serve owner', 501);
       writeJson(response, 200, identity());
       return;
     }
     if (path === '/api/runtime/restart' && method === 'POST') {
-      if (restart === undefined) {
-        throw new UiRuntimeApiError(
-          'daemon-restart.unsupported',
-          APP_OWNER,
-          'this runtime is not hosted by a restart-capable serve owner',
-          'request restart from the original humanagent serve owner',
-          501,
-        );
-      }
+      if (restart === undefined) failRoute('daemon-restart.unsupported', 'this runtime is not hosted by a restart-capable serve owner', 'request restart from the original humanagent serve owner', 501);
       const body = await readBody(request);
-      const leaseId = requireString(body, 'leaseId');
-      const generation = requirePositiveInteger(body, 'generation');
-      writeJson(response, 202, restart({ leaseId, generation }));
+      writeJson(response, 202, restart({ leaseId: requireString(body, 'leaseId'), generation: requirePositiveInteger(body, 'generation') }));
       return;
     }
     if (path === '/api/health/probe' && method === 'POST') {
@@ -1496,45 +1503,12 @@ async function handleRequest(
       return;
     }
     if (path === '/api/memory/summary' && method === 'GET') {
-      const namespace = url.searchParams.get('namespace');
-      if (namespace === 'global') {
-        throw new UiRuntimeApiError(
-          'memory-capability-denied',
-          'memory-coordinator',
-          'global memory access requires an authorized cross-project grant',
-          'request a cross-project grant or use the project namespace',
-          409,
-        );
-      }
-      if (namespace !== null && namespace !== 'project' && namespace !== 'global') {
-        throw new UiRuntimeApiError('request.invalid-field', APP_OWNER, 'summary field namespace must be project or global', 'provide project or global');
-      }
-      writeJson(response, 200, await service.memorySummary({
-        ...(namespace === null ? {} : { namespace }),
-        ...(url.searchParams.get('query') === null ? {} : { query: url.searchParams.get('query')! }),
-        ...(url.searchParams.get('limit') === null ? {} : { limit: requirePositiveInteger({ limit: Number(url.searchParams.get('limit')) }, 'limit') }),
-      }));
+      writeJson(response, 200, await service.memorySummary(memoryReadParams(url, false)));
       return;
     }
     if (path === '/api/memory/query' && method === 'GET') {
-      const namespace = url.searchParams.get('namespace');
-      if (namespace === 'global') {
-        throw new UiRuntimeApiError(
-          'memory-capability-denied',
-          'memory-coordinator',
-          'global memory access requires an authorized cross-project grant',
-          'request a cross-project grant or use the project namespace',
-          409,
-        );
-      }
-      if (namespace !== null && namespace !== 'project' && namespace !== 'global') {
-        throw new UiRuntimeApiError('request.invalid-field', APP_OWNER, 'query field namespace must be project or global', 'provide project or global');
-      }
-      writeJson(response, 200, await service.memoryQuery({
-        ...(namespace === null ? {} : { namespace }),
-        query: url.searchParams.get('query') ?? '',
-        ...(url.searchParams.get('limit') === null ? {} : { limit: requirePositiveInteger({ limit: Number(url.searchParams.get('limit')) }, 'limit') }),
-      }));
+      const params = memoryReadParams(url, true);
+      writeJson(response, 200, await service.memoryQuery({ ...params, query: params.query ?? '' }));
       return;
     }
     if (path === '/api/memory/inspect' && method === 'POST') {
@@ -1691,26 +1665,13 @@ async function handleRequest(
     }
     if (path === '/api/product/members' && method === 'POST') {
       const body = await readBody(request);
-      const rawTemplate = body.template;
-      if (body.projectKey !== undefined && typeof body.projectKey !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-project', APP_OWNER, 'projectKey must be a string', 'provide a valid projectKey', 400);
-      }
-      if (body.name !== undefined && typeof body.name !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-name', APP_OWNER, 'member name must be a string', 'provide a valid name string', 400);
-      }
-      if (body.memberId !== undefined && typeof body.memberId !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-id', APP_OWNER, 'memberId must be a string', 'provide a valid memberId string', 400);
-      }
-      if (body.provider !== undefined && typeof body.provider !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-provider', APP_OWNER, 'provider must be a string', 'provide a valid provider string', 400);
-      }
-      if (body.model !== undefined && typeof body.model !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-model', APP_OWNER, 'model must be a string', 'provide a valid model string', 400);
-      }
-      if (body.role !== undefined && typeof body.role !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-role', APP_OWNER, 'role must be a valid worker role string', 'provide executor, architect, reviewer, tester, or specialist', 400);
-      }
-      const role = body.role as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist' | undefined;
+      const projectKey = optionalTypedString(body, 'projectKey', 'member.invalid-project', 'provide a valid projectKey');
+      const name = optionalTypedString(body, 'name', 'member.invalid-name', 'provide a valid name string');
+      const memberId = optionalTypedString(body, 'memberId', 'member.invalid-id', 'provide a valid memberId string');
+      const provider = optionalTypedString(body, 'provider', 'member.invalid-provider', 'provide a valid provider string');
+      const model = optionalTypedString(body, 'model', 'member.invalid-model', 'provide a valid model string');
+      const role = optionalTypedString(body, 'role', 'member.invalid-role', 'provide executor, architect, reviewer, tester, or specialist') as
+        'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist' | undefined;
       let template: {
         readonly role: 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist';
         readonly systemPrompt: string;
@@ -1718,68 +1679,35 @@ async function handleRequest(
         readonly provider?: string;
         readonly model?: string;
       } | undefined;
-      if (rawTemplate !== undefined) {
-        const record = rawTemplate as Record<string, unknown>;
+      if (body.template !== undefined) {
+        const record = body.template as Record<string, unknown>;
         if (!record || typeof record !== 'object' || Array.isArray(record)) {
-          throw new UiRuntimeApiError(
-            'member.template.invalid',
-            APP_OWNER,
-            'member template must be an object',
-            'provide template.{role, systemPrompt, rolePrompt}',
-            400,
-          );
+          throw new UiRuntimeApiError('member.template.invalid', APP_OWNER, 'member template must be an object', 'provide template.{role, systemPrompt, rolePrompt}', 400);
         }
-        if (record.role !== undefined && typeof record.role !== 'string') {
-          throw new UiRuntimeApiError('member.invalid-role', APP_OWNER, 'template.role must be a valid worker role string', 'provide executor, architect, reviewer, tester, or specialist', 400);
+        const tRole = optionalTypedString(record, 'role', 'member.invalid-role', 'provide executor, architect, reviewer, tester, or specialist');
+        if (typeof record.systemPrompt !== 'string' || !record.systemPrompt.trim() || typeof record.rolePrompt !== 'string' || !record.rolePrompt.trim()) {
+          throw new UiRuntimeApiError('member.template.invalid', APP_OWNER, 'template.systemPrompt and rolePrompt must be non-empty strings', 'provide non-empty template prompts', 400);
         }
-        if (typeof record.systemPrompt !== 'string' || !record.systemPrompt.trim()) {
-          throw new UiRuntimeApiError(
-            'member.template.invalid',
-            APP_OWNER,
-            'template.systemPrompt must be a non-empty string',
-            'provide a non-empty template.systemPrompt',
-            400,
-          );
-        }
-        if (typeof record.rolePrompt !== 'string' || !record.rolePrompt.trim()) {
-          throw new UiRuntimeApiError(
-            'member.template.invalid',
-            APP_OWNER,
-            'template.rolePrompt must be a non-empty string',
-            'provide a non-empty template.rolePrompt',
-            400,
-          );
-        }
-        if (record.provider !== undefined && typeof record.provider !== 'string') {
-          throw new UiRuntimeApiError('member.invalid-provider', APP_OWNER, 'template.provider must be a string', 'provide a valid provider string', 400);
-        }
-        if (record.model !== undefined && typeof record.model !== 'string') {
-          throw new UiRuntimeApiError('member.invalid-model', APP_OWNER, 'template.model must be a string', 'provide a valid model string', 400);
-        }
+        const tProvider = optionalTypedString(record, 'provider', 'member.invalid-provider', 'provide a valid provider string');
+        const tModel = optionalTypedString(record, 'model', 'member.invalid-model', 'provide a valid model string');
         template = {
-          role: (record.role ?? role ?? 'executor') as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist',
+          role: (tRole ?? role ?? 'executor') as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist',
           systemPrompt: record.systemPrompt,
           rolePrompt: record.rolePrompt,
-          ...(record.provider !== undefined ? { provider: record.provider } : {}),
-          ...(record.model !== undefined ? { model: record.model } : {}),
+          ...(tProvider !== undefined ? { provider: tProvider } : {}),
+          ...(tModel !== undefined ? { model: tModel } : {}),
         };
       } else if (role === undefined) {
-        throw new UiRuntimeApiError(
-          'member.template.invalid',
-          APP_OWNER,
-          'member template or role is required',
-          'provide template.{role, systemPrompt, rolePrompt} or role',
-          400,
-        );
+        throw new UiRuntimeApiError('member.template.invalid', APP_OWNER, 'member template or role is required', 'provide template.{role, systemPrompt, rolePrompt} or role', 400);
       }
       const created = service.addProjectMember({
-        ...(body.projectKey === undefined ? {} : { projectKey: body.projectKey }),
+        ...(projectKey === undefined ? {} : { projectKey }),
         ...(role === undefined ? {} : { role }),
         ...(template === undefined ? {} : { template }),
-        ...(body.name === undefined ? {} : { name: body.name }),
-        ...(body.memberId === undefined ? {} : { memberId: body.memberId }),
-        ...(body.provider === undefined ? {} : { provider: body.provider }),
-        ...(body.model === undefined ? {} : { model: body.model }),
+        ...(name === undefined ? {} : { name }),
+        ...(memberId === undefined ? {} : { memberId }),
+        ...(provider === undefined ? {} : { provider }),
+        ...(model === undefined ? {} : { model }),
       });
       writeJson(response, 201, { member: created });
       return;
@@ -1788,34 +1716,21 @@ async function handleRequest(
     if (productMemberRoute && method === 'PATCH') {
       const body = await readBody(request);
       const memberId = decodeURIComponent(productMemberRoute[1]!);
-      if (body.projectKey !== undefined && typeof body.projectKey !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-project', APP_OWNER, 'projectKey must be a string', 'provide a valid projectKey', 400);
-      }
-      if (body.role !== undefined && typeof body.role !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-role', APP_OWNER, 'role must be a valid member role string', 'provide a valid role', 400);
-      }
-      if (body.systemPrompt !== undefined && typeof body.systemPrompt !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-prompt', APP_OWNER, 'systemPrompt must be a string', 'provide a non-empty systemPrompt string', 400);
-      }
-      if (body.rolePrompt !== undefined && typeof body.rolePrompt !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-prompt', APP_OWNER, 'rolePrompt must be a string', 'provide a non-empty rolePrompt string', 400);
-      }
-      if (body.provider !== undefined && typeof body.provider !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-provider', APP_OWNER, 'provider must be a string', 'provide a valid provider string', 400);
-      }
-      if (body.model !== undefined && typeof body.model !== 'string') {
-        throw new UiRuntimeApiError('member.invalid-model', APP_OWNER, 'model must be a string', 'provide a valid model string', 400);
-      }
-      const projectKey = url.searchParams.get('projectKey')?.trim()
-        || (typeof body.projectKey === 'string' ? body.projectKey.trim() : undefined);
+      const bodyProjectKey = optionalTypedString(body, 'projectKey', 'member.invalid-project', 'provide a valid projectKey');
+      const role = optionalTypedString(body, 'role', 'member.invalid-role', 'provide a valid role');
+      const systemPrompt = optionalTypedString(body, 'systemPrompt', 'member.invalid-prompt', 'provide a non-empty systemPrompt string');
+      const rolePrompt = optionalTypedString(body, 'rolePrompt', 'member.invalid-prompt', 'provide a non-empty rolePrompt string');
+      const provider = optionalTypedString(body, 'provider', 'member.invalid-provider', 'provide a valid provider string');
+      const model = optionalTypedString(body, 'model', 'member.invalid-model', 'provide a valid model string');
+      const projectKey = url.searchParams.get('projectKey')?.trim() || bodyProjectKey?.trim();
       const updated = service.updateProjectMember({
         memberId,
         ...(projectKey ? { projectKey } : {}),
-        ...(body.role === undefined ? {} : { role: body.role as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist' | 'manager' }),
-        ...(body.systemPrompt === undefined ? {} : { systemPrompt: body.systemPrompt }),
-        ...(body.rolePrompt === undefined ? {} : { rolePrompt: body.rolePrompt }),
-        ...(body.provider === undefined ? {} : { provider: body.provider }),
-        ...(body.model === undefined ? {} : { model: body.model }),
+        ...(role === undefined ? {} : { role: role as 'executor' | 'architect' | 'reviewer' | 'tester' | 'specialist' | 'manager' }),
+        ...(systemPrompt === undefined ? {} : { systemPrompt }),
+        ...(rolePrompt === undefined ? {} : { rolePrompt }),
+        ...(provider === undefined ? {} : { provider }),
+        ...(model === undefined ? {} : { model }),
       });
       writeJson(response, 200, { member: updated });
       return;
@@ -2058,34 +1973,8 @@ async function handleRequest(
       const body = await readBody(request);
       const interactionId = decodeURIComponent(explicitClarification[1]!);
       const answer = requireString(body, 'answer');
-      let expectedQuestion: string | undefined;
-      if (Object.hasOwn(body, 'expectedQuestion') && body.expectedQuestion !== undefined) {
-        if (typeof body.expectedQuestion !== 'string' || body.expectedQuestion.trim() === '') {
-          throw new UiRuntimeApiError(
-            'request.invalid-field',
-            APP_OWNER,
-            'expectedQuestion must be a non-empty string',
-            'provide the matching clarification question text',
-            400,
-          );
-        }
-        expectedQuestion = body.expectedQuestion;
-      }
-      let expectedClarificationIndex: number | undefined;
-      if (Object.hasOwn(body, 'expectedClarificationIndex') && body.expectedClarificationIndex !== undefined) {
-        if (typeof body.expectedClarificationIndex !== 'number'
-          || !Number.isInteger(body.expectedClarificationIndex)
-          || body.expectedClarificationIndex < 0) {
-          throw new UiRuntimeApiError(
-            'request.invalid-field',
-            APP_OWNER,
-            'expectedClarificationIndex must be a non-negative integer',
-            'provide the non-negative clarification round index',
-            400,
-          );
-        }
-        expectedClarificationIndex = body.expectedClarificationIndex;
-      }
+      const expectedQuestion = optionalString(body, 'expectedQuestion', 400);
+      const expectedClarificationIndex = optionalNonNegativeInteger(body, 'expectedClarificationIndex');
       const expected = expectedQuestion === undefined && expectedClarificationIndex === undefined
         ? undefined
         : {
@@ -2093,14 +1982,9 @@ async function handleRequest(
           ...(expectedClarificationIndex === undefined ? {} : { expectedClarificationIndex }),
         };
       if (requestedScope !== undefined && scopedConversationBackend !== undefined) {
-        const scoped = await scopedConversationBackend.answerClarification(requestedScope, interactionId, answer, expected);
-        writeScopedValue(response, 200, scoped);
+        writeScopedValue(response, 200, await scopedConversationBackend.answerClarification(requestedScope, interactionId, answer, expected));
       } else {
-        writeJson(response, 200, await service.answerExplicitClarification({
-          interactionId,
-          answer,
-          ...expected,
-        }));
+        writeJson(response, 200, await service.answerExplicitClarification({ interactionId, answer, ...expected }));
       }
       return;
     }
@@ -2646,60 +2530,10 @@ async function handleRequest(
     const taskContinue = /^\/api\/tasks\/([^/]+)\/continue$/.exec(path);
     if (taskContinue && method === 'POST') {
       const body = await readBody(request);
-      let expectedOperationId: string | undefined;
-      if (Object.hasOwn(body, 'expectedOperationId') && body.expectedOperationId !== undefined) {
-        if (typeof body.expectedOperationId !== 'string' || body.expectedOperationId.trim() === '') {
-          throw new UiRuntimeApiError(
-            'request.invalid-field',
-            APP_OWNER,
-            'expectedOperationId must be a non-empty string',
-            'provide the current task operationId',
-            400,
-          );
-        }
-        expectedOperationId = body.expectedOperationId;
-      }
-      let expectedExecutionEpoch: number | undefined;
-      if (Object.hasOwn(body, 'expectedExecutionEpoch') && body.expectedExecutionEpoch !== undefined) {
-        if (typeof body.expectedExecutionEpoch !== 'number'
-          || !Number.isInteger(body.expectedExecutionEpoch)
-          || body.expectedExecutionEpoch < 0) {
-          throw new UiRuntimeApiError(
-            'request.invalid-field',
-            APP_OWNER,
-            'expectedExecutionEpoch must be a non-negative integer',
-            'provide the current task executionEpoch',
-            400,
-          );
-        }
-        expectedExecutionEpoch = body.expectedExecutionEpoch;
-      }
-      let idempotencyKey: string | undefined;
-      if (Object.hasOwn(body, 'idempotencyKey') && body.idempotencyKey !== undefined) {
-        if (typeof body.idempotencyKey !== 'string' || body.idempotencyKey.trim() === '') {
-          throw new UiRuntimeApiError(
-            'request.invalid-field',
-            APP_OWNER,
-            'idempotencyKey must be a non-empty string',
-            'provide a unique continuation idempotencyKey',
-            400,
-          );
-        }
-        idempotencyKey = body.idempotencyKey;
-      }
-      let parentTaskId: string | undefined;
-      if (Object.hasOwn(body, 'parentTaskId') && body.parentTaskId !== undefined) {
-        if (typeof body.parentTaskId !== 'string' || body.parentTaskId.trim() === '') {
-          throw new UiRuntimeApiError(
-            'request.invalid-field',
-            APP_OWNER,
-            'parentTaskId must be a non-empty string',
-            'provide a valid parentTaskId or omit it',
-            400,
-          );
-        }
-        parentTaskId = body.parentTaskId.trim();
-      }
+      const expectedOperationId = optionalString(body, 'expectedOperationId', 400);
+      const expectedExecutionEpoch = optionalNonNegativeInteger(body, 'expectedExecutionEpoch');
+      const idempotencyKey = optionalString(body, 'idempotencyKey', 400);
+      const parentTaskId = optionalString(body, 'parentTaskId', 400)?.trim();
       const continueOptions = expectedOperationId === undefined
         && expectedExecutionEpoch === undefined
         && idempotencyKey === undefined
@@ -2865,13 +2699,7 @@ async function handleRequest(
     }
     const taskToolOutput = /^\/api\/tasks\/([^/]+)\/operations\/([^/]+)\/executions\/(\d+)\/events\/(\d+)\/tool-output$/.exec(path);
     if (taskToolOutput && method === 'GET') {
-      const allowed = new Set(['scope', 'projectKey', 'mode', 'roleId', 'configuredAgentId']);
-      for (const key of url.searchParams.keys()) {
-        if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) {
-          throw new UiRuntimeApiError('tool-output.query-invalid', APP_OWNER,
-            `unsupported or repeated tool output query key: ${key}`, 'send each scope field once; do not send paths or tokens', 400);
-        }
-      }
+      validateAllowedQueryKeys(url, new Set(['scope', 'projectKey', 'mode', 'roleId', 'configuredAgentId']), 'tool-output.query-invalid', 'send each scope field once; do not send paths or tokens');
       const scope = requestedScope !== undefined ? undefined : url.searchParams.size === 0 ? undefined : requireReadScope(url);
       const roleId = optionalProductReadId(url, 'roleId');
       const configuredAgentId = optionalProductReadId(url, 'configuredAgentId');
@@ -2892,13 +2720,7 @@ async function handleRequest(
     }
     const taskProviderEvidence = /^\/api\/tasks\/([^/]+)\/operations\/([^/]+)\/executions\/(\d+)\/events\/(\d+)\/evidence\/([^/]+)$/.exec(path);
     if (taskProviderEvidence && method === 'GET') {
-      const allowed = new Set(['projectKey', 'mode']);
-      for (const key of url.searchParams.keys()) {
-        if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) {
-          throw new UiRuntimeApiError('provider-evidence.query-invalid', APP_OWNER,
-            `unsupported or repeated provider evidence query key: ${key}`, 'send projectKey and mode exactly once', 400);
-        }
-      }
+      validateAllowedQueryKeys(url, new Set(['projectKey', 'mode']), 'provider-evidence.query-invalid', 'send projectKey and mode exactly once');
       const { projectKey, mode } = requireReadScope(url);
       writeReadResult(response, await service.taskProviderEvidence(
         id('task', decodeURIComponent(taskProviderEvidence[1]!)),
@@ -2908,13 +2730,7 @@ async function handleRequest(
     }
     const interactionProviderRequest = /^\/api\/explicit\/interactions\/([^/]+)\/revisions\/(\d+)\/turns\/([^/]+)\/epochs\/(\d+)\/requests\/([^/]+)$/.exec(path);
     if (interactionProviderRequest && method === 'GET') {
-      const allowed = new Set(['projectKey', 'mode', 'evidenceId']);
-      for (const key of url.searchParams.keys()) {
-        if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) {
-          throw new UiRuntimeApiError('interaction-request.query-invalid', APP_OWNER,
-            `unsupported or repeated interaction request query key: ${key}`, 'send projectKey and mode exactly once', 400);
-        }
-      }
+      validateAllowedQueryKeys(url, new Set(['projectKey', 'mode', 'evidenceId']), 'interaction-request.query-invalid', 'send projectKey and mode exactly once');
       const { projectKey, mode } = requireReadScope(url);
       const evidenceId = url.searchParams.get('evidenceId')?.trim();
       writeReadResult(response, await service.interactionProviderRequest({
@@ -2938,18 +2754,21 @@ async function handleRequest(
   }
 }
 
-function streamEvents(
-  request: IncomingMessage,
+interface SseStreamControl {
+  readonly isClosed: () => boolean;
+  readonly setHeartbeat: (timer: ReturnType<typeof setInterval>) => void;
+  readonly setUnsubscribe: (fn: () => void) => void;
+  readonly close: (reason: SseCloseReason) => Promise<void>;
+  readonly enqueueWrite: (fn: () => Promise<void>) => void;
+  readonly startKeepAlive: (intervalMs?: number) => void;
+}
+
+function openSseStream(
   response: ServerResponse,
   session: AccessSession,
   accessControl: AccessControlService,
   registry: ReturnType<typeof createSseRegistry>,
-  subscribe: (
-    lastEventId: string | undefined,
-    listener: (event: RuntimeSseEvent) => void,
-  ) => Promise<{ readonly replay: readonly RuntimeSseEvent[]; readonly unsubscribe: () => void }>,
-): void {
-  const lastEventId = request.headers['last-event-id'];
+): SseStreamControl {
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let unsubscribe: (() => void) | undefined;
   let closed = false;
@@ -2957,7 +2776,7 @@ function streamEvents(
   let resolveEnded!: () => void;
   const ended = new Promise<void>((resolve) => { resolveEnded = resolve; });
   let entry: ActiveSse;
-  const closeStream = (reason: SseCloseReason): Promise<void> => {
+  const close = (reason: SseCloseReason): Promise<void> => {
     if (closed) return ended;
     closed = true;
     if (heartbeat) clearInterval(heartbeat);
@@ -2980,69 +2799,80 @@ function streamEvents(
     'cache-control': 'no-store',
     connection: 'keep-alive',
   });
-  entry = {
-    response,
-    session,
-    close: closeStream,
-  };
+  entry = { response, session, close };
   registry.add(entry);
   const validateStreamSession = async (): Promise<void> => {
     let currentGeneration: number;
     try {
       currentGeneration = await accessControl.readPersistedGeneration();
-    } catch (error) {
-      try {
-        await closeStream('auth.unavailable');
-      } catch {
-        throw error;
-      }
+    } catch {
+      await close('auth.unavailable');
       return;
     }
     if (session.sessionGeneration !== currentGeneration || accessControl.isExpired(session)) {
-      await closeStream('auth.invalidated');
+      await close('auth.invalidated');
     }
   };
   registry.scheduleAuthRevalidation(accessControl);
+  response.once('close', () => { void close('client'); });
+  const enqueueWrite = (fn: () => Promise<void>): void => {
+    if (closed) return;
+    eventWrites = eventWrites.then(async () => {
+      if (closed) return;
+      try {
+        await validateStreamSession();
+        if (!closed) await fn();
+      } catch {
+        await close('write-failure');
+      }
+    });
+  };
+  return {
+    isClosed: () => closed,
+    setHeartbeat: (timer) => { heartbeat = timer; },
+    setUnsubscribe: (fn) => { unsubscribe = fn; },
+    close,
+    enqueueWrite,
+    startKeepAlive: (intervalMs = 15000) => {
+      heartbeat = setInterval(() => {
+        enqueueWrite(async () => { response.write(': keep-alive\n\n'); });
+      }, intervalMs);
+    },
+  };
+}
+
+function streamEvents(
+  request: IncomingMessage,
+  response: ServerResponse,
+  session: AccessSession,
+  accessControl: AccessControlService,
+  registry: ReturnType<typeof createSseRegistry>,
+  subscribe: (
+    lastEventId: string | undefined,
+    listener: (event: RuntimeSseEvent) => void,
+  ) => Promise<{ readonly replay: readonly RuntimeSseEvent[]; readonly unsubscribe: () => void }>,
+): void {
+  const sse = openSseStream(response, session, accessControl, registry);
+  const lastEventId = request.headers['last-event-id'];
   void (async () => {
     try {
       const subscription = await subscribe(typeof lastEventId === 'string' ? lastEventId : undefined, (event) => {
-      if (closed) return;
-      eventWrites = eventWrites.then(async () => {
-        if (closed) return;
-        try {
-          await validateStreamSession();
-          if (closed) return;
+        sse.enqueueWrite(async () => {
           writeSse(response, event);
-          if (event.kind === 'execution.terminal' && event.terminalPhase === 'final') await closeStream('terminal');
-        } catch {
-          await closeStream('write-failure');
-        }
+          if (event.kind === 'execution.terminal' && event.terminalPhase === 'final') await sse.close('terminal');
+        });
       });
-      });
-      unsubscribe = subscription.unsubscribe;
+      sse.setUnsubscribe(subscription.unsubscribe);
       for (const event of subscription.replay) writeSse(response, event);
       if (subscription.replay.at(-1)?.terminalPhase === 'final') {
-        void closeStream('terminal');
+        void sse.close('terminal');
         return;
       }
-      heartbeat = setInterval(() => {
-        void (async () => {
-          await validateStreamSession();
-          if (closed) return;
-          try {
-            response.write(': keep-alive\n\n');
-          } catch {
-            await closeStream('write-failure');
-          }
-        })();
-      }, 15000);
+      sse.startKeepAlive();
     } catch {
-      void closeStream('write-failure');
+      void sse.close('write-failure');
     }
   })();
-  response.once('close', () => {
-    void closeStream('client');
-  });
 }
 
 function streamTaskEvents(
@@ -3056,104 +2886,39 @@ function streamTaskEvents(
   accessControl: AccessControlService,
   registry: ReturnType<typeof createSseRegistry>,
 ): void {
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let unsubscribe: (() => void) | undefined;
-  let closed = false;
-  let eventWrites = Promise.resolve();
-  let resolveEnded!: () => void;
-  const ended = new Promise<void>((resolve) => { resolveEnded = resolve; });
-  let entry: ActiveSse;
-  const closeStream = (reason: SseCloseReason): Promise<void> => {
-    if (closed) return ended;
-    closed = true;
-    if (heartbeat) clearInterval(heartbeat);
-    unsubscribe?.();
-    if (!response.writableEnded) {
-      if (reason === 'server.shutdown') {
-        response.write('event: server.shutdown\ndata: {"reason":"server.shutdown"}\n\n');
-      } else if (reason === 'auth.invalidated') {
-        response.write('event: auth.invalidated\ndata: {"code":"auth.session.invalid"}\n\n');
-      }
-      response.end(() => resolveEnded());
-    } else {
-      resolveEnded();
-    }
-    registry.delete(entry);
-    return ended;
-  };
-  response.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store',
-    connection: 'keep-alive',
-  });
-  entry = { response, session, close: closeStream };
-  registry.add(entry);
-  const validateStreamSession = async (): Promise<void> => {
-    let currentGeneration: number;
-    try {
-      currentGeneration = await accessControl.readPersistedGeneration();
-    } catch {
-      await closeStream('auth.unavailable');
-      return;
-    }
-    if (session.sessionGeneration !== currentGeneration || accessControl.isExpired(session)) {
-      await closeStream('auth.invalidated');
-    }
-  };
+  const sse = openSseStream(response, session, accessControl, registry);
   const closesTaskStream = (event: RuntimeSseEvent | undefined): boolean => {
     if (event?.kind !== 'execution.terminal' || event.terminalPhase !== 'final') return false;
     const state = service.taskDashboard(taskId).state;
     return state === 'succeeded' || state === 'failed' || state === 'cancelled';
   };
-  registry.scheduleAuthRevalidation(accessControl);
   try {
     const lastEventId = request.headers['last-event-id'];
     const subscription = service.subscribeTaskEvents(
       taskId,
       typeof lastEventId === 'string' ? lastEventId : undefined,
       (event) => {
-        if (closed) return;
-        eventWrites = eventWrites.then(async () => {
-          if (closed) return;
-          try {
-            await validateStreamSession();
-            if (closed) return;
-            writeSse(response, event);
-            if (closesTaskStream(event)) await closeStream('terminal');
-          } catch {
-            await closeStream('write-failure');
-          }
+        sse.enqueueWrite(async () => {
+          writeSse(response, event);
+          if (closesTaskStream(event)) await sse.close('terminal');
         });
       },
     );
-    unsubscribe = subscription.unsubscribe;
+    sse.setUnsubscribe(subscription.unsubscribe);
     for (const event of subscription.replay) writeSse(response, event);
     if (closesTaskStream(subscription.replay.at(-1))) {
-      void closeStream('terminal');
+      void sse.close('terminal');
       return;
     }
-    heartbeat = setInterval(() => {
-      void (async () => {
-        await validateStreamSession();
-        if (closed) return;
-        try {
-          response.write(': keep-alive\n\n');
-        } catch {
-          await closeStream('write-failure');
-        }
-      })();
-    }, 15000);
+    sse.startKeepAlive();
   } catch (error) {
-    void closeStream('write-failure');
+    void sse.close('write-failure');
     throw error;
   }
-  response.once('close', () => {
-    void closeStream('client');
-  });
 }
 
 function streamSemanticObservation(
-  request: IncomingMessage,
+  _request: IncomingMessage,
   response: ServerResponse,
   service: UiRuntimeService,
   taskId: TaskId,
@@ -3161,83 +2926,28 @@ function streamSemanticObservation(
   accessControl: AccessControlService,
   registry: ReturnType<typeof createSseRegistry>,
 ): void {
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let closed = false;
-  let eventWrites = Promise.resolve();
-  let unsubscribe: (() => void) | undefined;
-  let resolveEnded!: () => void;
-  const ended = new Promise<void>((resolve) => { resolveEnded = resolve; });
-  let entry: ActiveSse;
-  const closeStream = (reason: SseCloseReason): Promise<void> => {
-    if (closed) return ended;
-    closed = true;
-    if (heartbeat) clearInterval(heartbeat);
-    unsubscribe?.();
-    if (!response.writableEnded) {
-      if (reason === 'server.shutdown') {
-        response.write('event: server.shutdown\ndata: {"reason":"server.shutdown"}\n\n');
-      } else if (reason === 'auth.invalidated') {
-        response.write('event: auth.invalidated\ndata: {"code":"auth.session.invalid"}\n\n');
-      }
-      response.end(() => resolveEnded());
-    } else {
-      resolveEnded();
-    }
-    registry.delete(entry);
-    return ended;
-  };
-  response.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store',
-    connection: 'keep-alive',
-  });
-  entry = { response, session, close: closeStream };
-  registry.add(entry);
-  const validateStreamSession = async (): Promise<void> => {
-    let currentGeneration: number;
-    try {
-      currentGeneration = await accessControl.readPersistedGeneration();
-    } catch {
-      await closeStream('auth.unavailable');
-      return;
-    }
-    if (session.sessionGeneration !== currentGeneration || accessControl.isExpired(session)) {
-      await closeStream('auth.invalidated');
-    }
-  };
-  registry.scheduleAuthRevalidation(accessControl);
+  const sse = openSseStream(response, session, accessControl, registry);
   try {
     const writeCurrent = () => {
-      if (closed) return;
-      eventWrites = eventWrites.then(async () => {
-        if (closed) return;
-        try {
-          await validateStreamSession();
-          if (closed) return;
-          const semantic = service.semanticObservation(taskId);
-          const terminal = observedOperationIsTerminal(semantic);
-          response.write(`id: semantic-${semantic.sourceWatermark}\n`);
-          response.write('event: semantic.observation\n');
-          response.write(`data: ${JSON.stringify(semantic)}\n\n`);
-          if (terminal) await closeStream('terminal');
-        } catch {
-          await closeStream('write-failure');
-        }
+      sse.enqueueWrite(async () => {
+        const semantic = service.semanticObservation(taskId);
+        const terminal = observedOperationIsTerminal(semantic);
+        response.write(`id: semantic-${semantic.sourceWatermark}\n`);
+        response.write('event: semantic.observation\n');
+        response.write(`data: ${JSON.stringify(semantic)}\n\n`);
+        if (terminal) await sse.close('terminal');
       });
     };
     writeCurrent();
-    heartbeat = setInterval(writeCurrent, 250);
+    sse.setHeartbeat(setInterval(writeCurrent, 250));
   } catch (error) {
-    void closeStream('write-failure');
+    void sse.close('write-failure');
     throw error;
   }
-  response.once('close', () => {
-    void closeStream('client');
-  });
 }
 
 async function streamExplicitSteps(
-  request: IncomingMessage,
+  _request: IncomingMessage,
   response: ServerResponse,
   interactionId: string,
   subscribe: (
@@ -3248,89 +2958,21 @@ async function streamExplicitSteps(
   accessControl: AccessControlService,
   registry: ReturnType<typeof createSseRegistry>,
 ): Promise<void> {
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let unsubscribe: (() => void) | undefined;
-  let closed = false;
-  let eventWrites = Promise.resolve();
-  let resolveEnded!: () => void;
-  const ended = new Promise<void>((resolve) => { resolveEnded = resolve; });
-  let entry: ActiveSse;
-  const closeStream = (reason: SseCloseReason): Promise<void> => {
-    if (closed) return ended;
-    closed = true;
-    if (heartbeat) clearInterval(heartbeat);
-    unsubscribe?.();
-    if (!response.writableEnded) {
-      if (reason === 'server.shutdown') {
-        response.write('event: server.shutdown\ndata: {"reason":"server.shutdown"}\n\n');
-      } else if (reason === 'auth.invalidated') {
-        response.write('event: auth.invalidated\ndata: {"code":"auth.session.invalid"}\n\n');
-      }
-      response.end(() => resolveEnded());
-    } else {
-      resolveEnded();
-    }
-    registry.delete(entry);
-    return ended;
+  const sse = openSseStream(response, session, accessControl, registry);
+  const writeStep = (step: { readonly seq: number }) => {
+    response.write(`id: explicit-step-${step.seq}\n`);
+    response.write('event: explicit.step\n');
+    response.write(`data: ${JSON.stringify(step)}\n\n`);
   };
-  response.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-store',
-    connection: 'keep-alive',
-  });
-  entry = { response, session, close: closeStream };
-  registry.add(entry);
-  const validateStreamSession = async (): Promise<void> => {
-    let currentGeneration: number;
-    try {
-      currentGeneration = await accessControl.readPersistedGeneration();
-    } catch {
-      await closeStream('auth.unavailable');
-      return;
-    }
-    if (session.sessionGeneration !== currentGeneration || accessControl.isExpired(session)) {
-      await closeStream('auth.invalidated');
-    }
-  };
-  registry.scheduleAuthRevalidation(accessControl);
   try {
     const subscription = await subscribe(interactionId, (step) => {
-      if (closed) return;
-      eventWrites = eventWrites.then(async () => {
-        if (closed) return;
-        try {
-          await validateStreamSession();
-          if (closed) return;
-          response.write(`id: explicit-step-${step.seq}\n`);
-          response.write('event: explicit.step\n');
-          response.write(`data: ${JSON.stringify(step)}\n\n`);
-        } catch {
-          await closeStream('write-failure');
-        }
-      });
+      sse.enqueueWrite(async () => { writeStep(step); });
     });
-    unsubscribe = subscription.unsubscribe;
-    for (const step of subscription.replay) {
-      response.write(`id: explicit-step-${step.seq}\n`);
-      response.write('event: explicit.step\n');
-      response.write(`data: ${JSON.stringify(step)}\n\n`);
-    }
-    heartbeat = setInterval(() => {
-      void (async () => {
-        await validateStreamSession();
-        if (closed) return;
-        try {
-          response.write(': keep-alive\n\n');
-        } catch {
-          await closeStream('write-failure');
-        }
-      })();
-    }, 15000);
-    response.once('close', () => {
-      void closeStream('client');
-    });
+    sse.setUnsubscribe(subscription.unsubscribe);
+    for (const step of subscription.replay) writeStep(step);
+    sse.startKeepAlive();
   } catch (error) {
-    void closeStream('write-failure');
+    void sse.close('write-failure');
     throw error;
   }
 }

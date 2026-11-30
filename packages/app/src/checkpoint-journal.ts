@@ -1121,7 +1121,6 @@ export function baseExecutionPositionFromRecords(
     return null;
   }
   const binding = closure.recoveryBinding;
-  assertRecoveryBinding(records, bindingRecord, closure);
   return {
     checkpointCommitRef: binding.checkpointCommitRef,
     contextCommitRef: binding.contextCommitRef,
@@ -1650,7 +1649,6 @@ export function createJsonlCheckpointJournal(input: {
       if (!sameCommitRef(closure.recoveryBinding.checkpointCommitRef, checkpointCommitRef)) {
         throw bindingCorrupt('requested checkpoint receipt conflicts with the bound receipt');
       }
-      assertRecoveryBinding(records, record, closure);
       return closure.recoveryBinding;
     },
   };
@@ -1818,68 +1816,6 @@ export async function commitConditionalTransitionRecord(input: {
       return journalCommitRef(appended);
     },
   );
-}
-
-/** Frozen P4 relation validation. Latest records never supply missing facts. */
-export function assertRecoveryBinding(records: readonly JournalRecord[], closureRecord: JournalRecord, closure: CheckpointClosureRecord): void {
-  const binding = closure.recoveryBinding!;
-  const checkpointRecord = exactJournalRecord(records, binding.checkpointCommitRef);
-  const checkpoint = checkpointRecord.checkpoint;
-  const contextRecord = exactJournalRecord(records, binding.contextCommitRef);
-  const context = contextHistoryFromRecord(contextRecord);
-  const preparationRecord = records.find((record) => {
-    const value = closureFromRecord(record);
-    return value && 'closureKind' in value && value.closureKind === 'checkpoint-closure-preparation'
-      && value.closureId === binding.preparationRef;
-  });
-  const preparation = preparationRecord ? closureFromRecord(preparationRecord) : null;
-  if (!checkpoint || !context || !preparationRecord || !preparation
-    || !('closureKind' in preparation) || preparation.closureKind !== 'checkpoint-closure-preparation') {
-    throw bindingCorrupt('binding is missing its exact checkpoint, context or preparation');
-  }
-  if (!sameScope(closureRecord.scope, checkpoint.scope)
-    || !sameScope(checkpointRecord.scope, checkpoint.scope)
-    || !sameScope(contextRecord.scope, context.scope)
-    || !sameScope(context.scope, checkpoint.scope)
-    || !sameScope(preparation.scope, checkpoint.scope)
-    || preparation.checkpointId.value !== checkpoint.id.value
-    || closure.checkpointId.value !== checkpoint.id.value
-    || binding.coreClosure.checkpointId.value !== checkpoint.id.value
-    || closure.source !== preparation.coreClosure.source
-    || closure.outcome !== checkpoint.outcome || closure.summary !== checkpoint.summary
-    || closure.next.kind !== checkpoint.next.kind
-    || closure.reentry.allowed !== preparation.reentry.allowed
-    || closure.reentry.reason !== preparation.reentry.reason
-    || preparation.checkpointClosureId !== closure.closureId
-    || preparation.closureId !== checkpointClosurePreparationId(checkpoint)
-    || closure.closureId !== `checkpoint-closure:${checkpointCommitId(checkpoint)}`
-    || !sameCommitRef(preparation.contextCommitRef, binding.contextCommitRef)
-    || !sameScope(preparation.operationSelector.scope, checkpoint.scope)
-    || !sameScope(preparation.operationControl.scope, checkpoint.scope)
-    || preparation.operationControl.state !== 'complete'
-    || (preparation.operationSelector.agentRuntimeId !== undefined && preparation.operationSelector.agentRuntimeId !== context.agentRuntimeId)
-    || (preparation.operationSelector.harnessExecutionEpoch !== undefined && preparation.operationSelector.harnessExecutionEpoch !== checkpoint.executionEpoch)
-    || context.loopCheckpoint.executionEpoch !== checkpoint.executionEpoch
-    || context.contextView.executionEpoch !== checkpoint.executionEpoch
-    || binding.coreClosure.executionEpoch !== checkpoint.executionEpoch
-    || !binding.coreClosure.committed
-    || preparationRecord.seq >= closureRecord.seq || checkpointRecord.seq >= closureRecord.seq
-    || contextRecord.seq >= preparationRecord.seq) {
-    throw bindingCorrupt('checkpoint/context/preparation/closure scope, body, receipt or runtime epoch conflicts');
-  }
-  for (const ref of [preparation.operationControl.coverageCommitRef, preparation.operationControl.currentControlCommitRef]) {
-    const control = exactJournalRecord(records, ref);
-    if (control.seq >= preparationRecord.seq || !scopeContains(control.scope, checkpoint.scope)) {
-      throw bindingCorrupt('closure preparation operation-control provenance conflicts');
-    }
-  }
-  const grant = exactJournalRecord(records, preparation.permission.grantCommitRef);
-  if (!preparation.permission.permissionRevision.trim() || grant.seq >= preparationRecord.seq
-    || !scopeContains(grant.scope, checkpoint.scope)) {
-    throw bindingCorrupt('closure preparation permission provenance conflicts');
-  }
-  try { assertCheckpointClosureCommitted(binding.coreClosure); }
-  catch (error) { throw bindingCorrupt(error instanceof Error ? error.message : 'invalid committed Core closure'); }
 }
 
 export function createJsonlCheckpointClosurePort(input: {

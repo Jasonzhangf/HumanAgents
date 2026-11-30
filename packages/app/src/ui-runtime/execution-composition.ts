@@ -1780,6 +1780,39 @@ export function createDefaultExecutionComposition(input: {
           await liveNative.drainCurrentTurn(boundaryId);
           const settled = liveNative.driver.settlement();
           if (!settled) missing('native drain has no actual Provider settlement');
+          const freezeClosingInput = async (outcome: import('../../../contracts/src/index.js').Checkpoint['outcome']) => {
+            if (!acceptedEnd) missing('native closure requires an accepted standard-turn end');
+            closingInput ??= {
+              summary: projectTurnCloseSummary(acceptedEnd.summary),
+              reviewCommitRefs: acceptedReviewRefs,
+              prepareCheckpointClosure: async (checkpoint) => {
+                if (closingCheckpoint && closingCheckpoint.id.value !== checkpoint.id.value) {
+                  missing('native preparation changed the frozen closing candidate');
+                }
+                closingCheckpoint = checkpoint;
+                return native.prepareTurnClosure(checkpoint, boundaryId, closingInput!.source);
+              },
+              outcome,
+              source: 'agent-tool',
+              permissionRevoked: facts.permission.revoked,
+              hardBlockers: facts.hardBlockers,
+              recovery: {
+                contextRef: contextRef.commitId,
+                unfinishedRef: admittedTurn.recoveryStateRef,
+                unreturnedCallRefs: [...facts.unreturnedCallRefs],
+                unresolvedOperationRefs: [...facts.unresolvedOperationRefs],
+              },
+            };
+          };
+          const readClosureContext = async () => {
+            const contextRef = loop.contextCommitRef();
+            if (!contextRef) missing('canonical turn closure has no actual full-context commit');
+            const facts = await owners!.readClosureFacts(contextRef);
+            if (!facts) missing('canonical turn closure owner facts are unknown');
+            const current = await input.currentState.read({ organId: allocation.scope.organId, taskId: allocation.taskId });
+            if (current.state !== 'known') missing('canonical turn closure has no authoritative current Task');
+            return { contextRef, facts, current };
+          };
           if (acceptedEnd?.outcome === 'input-required') {
             const modelRequest = acceptedEnd.inputRequest;
             if (modelRequest === undefined) missing('the accepted input-required end has no input request');
@@ -1800,11 +1833,6 @@ export function createDefaultExecutionComposition(input: {
               executionEpoch: allocation.executionEpoch,
               ...(modelRequest.expiresAt === undefined ? {} : { expiresAt: modelRequest.expiresAt }),
             });
-            // The input-required end completes this execution cycle. Settle the
-            // parent operation with its terminal result before the canonical
-            // turn close reads closure facts, so the `waiting` checkpoint closes
-            // with no carried unresolved operation. Just like the succeeded
-            // path, the controller result is the accepted end plus produced drain.
             await publishLifecycle('succeeded', 'operation.completed',
               [...settled.evidenceRefs, ...(acceptedEnd.resolvedEvidenceRefs ?? [])], {
                 operationId: allocation.operationId,
@@ -1815,37 +1843,12 @@ export function createDefaultExecutionComposition(input: {
                 verifier: { name: 'humanagent.standard-turn-controller', version: '1', decision: 'input-required end accepted and execution-time input request opened' },
                 completedAt: input.now().toISOString(),
               });
-            const contextRef = loop.contextCommitRef();
-            if (!contextRef) missing('canonical turn closure has no actual full-context commit');
-            const facts = await owners!.readClosureFacts(contextRef);
-            if (!facts) missing('canonical turn closure owner facts are unknown');
-            const current = await input.currentState.read({ organId: allocation.scope.organId, taskId: allocation.taskId });
-            if (current.state !== 'known') missing('canonical turn closure has no authoritative current Task');
-            closingInput ??= {
-              summary: projectTurnCloseSummary(acceptedEnd.summary),
-              reviewCommitRefs: acceptedReviewRefs,
-              prepareCheckpointClosure: async (checkpoint) => {
-                if (closingCheckpoint && closingCheckpoint.id.value !== checkpoint.id.value) {
-                  missing('native preparation changed the frozen closing candidate');
-                }
-                closingCheckpoint = checkpoint;
-                return native.prepareTurnClosure(checkpoint, boundaryId, closingInput!.source);
-              },
-              outcome: facts.unresolvedOperationRefs.length > 0
-                ? 'unknown'
-                : facts.permission.revoked || facts.hardBlockers.length > 0
-                  ? 'blocked'
-                  : 'waiting',
-              source: 'agent-tool',
-              permissionRevoked: facts.permission.revoked,
-              hardBlockers: facts.hardBlockers,
-              recovery: {
-                contextRef: contextRef.commitId,
-                unfinishedRef: admittedTurn.recoveryStateRef,
-                unreturnedCallRefs: [...facts.unreturnedCallRefs],
-                unresolvedOperationRefs: [...facts.unresolvedOperationRefs],
-              },
-            };
+            var { contextRef, facts } = await readClosureContext();
+            await freezeClosingInput(facts.unresolvedOperationRefs.length > 0
+              ? 'unknown'
+              : facts.permission.revoked || facts.hardBlockers.length > 0
+                ? 'blocked'
+                : 'waiting');
             return { state: 'waiting' as const, evidenceRefs: settled.evidenceRefs };
           }
           const drainSatisfied = settled.state === 'succeeded'
@@ -1853,9 +1856,6 @@ export function createDefaultExecutionComposition(input: {
           const status = drainSatisfied && acceptedEnd ? 'succeeded'
             : settled.state === 'stopped' || settled.state === 'cancelled' ? 'cancelled'
             : settled.state === 'failed' ? 'failed' : 'blocked';
-          // This parent is the pure Provider controller, not an IO effect.
-          // Its actual bound-end command and producer drain discharge that duty;
-          // file effects retain their independent completion-owner receipts.
           const controllerResult = status === 'succeeded' ? {
             operationId: allocation.operationId, status: 'succeeded' as const,
             outputRef: currentTurnRef,
@@ -1874,38 +1874,19 @@ export function createDefaultExecutionComposition(input: {
             return { state: outcome, evidenceRefs: settled.evidenceRefs };
           }
           if (!acceptedEnd) missing('the drained execution has no accepted standard-turn end; retain the same logical turn');
-          const contextRef = loop.contextCommitRef();
-          if (!contextRef) missing('canonical turn closure has no actual full-context commit');
-          const facts = await owners!.readClosureFacts(contextRef);
-          if (!facts) missing('canonical turn closure owner facts are unknown');
-          const current = await input.currentState.read({ organId: allocation.scope.organId, taskId: allocation.taskId });
-          if (current.state !== 'known') missing('canonical turn closure has no authoritative current Task');
+          var { contextRef, facts, current } = await readClosureContext();
           const firstErrorRef = current.value.processing.firstErrorRef;
-          closingInput ??= { summary: projectTurnCloseSummary(acceptedEnd.summary), reviewCommitRefs: acceptedReviewRefs,
-            prepareCheckpointClosure: async (checkpoint) => {
-              if (closingCheckpoint && closingCheckpoint.id.value !== checkpoint.id.value) {
-                missing('native preparation changed the frozen closing candidate');
-              }
-              closingCheckpoint = checkpoint;
-              return native.prepareTurnClosure(checkpoint, boundaryId, closingInput!.source);
-            },
-            outcome: resolveStandardTurnClosingOutcome({
-              source: 'live',
-              // The parent controller lifecycle above already maps a raw
-              // stopped settle to cancelled. The closing fact uses the same
-              // status so the checkpoint never claims a different end.
-              status,
-              acceptedEnd: true,
-              producerDrained: true,
-              unreturnedCallRefs: facts.unreturnedCallRefs,
-              unresolvedOperationRefs: facts.unresolvedOperationRefs,
-              permissionRevoked: facts.permission.revoked,
-              hardBlockers: facts.hardBlockers,
-              ...(firstErrorRef === undefined ? {} : { firstErrorRef }),
-            }), source: 'agent-tool',
-            permissionRevoked: facts.permission.revoked, hardBlockers: facts.hardBlockers,
-            recovery: { contextRef: contextRef.commitId, unfinishedRef: admittedTurn.recoveryStateRef,
-              unreturnedCallRefs: [...facts.unreturnedCallRefs], unresolvedOperationRefs: [...facts.unresolvedOperationRefs] } };
+          await freezeClosingInput(resolveStandardTurnClosingOutcome({
+            source: 'live',
+            status,
+            acceptedEnd: true,
+            producerDrained: true,
+            unreturnedCallRefs: facts.unreturnedCallRefs,
+            unresolvedOperationRefs: facts.unresolvedOperationRefs,
+            permissionRevoked: facts.permission.revoked,
+            hardBlockers: facts.hardBlockers,
+            ...(firstErrorRef === undefined ? {} : { firstErrorRef }),
+          }));
           return { state: outcome, evidenceRefs: settled.evidenceRefs };
         },
         close() {
