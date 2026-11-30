@@ -233,6 +233,36 @@ async function commitIdempotentCheckpoint(input: {
   return committed;
 }
 
+function buildIncrementalCheckpointInput(input: {
+  readonly checkpointStore: CheckpointJournalPort;
+  readonly ownerId?: string;
+  readonly scope: ScopeRef;
+  readonly tokenSeed: string;
+  readonly prefix: string;
+  readonly directiveRevision: number;
+  readonly executionEpoch: number;
+  readonly summary: string;
+  readonly recoveryStateRef: EvidenceRef;
+  readonly evidenceRefs?: readonly EvidenceRef[];
+  readonly nextRef: string;
+  readonly checkpointKind: NonNullable<Checkpoint['checkpointKind']>;
+}) {
+  return commitIdempotentCheckpoint({
+    checkpointStore: input.checkpointStore,
+    ownerId: input.ownerId ?? DEFAULT_EFFECT_RECOVERY_OWNER,
+    scope: input.scope,
+    checkpointIdValue: `${input.prefix}-${sha256Hex(input.tokenSeed).slice(0, 24)}`,
+    directiveRevision: input.directiveRevision,
+    executionEpoch: input.executionEpoch,
+    outcome: 'waiting',
+    summary: input.summary,
+    recoveryStateRef: input.recoveryStateRef,
+    evidenceRefs: input.evidenceRefs && input.evidenceRefs.length > 0 ? input.evidenceRefs : [input.recoveryStateRef],
+    next: { kind: 'wait', ref: input.nextRef },
+    checkpointKind: input.checkpointKind,
+  });
+}
+
 export async function commitToolIncrementalCheckpoint(input: {
   readonly checkpointStore: CheckpointJournalPort;
   readonly ownerId?: string;
@@ -244,25 +274,12 @@ export async function commitToolIncrementalCheckpoint(input: {
   readonly recoveryStateRef: EvidenceRef;
   readonly evidenceRefs?: readonly EvidenceRef[];
 }): Promise<CommittedCheckpointRecord> {
-  const ownerId = input.ownerId ?? DEFAULT_EFFECT_RECOVERY_OWNER;
-  const token = sha256Hex(`${input.turnId}:${input.entry.idempotencyKey}:${input.entry.state}`).slice(0, 24);
-  const checkpointIdValue = `tool-inc-${token}`;
-  const evidenceRefs =
-    input.evidenceRefs && input.evidenceRefs.length > 0
-      ? input.evidenceRefs
-      : [input.recoveryStateRef];
-  return commitIdempotentCheckpoint({
-    checkpointStore: input.checkpointStore,
-    ownerId,
-    scope: input.scope,
-    checkpointIdValue,
-    directiveRevision: input.directiveRevision,
-    executionEpoch: input.executionEpoch,
-    outcome: 'waiting',
+  return buildIncrementalCheckpointInput({
+    ...input,
+    tokenSeed: `${input.turnId}:${input.entry.idempotencyKey}:${input.entry.state}`,
+    prefix: 'tool-inc',
     summary: `工具增量检查点：${input.entry.toolName} (${input.entry.toolCallId}) 已记录账本状态 ${input.entry.state}。`,
-    recoveryStateRef: input.recoveryStateRef,
-    evidenceRefs,
-    next: { kind: 'wait', ref: `tool-incremental:${input.entry.idempotencyKey}` },
+    nextRef: `tool-incremental:${input.entry.idempotencyKey}`,
     checkpointKind: 'tool-incremental',
   });
 }
@@ -270,25 +287,11 @@ export async function commitToolIncrementalCheckpoint(input: {
 export async function commitSubagentIncrementalCheckpoint(
   input: CommitSubagentIncrementalCheckpointInput,
 ): Promise<CommittedCheckpointRecord> {
-  const ownerId = input.ownerId ?? DEFAULT_EFFECT_RECOVERY_OWNER;
-  const token = sha256Hex(`${input.turnId}:subagent:${input.subagentKind}:${input.invocationId}`).slice(0, 24);
-  const checkpointIdValue = `subagent-inc-${token}`;
-  const evidenceRefs =
-    input.evidenceRefs && input.evidenceRefs.length > 0
-      ? input.evidenceRefs
-      : [input.recoveryStateRef];
-  return commitIdempotentCheckpoint({
-    checkpointStore: input.checkpointStore,
-    ownerId,
-    scope: input.scope,
-    checkpointIdValue,
-    directiveRevision: input.directiveRevision,
-    executionEpoch: input.executionEpoch,
-    outcome: 'waiting',
-    summary: input.summary,
-    recoveryStateRef: input.recoveryStateRef,
-    evidenceRefs,
-    next: { kind: 'wait', ref: `subagent:${input.invocationId}` },
+  return buildIncrementalCheckpointInput({
+    ...input,
+    tokenSeed: `${input.turnId}:subagent:${input.subagentKind}:${input.invocationId}`,
+    prefix: 'subagent-inc',
+    nextRef: `subagent:${input.invocationId}`,
     checkpointKind: 'subagent-incremental',
   });
 }
@@ -491,6 +494,26 @@ export async function executeToolWithEffectLedger(
   };
 }
 
+function guardCheckpointStore(
+  store: CheckpointJournalPort,
+  onBeforeAppend?: () => void,
+): CheckpointJournalPort {
+  if (!onBeforeAppend) return store;
+  return {
+    verify: (scope) => store.verify(scope),
+    readLatest: (scope) => store.readLatest(scope),
+    readCommitted: (scope, checkpointId) => store.readCommitted(scope, checkpointId),
+    listCommitted: (query) => store.listCommitted(query),
+    readExecutionPosition: (taskScope) => store.readExecutionPosition(taskScope),
+    readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
+      store.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
+    append: async (appendInput) => {
+      onBeforeAppend();
+      return store.append(appendInput);
+    },
+  };
+}
+
 export async function evaluateAndPersistTurnRecovery(
   input: EvaluateAndPersistTurnRecoveryInput,
 ): Promise<EvaluatedTurnRecoveryDecision> {
@@ -609,35 +632,13 @@ export async function evaluateAndPersistTurnRecovery(
         throw new PreRecoveryWriteAbortedError(guardError);
       }
     };
-    const guardCheckpointStore = (
-      store: CheckpointJournalPort,
-      onBeforeAppend?: () => void,
-    ): CheckpointJournalPort => {
-      if (!onBeforeAppend) return store;
-      return {
-        verify: (scope) => store.verify(scope),
-        readLatest: (scope) => store.readLatest(scope),
-        readCommitted: (scope, checkpointId) => store.readCommitted(scope, checkpointId),
-        listCommitted: (query) => store.listCommitted(query),
-        readExecutionPosition: (taskScope) => store.readExecutionPosition(taskScope),
-        readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
-          store.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
-        append: async (appendInput) => {
-          onBeforeAppend();
-          return store.append(appendInput);
-        },
-      };
-    };
     const guardedCheckpointStore = guardCheckpointStore(
       input.checkpointStore,
       input.assertBeforeWrite ? assertBeforeWriteSafe : undefined,
     );
     validateTurnSegmentRecoveryFact(fact);
     assertBeforeWriteSafe();
-    await input.ledger.appendTurnSegmentRecoveryFact({
-      scope: input.scope,
-      fact,
-    });
+    await input.ledger.appendTurnSegmentRecoveryFact({ scope: input.scope, fact });
 
     assertBeforeWriteSafe();
     const isAutoResume = recoveryOutcome === 'recovery-auto-resumed';
@@ -654,9 +655,7 @@ export async function evaluateAndPersistTurnRecovery(
         : `恢复检查点（recovery-hold-effect-unknown）：存在未决变更类工具副作用（dispatched-effect-unknown），已进入人工恢复等待（recover / stop）。`,
       recoveryStateRef: input.recoveryStateRef,
       evidenceRefs: [input.recoveryStateRef],
-      next: isAutoResume
-        ? { kind: 'wait', ref: recoveryCheckpointRef }
-        : { kind: 'recover', ref: recoveryCheckpointRef },
+      next: isAutoResume ? { kind: 'wait', ref: recoveryCheckpointRef } : { kind: 'recover', ref: recoveryCheckpointRef },
       checkpointKind: 'recovery',
       recoveryOutcome,
       recoveryFact: fact,
@@ -676,22 +675,7 @@ export async function evaluateAndPersistTurnRecovery(
     if (input.scope.cycleId) {
       try {
         const corruptToken = sha256Hex(`${input.turnId}:corrupt:${message}`).slice(0, 24);
-        const rawCorruptStore = input.checkpointStore;
-        const guardedCorruptStore: CheckpointJournalPort = input.assertBeforeWrite
-          ? {
-              verify: (scope) => rawCorruptStore.verify(scope),
-              readLatest: (scope) => rawCorruptStore.readLatest(scope),
-              readCommitted: (scope, checkpointId) => rawCorruptStore.readCommitted(scope, checkpointId),
-              listCommitted: (query) => rawCorruptStore.listCommitted(query),
-              readExecutionPosition: (taskScope) => rawCorruptStore.readExecutionPosition(taskScope),
-              readCheckpointRecoveryBinding: (scope, checkpointCommitRef) =>
-                rawCorruptStore.readCheckpointRecoveryBinding(scope, checkpointCommitRef),
-              append: async (appendInput) => {
-                input.assertBeforeWrite?.();
-                return rawCorruptStore.append(appendInput);
-              },
-            }
-          : rawCorruptStore;
+        const guardedCorruptStore = guardCheckpointStore(input.checkpointStore, input.assertBeforeWrite);
         blockedCheckpoint = await commitIdempotentCheckpoint({
           checkpointStore: guardedCorruptStore,
           ownerId,

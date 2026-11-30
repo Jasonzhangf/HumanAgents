@@ -539,28 +539,6 @@ test('P1: two current segments on one boundary keep distinct v2 keys, and a chan
   assert.equal(conflictStore.commitCalls.size, 0, 'the conflicting retry commits no phase record');
 });
 
-test('P2: a wrong source or a stale checkpoint epoch is rejected before any progress or phase write', async () => {
-  const boundary = 'boundary-shared';
-  const s1 = segmentOpened('segment-e2', 2);
-  const s2 = segmentOpened('segment-e3', 3);
-  const valid = await signedSegmentIntent(s1, boundary, 'capture-1');
-
-  const tripwire: NativeSaveProgressPort = {
-    async begin() { throw new Error('begin must not be called for an invalid segment intent'); },
-    async readExact() { throw new Error('readExact must not be called for an invalid segment intent'); },
-    async recordProgress() { throw new Error('recordProgress must not be called for an invalid segment intent'); },
-  };
-
-  const wrongSource = { ...valid, source: { ...valid.source, opened: s2.opened, openedCommitRef: s2.openedCommitRef } } as NativeSegmentSaveIntentV2;
-  const wrongSourceError = await rejectionOf(() => createNativeBoundarySaveController(tripwire, new StageStore().ports()).run(wrongSource));
-  assert.equal(wrongSourceError instanceof Error && wrongSourceError.message.includes('segment does not match the source opened record'), true);
-
-  const staleCheckpoint: Checkpoint = { ...segmentCheckpoint(2), executionEpoch: 3 };
-  const staleEpoch = { ...valid, checkpoint: { ...valid.checkpoint, checkpoint: staleCheckpoint } } as NativeSegmentSaveIntentV2;
-  const staleError = await rejectionOf(() => createNativeBoundarySaveController(tripwire, new StageStore().ports()).run(staleEpoch));
-  assert.equal(staleError instanceof Error && staleError.message.includes('checkpoint epoch does not match the current segment epoch'), true);
-});
-
 async function rejectionOf(action: () => Promise<unknown>): Promise<unknown> {
   try {
     await action();

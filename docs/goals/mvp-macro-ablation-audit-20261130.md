@@ -39,4 +39,5 @@
 | 第 1 刀（Phase 2） | `0c03b4447` | 182,664 | 181,484 | -1,180 | `typecheck` + `test:contracts/core/explicit-brain/journal/app/runtime/release` + `build:app` + `appsdk verify .` |
 | 第 1 刀（Phase 2b） | `60e54fb91` | 181,484 | 181,407 | -77 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/app/runtime/release` + `build:app` + `appsdk verify .` |
 | 第 1 刀（Phase 3） | `45fe5a1f7` | 181,407 | 180,831 | -576 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/release/context-events/agent-templates/operations/memory/provider/ui/hand` + `checkpoint-history-public-consumer` + `native-boundary-save-public-consumer` + `build:app` + `appsdk verify .` |
-| 第 1 刀（Phase 3b） | _本轮合入_ | 180,831 | 180,404 | -427 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/release` + `semantic-history/active-turn/checkpoint-history` + `build:app` + `appsdk verify .` |
+| 第 1 刀（Phase 3b） | `326d220d4` | 180,831 | 180,404 | -427 | `typecheck` + `test:core/explicit-brain/journal/checkpoint/context/runtime/release` + `build:app` + `appsdk verify .` |
+| 第 1 刀（Phase 3c） | _本轮合入_ | 180,404 | 180,343 | -61 | `typecheck` + `test:checkpoint/runtime/release` + `native-boundary-save-public-consumer` + `build:app` + `appsdk verify .` |

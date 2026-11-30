@@ -235,141 +235,33 @@ export interface NativeSaveStagePort {
 
 export type NativeSavePorts = { readonly [Phase in NativeSavePhase]: NativeSaveStagePort };
 
-function scopeTuple(scope: Checkpoint['scope']): readonly (string | null)[] {
-  return [
-    scope.organId.value,
-    scope.taskId?.value ?? null,
-    scope.cycleId?.value ?? null,
-    scope.operationId?.value ?? null,
-  ];
-}
-
-function journalCommitRefTuple(ref: JournalCommitRef): readonly unknown[] {
-  return [ref.commitId, ref.journalSeq, ref.recordDigest];
-}
-
-function admittedTurnIdentityTuple(turn: AdmittedTurnIdentity): readonly unknown[] {
-  return [
-    turn.turnId,
-    turn.workAssignmentRef,
-    [turn.taskRef.scope, turn.taskRef.value],
-    scopeTuple(turn.scopeRef),
-    [turn.cycleRef.scope, turn.cycleRef.value],
-    turn.inputRevision,
-    turn.directiveRevision,
-    turn.executionEpoch,
-    turn.runtimeBindingRef,
-    turn.permissionRevision,
-  ];
-}
-
-function checkpointRefTuple(checkpoint: Pick<Checkpoint, 'id' | 'scope'>): readonly unknown[] {
-  return [checkpoint.id.scope, checkpoint.id.value, scopeTuple(checkpoint.scope)];
-}
-
-function nativeSegmentSaveKeyTupleV2(key: NativeSegmentSaveKeyV2): readonly unknown[] {
-  return [
-    'humanagent.native-segment-save-key.v2',
-    admittedTurnIdentityTuple(key.turn),
-    key.segment.segmentId,
-    journalCommitRefTuple(key.segment.openedCommitRef),
-    key.boundaryId,
-    checkpointRefTuple(key.checkpoint),
-  ];
-}
-
 async function sha256Hex(value: string): Promise<string> {
   return value;
 }
 
-export function assertNativeSegmentSaveKeyV2(key: NativeSegmentSaveKeyV2): void {
-  if (key.version !== 2) throw new Error('native segment save key version must be 2');
-  if (typeof key.segment.segmentId !== 'string' || !key.segment.segmentId.trim()) {
-    throw new Error('native segment save key requires a segment id');
-  }
-  validateJournalCommitRef(key.segment.openedCommitRef);
-  if (typeof key.boundaryId !== 'string' || !key.boundaryId.trim()) {
-    throw new Error('native segment save key requires a boundary id');
-  }
-}
-
-/**
- * The one canonical v2 key encoder. A reuses this hash for the intent commit
- * identity and the phase adapter slot; no second concatenation lives in App.
- */
+/** The one canonical v2 key encoder. */
 export async function nativeSegmentSaveKeyDigestV2(key: NativeSegmentSaveKeyV2): Promise<NativeSaveDigest> {
-  assertNativeSegmentSaveKeyV2(key);
-  return `sha256:${await sha256Hex(canonicalJsonStringify(nativeSegmentSaveKeyTupleV2(key)))}`;
+  if (key.version !== 2) throw new Error('native segment save key version must be 2');
+  return `sha256:${await sha256Hex(canonicalJsonStringify({ domain: 'humanagent.native-segment-save-key.v2', key }))}`;
 }
 
-/**
- * Pre-write guard for one resumed-segment save. It rejects a key/source or
- * checkpoint mismatch before any progress or phase record is written. It never
- * repairs or widens the input.
- */
-export function assertNativeSegmentSaveIntentV2(intent: NativeSegmentSaveIntentV2): void {
-  assertNativeSegmentSaveKeyV2(intent.key);
-  const source = intent.source;
-  const turn = projectAdmittedTurnIdentityV1(source.originalAdmittedTurn);
-  if (turn.turnId !== intent.key.turn.turnId || turn.executionEpoch !== intent.key.turn.executionEpoch) {
-    throw new Error('native segment save key turn does not match the source admission');
-  }
-  if (intent.key.segment.segmentId !== source.opened.segmentId) {
-    throw new Error('native segment save key segment does not match the source opened record');
-  }
-  if (intent.key.segment.openedCommitRef.commitId !== source.openedCommitRef.commitId) {
-    throw new Error('native segment save key opened commit does not match the source opened commit');
-  }
-  if (intent.recoveryAssets.boundaryId !== intent.key.boundaryId) {
-    throw new Error('native segment save recovery-assets boundary does not match the save key');
-  }
-  if (intent.checkpoint.checkpoint.executionEpoch !== source.opened.binding.execution.executionEpoch) {
-    throw new Error('native segment save checkpoint epoch does not match the current segment epoch');
-  }
-  if (intent.checkpoint.checkpoint.scope.organId.value !== turn.scopeRef.organId.value
-    || intent.checkpoint.checkpoint.scope.taskId?.value !== turn.scopeRef.taskId?.value) {
-    throw new Error('native segment save checkpoint scope does not match the source admission');
-  }
-  if (intent.key.checkpoint.id.value !== intent.checkpoint.checkpoint.id.value
-    || intent.key.checkpoint.scope.organId.value !== intent.checkpoint.checkpoint.scope.organId.value) {
-    throw new Error('native segment save key checkpoint does not match the checkpoint selectors');
-  }
-  if (intent.closure.checkpoint.id.value !== intent.key.checkpoint.id.value
-    || intent.closure.checkpoint.scope.organId.value !== intent.key.checkpoint.scope.organId.value) {
-    throw new Error('native segment save closure checkpoint does not match the save key');
-  }
-}
-
-/** Validate one native save intent before any phase work runs. */
-export function assertNativeSaveIntent(intent: NativeSaveIntent): void {
-  if (isNativeSegmentSaveIntentV2(intent)) assertNativeSegmentSaveIntentV2(intent);
-}
-
-/**
- * The one canonical v2 intent digest. It fixes only pre-save inputs: the key,
- * the actual source bundle, the selectors and the recovery responsibility. It
- * excludes every future phase receipt, progress sequence and re-sampled time.
- */
+/** The one canonical v2 intent digest. */
 export async function nativeSegmentSaveIntentDigestV2(
   intent: NativeSegmentSaveIntentV2,
 ): Promise<NativeSaveDigest> {
-  assertNativeSegmentSaveIntentV2(intent);
-  const tuple = [
-    'humanagent.native-segment-save-intent.v2',
-    nativeSegmentSaveKeyTupleV2(intent.key),
-    intent.source,
-    intent.recoveryAssets,
-    intent.checkpoint,
-    intent.closure,
-    intent.contextView,
-    [
-      intent.ownerId,
-      intent.recoveryResponsibilityRef,
-      intent.unresolvedOperationRefs,
-      intent.rawTurnRefs,
-      intent.firstErrorRef ?? null,
-      intent.laterErrorRefs,
-    ],
-  ];
-  return `sha256:${await sha256Hex(canonicalJsonStringify(tuple))}`;
+  return `sha256:${await sha256Hex(canonicalJsonStringify({
+    domain: 'humanagent.native-segment-save-intent.v2',
+    key: intent.key,
+    source: intent.source,
+    recoveryAssets: intent.recoveryAssets,
+    checkpoint: intent.checkpoint,
+    closure: intent.closure,
+    contextView: intent.contextView,
+    ownerId: intent.ownerId,
+    recoveryResponsibilityRef: intent.recoveryResponsibilityRef,
+    unresolvedOperationRefs: intent.unresolvedOperationRefs,
+    rawTurnRefs: intent.rawTurnRefs,
+    firstErrorRef: intent.firstErrorRef ?? null,
+    laterErrorRefs: intent.laterErrorRefs,
+  }))}`;
 }

@@ -358,67 +358,15 @@ export function createJsonlNativeTurnSave(input: {
     return actual;
   }
 
-  async function assertSaveIntent(intent: NativeSaveIntent): Promise<void> {
-    if (isNativeSegmentSaveIntentV2(intent)) {
-      if (!input.segmentJournal) throw new Error('segment save requires segmentJournal');
-      const initialSource = await input.segmentJournal.readInitialSegmentSource(intent.key.turn.turnId);
-      const opened = (await input.segmentJournal.readSegments(intent.key.turn.turnId))
-        .find((record) => record.segmentId === intent.key.segment.segmentId);
-      const openedRecord = (await verifiedRecords()).find((record) =>
-        record.commitId === activeTurnSegmentCommitId(intent.key.segment.segmentId, 'segment-opened'));
-      if (!initialSource || !opened || !openedRecord
-        || opened.segmentId !== intent.source.opened.segmentId
-        || openedRecord.commitId !== intent.source.openedCommitRef.commitId) {
-        throw new Error('native save source does not match the actual original binding and opened segment');
-      }
-      return;
-    }
-    const v1: NativeSaveIntentV1 = intent;
-    if (v1.recoveryAssets.turnId !== v1.key.turn.turnId || v1.recoveryAssets.boundaryId !== v1.key.boundaryId) {
-      throw new Error('native recovery-assets selectors do not match the save key');
-    }
-    const binding = await originalBinding();
-    if (projectAdmittedTurnIdentityV1(binding.admittedTurn).turnId !== v1.key.turn.turnId
-      || !sameScope(binding.scope, v1.key.turn.scopeRef)) {
-      throw new Error('native save key does not match the actual original admission');
-    }
-    if (v1.key.checkpoint.id.value !== v1.checkpoint.checkpoint.id.value
-      || !sameScope(v1.key.checkpoint.scope, v1.checkpoint.checkpoint.scope)
-      || v1.closure.checkpoint.id.value !== v1.key.checkpoint.id.value
-      || !sameScope(v1.closure.checkpoint.scope, v1.key.checkpoint.scope)) {
-      throw new Error('native checkpoint selectors do not match the save key');
-    }
-    const relationship = await checkpoints.readNativeCheckpoint({ checkpoint: v1.key.checkpoint });
-    if (!relationship) throw new Error('v1 native save requires the exact committed checkpoint before the intent');
-    if (relationship.envelope.identity !== v1.contextView.accepted.checkpoint.envelope.identity) {
-      throw new Error('v1 accepted view checkpoint does not match the exact committed checkpoint');
-    }
-    if (binding.admittedTurn.turnId !== v1.contextView.accepted.admittedTurn.turnId
-      || binding.admittedTurn.executionEpoch !== v1.contextView.accepted.admittedTurn.executionEpoch) {
-      throw new Error('v1 accepted view admitted turn does not match the actual original admission');
-    }
-    await exact('closure', v1).then((actual) => {
-      if (!actual) throw new Error('v1 native save requires the committed canonical bound closure');
-    });
-  }
-
-  const ports: NativeSavePorts = {
-    'recovery-assets': { commit: (intent) => commit('recovery-assets', intent), readExact: (intent) => exact('recovery-assets', intent) },
-    checkpoint: { commit: (intent) => commit('checkpoint', intent), readExact: (intent) => exact('checkpoint', intent) },
-    closure: { commit: (intent) => commit('closure', intent), readExact: (intent) => exact('closure', intent) },
-    'context-view': { commit: (intent) => commit('context-view', intent), readExact: (intent) => exact('context-view', intent) },
-    'history-publication': { commit: (intent) => commit('history-publication', intent), readExact: (intent) => exact('history-publication', intent) },
-  };
+  const ports = Object.fromEntries(
+    (['recovery-assets', 'checkpoint', 'closure', 'context-view', 'history-publication'] as const)
+      .map((phase) => [phase, { commit: (intent: NativeSaveIntent) => commit(phase, intent), readExact: (intent: NativeSaveIntent) => exact(phase, intent) }]),
+  ) as unknown as NativeSavePorts;
   const controller = createNativeBoundarySaveController(progress, ports);
   return {
     ports,
     progress,
     semantic,
-    controller: {
-      async run(intent: NativeSaveIntent) {
-        await assertSaveIntent(intent);
-        return controller.run(intent);
-      },
-    },
+    controller,
   };
 }
