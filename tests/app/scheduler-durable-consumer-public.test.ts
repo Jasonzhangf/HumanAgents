@@ -984,7 +984,7 @@ test('scheduler replays a committed receipt after the original claim expires', a
       nowAt: '2026-10-05T00:00:00.000Z',
     });
     const claimAcquiredAt = new Date();
-    const claimLeaseUntil = new Date(claimAcquiredAt.getTime() + 250);
+    const claimLeaseUntil = new Date(claimAcquiredAt.getTime() + 1200);
     const firstDueAt = '2026-10-05T00:00:00.000Z';
     const claim = await firstPort.claim({
       ...claimRequest(),
@@ -994,7 +994,7 @@ test('scheduler replays a committed receipt after the original claim expires', a
     });
     const committed = await firstPort.consumeExecution(claim.occurrenceId, claim);
     assert.equal(dispatches, 1);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 1300));
 
     const restarted = new SubscriptionControlPort(
       new JsonlOrganJournal(subscriptionFile),

@@ -3715,7 +3715,7 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   const pendingFiles = async (): Promise<readonly string[]> => {
     const bindingRoot = join(
       pendingRoot,
-      createHash('sha256').update('memory-binding:explicit-recovery').digest('hex'),
+      encodeURIComponent('memory-binding:explicit-recovery'),
     );
     try {
       return (await readdir(bindingRoot)).filter((entry) => entry.endsWith('.json'));
