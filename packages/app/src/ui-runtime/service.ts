@@ -8921,6 +8921,7 @@ export class UiRuntimeService {
       }
       this.activeContinuationParentGuards.get(taskId.value)?.();
       this.assertExpectedContinuationSource(taskId, input);
+      const allocation = this.coordinator.prepareExecution(taskId, input);
       if (this.mode === 'fake') {
         const owner = this.options.principalOwner;
         if (owner !== undefined) {
@@ -8928,8 +8929,6 @@ export class UiRuntimeService {
         }
       }
       this.activeContinuationParentGuards.get(taskId.value)?.();
-      this.assertExpectedContinuationSource(taskId, input);
-      const allocation = this.coordinator.prepareExecution(taskId, input);
       // Wait for the real admission/release edge before reporting the start, so
       // a denied start returns its typed error instead of a false 202. The
       // driver/Provider factory is created only after admission authorizes.
