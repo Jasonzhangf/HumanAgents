@@ -145,7 +145,10 @@ function stateFromJournal(records: readonly { readonly payload?: Record<string, 
       if (state.version !== 1 || !state.subscriptions || typeof state.subscriptions !== 'object') {
         throw new SubscriptionSchedulerError('invalid-transition', 'subscription journal state is invalid');
       }
-      return cloneState(state);
+      const rawSubscriptions = Object.fromEntries(
+        Object.entries(state.subscriptions).map(([subId, snapshot]) => [subId, normalizeSnapshot(snapshot)]),
+      );
+      return cloneState({ version: 1, subscriptions: rawSubscriptions });
     }
   }
   return cloneState(EMPTY);

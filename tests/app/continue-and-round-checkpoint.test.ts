@@ -1639,6 +1639,63 @@ test('strict continuation hardening rejects duplicate-titled ambiguity, blocks a
     assert.equal(svcAny.coordinator.taskSnapshot(lineageChild.taskId).input, 'updated lineage directive');
     await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'lineage child continued');
 
+    // 3b. Linked child with higher own directiveRevision (4) still picks up parent's updated rev 3
+    await service.updateTask(lineageChild.taskId, { directive: 'child rev 2' });
+    await service.startExecution(lineageChild.taskId, { prompt: 'child rev 2' });
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'child rev 2 blocked');
+    await service.updateTask(lineageChild.taskId, { directive: 'child rev 3' });
+    await service.startExecution(lineageChild.taskId, { prompt: 'child rev 3' });
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'child rev 3 blocked');
+    await service.updateTask(lineageChild.taskId, { directive: 'child rev 4' });
+    await service.startExecution(lineageChild.taskId, { prompt: 'child rev 4' });
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'child rev 4 blocked');
+    await service.updateTask(lineageParent.taskId, { directive: 'parent rev 3 overrides child rev 4' });
+    assert.equal(svcAny.coordinator.taskSnapshot(lineageParent.taskId).directiveRevision, 3);
+    assert.equal(svcAny.coordinator.taskSnapshot(lineageChild.taskId).executedDirectiveRevision, 4);
+    await svcAny.continueTaskWithReceipt(lineageChild.taskId, { idempotencyKey: 'linked-child-override-key' });
+    assert.equal(svcAny.coordinator.taskSnapshot(lineageChild.taskId).input, 'parent rev 3 overrides child rev 4');
+    await waitFor(() => service.taskDashboard(lineageChild.taskId).state === 'blocked', 'lineage child rev 3 override settled');
+
+    // 3c. Foreign parentTaskId must reject BEFORE idempotency cache hit (409 task.continue.parent-mismatch)
+    await assert.rejects(
+      () => svcAny.continueTaskWithReceipt(lineageChild.taskId, {
+        parentTaskId: parentTask.taskId.value,
+        idempotencyKey: 'linked-child-override-key',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.parent-mismatch',
+    );
+
+    // 3d. Selectorless continue on a brand-new task (0 prior ops) rejects stale-source if epoch 1 starts mid-flight
+    const brandNewTask = service.createTask({ title: 'Brand New', directive: 'brand new directive' });
+    let brandNewEnteredGate: (() => void) | undefined;
+    const waitBrandNewEntered = new Promise<void>((resolve) => {
+      brandNewEnteredGate = resolve;
+    });
+    let releaseBrandNewGate: (() => void) | undefined;
+    let interceptBrandNew = true;
+    const prevResumeAction = svcAny.taskDashboardResumeAction.bind(service);
+    svcAny.taskDashboardResumeAction = async (snapshot, execId) => {
+      if (interceptBrandNew && (execId as { value?: string })?.value === brandNewTask.taskId.value) {
+        interceptBrandNew = false;
+        brandNewEnteredGate?.();
+        await new Promise<void>((resolve) => {
+          releaseBrandNewGate = resolve;
+        });
+      }
+      return prevResumeAction(snapshot, execId);
+    };
+    const zeroOpStalePromise = service.continueTask(brandNewTask.taskId, {
+      idempotencyKey: 'brand-new-race-key',
+    });
+    await waitBrandNewEntered;
+    await service.startExecution(brandNewTask.taskId, { prompt: 'raced op 1 on brand new task' });
+    await waitFor(() => service.taskDashboard(brandNewTask.taskId).state === 'blocked', 'brand new epoch 1 blocked');
+    releaseBrandNewGate?.();
+    await assert.rejects(
+      () => zeroOpStalePromise,
+      (error: unknown) => (error as { code?: string }).code === 'task.continue.stale-source',
+    );
+
     // 4. Failure summary strips internal markers
     const failInteract = await service.receiveExplicitInput({ sourceRef: 'ui:marker-fail', rawInput: 'trigger-marker-failure', channel: 'business' });
     await assert.rejects(() => service.interpretExplicitInput({ interactionId: failInteract }));

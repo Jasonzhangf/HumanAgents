@@ -3744,6 +3744,187 @@ test('runtime memory recovers an accepted explicit submission when analysis publ
   await rm(root, { recursive: true, force: true });
 });
 
+test('runtime memory preserves legacy pending submission timestamp and skips duplicate publish when legacy event committed', async () => {
+  const { root, controlRoot, workspace } = await createConfiguredWorkspace('humanagent-app-memory-legacy-pending-');
+  await writeFile(join(workspace, 'AGENTS.md'), '# Legacy pending recovery\n', 'utf8');
+  const runtime = await openRuntime({
+    controlRoot,
+    workspace,
+    plan: 'default',
+    sessionId: 'session-memory-legacy-pending',
+  });
+  const { paths, configuration } = runtime;
+  const taskId = id('task', 'session-memory-legacy-pending');
+  const contentText = 'legacy explicit submission recovery evidence';
+  const contentDigest = `sha256:${createHash('sha256').update(contentText).digest('hex')}`;
+  const contentRef = 'humanagent://checkpoint/legacy-pending';
+  const organId = id('organ', `agent-${configuration.effective.project?.defaultAgent ?? configuration.agentRoster[0]!.agentId}`);
+  const bindingRef = 'memory-binding:legacy-pending';
+  const submissionId = 'submission-legacy-pending-1';
+  const originalOccurredAt = '2026-01-15T08:09:10.000Z';
+  const evidenceId = id(
+    'evidence',
+    `memory-submission-${createHash('sha256').update(submissionId).digest('hex')}`,
+  );
+  const scope = {
+    namespace: 'project' as const,
+    projectKey: paths.projectKey,
+    organId,
+    taskId,
+  };
+  const submission = {
+    submissionId,
+    requestId: 'request:legacy-pending-1',
+    operationId: id('operation', 'legacy-pending-op'),
+    bindingRef,
+    actor: {
+      actorId: 'main-agent',
+      roleId: 'interaction' as const,
+      permissions: ['memory.read', 'memory.propose'] as const,
+      projectKey: paths.projectKey,
+    },
+    projectKey: paths.projectKey,
+    taskId,
+    requestedKind: 'semantic' as const,
+    candidateCategory: 'project-fact' as const,
+    contentRef,
+    contentDigest,
+    evidenceRefs: [contentRef],
+    observation: 'legacy explicit submission recovery',
+    desiredScope: 'project' as const,
+    reason: 'preserve legacy occurredAt and skip duplicate legacy journal event',
+    inputDigest: `sha256:${createHash('sha256').update('legacy-pending-input').digest('hex')}`,
+  };
+
+  // Seed legacy URL-encoded pending directory + file AND pre-seed the legacy unhashed messageId journal event
+  const streamId = `memory-boundaries:${taskId.value}`;
+  const legacyDir = join(paths.locksRoot, 'memory-explicit-submissions', encodeURIComponent(bindingRef));
+  const hashedDir = join(paths.locksRoot, 'memory-explicit-submissions', createHash('sha256').update(bindingRef).digest('hex'));
+  await mkdir(legacyDir, { recursive: true });
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(submissionId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission,
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  // Also pre-seed the legacy unhashed messageId journal event to confirm replay skips duplicate event
+  const eventJournal = createJsonlEventJournal({ filePath: join(paths.journalRoot, 'events.jsonl') });
+  const legacyEvent = createMemoryAnalysisRequestedEvent({
+    messageId: `memory-submission-${submissionId}`,
+    streamId,
+    scope,
+    occurredAt: originalOccurredAt,
+    summary: submission.observation,
+    evidenceRefs: [{
+      evidenceId,
+      kind: 'operation',
+      source: 'memory-explicit-submission',
+      locator: contentRef,
+      digest: contentDigest,
+      scope,
+    }],
+    executionEpoch: 1,
+    trigger: 'explicit-submission',
+    requestedKind: submission.requestedKind,
+    candidateCategory: submission.candidateCategory,
+  });
+  await eventJournal.appendEvent({
+    publisherId: 'memory-agent:legacy-seed',
+    event: legacyEvent,
+  });
+
+  // Also seed a second legacy pending file without a journal event so recovery publishes with preserved occurredAt
+  const preserveSubmissionId = 'submission-legacy-preserve-ts-2';
+  await writeFile(
+    join(legacyDir, `${encodeURIComponent(preserveSubmissionId)}.json`),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      submissionId: preserveSubmissionId,
+      bindingRef,
+      consumerKey: bindingRef,
+      streamId,
+      scope,
+      occurredAt: originalOccurredAt,
+      executionEpoch: 1,
+      submission: {
+        ...submission,
+        submissionId: preserveSubmissionId,
+        requestId: 'request:legacy-pending-2',
+        operationId: id('operation', 'legacy-pending-op-2'),
+        observation: 'legacy explicit submission preserve timestamp',
+      },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const recovered = await composeMemoryRuntime({
+    paths,
+    configuration,
+    workspaceCwd: paths.workspaceCwd,
+    sessionsRoot: paths.sessionsRoot,
+    runNotesRoot: paths.runNotesRoot,
+    auditPromptRoot: join(paths.controlRoot, 'memory-audit'),
+    auditPromptRef: 'project-memory-audit',
+    autoUpdate: false,
+    assignmentId: 'legacy-pending-assignment',
+    agentRuntimeId: 'legacy-pending-runtime',
+    roleId: 'interaction',
+    driverFor: () => new MemoryAnalysisDriver(),
+    evidenceSource: {
+      read: async ({ evidence: requested }) => ({
+        sourceRef: requested.locator,
+        sourceDigest: requested.digest!,
+        text: contentText,
+      }),
+    },
+    binding: {
+      bindingRef,
+      projectKey: paths.projectKey,
+      executionEpoch: 1,
+      scope,
+      taskId,
+      mainAgentId: 'legacy-pending-main',
+      actor: {
+        actorId: 'memory-agent',
+        roleId: 'memory',
+        permissions: ['memory.read', 'memory.propose'],
+        projectKey: paths.projectKey,
+      },
+    },
+  });
+
+  const events = await recovered.journal.readEvents({
+    streamId,
+    afterSequence: 0,
+    limit: 10,
+  });
+  assert.equal(events.length, 2, 'legacy committed event skips duplicate while recovered un-published legacy pending preserves occurredAt');
+  assert.equal(events[0]?.messageId, `memory-submission-${submissionId}`);
+  assert.equal(events[0]?.occurredAt, originalOccurredAt);
+  assert.equal(
+    events[1]?.messageId,
+    `memory-submission-${createHash('sha256').update(preserveSubmissionId).digest('hex')}`,
+  );
+  assert.equal(events[1]?.occurredAt, originalOccurredAt);
+  const hashedFiles = await readdir(hashedDir).catch(() => []);
+  const legacyFiles = await readdir(legacyDir).catch(() => []);
+  assert.equal(hashedFiles.length, 0);
+  assert.equal(legacyFiles.length, 0);
+
+  await runtime.lock.release();
+  await rm(root, { recursive: true, force: true });
+});
+
 test('runtime memory rejects explicit submission evidence without a verifiable digest', async () => {
   const { root, controlRoot, workspace } = await createConfiguredWorkspace('humanagent-app-memory-explicit-evidence-');
   await writeFile(join(workspace, 'AGENTS.md'), '# Explicit evidence\n', 'utf8');

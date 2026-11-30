@@ -794,8 +794,16 @@ async function publishPendingExplicitSubmission(input: {
       OWNER,
     );
   }
+  const hashedMessageId = `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`;
+  const legacyMessageId = `memory-submission-${submission.submissionId}`;
+  const existingLegacy = legacyMessageId === hashedMessageId
+    ? null
+    : await input.ports.journal.readEvent({ streamId, messageId: legacyMessageId }).catch(() => null);
+  if (existingLegacy !== null) {
+    return;
+  }
   const event = createMemoryAnalysisRequestedEvent({
-    messageId: `memory-submission-${createHash('sha256').update(submission.submissionId).digest('hex')}`,
+    messageId: hashedMessageId,
     streamId,
     scope,
     occurredAt,
@@ -2394,6 +2402,24 @@ export async function composeMemoryRuntime(input: MemoryRuntimeInput): Promise<M
       });
     },
     explicitSubmissionPreparer: async (submission) => {
+      const existingPending = await readPendingExplicitSubmissionByIdentity({
+        locksRoot: input.paths.locksRoot,
+        bindingRef: input.binding.bindingRef,
+        submissionId: submission.submissionId,
+      }).catch(() => undefined);
+      if (existingPending !== undefined) {
+        assertPendingExplicitSubmissionBinding({
+          pending: existingPending,
+          binding: input.binding,
+          consumer,
+        });
+        await validateExplicitSubmissionEvidence({
+          submission,
+          scope: existingPending.scope,
+          evidenceSource: explicitSubmissionEvidenceSource,
+        });
+        return;
+      }
       const pending = createPendingExplicitSubmission({
         binding: input.binding,
         submission,

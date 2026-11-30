@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { JsonlOrganJournal } from '../../../packages/adapters/jsonl/src/index.js';
 import {
@@ -18,7 +18,7 @@ import type {
   SubscriptionControlRequest,
   TaskId,
 } from '../../../packages/contracts/src/index.js';
-import { id, type EvidenceRef } from '../../../packages/contracts/src/index.js';
+import { canonicalJsonStringify, id, type EvidenceRef } from '../../../packages/contracts/src/index.js';
 
 const scope = { organId: id('organ', 'organ-a'), taskId: id('task', 'task-a') };
 
@@ -594,5 +594,52 @@ test('settlement persists the full terminal receipt atomically and replays uncha
       (error: unknown) => error instanceof SubscriptionSchedulerError && error.code === 'verification-rejected',
     );
     assert.deepEqual((await restarted.snapshot('subscription-a')).settlements, [committed]);
+  });
+});
+
+test('legacy canonical-JSON claim policyHash normalizes identically across list, claimRecord, and consumeExecution', async () => {
+  await withStore(async (port, file) => {
+    const legacyPolicy = policy({ executionMode: 'scheduled', startAt: '2026-10-03T00:00:00.000Z' });
+    await port.create(subscription(), legacyPolicy);
+    const claimed = await port.claim(claim());
+    const shaHash = executionPolicyHash(legacyPolicy);
+    const legacyCanonicalHash = canonicalJsonStringify(legacyPolicy);
+    assert.notEqual(shaHash, legacyCanonicalHash);
+
+    const snapshot = await port.snapshot('subscription-a');
+    const legacyFile = join(dirname(file), 'legacy-subscriptions.jsonl');
+    const legacyJournal = new JsonlOrganJournal(legacyFile);
+    await legacyJournal.append({
+      commitId: 'subscription-state-legacy-seed',
+      kind: 'event',
+      scope,
+      payload: {
+        type: 'subscription-state',
+        state: {
+          version: 1,
+          subscriptions: {
+            'subscription-a': {
+              ...snapshot,
+              policyHash: legacyCanonicalHash,
+              claims: snapshot.claims.map((item) => ({ ...item, policyHash: legacyCanonicalHash })),
+            },
+          },
+        },
+      },
+    });
+
+    const expectedReceipt = terminal();
+    const reopened = new SubscriptionControlPort(legacyJournal, scope, legacyFile, {
+      ownsFirstAdmissionAuthority: true,
+      executeOccurrence: async () => expectedReceipt,
+    });
+    const listed = await reopened.list();
+    assert.equal(listed[0]?.policyHash, shaHash);
+    const listedClaim = listed[0]?.claims[0];
+    assert.ok(listedClaim);
+    assert.equal(listedClaim.policyHash, shaHash);
+    assert.deepEqual(await reopened.claimRecord(claimed.occurrenceId), listedClaim);
+    const receipt = await reopened.consumeExecution(claimed.occurrenceId, listedClaim);
+    assert.deepEqual(receipt, expectedReceipt);
   });
 });

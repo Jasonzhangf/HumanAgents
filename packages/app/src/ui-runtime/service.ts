@@ -3786,6 +3786,7 @@ export class UiRuntimeService {
   private readonly explicitInterpretations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly explicitPartialContinuations = new Map<string, Promise<ExplicitInteractionSnapshot>>();
   private readonly inFlightTaskContinuations = new Map<string, Promise<unknown>>();
+  private readonly lastContinuedParentDirectiveRevision = new Map<string, number>();
   private readonly taskContinuationReceipts = new Map<string, {
     readonly expectedOperationId?: string;
     readonly expectedExecutionEpoch?: number;
@@ -8872,6 +8873,7 @@ export class UiRuntimeService {
       readonly orchestrate?: boolean;
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
     },
   ): Promise<{ readonly operationId: OperationId; readonly executionEpoch: number }> {
     try {
@@ -9058,6 +9060,7 @@ export class UiRuntimeService {
       readonly operationId: OperationId;
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
     },
   ): Promise<UiRuntimeExecutionResumeReceipt> {
     try {
@@ -9402,9 +9405,20 @@ export class UiRuntimeService {
     options?: {
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
     },
   ): RuntimeTaskSnapshot {
     const executionSnapshot = this.coordinator.taskSnapshot(taskId);
+    if (options?.requireNoOperation === true
+      && (executionSnapshot.operationId !== undefined || executionSnapshot.executionEpoch !== undefined)) {
+      throw new UiRuntimeApiError(
+        'task.continue.stale-source',
+        RUNTIME_OWNER,
+        '该任务的执行轮次已变化，当前操作已过期，请刷新后查看最新状态。',
+        '刷新任务状态后再试',
+        409,
+      );
+    }
     if (options?.expectedOperationId !== undefined
       && executionSnapshot.operationId !== options.expectedOperationId) {
       throw new UiRuntimeApiError(
@@ -9471,6 +9485,7 @@ export class UiRuntimeService {
       readonly operatorNote?: string;
       readonly expectedOperationId?: string;
       readonly expectedExecutionEpoch?: number;
+      readonly requireNoOperation?: boolean;
     },
   ): Promise<RuntimeTaskSnapshotInput> {
     try {
@@ -9529,6 +9544,7 @@ export class UiRuntimeService {
       if (source !== undefined) {
         await this.verifyControllableTaskTarget(executionId, source.projectKey, this.mode);
       }
+      const resolvedParentId = await this.resolveContinuationParentTaskId(taskId, executionId, options?.parentTaskId);
       while (true) {
         const pending = this.inFlightTaskContinuations.get(executionId.value);
         if (pending === undefined) break;
@@ -9556,6 +9572,7 @@ export class UiRuntimeService {
         const checkReadyToContinue = (expected?: {
           readonly expectedOperationId?: string;
           readonly expectedExecutionEpoch?: number;
+          readonly requireNoOperation?: boolean;
         }): {
           readonly dashboard: ReturnType<UiRuntimeService['taskDashboard']>;
           readonly executionSnapshot: RuntimeTaskSnapshot;
@@ -9574,11 +9591,18 @@ export class UiRuntimeService {
           return { dashboard, executionSnapshot };
         };
         const initial = checkReadyToContinue(options);
+        const noOperationYet = options?.expectedOperationId === undefined
+          && options?.expectedExecutionEpoch === undefined
+          && initial.executionSnapshot.operationId === undefined
+          && initial.executionSnapshot.executionEpoch === undefined;
         const effectiveExpected = {
+          ...(noOperationYet ? { requireNoOperation: true } : {}),
           ...(options?.expectedOperationId === undefined
             ? (initial.executionSnapshot.operationId === undefined ? {} : { expectedOperationId: initial.executionSnapshot.operationId })
             : { expectedOperationId: options.expectedOperationId }),
-          expectedExecutionEpoch: options?.expectedExecutionEpoch ?? initial.executionSnapshot.executionEpoch,
+          ...(options?.expectedExecutionEpoch === undefined && initial.executionSnapshot.executionEpoch === undefined
+            ? {}
+            : { expectedExecutionEpoch: options?.expectedExecutionEpoch ?? initial.executionSnapshot.executionEpoch }),
         };
         if (['running', 'settling', 'admitted'].includes(initial.dashboard.state)) {
           return {
@@ -9646,20 +9670,21 @@ export class UiRuntimeService {
           };
         }
         if (refreshed.dashboard.allowedActions.includes('start')) {
-          const resolvedParentId = await this.resolveContinuationParentTaskId(taskId, executionId, options?.parentTaskId);
           checkReadyToContinue(effectiveExpected);
           const snap = this.coordinator.taskSnapshot(executionId);
           const parent = snap.taskId.value === resolvedParentId.value
             ? snap
             : this.coordinator.taskSnapshot(resolvedParentId);
+          const recordedParentRev = this.lastContinuedParentDirectiveRevision.get(executionId.value);
           const parentChanged = parent.taskId.value !== snap.taskId.value
-            && snap.executedDirectiveRevision !== undefined
-            && parent.directiveRevision > snap.executedDirectiveRevision;
+            && (recordedParentRev !== undefined
+              ? parent.directiveRevision > recordedParentRev
+              : (parent.directiveRevision > 1
+                && (parent.directive.trim() !== (snap.input ?? '').trim() || snap.executedDirectiveRevision === undefined)));
           const childChanged = snap.executedDirectiveRevision !== undefined
             && snap.directiveRevision > snap.executedDirectiveRevision;
           const directiveChanged = parentChanged || childChanged;
-          const useParentDirective = parentChanged
-            && (!childChanged || parent.directiveRevision >= snap.directiveRevision);
+          const useParentDirective = parentChanged && !childChanged;
           const currentDirective = useParentDirective
             ? ((parent.directive && parent.directive.trim()) || (snap.directive && snap.directive.trim()))
             : ((snap.directive && snap.directive.trim()) || (parent.directive && parent.directive.trim()));
@@ -9671,6 +9696,9 @@ export class UiRuntimeService {
             ...(snap.orchestrated === undefined ? {} : { orchestrate: snap.orchestrated }),
             ...effectiveExpected,
           });
+          if (parent.taskId.value !== snap.taskId.value) {
+            this.lastContinuedParentDirectiveRevision.set(executionId.value, parent.directiveRevision);
+          }
           return {
             snapshot: toRuntimeTaskSnapshotInput(this.coordinator.taskSnapshot(executionId)),
             continuation: 'released' as const,
