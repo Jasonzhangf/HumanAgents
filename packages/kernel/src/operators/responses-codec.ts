@@ -54,6 +54,7 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   }
 
   let fullText = '';
+  let hasDeltaText = false;
   const pendingArgs = new Map<string, { name: string; args: string }>();
   const toolCalls: ToolCall[] = [];
   const reader = response.body.getReader();
@@ -78,6 +79,7 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
       }
       const kind = evt.type;
       if (kind === 'response.output_text.delta' && typeof evt.delta === 'string') {
+        hasDeltaText = true;
         fullText += evt.delta;
         yield { type: 'text_delta', delta: evt.delta };
       } else if (kind === 'response.output_item.added') {
@@ -97,6 +99,48 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
         };
         toolCalls.push(call);
         yield { type: 'tool_call', call };
+      } else if (kind === 'response.output_item.done') {
+        const item = evt.item as Record<string, unknown> | undefined;
+        if (!hasDeltaText && item?.type === 'message' && Array.isArray(item.content)) {
+          for (const part of item.content as Record<string, unknown>[]) {
+            if (part.type === 'output_text' && typeof part.text === 'string') {
+              fullText += part.text;
+              yield { type: 'text_delta', delta: part.text };
+            }
+          }
+        } else if (item?.type === 'function_call' && typeof item.call_id === 'string' && typeof item.name === 'string') {
+          if (!toolCalls.some((c) => c.callId === item.call_id)) {
+            const call: ToolCall = {
+              callId: item.call_id,
+              name: item.name,
+              arguments: safeJsonParse(typeof item.arguments === 'string' ? item.arguments : '{}'),
+            };
+            toolCalls.push(call);
+            yield { type: 'tool_call', call };
+          }
+        }
+      } else if (kind === 'response.completed') {
+        const resp = evt.response as { output?: Record<string, unknown>[] } | undefined;
+        if (Array.isArray(resp?.output) && !fullText && toolCalls.length === 0) {
+          for (const item of resp.output) {
+            if (item.type === 'message' && Array.isArray(item.content)) {
+              for (const part of item.content as Record<string, unknown>[]) {
+                if (part.type === 'output_text' && typeof part.text === 'string') {
+                  fullText += part.text;
+                  yield { type: 'text_delta', delta: part.text };
+                }
+              }
+            } else if (item.type === 'function_call' && typeof item.call_id === 'string' && typeof item.name === 'string') {
+              const call: ToolCall = {
+                callId: item.call_id,
+                name: item.name,
+                arguments: safeJsonParse(typeof item.arguments === 'string' ? item.arguments : '{}'),
+              };
+              toolCalls.push(call);
+              yield { type: 'tool_call', call };
+            }
+          }
+        }
       } else if (kind === 'error') {
         yield {
           type: 'error',

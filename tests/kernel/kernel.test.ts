@@ -128,7 +128,9 @@ test('responsesCodecOp and anthropicCodecOp stream independently over HTTP', asy
   const srv = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     if (req.url === '/v1/responses') {
-      res.end('data: {"type":"response.output_text.delta","delta":"hi-resp"}\n\ndata: [DONE]\n\n');
+      res.end('data: {"type":"response.output_text.delta","delta":"hi-resp"}\n\ndata: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi-resp"}]}}\n\ndata: [DONE]\n\n');
+    } else if (req.url === '/nodelta/v1/responses') {
+      res.end('data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi-nodelta"}]}}\n\ndata: [DONE]\n\n');
     } else if (req.url === '/v1/messages') {
       res.end('data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi-anth"}}\n\ndata: [DONE]\n\n');
     } else {
@@ -147,6 +149,15 @@ test('responsesCodecOp and anthropicCodecOp stream independently over HTTP', asy
       if (e.type === 'text_delta') respText += e.delta;
     }
     assert.equal(respText, 'hi-resp');
+
+    let noDeltaText = '';
+    for await (const e of responsesCodecOp({
+      endpoint: { protocol: 'responses', baseUrl: `${baseUrl}/nodelta`, model: 'gpt-5' },
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      if (e.type === 'text_delta') noDeltaText += e.delta;
+    }
+    assert.equal(noDeltaText, 'hi-nodelta');
 
     let anthText = '';
     for await (const e of anthropicCodecOp({
