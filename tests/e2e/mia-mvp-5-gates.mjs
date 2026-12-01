@@ -99,16 +99,21 @@ try {
     assert.equal(check.hasInternalLeak, false, `internal event leaked at ${vp.width}x${vp.height}`);
   }
 
-  // Gate 5: Single-page entry, collapsible task list drawer, and read-only trace drawer without write buttons.
-  assert.equal(await page.locator('#task-drawer.hidden').count(), 1, 'task drawer starts hidden');
-  await page.click('#toggle-tasks-btn');
-  assert.equal(await page.locator('#task-drawer.hidden').count(), 0, 'task drawer opens on toggle');
-  await page.click('#close-tasks-btn');
-  assert.equal(await page.locator('#task-drawer.hidden').count(), 1, 'task drawer hides on close');
+  // Gate 5: Single-page entry, vertical sidebar (CEO + Workspace->Project->Agents), Project Overview, Debug context drawer, and read-only trace drawer.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  assert.equal(await page.locator('.agent-stack .agent-row').count() >= 4, true, 'vertical agent stack must render');
+  await page.locator('#open-context-btn').click();
+  await page.waitForSelector('#side-panel:not(.hidden) .ctx-layer', { timeout: 10000 });
+  assert.equal(await page.locator('#side-panel .ctx-layer').count(), 5, 'Debug context drawer must show 5 ordered layers');
+  await page.click('#close-panel-btn');
+
+  await page.locator('[data-select-proj]').first().click();
+  await page.waitForSelector('#project-overview:not(.hidden) .overview-card', { timeout: 10000 });
+  await page.locator('[data-select-agent]').last().click();
 
   await page.locator('button[data-trace-task]').first().click();
-  await page.waitForSelector('#trace-drawer:not(.hidden) .trace-item', { timeout: 10000 });
-  const traceWriteButtons = await page.locator('#trace-body button').count();
+  await page.waitForSelector('#side-panel:not(.hidden) .trace-item', { timeout: 10000 });
+  const traceWriteButtons = await page.locator('#panel-content button').count();
   assert.equal(traceWriteButtons, 0, 'read-only trace drawer must not contain write action buttons');
 
   console.log(JSON.stringify({ ok: true, gatesPassed: 5, baseUrl }, null, 2));

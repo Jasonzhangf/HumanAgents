@@ -12,6 +12,7 @@ import {
   JsonlStore,
   resolveToolSemantic,
   responsesCodecOp,
+  sendAgentMessage,
   TaskRunner,
   type ModelEvent,
   type ModelRequest,
@@ -347,6 +348,63 @@ test('turn.end supports compressed checkpoint, rollback with failedAttempt memor
     assert.ok(contract.acceptanceCriteria.length >= 1);
     const diag = analyzeTaskBlocker({ ...snap, status: 'blocked', error: { code: 'x', message: 'max tool rounds reached', retryable: false } });
     assert.equal(diag.action, 'rollback_and_retry');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('WorkspaceStore, comm permissions, and structured 5-layer Debug context work end-to-end', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-ws-store-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws-dir-'));
+  try {
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (): AsyncGenerator<ModelEvent> {
+        yield { type: 'completed', text: 'ws-ok', toolCalls: [] };
+      },
+    });
+    const list = runner.workspaces.list();
+    assert.ok(list.globalProjects.length >= 1);
+    assert.ok(list.workspaces.length >= 1);
+
+    const createdWs = runner.workspaces.createWorkspace({ name: 'demo', cwd: workspace });
+    const proj = runner.workspaces.createProject(createdWs.id, 'sub-proj');
+    assert.equal(proj.agents.length, 3);
+    assert.equal(proj.agents.every((a) => a.live === false), true);
+
+    const activated = runner.workspaces.setAgentRuntime(proj.agents[0]!.key, 'activate');
+    assert.equal(activated.live, true);
+
+    const sent = sendAgentMessage({
+      store: runner.store,
+      workspaces: runner.workspaces,
+      fromAgentKey: `${proj.id}:explicit`,
+      toAgentKey: `${proj.id}:implicit`,
+      subject: 'dispatch',
+      body: 'run step 1',
+    });
+    assert.equal(sent.ok, true);
+    assert.equal(runner.workspaces.readInbox(`${proj.id}:implicit`).length, 1);
+
+    assert.throws(() => {
+      sendAgentMessage({
+        store: runner.store,
+        workspaces: runner.workspaces,
+        fromAgentKey: `${proj.id}:implicit`,
+        toAgentKey: 'gp-mvp:ceo',
+        subject: 'bypass',
+        body: 'nope',
+      });
+    }, /permission denied/);
+
+    const task = runner.createTask({ title: 'Ctx task', directive: 'Inspect context layers', autoDispatch: false });
+    const layers = runner.getStructuredContext(task.taskId);
+    assert.equal(layers.length, 5);
+    assert.deepEqual(layers.map((l) => l.order), [1, 2, 3, 4, 5]);
+    assert.ok(layers.every((l) => l.bytes > 0));
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });

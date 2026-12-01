@@ -11,6 +11,7 @@ import { runWithRetry } from './operators/retry-op.js';
 import { CORE_TOOL_DEFINITIONS, runToolOperator } from './operators/tool-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
 import { ResourceScope } from './resource-scope.js';
+import { WorkspaceStore } from './workspace-store.js';
 import type {
   BrainRole,
   CheckpointData,
@@ -50,6 +51,7 @@ export function toSemanticStage(status: TaskStatus, phase?: 'model' | 'tool'): s
 
 export class TaskRunner {
   readonly store: JsonlStore;
+  readonly workspaces: WorkspaceStore;
   private readonly tasks = new Map<string, TaskSnapshot>();
   private readonly scopes = new Map<string, ResourceScope>();
   private readonly phases = new Map<string, 'model' | 'tool'>();
@@ -63,6 +65,7 @@ export class TaskRunner {
 
   constructor(private readonly options: TaskRunnerOptions) {
     this.store = new JsonlStore(options.dataRoot);
+    this.workspaces = new WorkspaceStore(options.dataRoot, options.workspaceRoot, this.store);
     this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
     for (const taskId of this.store.listTaskIds()) {
@@ -97,6 +100,62 @@ export class TaskRunner {
 
   getLatestCheckpoint(taskId: string): CheckpointData | undefined {
     return this.tasks.get(taskId)?.checkpoint;
+  }
+
+  getStructuredContext(taskId: string): Array<{
+    readonly order: number;
+    readonly layer: string;
+    readonly role: string;
+    readonly bytes: number;
+    readonly summary: string;
+    readonly content: string;
+  }> {
+    const snap = this.tasks.get(taskId);
+    if (!snap) return [];
+    const msgs = this.buildModelContext(taskId, snap);
+    const sysContent = msgs[0]?.content ?? '';
+    const ckptSummary = (snap.checkpoints ?? []).map((c) => `[${c.checkpointId}] (${c.outcome}): ${c.compressed?.summary ?? c.summary}`).join('\n');
+    const failSummary = (snap.failedAttempts ?? []).map((f) => `[${f.checkpointId}] ${f.reason}: ${f.summary}`).join('\n');
+    const liveMsgs = msgs.slice(2);
+    const liveContent = liveMsgs.map((m) => `${m.role}: ${m.content || JSON.stringify(m.toolCalls ?? [])}`).join('\n');
+    const layers = [
+      {
+        order: 1,
+        layer: '系统与任务合同层',
+        role: 'system',
+        summary: snap.contract ? `合同 ${snap.contract.contractId} · ${snap.contract.title}` : `任务指令 · ${snap.title}`,
+        content: sysContent,
+      },
+      {
+        order: 2,
+        layer: '已提交 Checkpoints 压缩层',
+        role: 'checkpoint',
+        summary: `${snap.checkpoints?.length ?? 0} 个检查点`,
+        content: ckptSummary || '（暂无已提交检查点）',
+      },
+      {
+        order: 3,
+        layer: '失败尝试记忆层',
+        role: 'failed_attempt',
+        summary: `${snap.failedAttempts?.length ?? 0} 条失败尝试记忆`,
+        content: failSummary || '（暂无失败回退记忆）',
+      },
+      {
+        order: 4,
+        layer: 'Live Turn 全工具历史层',
+        role: 'live_turn',
+        summary: `${liveMsgs.length} 条活动消息/工具调用`,
+        content: liveContent || '（当前轮次尚未产生工具调用）',
+      },
+      {
+        order: 5,
+        layer: '当前会话请求层',
+        role: 'request',
+        summary: `当前指令：${snap.directive.slice(0, 60)}`,
+        content: snap.directive,
+      },
+    ];
+    return layers.map((l) => ({ ...l, bytes: Buffer.from(l.content, 'utf8').length }));
   }
 
   async releaseTaskResources(taskId: string): Promise<void> {

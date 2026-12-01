@@ -86,7 +86,7 @@ declare module 'node:child_process' {
   }
 
   export function spawn(command: string, args?: readonly string[], options?: SpawnOptions): ChildProcessLike;
-  export function execFileSync(file: string, args?: readonly string[], options?: { encoding?: string; stdio?: string }): string;
+  export function execFileSync(file: string, args?: readonly string[], options?: { cwd?: string; encoding?: string; stdio?: string }): string;
 }
 
 declare module 'node:events' {

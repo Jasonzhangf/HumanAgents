@@ -1,162 +1,352 @@
+const sidebarEl = document.getElementById('sidebar');
+const globalProjListEl = document.getElementById('global-proj-list');
+const workspaceTreeEl = document.getElementById('workspace-tree');
+const headerTitleEl = document.getElementById('header-title');
+const headerCwdEl = document.getElementById('header-cwd');
+const livenessBadgeEl = document.getElementById('liveness-badge');
+const toggleRuntimeBtn = document.getElementById('toggle-runtime-btn');
+const debugBarEl = document.getElementById('debug-bar');
+const debugSummaryEl = document.getElementById('debug-summary');
+const debugToggleBtn = document.getElementById('debug-toggle-btn');
+const projectOverviewEl = document.getElementById('project-overview');
+const agentSessionEl = document.getElementById('agent-session');
 const chatFeedEl = document.getElementById('chat-feed');
 const activeTasksEl = document.getElementById('active-tasks');
-const taskListEl = document.getElementById('task-list');
-const traceBodyEl = document.getElementById('trace-body');
-const taskDrawerEl = document.getElementById('task-drawer');
-const traceDrawerEl = document.getElementById('trace-drawer');
-const toggleTasksBtn = document.getElementById('toggle-tasks-btn');
-const closeTasksBtn = document.getElementById('close-tasks-btn');
-const closeTraceBtn = document.getElementById('close-trace-btn');
 const chatForm = document.getElementById('chat-form');
 const chatInput = document.getElementById('chat-input');
-const livenessBadge = document.getElementById('liveness-badge');
+const sidePanelEl = document.getElementById('side-panel');
+const panelTitleEl = document.getElementById('panel-title');
+const panelContentEl = document.getElementById('panel-content');
 
 const state = {
+  globalProjects: [],
+  workspaces: [],
   messages: [],
   tasks: [],
-  selectedTraceTaskId: null,
+  viewMode: 'agent', // 'project' | 'agent'
+  scopeType: 'workspace', // 'global' | 'workspace'
+  projId: null,
+  agentKey: null,
+  debug: true,
+  activePanel: null,
+  selectedTaskId: null,
 };
 
-function escapeHtml(text) {
-  return String(text ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
+function esc(v) {
+  return String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function findCurrentSelection() {
+  const allProjects = [
+    ...state.globalProjects.map((p) => ({ scopeType: 'global', ws: null, p })),
+    ...state.workspaces.flatMap((ws) => ws.projects.map((p) => ({ scopeType: 'workspace', ws, p }))),
+  ];
+  const entry = allProjects.find((x) => x.p.id === state.projId) || allProjects.find((x) => x.scopeType === 'workspace') || allProjects[0];
+  if (!entry) return { scopeType: 'global', ws: null, proj: null, agent: null };
+  const agent = entry.p.agents.find((a) => a.key === state.agentKey) || entry.p.agents[0] || null;
+  return { scopeType: entry.scopeType, ws: entry.ws, proj: entry.p, agent };
+}
+
+function renderProjectCard(scopeType, p) {
+  const isProjSel = state.viewMode === 'project' && state.projId === p.id;
+  return `
+    <div class="proj-node ${isProjSel ? 'selected-proj' : ''}">
+      <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}">
+        <span>${esc(p.name)}</span>
+      </div>
+      <div class="agent-stack">
+        ${p.agents.map((a) => {
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key;
+          return `<button type="button" class="agent-row ${a.live ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
+            <span>${esc(a.name)}</span>
+            <span>${a.live ? '活跃' : '休眠'}</span>
+          </button>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderSidebar() {
+  globalProjListEl.innerHTML = state.globalProjects.map((p) => renderProjectCard('global', p)).join('');
+  workspaceTreeEl.innerHTML = state.workspaces.map((ws) => `
+    <div class="ws-block">
+      <div class="ws-head">
+        <span class="ws-name">${esc(ws.name)}</span>
+        <button type="button" class="subtle-btn" data-add-proj="${esc(ws.id)}">+ 项目</button>
+      </div>
+      <div class="ws-cwd">${esc(ws.cwd)}</div>
+      <div class="proj-list">
+        ${ws.projects.map((p) => renderProjectCard('workspace', p)).join('')}
+      </div>
+    </div>
+  `).join('');
 }
 
 function renderChat() {
   if (state.messages.length === 0) {
-    chatFeedEl.innerHTML = '<div class="msg system">已就绪：可直接提问，或输入开发/调研指令自动创建任务执行。</div>';
+    chatFeedEl.innerHTML = '<div class="msg system">已就绪：可直接提问，或下达复杂任务自动建档执行。</div>';
     return;
   }
-  chatFeedEl.innerHTML = state.messages
-    .map((m) => {
-      const role = m.data?.role || 'system';
-      const content = m.data?.content || '';
-      return `<div class="msg ${escapeHtml(role)}">${escapeHtml(content)}</div>`;
-    })
-    .join('');
-  chatFeedEl.scrollTop = chatFeedEl.scrollHeight;
-}
-
-function renderTaskCard(task, compact = false) {
-  const retryHtml = task.retryCount > 0 ? `<div class="msg system">已自动退避重试 ${task.retryCount} 次</div>` : '';
-  const errHtml = task.error ? `<div class="task-error">${escapeHtml(task.error.message)}</div>` : '';
-  const waitingHtml = task.status === 'waiting' && !compact
-    ? `<div class="task-waiting">
-        <div><strong>需要补充信息：</strong>${escapeHtml(task.waitingQuestion || '请补充执行信息')}</div>
-        <form class="waiting-form" data-waiting-task="${escapeHtml(task.taskId)}">
-          <input type="text" placeholder="输入回答继续执行..." required />
-          <button type="submit" class="btn-primary">提交回答</button>
-        </form>
-      </div>`
-    : '';
-  const canStop = ['created', 'queued', 'running', 'waiting'].includes(task.status);
-  const stopBtn = canStop && !compact
-    ? `<button type="button" class="btn-danger" data-stop-task="${escapeHtml(task.taskId)}">停止任务</button>`
-    : '';
-
-  return `<article class="task-card" data-task-id="${escapeHtml(task.taskId)}">
-    <div class="task-head">
-      <span class="task-title">${escapeHtml(task.title)}</span>
-      <span class="task-stage">${escapeHtml(task.semanticStage || '处理中')}</span>
-    </div>
-    ${retryHtml}
-    ${task.output ? `<div class="task-output">${escapeHtml(task.output)}</div>` : ''}
-    ${errHtml}
-    ${waitingHtml}
-    <div class="task-actions">
-      <button type="button" data-trace-task="${escapeHtml(task.taskId)}">技术详情</button>
-      ${stopBtn}
-    </div>
-  </article>`;
+  chatFeedEl.innerHTML = state.messages.map((m) => {
+    const role = m.data?.role || 'system';
+    return `<div class="msg ${esc(role)}">${esc(m.data?.content || '')}</div>`;
+  }).join('');
 }
 
 function renderTasks() {
-  const visibleMain = state.tasks.slice(0, 4);
-  activeTasksEl.innerHTML = visibleMain.map((t) => renderTaskCard(t, false)).join('');
-  taskListEl.innerHTML = state.tasks.length === 0
-    ? '<div class="msg system">暂无任务</div>'
-    : state.tasks.map((t) => renderTaskCard(t, true)).join('');
+  activeTasksEl.innerHTML = state.tasks.slice(0, 8).map((t) => {
+    const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : '';
+    const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
+    const errHtml = t.error ? `<div class="task-error">${esc(t.error.message)}</div>` : '';
+    const waitingHtml = t.status === 'waiting'
+      ? `<div class="task-waiting">
+          <div>需要补充信息：${esc(t.waitingQuestion || '请补充信息')}</div>
+          <form class="waiting-form" data-waiting-task="${esc(t.taskId)}">
+            <input type="text" placeholder="输入回答继续执行..." required />
+            <button type="submit" class="send-btn">提交</button>
+          </form>
+        </div>`
+      : '';
+    const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
+    return `
+      <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
+        <div class="task-head">
+          <span class="task-title">${esc(t.title)}</span>
+          <span class="task-stage">${esc(t.semanticStage || '处理中')}</span>
+        </div>
+        ${retryHtml}
+        ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}
+        ${errHtml}
+        ${waitingHtml}
+        <div class="task-actions">
+          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+          ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+async function renderProjectOverview(proj) {
+  projectOverviewEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
+  const ov = await fetch(`/api/projects/${encodeURIComponent(proj.id)}/overview`).then((r) => r.json());
+  const s = ov.stats || { total: 0, succeeded: 0, failed: 0, activeAgents: 0 };
+  projectOverviewEl.innerHTML = `
+    <div class="stats-grid">
+      <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
+      <div class="stat-box"><span class="stat-num">${s.succeeded}</span><span class="stat-label">执行成功</span></div>
+      <div class="stat-box"><span class="stat-num">${s.failed}</span><span class="stat-label">执行失败</span></div>
+      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">活跃 Runtime</span></div>
+    </div>
+    <div class="overview-grid">
+      <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
+      <div class="overview-card"><h3>Bug 列表</h3>${(proj.bugs || []).map((b) => `<div class="list-row">${esc(b)}</div>`).join('')}</div>
+      <div class="overview-card"><h3>Tickets</h3>${(proj.tickets || []).map((t) => `<div class="list-row">${esc(t)}</div>`).join('')}</div>
+      <div class="overview-card"><h3>待办事项</h3>${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
+    </div>
+  `;
+}
+
+function renderView() {
+  const { ws, proj, agent } = findCurrentSelection();
+  if (proj && !state.projId) state.projId = proj.id;
+  if (agent && !state.agentKey) state.agentKey = agent.key;
+
+  const cwd = ws ? ws.cwd : (proj?.cwd || '');
+  headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
+
+  if (state.viewMode === 'project' && proj) {
+    headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj.name}`;
+    toggleRuntimeBtn.classList.add('hidden');
+    debugBarEl.classList.add('hidden');
+    agentSessionEl.classList.add('hidden');
+    projectOverviewEl.classList.remove('hidden');
+    void renderProjectOverview(proj);
+    return;
+  }
+
+  projectOverviewEl.classList.add('hidden');
+  agentSessionEl.classList.remove('hidden');
+  toggleRuntimeBtn.classList.remove('hidden');
+
+  if (agent) {
+    headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj?.name || ''} / ${agent.name}`;
+    toggleRuntimeBtn.textContent = agent.live ? '休眠 / 释放' : '激活 Runtime';
+  }
+  debugBarEl.classList.toggle('hidden', !state.debug);
+  const latestTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
+  debugSummaryEl.textContent = latestTaskId
+    ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
+    : 'Debug · 上下文分层就绪';
+  renderChat();
+  renderTasks();
 }
 
 function parseTraceSemantic(entry) {
   const d = entry?.data || {};
   if (d.semantic && d.semantic.title) return d.semantic;
-  if (entry.kind === 'model.request') {
-    return { title: '发出模型请求', action: `调用模型 ${d.model || '默认模型'}（上下文 ${d.messageCount ?? 0} 条）` };
-  }
-  if (entry.kind === 'model.delta') {
-    return { title: '接收流式响应', action: `接收文本片段 ${d.bytes ?? 0} 字节` };
-  }
-  if (entry.kind === 'tool.ask_user') {
-    return { title: '向用户询问', action: d.question || '等待补充信息' };
-  }
-  if (entry.kind === 'tool.turn_end') {
-    return { title: '汇总本轮检查点', action: d.shouldRollback ? '触发回退重算' : '提交本轮压缩检查点' };
-  }
-  if (d.name) {
-    return { title: d.ok === false ? '工具执行失败' : '执行工具', action: `操作：${d.name}`, summary: d.output };
-  }
+  if (entry.kind === 'model.request') return { title: '发出模型请求', action: `调用模型 ${d.model || '默认'}（上下文 ${d.messageCount ?? 0} 条）` };
+  if (entry.kind === 'model.delta') return { title: '接收流式响应', action: `接收片段 ${d.bytes ?? 0} 字节` };
+  if (entry.kind === 'tool.ask_user') return { title: '向用户询问', action: d.question || '等待补充信息' };
+  if (entry.kind === 'tool.turn_end') return { title: '汇总本轮检查点', action: d.shouldRollback ? '触发回退重算' : '提交压缩检查点' };
+  if (d.name) return { title: d.ok === false ? '工具执行失败' : '执行工具', action: `操作：${d.name}`, summary: d.output };
   return { title: '执行步骤', action: entry.kind || '步骤记录' };
 }
 
-async function openTrace(taskId) {
-  state.selectedTraceTaskId = taskId;
-  traceDrawerEl.classList.remove('hidden');
-  traceBodyEl.innerHTML = '<div class="msg system">加载只读观测记录...</div>';
-  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/trace`).then((r) => r.json());
-  const entries = Array.isArray(res.entries) ? res.entries : [];
-  traceBodyEl.innerHTML = entries.length === 0
-    ? '<div class="msg system">暂无步骤轨迹</div>'
-    : entries.map((e) => {
-        const sem = parseTraceSemantic(e);
-        return `<div class="trace-item">
-          <div><strong>#${e.seq} ${escapeHtml(sem.title)}</strong> · ${escapeHtml(sem.action)}</div>
-          ${sem.summary ? `<div class="msg system">${escapeHtml(sem.summary)}</div>` : ''}
-          <details><summary>技术详情</summary><pre>${escapeHtml(JSON.stringify(e.data))}</pre></details>
-        </div>`;
-      }).join('');
-}
+async function openPanel(kind, taskId) {
+  state.activePanel = kind;
+  if (taskId) state.selectedTaskId = taskId;
+  sidePanelEl.classList.remove('hidden');
+  const { agent } = findCurrentSelection();
+  const targetTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
 
-async function refreshAll() {
-  const [historyRes, liveRes] = await Promise.all([
-    fetch('/api/chat/history').then((r) => r.json()),
-    fetch('/api/liveness').then((r) => r.json()),
-  ]);
-  state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
-  state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
-  livenessBadge.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
-  renderChat();
-  renderTasks();
-  if (state.selectedTraceTaskId && !traceDrawerEl.classList.contains('hidden')) {
-    await openTrace(state.selectedTraceTaskId);
+  if (kind === 'trace') {
+    panelTitleEl.textContent = '只读观测';
+    if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
+    const res = await fetch(`/api/tasks/${encodeURIComponent(targetTaskId)}/trace`).then((r) => r.json());
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    panelContentEl.innerHTML = entries.length === 0
+      ? '<div class="msg system">暂无步骤轨迹</div>'
+      : entries.map((e) => {
+          const sem = parseTraceSemantic(e);
+          return `<div class="trace-item">
+            <div><strong>#${e.seq} ${esc(sem.title)}</strong> · ${esc(sem.action)}</div>
+            ${sem.summary ? `<div class="msg system">${esc(sem.summary)}</div>` : ''}
+            <details><summary>技术详情</summary><pre>${esc(JSON.stringify(e.data))}</pre></details>
+          </div>`;
+        }).join('');
+    return;
+  }
+
+  if (kind === 'context') {
+    panelTitleEl.textContent = '上下文管理 · 分层解析';
+    if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">当前会话暂无任务上下文</div>'; return; }
+    const res = await fetch(`/api/tasks/${encodeURIComponent(targetTaskId)}/context`).then((r) => r.json());
+    const layers = Array.isArray(res.layers) ? res.layers : [];
+    panelContentEl.innerHTML = layers.map((l) => `
+      <div class="ctx-layer">
+        <div class="ctx-head">
+          <strong>#${l.order} ${esc(l.layer)}</strong>
+          <span class="task-meta">${esc(l.role)} · ${l.bytes} B</span>
+        </div>
+        <div class="task-meta">${esc(l.summary)}</div>
+        <details><summary>展开内容</summary><pre>${esc(l.content)}</pre></details>
+      </div>
+    `).join('');
+    return;
+  }
+
+  if (kind === 'checkpoints') {
+    panelTitleEl.textContent = 'Checkpoint 与失败记忆';
+    const task = state.tasks.find((t) => t.taskId === targetTaskId);
+    if (!task) { panelContentEl.innerHTML = '<div class="msg system">暂无 Checkpoint</div>'; return; }
+    const ckpts = task.checkpoints || (task.checkpoint ? [task.checkpoint] : []);
+    const fails = task.failedAttempts || [];
+    panelContentEl.innerHTML = [
+      ...fails.map((f) => `<div class="sub-card"><strong>失败尝试记忆（${esc(f.reason)}）</strong><span>${esc(f.summary)}</span></div>`),
+      ...ckpts.map((c) => `<div class="sub-card"><strong>${esc(c.checkpointId)} · ${esc(c.outcome)}</strong><span>${esc(c.compressed?.summary || c.summary)}</span></div>`),
+    ].join('') || '<div class="msg system">暂无 Checkpoint</div>';
+    return;
+  }
+
+  if (!agent) return;
+  const agentState = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/state`).then((r) => r.json());
+  if (kind === 'board') {
+    panelTitleEl.textContent = `Board · ${agent.name}`;
+    panelContentEl.innerHTML = (agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`).join('') || '<div class="msg system">空</div>';
+  } else if (kind === 'tickets') {
+    panelTitleEl.textContent = `Ticket · ${agent.name}`;
+    panelContentEl.innerHTML = (agentState.tickets || []).map((t) => `<div class="sub-card">${esc(t)}</div>`).join('') || '<div class="msg system">空</div>';
+  } else if (kind === 'inbox') {
+    panelTitleEl.textContent = `收件箱 · ${agent.name}`;
+    const items = agentState.inbox || [];
+    panelContentEl.innerHTML = items.length === 0
+      ? '<div class="msg system">收件箱为空</div>'
+      : items.map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || '消息')}</strong><span>${esc(m.data?.body || '')}</span></div>`).join('');
+  } else if (kind === 'patrol') {
+    panelTitleEl.textContent = `巡检配置 · ${agent.name}`;
+    const p = agentState.agent?.patrol || {};
+    panelContentEl.innerHTML = `<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
+  } else if (kind === 'comm') {
+    panelTitleEl.textContent = '通讯与权限边界';
+    panelContentEl.innerHTML = `<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div><div class="sub-card"><strong>允许工具</strong><span>${esc((agent.allowedTools || []).join(' · '))}</span></div>`;
   }
 }
 
-toggleTasksBtn.addEventListener('click', () => {
-  const hidden = taskDrawerEl.classList.toggle('hidden');
-  toggleTasksBtn.setAttribute('aria-expanded', String(!hidden));
+function closePanel() {
+  state.activePanel = null;
+  sidePanelEl.classList.add('hidden');
+  for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
+}
+
+async function refreshAll() {
+  const [wsRes, historyRes, liveRes] = await Promise.all([
+    fetch('/api/workspaces').then((r) => r.json()),
+    fetch('/api/chat/history').then((r) => r.json()),
+    fetch('/api/liveness').then((r) => r.json()),
+  ]);
+  state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
+  state.workspaces = Array.isArray(wsRes.workspaces) ? wsRes.workspaces : [];
+  state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
+  state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
+  livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
+  renderSidebar();
+  renderView();
+  if (state.activePanel && !sidePanelEl.classList.contains('hidden')) {
+    await openPanel(state.activePanel, state.selectedTaskId);
+  }
+}
+
+document.getElementById('toggle-sidebar-btn').addEventListener('click', () => sidebarEl.classList.toggle('open'));
+document.getElementById('close-panel-btn').addEventListener('click', closePanel);
+document.getElementById('open-context-btn').addEventListener('click', () => void openPanel('context'));
+document.getElementById('corner-ckpt-btn').addEventListener('click', () => void openPanel('checkpoints'));
+document.getElementById('corner-trace-btn').addEventListener('click', () => void openPanel('trace'));
+document.getElementById('corner-comm-btn').addEventListener('click', () => void openPanel('comm'));
+debugToggleBtn.addEventListener('click', () => {
+  state.debug = !state.debug;
+  debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
+  renderView();
 });
-closeTasksBtn.addEventListener('click', () => {
-  taskDrawerEl.classList.add('hidden');
-  toggleTasksBtn.setAttribute('aria-expanded', 'false');
+
+document.getElementById('add-global-proj-btn').addEventListener('click', async () => {
+  await fetch('/api/workspaces/global/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `全局项目 ${state.globalProjects.length + 1}` }) });
+  await refreshAll();
 });
-closeTraceBtn.addEventListener('click', () => {
-  traceDrawerEl.classList.add('hidden');
-  state.selectedTraceTaskId = null;
+
+document.getElementById('add-ws-btn').addEventListener('click', async () => {
+  const idx = state.workspaces.length + 1;
+  await fetch('/api/workspaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `workspace-${idx}`, cwd: `/tmp/workspace-${idx}` }) });
+  await refreshAll();
 });
+
+toggleRuntimeBtn.addEventListener('click', async () => {
+  const { agent } = findCurrentSelection();
+  if (!agent) return;
+  await fetch(`/api/agents/${encodeURIComponent(agent.key)}/runtime`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: agent.live ? 'sleep' : 'activate' }),
+  });
+  await refreshAll();
+});
+
+for (const b of document.querySelectorAll('.tool-tab')) {
+  b.addEventListener('click', () => {
+    for (const x of document.querySelectorAll('.tool-tab')) x.classList.toggle('active', x === b);
+    if (b.dataset.panel === 'session') closePanel();
+    else void openPanel(b.dataset.panel);
+  });
+}
 
 chatForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = chatInput.value.trim();
   if (!input) return;
   chatInput.value = '';
-  const res = await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ input }),
-  });
+  const res = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input }) });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     state.messages.push({ data: { role: 'system', content: `请求失败：${errBody.error || res.status}` } });
@@ -171,35 +361,61 @@ document.addEventListener('submit', async (e) => {
   if (!form) return;
   e.preventDefault();
   const taskId = form.getAttribute('data-waiting-task');
-  const inputEl = form.querySelector('input');
-  const input = inputEl?.value?.trim();
+  const input = form.querySelector('input')?.value?.trim();
   if (!taskId || !input) return;
-  await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ input, taskId }),
-  });
+  await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input, taskId }) });
   await refreshAll();
 });
 
 document.addEventListener('click', async (e) => {
+  const projBtn = e.target.closest('[data-select-proj]');
+  if (projBtn) {
+    state.viewMode = 'project';
+    state.projId = projBtn.getAttribute('data-select-proj');
+    state.scopeType = projBtn.getAttribute('data-scope-type') || 'workspace';
+    sidebarEl.classList.remove('open');
+    renderSidebar();
+    renderView();
+    return;
+  }
+  const agentBtn = e.target.closest('[data-select-agent]');
+  if (agentBtn) {
+    state.viewMode = 'agent';
+    state.agentKey = agentBtn.getAttribute('data-select-agent');
+    state.projId = agentBtn.getAttribute('data-proj-id');
+    state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
+    sidebarEl.classList.remove('open');
+    renderSidebar();
+    renderView();
+    return;
+  }
+  const addProjBtn = e.target.closest('[data-add-proj]');
+  if (addProjBtn) {
+    const wsId = addProjBtn.getAttribute('data-add-proj');
+    await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '新项目' }) });
+    await refreshAll();
+    return;
+  }
   const stopBtn = e.target.closest('button[data-stop-task]');
   if (stopBtn) {
-    const taskId = stopBtn.getAttribute('data-stop-task');
-    await fetch(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' });
+    await fetch(`/api/tasks/${encodeURIComponent(stopBtn.getAttribute('data-stop-task'))}/stop`, { method: 'POST' });
     await refreshAll();
     return;
   }
   const traceBtn = e.target.closest('button[data-trace-task]');
   if (traceBtn) {
-    const taskId = traceBtn.getAttribute('data-trace-task');
-    await openTrace(taskId);
+    await openPanel('trace', traceBtn.getAttribute('data-trace-task'));
+    return;
+  }
+  const ckptBtn = e.target.closest('button[data-ckpt-task]');
+  if (ckptBtn) {
+    await openPanel('checkpoints', ckptBtn.getAttribute('data-ckpt-task'));
   }
 });
 
 const sse = new EventSource('/api/events');
 sse.addEventListener('snapshot', () => { void refreshAll(); });
 sse.addEventListener('update', () => { void refreshAll(); });
-sse.onerror = () => { livenessBadge.textContent = '重连中'; };
+sse.onerror = () => { livenessBadgeEl.textContent = '重连中'; };
 
 void refreshAll();

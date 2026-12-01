@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, resolve } from 'node:path';
+import { sendAgentMessage } from './operators/comm-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
 import type { TaskRunner } from './runner.js';
 
@@ -40,6 +41,73 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (path === '/api/liveness' && method === 'GET') {
         const st = runner.status();
         return json(res, 200, { ok: true, activeCount: st.activeCount, queuedCount: st.queuedCount, totalTasks: st.tasks.length, uptimeMs: st.uptimeMs });
+      }
+      if (path === '/api/workspaces' && method === 'GET') {
+        return json(res, 200, runner.workspaces.list());
+      }
+      if (path === '/api/workspaces' && method === 'POST') {
+        const body = await readBody(req);
+        const name = String(body.name ?? '').trim();
+        const cwd = String(body.cwd ?? '').trim();
+        if (!cwd) return json(res, 400, { error: 'cwd is required' });
+        const workspace = runner.workspaces.createWorkspace({ name: name || cwd, cwd });
+        return json(res, 201, { workspace });
+      }
+      const wsProjMatch = /^\/api\/workspaces\/([^/]+)\/projects$/.exec(path);
+      if (wsProjMatch && method === 'POST') {
+        const body = await readBody(req);
+        const project = runner.workspaces.createProject(decodeURIComponent(wsProjMatch[1]!), String(body.name ?? ''));
+        return json(res, 201, { project });
+      }
+      const projOverviewMatch = /^\/api\/projects\/([^/]+)\/overview$/.exec(path);
+      if (projOverviewMatch && method === 'GET') {
+        const overview = runner.workspaces.getProjectOverview(decodeURIComponent(projOverviewMatch[1]!), runner.listTasks());
+        return json(res, 200, overview);
+      }
+      const agentRuntimeMatch = /^\/api\/agents\/([^/]+)\/runtime$/.exec(path);
+      if (agentRuntimeMatch && method === 'POST') {
+        const body = await readBody(req);
+        const action = body.action === 'sleep' ? 'sleep' : 'activate';
+        const agent = runner.workspaces.setAgentRuntime(decodeURIComponent(agentRuntimeMatch[1]!), action);
+        return json(res, 200, { agent });
+      }
+      const agentStateMatch = /^\/api\/agents\/([^/]+)\/state$/.exec(path);
+      if (agentStateMatch && method === 'GET') {
+        const key = decodeURIComponent(agentStateMatch[1]!);
+        const found = runner.workspaces.findAgent(key);
+        if (!found) return json(res, 404, { error: 'agent not found' });
+        const tasks = runner.listTasks();
+        return json(res, 200, {
+          agent: found.agent,
+          project: found.project,
+          board: { todos: found.project.todos, tasks },
+          tickets: found.project.tickets,
+          inbox: runner.workspaces.readInbox(key),
+          messages: runner.readChatHistory(),
+        });
+      }
+      const agentPatrolMatch = /^\/api\/agents\/([^/]+)\/patrol$/.exec(path);
+      if (agentPatrolMatch && method === 'POST') {
+        const body = await readBody(req);
+        const agent = runner.workspaces.updatePatrol(decodeURIComponent(agentPatrolMatch[1]!), {
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          intervalMinutes: typeof body.intervalMinutes === 'number' ? body.intervalMinutes : undefined,
+          prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+        });
+        return json(res, 200, { agent });
+      }
+      const agentCommMatch = /^\/api\/agents\/([^/]+)\/comm$/.exec(path);
+      if (agentCommMatch && method === 'POST') {
+        const body = await readBody(req);
+        const result = sendAgentMessage({
+          store: runner.store,
+          workspaces: runner.workspaces,
+          fromAgentKey: decodeURIComponent(agentCommMatch[1]!),
+          toAgentKey: String(body.toAgentKey ?? ''),
+          subject: String(body.subject ?? '内部协作消息'),
+          body: String(body.body ?? ''),
+        });
+        return json(res, 200, result);
       }
       if (path === '/api/auth/session' && method === 'GET') {
         return json(res, 200, { authenticated: true, local: true });
@@ -123,6 +191,11 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const taskId = decodeURIComponent(ckptMatch[1]!);
         const checkpoint = runner.getLatestCheckpoint(taskId);
         return json(res, 200, { taskId, checkpoint: checkpoint ?? null });
+      }
+      const ctxMatch = /^\/api\/tasks\/([^/]+)\/context$/.exec(path);
+      if (ctxMatch && method === 'GET') {
+        const taskId = decodeURIComponent(ctxMatch[1]!);
+        return json(res, 200, { taskId, layers: runner.getStructuredContext(taskId) });
       }
       const traceMatch = /^\/api\/tasks\/([^/]+)\/trace$/.exec(path);
       if (traceMatch && method === 'GET') {

@@ -7,42 +7,86 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="dot" id="live-dot"></span>
-      <strong>HumanAgent</strong>
-      <span class="badge" id="liveness-badge">连接中</span>
+  <aside class="sidebar" id="sidebar" aria-label="项目与工作区导航">
+    <div class="section-head">
+      <span>全局项目（CEO）</span>
+      <button type="button" class="subtle-btn" id="add-global-proj-btn">+ 项目</button>
     </div>
-    <button type="button" class="btn-secondary" id="toggle-tasks-btn" aria-expanded="false">任务列表</button>
-  </header>
+    <div class="proj-list" id="global-proj-list"></div>
 
-  <div class="layout">
-    <main class="main-pane">
-      <section class="chat-feed" id="chat-feed" aria-label="对话流"></section>
+    <div class="section-head" style="margin-top:6px;">
+      <span>WORKSPACES</span>
+      <button type="button" class="subtle-btn" id="add-ws-btn">+ Workspace</button>
+    </div>
+    <div class="ws-tree" id="workspace-tree"></div>
+  </aside>
 
-      <section class="active-tasks" id="active-tasks" aria-label="任务进度"></section>
+  <div class="main-col">
+    <header class="toolbar-wrap">
+      <div class="toolbar-row">
+        <div class="group">
+          <button type="button" class="subtle-btn mobile-only" id="toggle-sidebar-btn">项目栏</button>
+          <strong id="header-title">HumanAgent</strong>
+        </div>
+        <div class="status-line" id="header-status">
+          <span class="dot"></span>
+          <span id="liveness-badge">连接中</span>
+        </div>
+        <div class="group" id="header-right-actions">
+          <button type="button" class="subtle-btn" id="toggle-runtime-btn">休眠 / 释放</button>
+        </div>
+      </div>
+      <div class="toolbar-row" id="toolbar-row-2">
+        <div class="group">
+          <button type="button" class="tool-tab active" data-panel="session">Session</button>
+          <button type="button" class="tool-tab" data-panel="board">Board</button>
+          <button type="button" class="tool-tab" data-panel="tickets">Ticket</button>
+          <button type="button" class="tool-tab" data-panel="inbox">收件箱</button>
+          <button type="button" class="tool-tab" data-panel="patrol">巡检</button>
+        </div>
+        <div class="status-line" id="header-cwd"></div>
+      </div>
+    </header>
 
-      <form class="composer" id="chat-form">
-        <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动执行（无二次确认）..." required></textarea>
-        <button type="submit" class="btn-primary" id="send-btn">发送</button>
-      </form>
+    <main class="stage">
+      <section class="center-shell" id="center-view">
+        <div class="debug-bar" id="debug-bar">
+          <span id="debug-summary">Debug · 上下文分层就绪</span>
+          <button type="button" id="open-context-btn">上下文管理</button>
+        </div>
+
+        <div class="overview-wrap hidden" id="project-overview"></div>
+
+        <div class="session-wrap" id="agent-session">
+          <div class="session-scroll" id="session-scroll">
+            <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
+            <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+          </div>
+
+          <form class="composer" id="chat-form">
+            <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动建档执行..."></textarea>
+            <button type="submit" class="send-btn" id="send-btn">发送</button>
+          </form>
+        </div>
+      </section>
+
+      <aside class="panel-overlay hidden" id="side-panel" aria-label="详情与只读观测">
+        <div class="panel-head">
+          <span id="panel-title">详情</span>
+          <button type="button" class="subtle-btn" id="close-panel-btn">关闭</button>
+        </div>
+        <div class="panel-body" id="panel-content"></div>
+      </aside>
     </main>
+  </div>
 
-    <aside class="drawer hidden" id="task-drawer" aria-label="任务列表抽屉">
-      <div class="drawer-header">
-        <h2>任务列表</h2>
-        <button type="button" class="btn-ghost" id="close-tasks-btn">收起</button>
-      </div>
-      <div class="drawer-body" id="task-list"></div>
-    </aside>
-
-    <aside class="drawer hidden" id="trace-drawer" aria-label="流水线只读观测">
-      <div class="drawer-header">
-        <h2>技术详情 · 只读观测</h2>
-        <button type="button" class="btn-ghost" id="close-trace-btn">关闭</button>
-      </div>
-      <div class="drawer-body" id="trace-body"></div>
-    </aside>
+  <div class="corner-bottom corner-bl">
+    <button type="button" class="subtle-btn" id="corner-ckpt-btn">Checkpoint</button>
+    <button type="button" class="subtle-btn" id="corner-trace-btn">只读观测</button>
+  </div>
+  <div class="corner-bottom corner-br">
+    <button type="button" class="subtle-btn" id="debug-toggle-btn">Debug：开</button>
+    <button type="button" class="subtle-btn" id="corner-comm-btn">通讯与权限</button>
   </div>
 
   <script type="module" src="/app.js"></script>
