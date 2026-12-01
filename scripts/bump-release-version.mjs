@@ -19,8 +19,7 @@ const next = bumpReleaseVersion(current, kind);
 const packagePaths = [
   'package.json',
   'packages/app/package.json',
-  'packages/config/package.json',
-  'packages/contracts/package.json',
+  'packages/kernel/package.json',
 ];
 for (const relativePath of packagePaths) {
   const path = join(projectRoot, relativePath);
@@ -31,5 +30,5 @@ for (const relativePath of packagePaths) {
 }
 
 const architecturePath = join(projectRoot, 'docs', 'architecture', 'release-version.md');
-await writeFile(architecturePath, `# Release version baseline\n\n- Current release version: \`${next}\`\n- HumanAgent release source: repository root \`package.json\` \`releaseVersion\` field.\n- npm package source: repository root \`package.json\` \`version\` field; it remains SemVer-valid.\n- Synchronized release metadata: \`packages/app\`, \`packages/config\`, and \`packages/contracts\`.\n- Version bump owner: \`scripts/bump-release-version.mjs\`.\n- Release build owner: \`scripts/release-build.mjs\`.\n- Every release build must run the \`typecheck → build:raw → test:compiled:services → test:release → package:candidate → package:smoke\` chain.\n- The version bump and this architecture record are committed before the release artifact is built.\n`, 'utf8');
+await writeFile(architecturePath, `# Release version baseline\n\n- Current release version: \`${next}\`\n- HumanAgent release source: repository root \`package.json\` \`releaseVersion\` field.\n- npm package source: repository root \`package.json\` \`version\` field; it remains SemVer-valid.\n- Synchronized release metadata: \`packages/app\` and \`packages/kernel\`.\n- Version bump owner: \`scripts/bump-release-version.mjs\`.\n- Release build owner: \`scripts/release-build.mjs\`.\n- Every release build must run the \`typecheck → build:raw → test:compiled:services → test:release → package:candidate → package:smoke\` chain.\n- The version bump and this architecture record are committed before the release artifact is built.\n`, 'utf8');
 console.log(JSON.stringify({ projectRoot, previousVersion: current, releaseVersion: next, kind, files: [...packagePaths, 'docs/architecture/release-version.md'] }, null, 2));

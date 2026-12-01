@@ -1,23 +1,18 @@
 {
-  "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "noEmit": false,
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "declaration": true,
     "rootDir": "..",
     "outDir": "../../dist/app",
-    "noEmitOnError": true
+    "types": []
   },
   "include": [
     "src/**/*.ts",
-    "src/**/*.d.ts",
-    "../config/src/**/*.ts",
-    "../contracts/src/**/*.ts",
-    "../agent-templates/src/**/*.ts",
-    "../adapters/testing/src/**/*.ts",
-    "../core/src/**/*.ts",
-    "../runtime/src/**/*.ts",
-    "../ui/**/*.ts",
-    "../adapters/provider/src/**/*.ts",
-    "../adapters/filesystem/src/**/*.ts",
-    "../adapters/jsonl/src/**/*.ts"
+    "../kernel/src/**/*.ts"
   ]
 }

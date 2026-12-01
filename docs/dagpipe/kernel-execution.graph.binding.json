@@ -1,0 +1,9 @@
+{
+  "graph": "kernel-execution",
+  "operator": { "operator": "humanagent-kernel-execution", "operator_version": "1" },
+  "nodes": {
+    "dequeue_task": { "ownerPath": "packages/kernel/src/runner.ts", "ownerRel": "packages/kernel/src/runner.ts" },
+    "model_retry_loop": { "ownerPath": "packages/kernel/src/operators/retry-op.ts", "ownerRel": "packages/kernel/src/operators/retry-op.ts" },
+    "tool_or_checkpoint": { "ownerPath": "packages/kernel/src/operators/tool-ops.ts", "ownerRel": "packages/kernel/src/operators/tool-ops.ts" }
+  }
+}

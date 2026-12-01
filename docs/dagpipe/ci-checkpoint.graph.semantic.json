@@ -1,8 +1,0 @@
-{
-  "graph": "humanagent-ci-checkpoint",
-  "labels": {
-    "typecheck": "执行类型检查并记录类型检查状态",
-    "compile": "执行原始构建并生成编译产物",
-    "regression": "消费编译产物运行服务回归"
-  }
-}

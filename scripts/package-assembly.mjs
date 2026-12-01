@@ -7,11 +7,11 @@ export async function assemblePackage({ projectRoot, releaseRoot, version, relea
   await rm(packageRoot, { recursive: true, force: true });
   await mkdir(join(packageRoot, 'bin'), { recursive: true });
   await cp(join(projectRoot, 'dist', 'app'), join(packageRoot, 'runtime'), { recursive: true });
-  const contractsRoot = join(packageRoot, 'runtime', 'node_modules', '@humanagent', 'contracts');
-  await mkdir(contractsRoot, { recursive: true });
-  await cp(join(projectRoot, 'packages', 'contracts', 'dist'), join(contractsRoot, 'dist'), { recursive: true });
-  await writeFile(join(contractsRoot, 'package.json'), JSON.stringify({
-    name: '@humanagent/contracts',
+  const kernelRoot = join(packageRoot, 'runtime', 'node_modules', '@humanagent', 'kernel');
+  await mkdir(kernelRoot, { recursive: true });
+  await cp(join(projectRoot, 'packages', 'kernel', 'dist'), join(kernelRoot, 'dist'), { recursive: true });
+  await writeFile(join(kernelRoot, 'package.json'), JSON.stringify({
+    name: '@humanagent/kernel',
     version,
     releaseVersion,
     type: 'module',
@@ -38,7 +38,6 @@ export async function assemblePackage({ projectRoot, releaseRoot, version, relea
     "const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');",
     "const packageJson = JSON.parse(await import('node:fs/promises').then(({ readFile }) => readFile(join(packageRoot, 'package.json'), 'utf8')));",
     "process.env.HUMANAGENT_RELEASE_VERSION = packageJson.releaseVersion || packageJson.version;",
-    "process.env.HUMANAGENT_TEMPLATE_ROOT = join(packageRoot, 'runtime', 'agent-templates', 'templates');",
     "process.env.HUMANAGENT_UI_ROOT = join(packageRoot, 'runtime', 'ui');",
     "import { formatCliError, main } from '../runtime/app/src/cli.js';",
     'main(process.argv.slice(2)).catch((error) => {',

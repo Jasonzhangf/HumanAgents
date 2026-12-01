@@ -1,34 +1,50 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="HumanAgent 项目 Jenny 主话题：对话、交办、原位回答与结果回传" />
-    <title>HumanAgent · 项目工作区</title>
-    <link rel="stylesheet" href="./runtime.css" />
-    <link rel="stylesheet" href="./interaction-work-card.css" />
-    <link rel="stylesheet" href="./main-topic.css" />
-    <link rel="stylesheet" href="./call-usage-footer.css" />
-    <link rel="stylesheet" href="./entry-shell.css" />
-    <link rel="stylesheet" href="./workspace-management.css" />
-    <style>
-      /* runtime.css styles every `label` with `display: grid`, which outranks the
-         user-agent `[hidden] { display: none }` rule. Without this rule the
-         entry form's hidden scheduling fields keep rendering, so the default
-         单次 form would expose timezone/start/end/recurrence controls. */
-      #entry-form [hidden] {
-        display: none;
-      }
-    </style>
-  </head>
-  <body>
-    <div id="page-root"></div>
-    <div
-      class="interaction-work-card-host"
-      data-interaction-work-card
-      data-interaction-work-card-host
-      data-entry="entry"
-    ></div>
-    <script type="module" src="./entry.js"></script>
-  </body>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HumanAgent</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="live-dot"></span>
+      <strong>HumanAgent</strong>
+      <span class="badge" id="liveness-badge">连接中</span>
+    </div>
+    <button type="button" class="btn-secondary" id="toggle-tasks-btn" aria-expanded="false">任务列表</button>
+  </header>
+
+  <div class="layout">
+    <main class="main-pane">
+      <section class="chat-feed" id="chat-feed" aria-label="对话流"></section>
+
+      <section class="active-tasks" id="active-tasks" aria-label="任务进度"></section>
+
+      <form class="composer" id="chat-form">
+        <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动执行（无二次确认）..." required></textarea>
+        <button type="submit" class="btn-primary" id="send-btn">发送</button>
+      </form>
+    </main>
+
+    <aside class="drawer hidden" id="task-drawer" aria-label="任务列表抽屉">
+      <div class="drawer-header">
+        <h2>任务列表</h2>
+        <button type="button" class="btn-ghost" id="close-tasks-btn">收起</button>
+      </div>
+      <div class="drawer-body" id="task-list"></div>
+    </aside>
+
+    <aside class="drawer hidden" id="trace-drawer" aria-label="流水线只读观测">
+      <div class="drawer-header">
+        <h2>技术详情 · 只读观测</h2>
+        <button type="button" class="btn-ghost" id="close-trace-btn">关闭</button>
+      </div>
+      <div class="drawer-body" id="trace-body"></div>
+    </aside>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
 </html>

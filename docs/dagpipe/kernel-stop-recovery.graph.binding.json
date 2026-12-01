@@ -1,0 +1,9 @@
+{
+  "graph": "kernel-stop-recovery",
+  "operator": { "operator": "humanagent-kernel-stop-recovery", "operator_version": "1" },
+  "nodes": {
+    "abort_scope": { "ownerPath": "packages/kernel/src/resource-scope.ts", "ownerRel": "packages/kernel/src/resource-scope.ts" },
+    "dispose_resources": { "ownerPath": "packages/kernel/src/resource-scope.ts", "ownerRel": "packages/kernel/src/resource-scope.ts" },
+    "commit_stopped_checkpoint": { "ownerPath": "packages/kernel/src/operators/checkpoint-op.ts", "ownerRel": "packages/kernel/src/operators/checkpoint-op.ts" }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "graph": "kernel-stop-recovery",
+  "labels": {
+    "abort_scope": "触发根资源树取消",
+    "dispose_resources": "按栈清理关联副作用",
+    "commit_stopped_checkpoint": "落盘停止检查点"
+  }
+}

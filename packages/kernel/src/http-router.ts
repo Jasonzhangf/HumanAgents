@@ -36,11 +36,39 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (path === '/api/health' && method === 'GET') {
         return json(res, 200, { ok: true, tasks: runner.listTasks().length });
       }
+      if (path === '/api/liveness' && method === 'GET') {
+        const st = runner.status();
+        return json(res, 200, { ok: true, activeCount: st.activeCount, queuedCount: st.queuedCount, totalTasks: st.tasks.length, uptimeMs: st.uptimeMs });
+      }
       if (path === '/api/auth/session' && method === 'GET') {
         return json(res, 200, { authenticated: true, local: true });
       }
       if ((path === '/api/runtime/status' || path === '/api/dashboard') && method === 'GET') {
         return json(res, 200, runner.status());
+      }
+      if (path === '/api/chat/history' && method === 'GET') {
+        return json(res, 200, { messages: runner.readChatHistory(), tasks: runner.listTasks() });
+      }
+      if (path === '/api/chat' && method === 'POST') {
+        const body = await readBody(req);
+        const text = String(body.input ?? body.text ?? body.rawInput ?? '').trim();
+        if (!text) return json(res, 400, { error: 'input is required' });
+        const taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : undefined;
+        const result = await runner.receiveExplicitInput(text, { taskId });
+        return json(res, 200, result);
+      }
+      if (path === '/api/events' && method === 'GET') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+        });
+        res.write(`event: snapshot\ndata: ${JSON.stringify(runner.status())}\n\n`);
+        const unsubscribe = runner.subscribeAll((evt) => {
+          res.write(`event: update\ndata: ${JSON.stringify(evt)}\n\n`);
+        });
+        req.on('close', unsubscribe);
+        return;
       }
       if (path === '/api/product/board' && method === 'GET') {
         return json(res, 200, { tasks: runner.listTasks(), activeCount: runner.status().activeCount });

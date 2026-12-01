@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition } from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
 import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
@@ -17,6 +18,7 @@ import type {
   ModelRequest,
   OperatorContext,
   TaskSnapshot,
+  TaskStatus,
   ToolCall,
 } from './types.js';
 
@@ -32,18 +34,33 @@ export interface TaskRunnerOptions {
 }
 
 export type TaskListener = (entry: JournalEntry) => void;
+export type GlobalEventListener = (evt: { readonly taskId?: string; readonly entry: JournalEntry; readonly semanticStage?: string }) => void;
+
+export function toSemanticStage(status: TaskStatus, phase?: 'model' | 'tool'): string {
+  if (status === 'created' || status === 'queued') return '已入队等待执行';
+  if (status === 'running') return phase === 'tool' ? '执行工具等待结果' : '发出请求等待响应';
+  if (status === 'waiting') return '等待补充信息';
+  if (status === 'stopped') return '已收拢停止';
+  if (status === 'succeeded') return '已完成';
+  return '执行受阻';
+}
 
 export class TaskRunner {
   readonly store: JsonlStore;
   private readonly tasks = new Map<string, TaskSnapshot>();
   private readonly scopes = new Map<string, ResourceScope>();
+  private readonly phases = new Map<string, 'model' | 'tool'>();
   private readonly listeners = new Map<string, Set<TaskListener>>();
+  private readonly globalListeners = new Set<GlobalEventListener>();
   private readonly queue: string[] = [];
   private readonly active = new Set<string>();
   private readonly maxConcurrent: number;
+  private readonly startedAt = Date.now();
+  private readonly chatFilePath: string;
 
   constructor(private readonly options: TaskRunnerOptions) {
     this.store = new JsonlStore(options.dataRoot);
+    this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
     for (const taskId of this.store.listTaskIds()) {
       const snap = this.store.rebuildTaskSnapshot(taskId);
@@ -51,12 +68,20 @@ export class TaskRunner {
     }
   }
 
-  listTasks(): TaskSnapshot[] {
-    return [...this.tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  getSemanticStage(taskId: string): string {
+    const snap = this.tasks.get(taskId);
+    return snap ? toSemanticStage(snap.status, this.phases.get(taskId)) : '未知状态';
   }
 
-  getTask(taskId: string): TaskSnapshot | undefined {
-    return this.tasks.get(taskId);
+  listTasks(): Array<TaskSnapshot & { readonly semanticStage: string }> {
+    return [...this.tasks.values()]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((t) => ({ ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId)) }));
+  }
+
+  getTask(taskId: string): (TaskSnapshot & { readonly semanticStage: string }) | undefined {
+    const t = this.tasks.get(taskId);
+    return t ? { ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId)) } : undefined;
   }
 
   status(): {
@@ -64,23 +89,50 @@ export class TaskRunner {
     readonly activeCount: number;
     readonly queuedCount: number;
     readonly maxConcurrent: number;
-    readonly tasks: readonly TaskSnapshot[];
+    readonly uptimeMs: number;
+    readonly tasks: readonly (TaskSnapshot & { readonly semanticStage: string })[];
   } {
     return {
       ok: true,
       activeCount: this.active.size,
       queuedCount: this.queue.length,
       maxConcurrent: this.maxConcurrent,
+      uptimeMs: Date.now() - this.startedAt,
       tasks: this.listTasks(),
     };
   }
 
-  async receiveExplicitInput(text: string): Promise<{
+  readChatHistory(limit = 200): JournalEntry[] {
+    return this.store.tail(this.chatFilePath, limit);
+  }
+
+  private appendChat(role: 'user' | 'assistant' | 'system', content: string, extra?: Record<string, unknown>): JournalEntry {
+    const entry = this.store.append(this.chatFilePath, 'chat.message', { role, content, ...extra });
+    for (const listener of this.globalListeners) listener({ entry });
+    return entry;
+  }
+
+  async receiveExplicitInput(
+    text: string,
+    options?: { readonly taskId?: string },
+  ): Promise<{
     readonly interactionId: string;
-    readonly decision: ExplicitIntakeDecision;
-    readonly task?: TaskSnapshot;
+    readonly decision: ExplicitIntakeDecision | { readonly kind: 'resumed'; readonly taskId: string };
+    readonly task?: TaskSnapshot & { readonly semanticStage: string };
   }> {
     const interactionId = `interaction-${randomUUID().slice(0, 8)}`;
+    this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined);
+
+    if (options?.taskId && this.tasks.get(options.taskId)?.status === 'waiting') {
+      const task = this.appendInput(options.taskId, text);
+      this.appendChat('system', `已将补充信息回传任务 ${options.taskId} 继续执行`, { taskId: options.taskId });
+      return {
+        interactionId,
+        decision: { kind: 'resumed', taskId: options.taskId },
+        task: { ...task, semanticStage: this.getSemanticStage(task.taskId) },
+      };
+    }
+
     const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
     const decision = await intakeOp({
       text,
@@ -88,15 +140,27 @@ export class TaskRunner {
       modelStreamer: this.options.modelStreamer,
     });
     if (decision.kind === 'dispatch') {
-      const task = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: true });
+      const created = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: true });
+      const task = this.getTask(created.taskId)!;
+      this.appendChat('system', `已创建并入队任务：${task.title}`, { taskId: task.taskId });
       return { interactionId, decision, task };
     }
     if (decision.kind === 'relay') {
-      const task = this.createTask({ title: text.slice(0, 60), directive: text, autoDispatch: false });
-      this.emit(task.taskId, 'task.waiting', { question: decision.question });
-      return { interactionId, decision, task: this.tasks.get(task.taskId)! };
+      const created = this.createTask({ title: text.slice(0, 60), directive: text, autoDispatch: false });
+      this.emit(created.taskId, 'task.waiting', { question: decision.question });
+      const task = this.getTask(created.taskId)!;
+      this.appendChat('assistant', decision.question, { taskId: task.taskId });
+      return { interactionId, decision, task };
     }
+    this.appendChat('assistant', decision.answer);
     return { interactionId, decision };
+  }
+
+  subscribeAll(listener: GlobalEventListener): () => void {
+    this.globalListeners.add(listener);
+    return () => {
+      this.globalListeners.delete(listener);
+    };
   }
 
   readTrace(taskId: string, limit = 200): JournalEntry[] {
@@ -205,10 +269,27 @@ export class TaskRunner {
       { role: 'system', content: 'You are HumanAgent execution worker. Complete the task concisely using tools when needed.' },
       { role: 'user', content: snap.directive },
     ];
+    for (const entry of this.readJournal(taskId)) {
+      if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
+        messages.push({ role: 'assistant', content: entry.data.text });
+      } else if (entry.kind === 'task.waiting' && typeof entry.data.question === 'string') {
+        const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';
+        messages.push({ role: 'assistant', content: '', toolCalls: [{ callId, name: 'ask.user', arguments: { question: entry.data.question } }] });
+      } else if (entry.kind === 'task.input' && typeof entry.data.text === 'string') {
+        const prevAsk = [...messages].reverse().find((m) => m.toolCalls?.some((c) => c.name === 'ask.user'));
+        const askCall = prevAsk?.toolCalls?.find((c) => c.name === 'ask.user');
+        if (askCall) {
+          messages.push({ role: 'tool', toolCallId: askCall.callId, content: entry.data.text });
+        } else {
+          messages.push({ role: 'user', content: entry.data.text });
+        }
+      }
+    }
 
     try {
       for (let round = 0; round < 20; round++) {
         if (scope.aborted) break;
+        this.phases.set(taskId, 'model');
         const result = await runWithRetry(
           async () => this.invokeModel(ctx, { endpoint, messages, tools, signal: scope.signal }),
           {
@@ -228,48 +309,54 @@ export class TaskRunner {
         }
         messages.push({ role: 'assistant', content: result.text, ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}) });
         if (result.toolCalls.length === 0) {
-          commitCheckpoint(this.store, taskId, {
+          this.checkpoint(taskId, {
             outcome: 'succeeded',
             summary: result.text.slice(0, 240) || 'completed',
             turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
             recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
           });
-          this.refresh(taskId);
           return;
         }
         for (const call of result.toolCalls) {
           if (scope.aborted) break;
+          this.phases.set(taskId, 'tool');
+          if (call.name === 'ask.user') {
+            const question = String(call.arguments.question ?? '请补充执行所需信息');
+            ctx.trace('tool.ask_user', { callId: call.callId, question });
+            this.emit(taskId, 'task.waiting', { question, callId: call.callId });
+            return;
+          }
+          const t0 = Date.now();
           const toolResult = await runToolOperator(ctx, call);
+          ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500) });
           this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok });
           messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
         }
       }
       if (!scope.aborted) {
-        commitCheckpoint(this.store, taskId, {
+        this.checkpoint(taskId, {
           outcome: 'blocked',
           summary: 'max tool rounds reached',
           turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
           recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
         });
-        this.refresh(taskId);
       }
     } catch (error) {
       if (scope.aborted) {
         if (this.tasks.get(taskId)?.status !== 'stopped') {
-          commitCheckpoint(this.store, taskId, {
+          this.checkpoint(taskId, {
             outcome: 'stopped',
             summary: 'stopped by abort',
             turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
             recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
           });
-          this.refresh(taskId);
         }
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
       const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'execution.failed';
       this.emit(taskId, 'task.error', { code, message, retryable: false });
-      commitCheckpoint(this.store, taskId, {
+      this.checkpoint(taskId, {
         outcome: 'failed',
         summary: message,
         turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
@@ -278,8 +365,8 @@ export class TaskRunner {
           lastError: message,
         },
       });
-      this.refresh(taskId);
     } finally {
+      this.phases.delete(taskId);
       await scope.dispose();
       if (this.scopes.get(taskId) === scope) this.scopes.delete(taskId);
     }
@@ -312,13 +399,25 @@ export class TaskRunner {
     return { text, toolCalls };
   }
 
+  private checkpoint(taskId: string, input: Parameters<typeof commitCheckpoint>[2]): void {
+    const ckpt = commitCheckpoint(this.store, taskId, input);
+    this.refresh(taskId);
+    const entry: JournalEntry = { seq: input.recoveryState.lastSeq + 1, ts: new Date().toISOString(), kind: 'checkpoint', data: ckpt as unknown as Record<string, unknown> };
+    const semanticStage = this.getSemanticStage(taskId);
+    const subs = this.listeners.get(taskId);
+    if (subs) for (const listener of subs) listener(entry);
+    for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+  }
+
   private emit(taskId: string, kind: string, data: Record<string, unknown>): JournalEntry {
     const entry = this.store.append(this.store.journalPath(taskId), kind, data);
     this.refresh(taskId);
+    const semanticStage = this.getSemanticStage(taskId);
     const subs = this.listeners.get(taskId);
     if (subs) {
       for (const listener of subs) listener(entry);
     }
+    for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
     return entry;
   }
 

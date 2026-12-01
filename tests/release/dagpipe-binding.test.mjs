@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const binderScript = fileURLToPath(new URL('../../scripts/dagpipe-bind-graphs.mjs', import.meta.url));
 const owner = {
-  ownerPath: 'packages/app/src/ui-runtime/service.ts',
-  ownerRel: 'packages/app/src/ui-runtime/service.ts',
+  ownerPath: 'packages/kernel/src/runner.ts',
+  ownerRel: 'packages/kernel/src/runner.ts',
 };
 
 function graph({ nodes, edges }) {

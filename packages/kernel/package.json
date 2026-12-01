@@ -1,6 +1,7 @@
 {
   "name": "@humanagent/kernel",
   "version": "0.1.43",
+  "releaseVersion": "0.1.0043",
   "private": true,
   "type": "module",
   "exports": {

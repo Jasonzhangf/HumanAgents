@@ -1,8 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "include": [
-    "agent-activity-public-consumer.test.ts",
-    "node-modules.d.ts",
-    "../../packages/context-events/src/node-modules.d.ts"
-  ]
-}

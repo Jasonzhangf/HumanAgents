@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
+import { createFakeModelStreamer, resolveKernelConfig } from './config-loader.js';
 import { createKernelHttpServer } from './http-router.js';
-import { resolveKernelConfig } from './rcc-config.js';
 import { TaskRunner } from './runner.js';
 
 function readArg(args: readonly string[], flag: string): string | undefined {
@@ -8,22 +8,31 @@ function readArg(args: readonly string[], flag: string): string | undefined {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-export function startKernelCli(argv = process.argv.slice(2)): void {
+export function formatCliError(error: unknown, _argv?: readonly string[]): string {
+  return error instanceof Error ? error.stack ?? error.message : String(error);
+}
+
+function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number } {
   const port = Number(readArg(argv, '--port') ?? process.env.PORT ?? 4310);
   const workspaceRoot = resolve(readArg(argv, '--workspace') ?? process.cwd());
-  const uiRoot = resolve(readArg(argv, '--ui-root') ?? resolve(process.cwd(), 'docs', 'ui'));
+  const uiRoot = resolve(readArg(argv, '--ui-root') ?? process.env.HUMANAGENT_UI_ROOT ?? resolve(process.cwd(), 'docs', 'ui'));
   const cfg = resolveKernelConfig({
     dataRoot: readArg(argv, '--data-root'),
     rccBaseUrl: readArg(argv, '--rcc-url'),
     model: readArg(argv, '--model'),
+    provider: readArg(argv, '--provider'),
   });
-
   const runner = new TaskRunner({
     dataRoot: cfg.dataRoot,
     workspaceRoot,
     endpoints: { default: cfg.defaultEndpoint, ...cfg.endpoints },
+    modelStreamer: cfg.providerMode === 'fake' ? createFakeModelStreamer() : undefined,
   });
+  return { runner, uiRoot, port };
+}
 
+export function startKernelCli(argv = process.argv.slice(2)): void {
+  const { runner, uiRoot, port } = createRunnerFromArgs(argv);
   const server = createKernelHttpServer(runner, { uiRoot });
   server.listen(port, '127.0.0.1', () => {
     const addr = server.address();
@@ -32,6 +41,62 @@ export function startKernelCli(argv = process.argv.slice(2)): void {
   });
 }
 
+export async function main(argv = process.argv.slice(2)): Promise<void> {
+  const cmd = argv[0];
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    console.log('Usage: humanagent <serve|run|resume|stop|doctor|session inspect> [--port N] [--workspace PATH] [--data-root PATH] [--provider rcc|fake] [--model NAME]');
+    return;
+  }
+  if (cmd === 'doctor') {
+    const cfg = resolveKernelConfig({
+      dataRoot: readArg(argv, '--data-root'),
+      rccBaseUrl: readArg(argv, '--rcc-url'),
+      model: readArg(argv, '--model'),
+      provider: readArg(argv, '--provider'),
+    });
+    console.log(JSON.stringify({ ok: true, kernel: '@humanagent/kernel', providerMode: cfg.providerMode, dataRoot: cfg.dataRoot, endpoint: cfg.defaultEndpoint }, null, 2));
+    return;
+  }
+  const { runner } = createRunnerFromArgs(argv);
+  if (cmd === 'run') {
+    const directive = readArg(argv, '--directive') ?? argv.slice(1).find((a) => !a.startsWith('-')) ?? '';
+    if (!directive) throw new Error('directive is required for run');
+    const task = runner.createTask({ title: directive.slice(0, 60), directive, autoDispatch: true });
+    while (['created', 'queued', 'running'].includes(runner.getTask(task.taskId)?.status ?? '')) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    console.log(JSON.stringify(runner.getTask(task.taskId), null, 2));
+    return;
+  }
+  if (cmd === 'resume') {
+    const taskId = readArg(argv, '--task') ?? argv[1];
+    if (!taskId) throw new Error('taskId is required for resume');
+    const input = readArg(argv, '--input');
+    const task = input ? runner.appendInput(taskId, input) : (runner.enqueue(taskId), runner.getTask(taskId)!);
+    console.log(JSON.stringify(task, null, 2));
+    return;
+  }
+  if (cmd === 'stop') {
+    const taskId = readArg(argv, '--task') ?? argv[1];
+    if (!taskId) throw new Error('taskId is required for stop');
+    console.log(JSON.stringify(await runner.stop(taskId), null, 2));
+    return;
+  }
+  if (cmd === 'session' && argv[1] === 'inspect') {
+    const taskId = readArg(argv, '--task') ?? argv[2];
+    if (!taskId) {
+      console.log(JSON.stringify({ tasks: runner.listTasks() }, null, 2));
+      return;
+    }
+    console.log(JSON.stringify({ task: runner.getTask(taskId), journal: runner.readJournal(taskId), trace: runner.readTrace(taskId) }, null, 2));
+    return;
+  }
+  startKernelCli(argv);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  startKernelCli();
+  main().catch((error) => {
+    console.error(formatCliError(error));
+    process.exitCode = 1;
+  });
 }

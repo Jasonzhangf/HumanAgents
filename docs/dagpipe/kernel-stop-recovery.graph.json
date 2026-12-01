@@ -1,0 +1,44 @@
+{
+  "id": "kernel-stop-recovery",
+  "version": "1",
+  "inputs": [
+    { "id": "stop_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "abort_scope",
+      "operator": "humanagent-abort-scope",
+      "operator_version": "1",
+      "inputs": ["stop_request"],
+      "output": { "id": "abort_scope_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "dispose_resources",
+      "operator": "humanagent-dispose-resources",
+      "operator_version": "1",
+      "inputs": ["abort_scope_output"],
+      "output": { "id": "dispose_resources_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "commit_stopped_checkpoint",
+      "operator": "humanagent-commit-stopped-checkpoint",
+      "operator_version": "1",
+      "inputs": ["dispose_resources_output"],
+      "output": { "id": "commit_stopped_checkpoint_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "abort_scope", "to": "dispose_resources", "arc_id": "abort_scope_output" },
+    { "from": "dispose_resources", "to": "commit_stopped_checkpoint", "arc_id": "dispose_resources_output" }
+  ],
+  "outputs": ["commit_stopped_checkpoint_output"]
+}

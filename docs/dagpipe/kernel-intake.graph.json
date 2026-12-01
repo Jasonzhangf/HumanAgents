@@ -1,0 +1,44 @@
+{
+  "id": "kernel-intake",
+  "version": "1",
+  "inputs": [
+    { "id": "user_input", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "http_chat",
+      "operator": "humanagent-http-chat",
+      "operator_version": "1",
+      "inputs": ["user_input"],
+      "output": { "id": "http_chat_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "intake_classify",
+      "operator": "humanagent-intake-classify",
+      "operator_version": "1",
+      "inputs": ["http_chat_output"],
+      "output": { "id": "intake_classify_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "dispatch_or_answer",
+      "operator": "humanagent-dispatch-or-answer",
+      "operator_version": "1",
+      "inputs": ["intake_classify_output"],
+      "output": { "id": "dispatch_or_answer_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "http_chat", "to": "intake_classify", "arc_id": "http_chat_output" },
+    { "from": "intake_classify", "to": "dispatch_or_answer", "arc_id": "intake_classify_output" }
+  ],
+  "outputs": ["dispatch_or_answer_output"]
+}

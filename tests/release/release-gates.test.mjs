@@ -31,7 +31,7 @@ test('release versions are path-safe semantic versions', () => {
 
 test('release bump preserves the split npm and HumanAgent version sources', async () => {
   const root = await mkdtemp(join(tmpdir(), 'humanagent-release-bump-'));
-  const packagePaths = ['package.json', 'packages/app/package.json', 'packages/config/package.json', 'packages/contracts/package.json'];
+  const packagePaths = ['package.json', 'packages/app/package.json', 'packages/kernel/package.json'];
   for (const relativePath of packagePaths) {
     const path = join(root, relativePath);
     await mkdir(join(path, '..'), { recursive: true });
@@ -71,35 +71,31 @@ test('assembled CLI package installs and runs its public consumer behavior', asy
   t.after(() => rm(fixtureValue.root, { recursive: true, force: true }));
   const releaseRoot = join(fixtureValue.root, 'release');
   await mkdir(join(fixtureValue.projectRoot, 'dist', 'app'), { recursive: true });
-  await mkdir(join(fixtureValue.projectRoot, 'dist', 'app', 'agent-templates', 'templates', 'builtin'), { recursive: true });
   await mkdir(join(fixtureValue.projectRoot, 'dist', 'app', 'app', 'src'), { recursive: true });
   await mkdir(join(fixtureValue.projectRoot, 'dist', 'app', 'ui'), { recursive: true });
-  await mkdir(join(fixtureValue.projectRoot, 'packages', 'contracts', 'dist'), { recursive: true });
-  await writeFile(join(fixtureValue.projectRoot, 'dist', 'app', 'agent-templates', 'templates', 'builtin', 'prompt-registry.json'), '{}\n', 'utf8');
+  await mkdir(join(fixtureValue.projectRoot, 'packages', 'kernel', 'dist'), { recursive: true });
   await writeFile(join(fixtureValue.projectRoot, 'dist', 'app', 'ui', 'index.html'), '<!doctype html><title>humanagent</title>\n', 'utf8');
   await writeFile(join(fixtureValue.projectRoot, 'dist', 'app', 'placeholder.txt'), 'runtime\n', 'utf8');
-  await writeFile(join(fixtureValue.projectRoot, 'packages', 'contracts', 'dist', 'index.js'), 'export const id = (scope, value) => ({ scope, value });\n', 'utf8');
+  await writeFile(join(fixtureValue.projectRoot, 'packages', 'kernel', 'dist', 'index.js'), 'export const kernelMarker = () => ({ scope: "fixture", value: "ok" });\n', 'utf8');
   await writeFile(join(fixtureValue.projectRoot, 'dist', 'app', 'app', 'src', 'cli.js'), [
     "import { readFile } from 'node:fs/promises';",
     "import { join } from 'node:path';",
-    "import { id } from '@humanagent/contracts';",
+    "import { kernelMarker } from '@humanagent/kernel';",
     "export const formatCliError = (error) => error.message;",
     "export async function main() {",
-    "  const registry = JSON.parse(await readFile(join(process.env.HUMANAGENT_TEMPLATE_ROOT, 'builtin', 'prompt-registry.json'), 'utf8'));",
     "  const ui = await readFile(join(process.env.HUMANAGENT_UI_ROOT, 'index.html'), 'utf8');",
-    "  console.log(JSON.stringify({ releaseVersion: process.env.HUMANAGENT_RELEASE_VERSION, contract: id('fixture', 'ok'), registry, ui: ui.trim() }));",
+    "  console.log(JSON.stringify({ releaseVersion: process.env.HUMANAGENT_RELEASE_VERSION, kernel: kernelMarker(), ui: ui.trim() }));",
     "}",
     '',
   ].join('\n'), 'utf8');
   const result = await assemblePackage({ projectRoot: fixtureValue.projectRoot, releaseRoot, version: '0.1.1', releaseVersion: '0.1.0001' });
   const mode = (await stat(join(result.packageRoot, 'bin', 'humanagent.mjs'))).mode;
   assert.equal(mode & 0o111, 0o111);
-  assert.equal((await stat(join(result.packageRoot, 'runtime', 'agent-templates', 'templates', 'builtin', 'prompt-registry.json'))).isFile(), true);
-  const contractsPackage = JSON.parse(await readFile(join(result.packageRoot, 'runtime', 'node_modules', '@humanagent', 'contracts', 'package.json'), 'utf8'));
-  assert.equal(contractsPackage.name, '@humanagent/contracts');
-  assert.equal(contractsPackage.version, '0.1.1');
-  assert.equal(contractsPackage.releaseVersion, '0.1.0001');
-  assert.equal(contractsPackage.exports['.'], './dist/index.js');
+  const kernelPackage = JSON.parse(await readFile(join(result.packageRoot, 'runtime', 'node_modules', '@humanagent', 'kernel', 'package.json'), 'utf8'));
+  assert.equal(kernelPackage.name, '@humanagent/kernel');
+  assert.equal(kernelPackage.version, '0.1.1');
+  assert.equal(kernelPackage.releaseVersion, '0.1.0001');
+  assert.equal(kernelPackage.exports['.'], './dist/index.js');
   const cliPackage = JSON.parse(await readFile(join(result.packageRoot, 'package.json'), 'utf8'));
   assert.equal(cliPackage.version, '0.1.1');
   assert.equal(cliPackage.releaseVersion, '0.1.0001');
@@ -114,8 +110,7 @@ test('assembled CLI package installs and runs its public consumer behavior', asy
   const output = JSON.parse(execFileSync(cli, { encoding: 'utf8' }));
   assert.deepEqual(output, {
     releaseVersion: '0.1.0001',
-    contract: { scope: 'fixture', value: 'ok' },
-    registry: {},
+    kernel: { scope: 'fixture', value: 'ok' },
     ui: '<!doctype html><title>humanagent</title>',
   });
 });

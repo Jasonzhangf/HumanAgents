@@ -1,0 +1,44 @@
+{
+  "id": "kernel-execution",
+  "version": "1",
+  "inputs": [
+    { "id": "queued_task", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "dequeue_task",
+      "operator": "humanagent-dequeue-task",
+      "operator_version": "1",
+      "inputs": ["queued_task"],
+      "output": { "id": "dequeue_task_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "model_retry_loop",
+      "operator": "humanagent-model-retry-loop",
+      "operator_version": "1",
+      "inputs": ["dequeue_task_output"],
+      "output": { "id": "model_retry_loop_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "tool_or_checkpoint",
+      "operator": "humanagent-tool-or-checkpoint",
+      "operator_version": "1",
+      "inputs": ["model_retry_loop_output"],
+      "output": { "id": "tool_or_checkpoint_output", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "dequeue_task", "to": "model_retry_loop", "arc_id": "dequeue_task_output" },
+    { "from": "model_retry_loop", "to": "tool_or_checkpoint", "arc_id": "model_retry_loop_output" }
+  ],
+  "outputs": ["tool_or_checkpoint_output"]
+}

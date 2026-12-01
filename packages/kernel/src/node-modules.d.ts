@@ -48,6 +48,7 @@ declare module 'node:path' {
 
 declare module 'node:os' {
   export function homedir(): string;
+  export function tmpdir(): string;
   export function networkInterfaces(): Record<string, readonly { readonly address: string; readonly family: string; readonly internal: boolean }[] | undefined>;
 }
 

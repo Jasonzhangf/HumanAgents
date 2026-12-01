@@ -46,6 +46,16 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     description: 'Search files in the workspace with ripgrep.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
+  {
+    name: 'web.search',
+    description: 'Lightweight web search query.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  },
+  {
+    name: 'ask.user',
+    description: 'Ask the user a clarifying question and pause until answered.',
+    parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
+  },
 ];
 
 function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {
@@ -96,6 +106,17 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
         throw err;
       });
       output = stdout.trim() || '(no matches)';
+    } else if (call.name === 'web.search') {
+      const q = encodeURIComponent(String(args.query ?? ''));
+      const res = await fetch(`https://api.duckduckgo.com/?q=${q}&format=json&no_html=1`, { signal: ctx.signal }).catch(() => undefined);
+      if (res?.ok) {
+        const body = (await res.json()) as { AbstractText?: string; Heading?: string };
+        output = body.AbstractText || body.Heading || `search completed for: ${String(args.query ?? '')}`;
+      } else {
+        output = `web.search unavailable for: ${String(args.query ?? '')}`;
+      }
+    } else if (call.name === 'ask.user') {
+      output = String(args.question ?? '请提供更多信息');
     } else {
       return { callId: call.callId, name: call.name, ok: false, output: `unknown tool: ${call.name}` };
     }

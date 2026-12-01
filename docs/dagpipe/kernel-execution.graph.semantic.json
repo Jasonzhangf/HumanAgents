@@ -1,0 +1,8 @@
+{
+  "graph": "kernel-execution",
+  "labels": {
+    "dequeue_task": "隐式并发队列出队",
+    "model_retry_loop": "协议流式请求与退避重试",
+    "tool_or_checkpoint": "工具执行或提交检查点"
+  }
+}

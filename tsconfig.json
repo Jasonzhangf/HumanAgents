@@ -1,19 +1,20 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
-    "declaration": true,
-    "noEmit": true,
     "skipLibCheck": true,
+    "noEmit": true,
     "baseUrl": ".",
     "paths": {
-      "@humanagent/contracts": ["./packages/contracts/src/index.ts"],
-      "@humanagent/config": ["./packages/config/src/index.ts"],
-      "@humanagent/agent-templates": ["./packages/agent-templates/src/index.ts"]
-    }
+      "@humanagent/kernel": ["./packages/kernel/src/index.ts"],
+      "@humanagent/app": ["./packages/app/src/index.ts"]
+    },
+    "types": []
   },
-  "include": ["packages/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["dist", "node_modules"]
+  "include": [
+    "packages/**/*.ts",
+    "tests/**/*.ts"
+  ]
 }
