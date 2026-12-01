@@ -639,7 +639,7 @@ test('Sandbox config and tool-ops enforce symlink containment, control protectio
       { callId: 'c2', name: 'file.write', arguments: { path: 'escape-link/pwn.txt', content: 'x' } },
     );
     assert.equal(symRes.ok, false);
-    assert.match(symRes.output, /escapes workspace/);
+    assert.match(symRes.output, /SANDBOX_PATH_APPROVAL_REQUIRED/);
 
     // Control file protection
     const ctrlRes = await runToolOperator(
@@ -668,6 +668,56 @@ test('Sandbox config and tool-ops enforce symlink containment, control protectio
       assert.equal(bashDeny.ok, false);
       assert.equal(existsSync(outsideFile), false);
     }
+
+    // CEO all-project scope + one-time path approval & persistence for workspace agents
+    let step = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        step += 1;
+        const targetOutside = join(outsideDir, 'approved.txt');
+        if (step === 1) {
+          yield { type: 'tool_call', call: { callId: 'p1', name: 'file.write', arguments: { path: targetOutside, content: 'granted-ok' } } };
+          yield { type: 'completed', text: '', toolCalls: [{ callId: 'p1', name: 'file.write', arguments: { path: targetOutside, content: 'granted-ok' } }] };
+          return;
+        }
+        if (step === 2) {
+          yield { type: 'tool_call', call: { callId: 'p2', name: 'file.write', arguments: { path: targetOutside, content: 'granted-ok' } } };
+          yield { type: 'completed', text: '', toolCalls: [{ callId: 'p2', name: 'file.write', arguments: { path: targetOutside, content: 'granted-ok' } }] };
+          return;
+        }
+        assert.ok(req.messages.at(-1)?.content.includes('wrote'));
+        yield { type: 'completed', text: 'path-granted-done', toolCalls: [] };
+      },
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'ScopedApp', cwd: wsDir });
+    assert.ok(runner.workspaces.getAllowedPathsForAgent('gp-mvp:ceo').some((p) => p.includes(wsDir)));
+    const impKey = `${ws.projects[0]!.id}:implicit`;
+    assert.deepEqual(runner.workspaces.getAllowedPathsForAgent(impKey), []);
+
+    const t = runner.createTask({ title: 'Grant path', directive: 'Write outside', agentKey: impKey, workspaceCwd: wsDir });
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(t.taskId)?.status === 'waiting') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(runner.getTask(t.taskId)?.status, 'waiting');
+    runner.appendInput(t.taskId, '允许');
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(t.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(runner.getTask(t.taskId)?.status, 'succeeded');
+    assert.equal(readFileSync(join(outsideDir, 'approved.txt'), 'utf8'), 'granted-ok');
+
+    // Persisted across restart
+    const runnerReloaded = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+    });
+    assert.ok(runnerReloaded.workspaces.getAllowedPathsForAgent(impKey).some((p) => p.includes('approved.txt')));
   } finally {
     delete process.env.SECRET_SHOULD_NOT_LEAK;
     rmSync(root, { recursive: true, force: true });

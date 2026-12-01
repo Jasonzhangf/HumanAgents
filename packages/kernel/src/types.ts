@@ -160,6 +160,7 @@ export interface SandboxConfig {
   readonly mode: SandboxMode;
   readonly network: boolean;
   readonly allowEnvKeys: readonly string[];
+  readonly extraAllowedPaths?: readonly string[];
 }
 
 export interface OperatorContext {

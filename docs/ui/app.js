@@ -354,7 +354,28 @@ async function openPanel(kind, taskId) {
     panelContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
   } else if (kind === 'comm') {
     panelTitleEl.textContent = '通讯与权限边界';
-    panelContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div><div class="sub-card"><strong>允许工具</strong><span>${esc((agent.allowedTools || []).join(' · '))}</span></div>`;
+    const paths = agentState.allowedPaths || [];
+    const scopeDesc = agent.role === 'ceo' ? 'CEO 全项目权限（新路径申请一次后持久化）' : `默认限制在当前 cwd（${agentState.project?.cwd || ''}），可追加授权路径`;
+    panelContentEl.innerHTML = [
+      sessionHeader,
+      `<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div>`,
+      `<div class="sub-card"><strong>允许工具</strong><span>${esc((agent.allowedTools || []).join(' · '))}</span></div>`,
+      `<div class="sub-card"><strong>沙箱路径策略</strong><span>${esc(scopeDesc)}</span></div>`,
+      `<form class="waiting-form" id="panel-path-form"><input type="text" placeholder="+ 添加授权路径（如 /Volumes/...）" required /><button type="submit" class="send-btn">+ 路径</button></form>`,
+      ...paths.map((p) => `<div class="sub-card"><span>${esc(p)}</span></div>`),
+    ].join('');
+    document.getElementById('panel-path-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const input = ev.target.querySelector('input');
+      const pathVal = input.value.trim();
+      if (!pathVal) return;
+      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/paths`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: pathVal }),
+      });
+      await openPanel('comm');
+    });
   }
 }
 

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { AGENT_TEMPLATE_TABLE, type ConsoleAgentRole } from './config-table.js';
 import type { JsonlStore } from './jsonl-store.js';
 
@@ -59,12 +59,14 @@ export interface WorkspaceNode {
   readonly id: string;
   readonly name: string;
   readonly cwd: string;
+  readonly allowedPaths?: string[];
   readonly projects: ProjectNode[];
 }
 
 export interface WorkspaceRegistry {
   readonly globalProjects: ProjectNode[];
   readonly workspaces: WorkspaceNode[];
+  ceoAllowedPaths?: string[];
 }
 
 function makeAgent(projId: string, role: ConsoleAgentRole, live: boolean): AgentInstanceState {
@@ -380,6 +382,43 @@ export class WorkspaceStore {
     found.project.tickets.push(trimmed);
     this.save();
     return found.project;
+  }
+
+  getAllowedPathsForAgent(agentKey?: string): string[] {
+    if (!agentKey) return [];
+    const found = this.findAgent(agentKey);
+    if (!found) return [];
+    if (found.agent.role === 'ceo') {
+      return [...new Set([...(this.registry.ceoAllowedPaths ?? []), ...this.registry.workspaces.map((w) => w.cwd)])];
+    }
+    const ws = this.registry.workspaces.find((w) => w.projects.some((p) => p.id === found.project.id));
+    return [...(ws?.allowedPaths ?? [])];
+  }
+
+  grantAllowedPath(input: { readonly workspaceId?: string; readonly agentKey?: string; readonly path: string }): string[] {
+    const normalized = resolve(input.path.trim());
+    if (input.workspaceId) {
+      const ws = this.registry.workspaces.find((w) => w.id === input.workspaceId) as (WorkspaceNode & { allowedPaths?: string[] }) | undefined;
+      if (!ws) throw new Error(`unknown workspace: ${input.workspaceId}`);
+      ws.allowedPaths = [...new Set([...(ws.allowedPaths ?? []), normalized])];
+      this.save();
+      return ws.allowedPaths;
+    }
+    if (input.agentKey) {
+      const found = this.findAgent(input.agentKey);
+      if (!found) throw new Error(`unknown agent: ${input.agentKey}`);
+      if (found.agent.role === 'ceo' || this.registry.globalProjects.some((p) => p.id === found.project.id)) {
+        this.registry.ceoAllowedPaths = [...new Set([...(this.registry.ceoAllowedPaths ?? []), normalized])];
+        this.save();
+        return this.registry.ceoAllowedPaths;
+      }
+      const ws = this.registry.workspaces.find((w) => w.projects.some((p) => p.id === found.project.id)) as (WorkspaceNode & { allowedPaths?: string[] }) | undefined;
+      if (!ws) throw new Error(`workspace not found for agent: ${input.agentKey}`);
+      ws.allowedPaths = [...new Set([...(ws.allowedPaths ?? []), normalized])];
+      this.save();
+      return ws.allowedPaths;
+    }
+    throw new Error('workspaceId or agentKey is required');
   }
 
   readInbox(agentKey: string, limit = 50): unknown[] {

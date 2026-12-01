@@ -53,6 +53,14 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const workspace = runner.workspaces.createWorkspace({ name: name || cwd, cwd });
         return json(res, 201, { workspace });
       }
+      const wsPathMatch = /^\/api\/workspaces\/([^/]+)\/paths$/.exec(path);
+      if (wsPathMatch && method === 'POST') {
+        const body = await readBody(req);
+        const pathValue = String(body.path ?? '').trim();
+        if (!pathValue) return json(res, 400, { error: 'path is required' });
+        const allowedPaths = runner.workspaces.grantAllowedPath({ workspaceId: decodeURIComponent(wsPathMatch[1]!), path: pathValue });
+        return json(res, 200, { allowedPaths });
+      }
       const wsProjMatch = /^\/api\/workspaces\/([^/]+)\/projects$/.exec(path);
       if (wsProjMatch && method === 'POST') {
         const body = await readBody(req);
@@ -80,6 +88,7 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         return json(res, 200, {
           sessionId: key,
           sessionPath: runner.workspaces.sessionPath(key),
+          allowedPaths: runner.workspaces.getAllowedPathsForAgent(key),
           agent: found.agent,
           project: found.project,
           board: { todos: found.project.todos, tasks },
@@ -87,6 +96,14 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           inbox: runner.workspaces.readInbox(key),
           messages: runner.readChatHistory(200, key),
         });
+      }
+      const agentPathsMatch = /^\/api\/agents\/([^/]+)\/paths$/.exec(path);
+      if (agentPathsMatch && method === 'POST') {
+        const body = await readBody(req);
+        const pathValue = String(body.path ?? '').trim();
+        if (!pathValue) return json(res, 400, { error: 'path is required' });
+        const allowedPaths = runner.workspaces.grantAllowedPath({ agentKey: decodeURIComponent(agentPathsMatch[1]!), path: pathValue });
+        return json(res, 200, { allowedPaths });
       }
       const agentBoardMatch = /^\/api\/agents\/([^/]+)\/board$/.exec(path);
       if (agentBoardMatch && method === 'POST') {

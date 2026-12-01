@@ -32,12 +32,14 @@ function sanitizeEnv(sandbox?: SandboxConfig): Record<string, string | undefined
   return out;
 }
 
-function buildSeatbeltProfile(realWorkspaceRoot: string, network: boolean): string {
+function buildSeatbeltProfile(realWorkspaceRoot: string, network: boolean, extraAllowedPaths: readonly string[] = []): string {
+  const writableRoots = [realWorkspaceRoot, ...extraAllowedPaths.map((p) => (existsSync(p) ? realpathSync(p) : resolve(p)))];
+  const allowWrites = writableRoots.map((p) => `(subpath ${JSON.stringify(p)})`).join(' ');
   const rules = [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    `(allow file-write* (subpath ${JSON.stringify(realWorkspaceRoot)}) (literal "/dev/null"))`,
+    `(allow file-write* ${allowWrites} (literal "/dev/null"))`,
     `(deny file-write* (literal ${JSON.stringify(resolve(realWorkspaceRoot, 'internal.toml'))}) (literal ${JSON.stringify(resolve(realWorkspaceRoot, 'config.toml'))}) (subpath ${JSON.stringify(resolve(realWorkspaceRoot, 'security'))}))`,
   ];
   if (!network) rules.push('(deny network-outbound)');
@@ -123,15 +125,26 @@ function resolveNearestReal(target: string): string {
   return resolve(base, ...tail);
 }
 
-function resolveWorkspacePath(workspaceRoot: string, rawPath: string, forWrite = false): { realRoot: string; target: string } {
+function isWithinRoot(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return !rel.startsWith('..') && resolve(root, rel) === target;
+}
+
+function resolveWorkspacePath(
+  workspaceRoot: string,
+  rawPath: string,
+  forWrite = false,
+  extraAllowedPaths: readonly string[] = [],
+): { realRoot: string; target: string } {
   const realRoot = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot);
   const full = resolve(realRoot, rawPath);
   const realTarget = resolveNearestReal(full);
-  const rel = relative(realRoot, realTarget);
-  if (rel.startsWith('..') || resolve(realRoot, rel) !== realTarget) {
-    throw new Error(`path escapes workspace: ${rawPath}`);
+  const allowedRoots = [realRoot, ...extraAllowedPaths.map((p) => (existsSync(p) ? realpathSync(p) : resolve(p)))];
+  if (!allowedRoots.some((root) => isWithinRoot(root, realTarget))) {
+    throw new Error(`SANDBOX_PATH_APPROVAL_REQUIRED: ${realTarget}`);
   }
-  if (forWrite && (PROTECTED_CONTROL_NAMES.has(rel) || rel === 'security' || rel.startsWith('security/'))) {
+  const rel = relative(realRoot, realTarget);
+  if (forWrite && isWithinRoot(realRoot, realTarget) && (PROTECTED_CONTROL_NAMES.has(rel) || rel === 'security' || rel.startsWith('security/'))) {
     throw new Error(`sandbox protects control file: ${rel}`);
   }
   return { realRoot, target: realTarget };
@@ -152,17 +165,17 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
   try {
     let output: string;
     if (call.name === 'file.read') {
-      const { target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''));
+      const { target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), false, ctx.sandbox?.extraAllowedPaths);
       output = await readFile(target, 'utf8');
     } else if (call.name === 'file.write') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.write');
-      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true);
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true, ctx.sandbox?.extraAllowedPaths);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, String(args.content ?? ''), 'utf8');
       output = `wrote ${relative(realRoot, target)}`;
     } else if (call.name === 'file.edit') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.edit');
-      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true);
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true, ctx.sandbox?.extraAllowedPaths);
       const current = await readFile(target, 'utf8');
       const needle = String(args.target ?? '');
       if (!current.includes(needle)) {
@@ -179,7 +192,7 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       const useSeatbelt = mode === 'workspace-write' && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
       const file = useSeatbelt ? '/usr/bin/sandbox-exec' : 'zsh';
       const execArgs = useSeatbelt
-        ? ['-p', buildSeatbeltProfile(realRoot, ctx.sandbox?.network ?? false), 'zsh', '-lc', command]
+        ? ['-p', buildSeatbeltProfile(realRoot, ctx.sandbox?.network ?? false, ctx.sandbox?.extraAllowedPaths), 'zsh', '-lc', command]
         : ['-lc', command];
       const { stdout, stderr } = await runExecFile(file, execArgs, {
         cwd: realRoot,

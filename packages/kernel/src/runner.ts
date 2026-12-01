@@ -357,6 +357,11 @@ export class TaskRunner {
   appendInput(taskId: string, text: string): TaskSnapshot {
     const snap = this.tasks.get(taskId);
     if (!snap) throw new Error(`unknown task: ${taskId}`);
+    const lastWaiting = [...this.readJournal(taskId)].reverse().find((e) => e.kind === 'task.waiting');
+    const pendingPath = typeof lastWaiting?.data?.pendingPath === 'string' ? lastWaiting.data.pendingPath : undefined;
+    if (pendingPath && snap.agentKey && /^(允许|同意|yes|ok|y|approve|确认)/i.test(text.trim())) {
+      this.workspaces.grantAllowedPath({ agentKey: snap.agentKey, path: pendingPath });
+    }
     this.emit(taskId, 'task.input', { text });
     if (!this.active.has(taskId)) this.enqueue(taskId);
     return this.tasks.get(taskId)!;
@@ -405,10 +410,14 @@ export class TaskRunner {
     this.emit(taskId, 'task.started', {});
 
     const snap = this.tasks.get(taskId)!;
+    const baseSandbox = this.options.sandbox ?? { mode: 'workspace-write', network: false, allowEnvKeys: [] };
     const ctx: OperatorContext = {
       taskId,
       workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
-      sandbox: this.options.sandbox,
+      sandbox: {
+        ...baseSandbox,
+        extraAllowedPaths: this.workspaces.getAllowedPathsForAgent(snap.agentKey),
+      },
       signal: scope.signal,
       emit: (kind, data) => this.emit(taskId, kind, data),
       trace: (kind, data) => this.store.append(this.store.tracePath(taskId), kind, data),
@@ -519,6 +528,12 @@ export class TaskRunner {
           const resultSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments, output: toolResult.output, ok: toolResult.ok });
           ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500), semantic: resultSemantic });
           this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, output: toolResult.output.slice(0, 4000), semantic: resultSemantic });
+          if (!toolResult.ok && toolResult.output.startsWith('SANDBOX_PATH_APPROVAL_REQUIRED: ') && snap.agentKey) {
+            const pendingPath = toolResult.output.slice('SANDBOX_PATH_APPROVAL_REQUIRED: '.length).trim();
+            const question = `需要授权访问新路径：${pendingPath}（回复“允许”或“同意”后将持久化权限）`;
+            this.emit(taskId, 'task.waiting', { question, callId: call.callId, pendingPath });
+            return;
+          }
           messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
         }
       }
