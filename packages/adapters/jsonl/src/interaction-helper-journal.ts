@@ -174,93 +174,58 @@ function commitRef(record: JournalRecord): JournalCommitRef {
   return { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest };
 }
 
+function assertHelper(condition: boolean, message: string): asserts condition {
+  if (!condition) throw new JournalIntegrityError(message);
+}
+
 function assertOrganOnlyRecord(record: JournalRecord, organId: OrganId): void {
-  if (!sameOrganId(record.scope.organId, organId)
-    || record.scope.taskId !== undefined
-    || record.scope.cycleId !== undefined
-    || record.scope.operationId !== undefined) {
-    throw new JournalIntegrityError('interaction helper fact must use its organ-only Journal scope');
-  }
+  assertHelper(sameOrganId(record.scope.organId, organId) && record.scope.taskId === undefined
+    && record.scope.cycleId === undefined && record.scope.operationId === undefined,
+    'interaction helper fact must use its organ-only Journal scope');
 }
 
 function assertNonEmptyString(value: unknown, label: string): asserts value is string {
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new JournalIntegrityError(`${label} must be a non-empty string`);
-  }
+  assertHelper(typeof value === 'string' && value.trim() !== '', `${label} must be a non-empty string`);
 }
 
 function assertTimestamp(value: unknown, label: string): asserts value is string {
   assertNonEmptyString(value, label);
-  if (!Number.isFinite(Date.parse(value))) {
-    throw new JournalIntegrityError(`${label} must be a valid timestamp`);
-  }
+  assertHelper(Number.isFinite(Date.parse(value)), `${label} must be a valid timestamp`);
 }
 
 function validateCallCheckpoint(checkpoint: InteractionHelperCallCheckpoint): void {
   validateInteractionHelperIdentity(checkpoint.identity);
-  if (checkpoint.phase !== 'returned' && checkpoint.phase !== 'adopted') {
-    throw new JournalIntegrityError('interaction helper call checkpoint phase is invalid');
-  }
+  assertHelper(checkpoint.phase === 'returned' || checkpoint.phase === 'adopted', 'interaction helper call checkpoint phase is invalid');
   assertTimestamp(checkpoint.recordedAt, 'interaction helper call checkpoint recordedAt');
   assertNonEmptyString(checkpoint.description, 'interaction helper call checkpoint description');
-  if (checkpoint.recovery === null || typeof checkpoint.recovery !== 'object') {
-    throw new JournalIntegrityError('interaction helper call checkpoint recovery is invalid');
-  }
-  assertNonEmptyString(
-    checkpoint.recovery.dispatchAcceptedCommitId,
-    'interaction helper call checkpoint dispatch commit id',
-  );
-  assertNonEmptyString(
-    checkpoint.recovery.returnedCommitId,
-    'interaction helper call checkpoint returned commit id',
-  );
+  assertHelper(checkpoint.recovery !== null && typeof checkpoint.recovery === 'object', 'interaction helper call checkpoint recovery is invalid');
+  assertNonEmptyString(checkpoint.recovery.dispatchAcceptedCommitId, 'interaction helper call checkpoint dispatch commit id');
+  assertNonEmptyString(checkpoint.recovery.returnedCommitId, 'interaction helper call checkpoint returned commit id');
   if (checkpoint.phase === 'returned') {
-    if (checkpoint.recovery.ownerAcceptedCommitId !== undefined) {
-      throw new JournalIntegrityError(
-        'returned interaction helper call checkpoint cannot claim owner acceptance',
-      );
-    }
+    assertHelper(checkpoint.recovery.ownerAcceptedCommitId === undefined, 'returned interaction helper call checkpoint cannot claim owner acceptance');
     return;
   }
-  assertNonEmptyString(
-    checkpoint.recovery.ownerAcceptedCommitId,
-    'adopted interaction helper call checkpoint owner accepted commit id',
-  );
+  assertNonEmptyString(checkpoint.recovery.ownerAcceptedCommitId, 'adopted interaction helper call checkpoint owner accepted commit id');
 }
 
 function durableHandoffFact(record: JournalRecord): DurableHandoffFact | LegacyOwnerAcceptedFact | null {
   const payload = record.payload;
   if (payload?.kind !== HANDOFF_RECORD_TYPE) return null;
-  if (!('fact' in payload)) {
-    throw new JournalIntegrityError('interaction helper handoff payload is missing its fact');
-  }
+  assertHelper('fact' in payload, 'interaction helper handoff payload is missing its fact');
   const candidate = payload.fact;
-  if (candidate === null || typeof candidate !== 'object' || !('kind' in candidate)) {
-    throw new JournalIntegrityError('interaction helper handoff fact is invalid');
-  }
+  assertHelper(candidate !== null && typeof candidate === 'object' && 'kind' in candidate, 'interaction helper handoff fact is invalid');
   const kind = candidate.kind;
-  if (kind === 'running') {
-    throw new JournalIntegrityError('running interaction helper facts are not part of this durable foundation');
-  }
-  if (kind !== 'dispatch-accepted' && kind !== 'returned' && kind !== 'owner-accepted') {
-    throw new JournalIntegrityError('interaction helper handoff fact kind is invalid');
-  }
+  assertHelper(kind !== 'running', 'running interaction helper facts are not part of this durable foundation');
+  assertHelper(kind === 'dispatch-accepted' || kind === 'returned' || kind === 'owner-accepted', 'interaction helper handoff fact kind is invalid');
   if (kind === 'owner-accepted' && !('refinedResult' in candidate)) {
     const legacyCandidate = candidate as Omit<InteractionHelperOwnerAcceptedFact, 'refinedResult'>;
     validateInteractionHelperResult(legacyCandidate.result);
     assertOrganOnlyRecord(record, legacyCandidate.result.organId);
-    return {
-      kind: 'legacy-owner-accepted-missing-refined',
-      fact: legacyCandidate,
-      commit: commitRef(record),
-    };
+    return { kind: 'legacy-owner-accepted-missing-refined', fact: legacyCandidate, commit: commitRef(record) };
   }
   const fact = candidate as DurableHandoffFact;
   validateInteractionHelperHandoffFact(fact);
-  assertOrganOnlyRecord(
-    record,
-    fact.kind === 'dispatch-accepted' ? fact.assignment.organId : fact.result.organId,
-  );
+  assertOrganOnlyRecord(record, fact.kind === 'dispatch-accepted' ? fact.assignment.organId : fact.result.organId);
   return fact;
 }
 
@@ -393,18 +358,9 @@ function resolveCallCheckpoint(
 }
 
 function decodeJournal(records: readonly JournalRecord[]): DecodedInteractionHelperJournal {
-  const dispatchAccepted = new Map<
-    string,
-    InteractionHelperCommittedFact<InteractionHelperDispatchAcceptedFact>
-  >();
-  const returned = new Map<
-    string,
-    InteractionHelperCommittedFact<InteractionHelperReturnedFact>
-  >();
-  const ownerAccepted = new Map<
-    string,
-    InteractionHelperCommittedFact<InteractionHelperOwnerAcceptedFact>
-  >();
+  const dispatchAccepted = new Map<string, InteractionHelperCommittedFact<InteractionHelperDispatchAcceptedFact>>();
+  const returned = new Map<string, InteractionHelperCommittedFact<InteractionHelperReturnedFact>>();
+  const ownerAccepted = new Map<string, InteractionHelperCommittedFact<InteractionHelperOwnerAcceptedFact>>();
   const callCheckpoints = new Map<string, InteractionHelperCallCheckpointCommit>();
   const returnedCheckpointDescriptions = new Map<string, string>();
   const ownerAcceptedCheckpointDescriptions = new Map<string, string>();
@@ -414,149 +370,75 @@ function decodeJournal(records: readonly JournalRecord[]): DecodedInteractionHel
   for (const record of records) {
     const handoff = durableHandoffFact(record);
     if (handoff !== null && handoff.kind === 'legacy-owner-accepted-missing-refined') {
-      insertUnique(
-        legacyOwnerAcceptedMissingRefined,
-        helperIdentityKey(handoff.fact.result),
-        handoff,
-        'owner-accepted',
-      );
+      insertUnique(legacyOwnerAcceptedMissingRefined, helperIdentityKey(handoff.fact.result), handoff, 'owner-accepted');
       continue;
     }
     if (handoff?.kind === 'dispatch-accepted') {
-      insertUnique(
-        dispatchAccepted,
-        helperIdentityKey(handoff.assignment),
-        { fact: handoff, commit: commitRef(record) },
-        'dispatch-accepted',
-      );
+      insertUnique(dispatchAccepted, helperIdentityKey(handoff.assignment), { fact: handoff, commit: commitRef(record) }, 'dispatch-accepted');
       continue;
     }
-    if (handoff?.kind === 'returned') {
+    if (handoff?.kind === 'returned' || handoff?.kind === 'owner-accepted') {
       const identityKey = helperIdentityKey(handoff.result);
-      insertUnique(
-        returned,
-        identityKey,
-        { fact: handoff, commit: commitRef(record) },
-        'returned',
-      );
+      if (handoff.kind === 'returned') {
+        insertUnique(returned, identityKey, { fact: handoff, commit: commitRef(record) }, 'returned');
+      } else {
+        insertUnique(ownerAccepted, identityKey, { fact: handoff, commit: commitRef(record) }, 'owner-accepted');
+      }
       const description = handoffCheckpointDescription(record);
       if (description !== null) {
         insertUnique(
-          returnedCheckpointDescriptions,
-          identityKey,
-          description,
-          'returned-checkpoint-description',
+          handoff.kind === 'returned' ? returnedCheckpointDescriptions : ownerAcceptedCheckpointDescriptions,
+          identityKey, description, `${handoff.kind}-checkpoint-description`,
         );
       }
       continue;
     }
-    if (handoff?.kind === 'owner-accepted') {
-      const identityKey = helperIdentityKey(handoff.result);
-      insertUnique(
-        ownerAccepted,
-        identityKey,
-        { fact: handoff, commit: commitRef(record) },
-        'owner-accepted',
-      );
-      const description = handoffCheckpointDescription(record);
-      if (description !== null) {
-        insertUnique(
-          ownerAcceptedCheckpointDescriptions,
-          identityKey,
-          description,
-          'owner-accepted-checkpoint-description',
-        );
-      }
-      continue;
-    }
-
     const checkpoint = semanticCheckpointFromRecord(record);
     if (checkpoint !== null) {
-      insertUnique(
-        semanticCheckpoints,
-        turnIdentityKey(checkpoint),
-        { checkpoint, commit: commitRef(record) },
-        'semantic-checkpoint',
-      );
+      insertUnique(semanticCheckpoints, turnIdentityKey(checkpoint), { checkpoint, commit: commitRef(record) }, 'semantic-checkpoint');
       continue;
     }
-
     const callCheckpoint = callCheckpointFromRecord(record);
     if (callCheckpoint !== null) {
-      insertUnique(
-        callCheckpoints,
-        callCheckpointKey(callCheckpoint.identity, callCheckpoint.phase),
-        { checkpoint: callCheckpoint, commit: commitRef(record) },
-        'call-checkpoint',
-      );
+      insertUnique(callCheckpoints, callCheckpointKey(callCheckpoint.identity, callCheckpoint.phase),
+        { checkpoint: callCheckpoint, commit: commitRef(record) }, 'call-checkpoint');
     }
   }
 
   const decoded = {
-    dispatchAccepted,
-    returned,
-    ownerAccepted,
-    callCheckpoints,
-    returnedCheckpointDescriptions,
-    ownerAcceptedCheckpointDescriptions,
-    semanticCheckpoints,
-    legacyOwnerAcceptedMissingRefined,
+    dispatchAccepted, returned, ownerAccepted, callCheckpoints,
+    returnedCheckpointDescriptions, ownerAcceptedCheckpointDescriptions,
+    semanticCheckpoints, legacyOwnerAcceptedMissingRefined,
   };
-  for (const returnedFact of returned.values()) {
-    assignmentForReturned(decoded, returnedFact.fact.result);
-  }
-  for (const acceptedFact of ownerAccepted.values()) {
-    assertOwnerAcceptanceMatchesReturned(decoded, acceptedFact.fact);
-  }
-  for (const checkpoint of callCheckpoints.values()) {
-    assertCallCheckpointMatchesFacts(decoded, checkpoint);
-  }
+  for (const returnedFact of returned.values()) assignmentForReturned(decoded, returnedFact.fact.result);
+  for (const acceptedFact of ownerAccepted.values()) assertOwnerAcceptanceMatchesReturned(decoded, acceptedFact.fact);
+  for (const checkpoint of callCheckpoints.values()) assertCallCheckpointMatchesFacts(decoded, checkpoint);
   return decoded;
 }
 
-function committedDispatch(
+function committedHandoff<K extends DurableHandoffFact['kind']>(
   record: JournalRecord,
-): InteractionHelperCommittedFact<InteractionHelperDispatchAcceptedFact> {
+  kind: K,
+  label: string,
+): InteractionHelperCommittedFact<Extract<DurableHandoffFact, { readonly kind: K }>> {
   const fact = durableHandoffFact(record);
-  if (fact === null || fact.kind !== 'dispatch-accepted') {
-    throw new JournalIntegrityError('dispatch append did not produce a dispatch-accepted fact');
-  }
-  return { fact, commit: commitRef(record) };
+  assertHelper(fact !== null && fact.kind === kind, `${label} append did not produce a ${kind} fact`);
+  return { fact: fact as Extract<DurableHandoffFact, { readonly kind: K }>, commit: commitRef(record) };
 }
 
-function committedReturned(
-  record: JournalRecord,
-): InteractionHelperCommittedFact<InteractionHelperReturnedFact> {
-  const fact = durableHandoffFact(record);
-  if (fact === null || fact.kind !== 'returned') {
-    throw new JournalIntegrityError('return append did not produce a returned fact');
-  }
-  return { fact, commit: commitRef(record) };
-}
-
-function committedOwnerAccepted(
-  record: JournalRecord,
-): InteractionHelperCommittedFact<InteractionHelperOwnerAcceptedFact> {
-  const fact = durableHandoffFact(record);
-  if (fact === null || fact.kind !== 'owner-accepted') {
-    throw new JournalIntegrityError('accept append did not produce an owner-accepted fact');
-  }
-  return { fact, commit: commitRef(record) };
-}
+const committedDispatch = (record: JournalRecord) => committedHandoff(record, 'dispatch-accepted', 'dispatch');
+const committedReturned = (record: JournalRecord) => committedHandoff(record, 'returned', 'return');
+const committedOwnerAccepted = (record: JournalRecord) => committedHandoff(record, 'owner-accepted', 'accept');
 
 function committedSemanticCheckpoint(record: JournalRecord): InteractionSemanticCheckpointCommit {
   const checkpoint = semanticCheckpointFromRecord(record);
-  if (checkpoint === null) {
-    throw new JournalIntegrityError('semantic checkpoint append did not produce a checkpoint');
-  }
+  assertHelper(checkpoint !== null, 'semantic checkpoint append did not produce a checkpoint');
   return { checkpoint, commit: commitRef(record) };
 }
 
 function committedCallCheckpoint(record: JournalRecord): InteractionHelperCallCheckpointCommit {
   const checkpoint = callCheckpointFromRecord(record);
-  if (checkpoint === null) {
-    throw new JournalIntegrityError('call checkpoint append did not produce a checkpoint');
-  }
+  assertHelper(checkpoint !== null, 'call checkpoint append did not produce a checkpoint');
   return { checkpoint, commit: commitRef(record) };
 }
 

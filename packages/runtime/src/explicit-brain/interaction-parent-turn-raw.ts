@@ -1621,53 +1621,60 @@ export function createInteractionParentTurnRawOwner(
     }
   }
 
+  async function commitFingerprintedClosure<F extends { readonly execution: InteractionParentProviderExecutionIdentityRef }, A extends InteractionParentTurnAppend>(params: {
+    readonly existing: (snapshot: InteractionParentTurnSnapshot) => InteractionParentCommittedFact<F> | null;
+    readonly prepare: (snapshot: InteractionParentTurnSnapshot) => Promise<F>;
+    readonly appendOf: (fact: F) => A;
+    readonly assertRaced?: (snapshot: InteractionParentTurnSnapshot) => void;
+    readonly label: string;
+  }): Promise<InteractionParentCommittedFact<F>> {
+    const planSnapshot = await journal.readTurnSnapshot(turn);
+    const already = params.existing(planSnapshot);
+    if (already !== null) return already;
+    const fact = await params.prepare(planSnapshot);
+    const fingerprint = snapshotCommitFingerprint(planSnapshot);
+    const { committed, result } = await journal.transactTurn<
+      | { readonly kind: 'existing'; readonly committed: InteractionParentCommittedFact<F> }
+      | { readonly kind: 'new'; readonly fact: F }
+    >(turn, (snapshot) => {
+      const raced = params.existing(snapshot);
+      if (raced !== null) return { result: { kind: 'existing', committed: raced } };
+      params.assertRaced?.(snapshot);
+      if (snapshotCommitFingerprint(snapshot) !== fingerprint) {
+        throw new ContractError(`${params.label} conflicts with a concurrent durable write`);
+      }
+      return { append: params.appendOf(fact), result: { kind: 'new', fact } };
+    });
+    if (result.kind === 'existing') return result.committed;
+    if (committed === undefined) throw new ContractError(`${params.label} append did not commit`);
+    return { fact: result.fact, commit: committed };
+  }
+
   async function commitParseFailure(input: {
     readonly failedAt: string;
   }): Promise<InteractionParentCommittedFact<InteractionParentTurnParseFailureFact>> {
     if (typeof input.failedAt !== 'string' || input.failedAt.trim() === '') {
       throw new ContractError('interaction parent turn parse failure requires a failedAt timestamp');
     }
-    const planSnapshot = await journal.readTurnSnapshot(turn);
-    const existing = planSnapshot.parseFailure;
-    // An exact retry reuses the first committed closure, so a repeated interpret
-    // never writes a second fact and never conflicts with itself.
-    if (existing !== null) return existing;
-    const eligibility = await parseFailureEligibility(planSnapshot);
-    if (!eligibility.closeable) {
-      throw new ContractError(`interaction parent turn cannot be closed as unparseable: ${eligibility.heldReason}`);
-    }
-    const active = activeExecutionState(planSnapshot);
-    const fact: InteractionParentTurnParseFailureFact = {
-      turn: cloneTurnIdentity(turn),
-      execution: cloneExecution(active.execution),
-      providerBinding: cloneProviderBinding(planSnapshot.turnInput!.fact.providerBinding!),
-      terminalRequestId: eligibility.terminalRequestId,
-      executionEpoch: eligibility.executionEpoch,
-      failedAt: input.failedAt,
-    };
-    const fingerprint = snapshotCommitFingerprint(planSnapshot);
-    const { committed, result } = await journal.transactTurn<
-      | {
-          readonly kind: 'existing';
-          readonly committed: InteractionParentCommittedFact<InteractionParentTurnParseFailureFact>;
+    return await commitFingerprintedClosure({
+      label: 'interaction parent turn parse failure',
+      existing: (s) => s.parseFailure,
+      prepare: async (planSnapshot) => {
+        const eligibility = await parseFailureEligibility(planSnapshot);
+        if (!eligibility.closeable) {
+          throw new ContractError(`interaction parent turn cannot be closed as unparseable: ${eligibility.heldReason}`);
         }
-      | { readonly kind: 'new'; readonly fact: InteractionParentTurnParseFailureFact }
-    >(turn, (snapshot) => {
-      const raced = snapshot.parseFailure;
-      if (raced !== null) return { result: { kind: 'existing', committed: raced } };
-      if (snapshotCommitFingerprint(snapshot) !== fingerprint) {
-        throw new ContractError('interaction parent turn parse failure conflicts with a concurrent durable write');
-      }
-      return {
-        append: { kind: 'turn-parse-failure', turn, execution: fact.execution, fact },
-        result: { kind: 'new', fact },
-      };
+        return {
+          turn: cloneTurnIdentity(turn),
+          execution: cloneExecution(activeExecutionState(planSnapshot).execution),
+          providerBinding: cloneProviderBinding(planSnapshot.turnInput!.fact.providerBinding!),
+          terminalRequestId: eligibility.terminalRequestId,
+          executionEpoch: eligibility.executionEpoch,
+          failedAt: input.failedAt,
+        };
+      },
+      appendOf: (fact) => ({ kind: 'turn-parse-failure', turn, execution: fact.execution, fact }),
     });
-    if (result.kind === 'existing') return result.committed;
-    if (committed === undefined) {
-      throw new ContractError('interaction parent turn parse failure append did not commit');
-    }
-    return { fact: result.fact, commit: committed };
   }
 
   /**
@@ -1754,61 +1761,33 @@ export function createInteractionParentTurnRawOwner(
     if (!Number.isSafeInteger(input.authenticated.executionEpoch) || input.authenticated.executionEpoch < 1) {
       throw new ContractError('interaction parent epoch failure requires a positive authenticated execution epoch');
     }
-    if (input.authenticated.executionOwner !== null) {
-      validateOccurrenceExecutionOwner(input.authenticated.executionOwner);
-    }
-    const planSnapshot = await journal.readTurnSnapshot(turn);
-    const existing = planSnapshot.executionFailure;
-    // An exact retry reuses the first committed closure; a repeated failure
-    // never writes a second fact and never conflicts with itself.
-    if (existing !== null) return existing;
-    // The closure only ever targets the epoch and owner the caller
-    // authenticated. A stale read from before a concurrent reconciliation must
-    // never close the newest physical epoch.
-    if (!sameAuthenticatedActiveState(planSnapshot, input.authenticated)) {
-      throw new ContractError(
-        'interaction parent epoch failure requires the authenticated active epoch and owner; a newer reconciliation or epoch must never be closed',
-      );
-    }
-    const eligibility = await executionFailureEligibility(planSnapshot);
-    if (!eligibility.closable) {
-      throw new ContractError(`interaction parent epoch cannot be closed as failed: ${eligibility.heldReason}`);
-    }
-    const active = activeExecutionState(planSnapshot);
-    const fact: InteractionParentTurnExecutionFailureFact = {
-      turn: cloneTurnIdentity(turn),
-      execution: cloneExecution(active.execution),
-      providerBinding: cloneProviderBinding(planSnapshot.turnInput!.fact.providerBinding!),
-      failedAt: input.failedAt,
-    };
-    const fingerprint = snapshotCommitFingerprint(planSnapshot);
-    const { committed, result } = await journal.transactTurn<
-      | {
-          readonly kind: 'existing';
-          readonly committed: InteractionParentCommittedFact<InteractionParentTurnExecutionFailureFact>;
-        }
-      | { readonly kind: 'new'; readonly fact: InteractionParentTurnExecutionFailureFact }
-    >(turn, (snapshot) => {
-      const raced = snapshot.executionFailure;
-      if (raced !== null) return { result: { kind: 'existing', committed: raced } };
+    if (input.authenticated.executionOwner !== null) validateOccurrenceExecutionOwner(input.authenticated.executionOwner);
+    const assertAuth = (snapshot: InteractionParentTurnSnapshot): void => {
       if (!sameAuthenticatedActiveState(snapshot, input.authenticated)) {
         throw new ContractError(
           'interaction parent epoch failure requires the authenticated active epoch and owner; a newer reconciliation or epoch must never be closed',
         );
       }
-      if (snapshotCommitFingerprint(snapshot) !== fingerprint) {
-        throw new ContractError('interaction parent epoch failure conflicts with a concurrent durable write');
-      }
-      return {
-        append: { kind: 'turn-execution-failure', turn, execution: fact.execution, fact },
-        result: { kind: 'new', fact },
-      };
+    };
+    return await commitFingerprintedClosure({
+      label: 'interaction parent epoch failure',
+      existing: (s) => s.executionFailure,
+      prepare: async (planSnapshot) => {
+        assertAuth(planSnapshot);
+        const eligibility = await executionFailureEligibility(planSnapshot);
+        if (!eligibility.closable) {
+          throw new ContractError(`interaction parent epoch cannot be closed as failed: ${eligibility.heldReason}`);
+        }
+        return {
+          turn: cloneTurnIdentity(turn),
+          execution: cloneExecution(activeExecutionState(planSnapshot).execution),
+          providerBinding: cloneProviderBinding(planSnapshot.turnInput!.fact.providerBinding!),
+          failedAt: input.failedAt,
+        };
+      },
+      assertRaced: assertAuth,
+      appendOf: (fact) => ({ kind: 'turn-execution-failure', turn, execution: fact.execution, fact }),
     });
-    if (result.kind === 'existing') return result.committed;
-    if (committed === undefined) {
-      throw new ContractError('interaction parent epoch failure append did not commit');
-    }
-    return { fact: result.fact, commit: committed };
   }
 
   return {

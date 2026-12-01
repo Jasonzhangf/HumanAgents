@@ -215,10 +215,12 @@ function commitRef(record: JournalRecord): JournalCommitRef {
   return { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest };
 }
 
+function assertJournal(condition: boolean, message: string): asserts condition {
+  if (!condition) throw new JournalIntegrityError(message);
+}
+
 function assertTurn(turn: unknown): asserts turn is InteractionTurnIdentity {
-  if (turn === null || typeof turn !== 'object') {
-    throw new JournalIntegrityError('interaction parent raw record is missing its turn');
-  }
+  assertJournal(turn !== null && typeof turn === 'object', 'interaction parent raw record is missing its turn');
   validateInteractionTurnIdentity(turn as InteractionTurnIdentity);
 }
 
@@ -227,121 +229,71 @@ function assertInteractionParentExecution(
   turn: InteractionTurnIdentity,
 ): void {
   assertProviderExecutionIdentity(execution);
-  if (execution.interactionTurn === undefined) {
-    throw new JournalIntegrityError('interaction parent raw execution is not a neutral interaction parent identity');
-  }
-  if (!sameTurnIdentity(execution.interactionTurn, turn)) {
-    throw new JournalIntegrityError('interaction parent raw execution turn does not match its record turn');
-  }
+  assertJournal(execution.interactionTurn !== undefined, 'interaction parent raw execution is not a neutral interaction parent identity');
+  assertJournal(sameTurnIdentity(execution.interactionTurn, turn), 'interaction parent raw execution turn does not match its record turn');
 }
 
 function assertParentScope(scope: ScopeRef, turn: InteractionTurnIdentity, execution: InteractionParentProviderExecutionIdentityRef): void {
-  if (scope === null || typeof scope !== 'object') {
-    throw new JournalIntegrityError('interaction parent raw record is missing its scope');
-  }
-  if (!sameScopedId(scope.organId, turn.organId)) {
-    throw new JournalIntegrityError('interaction parent raw record organ scope does not match its turn');
-  }
-  if (scope.taskId !== undefined || scope.cycleId !== undefined) {
-    throw new JournalIntegrityError('interaction parent raw record cannot carry a task or cycle scope');
-  }
-  if (!sameScopedId(scope.operationId, execution.operationId)) {
-    throw new JournalIntegrityError('interaction parent raw record operation scope does not match its execution');
-  }
+  assertJournal(scope !== null && typeof scope === 'object', 'interaction parent raw record is missing its scope');
+  assertJournal(sameScopedId(scope.organId, turn.organId), 'interaction parent raw record organ scope does not match its turn');
+  assertJournal(scope.taskId === undefined && scope.cycleId === undefined, 'interaction parent raw record cannot carry a task or cycle scope');
+  assertJournal(sameScopedId(scope.operationId, execution.operationId), 'interaction parent raw record operation scope does not match its execution');
+}
+
+function assertFactHeader(
+  fact: { readonly turn: InteractionTurnIdentity; readonly execution: InteractionParentProviderExecutionIdentityRef } | null | undefined,
+  expectedTurn: InteractionTurnIdentity,
+  label: string,
+): void {
+  assertJournal(fact !== null && fact !== undefined && typeof fact === 'object', `interaction parent ${label} fact is invalid`);
+  assertTurn(fact.turn);
+  assertJournal(sameTurnIdentity(fact.turn, expectedTurn), `interaction parent ${label} turn does not match its record turn`);
+  assertInteractionParentExecution(fact.execution, fact.turn);
 }
 
 function assertTurnInputFact(fact: InteractionParentTurnInputFact): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent turn input fact is invalid');
-  }
+  assertJournal(fact !== null && typeof fact === 'object', 'interaction parent turn input fact is invalid');
   assertTurn(fact.turn);
-  if (fact.endProtocol !== undefined && fact.endProtocol !== 'explicit-end-v1') throw new JournalIntegrityError('invalid explicit end protocol');
+  assertJournal(fact.endProtocol === undefined || fact.endProtocol === 'explicit-end-v1', 'invalid explicit end protocol');
   assertInteractionParentExecution(fact.execution, fact.turn);
   assertParentScope(fact.scope, fact.turn, fact.execution);
   if (fact.executionOwner !== undefined) validateOccurrenceExecutionOwner(fact.executionOwner);
   if (fact.providerBinding !== undefined) validateProviderBinding(fact.providerBinding);
-  if (!Array.isArray(fact.priorCheckpoints)) {
-    throw new JournalIntegrityError('interaction parent turn input prior checkpoints must be an array');
-  }
+  assertJournal(Array.isArray(fact.priorCheckpoints), 'interaction parent turn input prior checkpoints must be an array');
   for (const checkpoint of fact.priorCheckpoints) {
     validateInteractionSemanticCheckpoint(checkpoint);
-    if (sameTurnIdentity(checkpoint, fact.turn)) {
-      throw new JournalIntegrityError('interaction parent turn input carries the current turn as prior history');
-    }
+    assertJournal(!sameTurnIdentity(checkpoint, fact.turn), 'interaction parent turn input carries the current turn as prior history');
   }
 }
 
-/**
- * Validate one durable resource-close fact. It must carry a real closed
- * receipt for its own binding; a legacy turn without the original binding is
- * rejected elsewhere, where the turn input is available.
- */
-function assertResourceCloseFact(
-  fact: InteractionParentResourceCloseFact,
-  turn: InteractionTurnIdentity,
-): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent resource close fact is invalid');
-  }
-  assertTurn(fact.turn);
-  if (!sameTurnIdentity(fact.turn, turn)) {
-    throw new JournalIntegrityError('interaction parent resource close turn does not match its record turn');
-  }
-  assertInteractionParentExecution(fact.execution, fact.turn);
+function assertResourceCloseFact(fact: InteractionParentResourceCloseFact, turn: InteractionTurnIdentity): void {
+  assertFactHeader(fact, turn, 'resource close');
   validateProviderBinding(fact.providerBinding);
   validateProviderCloseResult(fact.result);
-  if (fact.result.state !== 'closed') {
-    throw new JournalIntegrityError('interaction parent resource close fact requires a closed receipt');
-  }
-  if (fact.result.bindingId !== fact.providerBinding.bindingId
-    || fact.result.providerId !== fact.providerBinding.providerId
-    || fact.result.protocol !== fact.providerBinding.protocol) {
-    throw new JournalIntegrityError('interaction parent resource close receipt does not match its binding');
-  }
-  if (typeof fact.closedAt !== 'string' || fact.closedAt.trim() === '') {
-    throw new JournalIntegrityError('interaction parent resource close requires a closedAt timestamp');
-  }
+  assertJournal(fact.result.state === 'closed', 'interaction parent resource close fact requires a closed receipt');
+  assertJournal(
+    fact.result.bindingId === fact.providerBinding.bindingId
+      && fact.result.providerId === fact.providerBinding.providerId
+      && fact.result.protocol === fact.providerBinding.protocol,
+    'interaction parent resource close receipt does not match its binding',
+  );
+  assertJournal(typeof fact.closedAt === 'string' && fact.closedAt.trim() !== '', 'interaction parent resource close requires a closedAt timestamp');
 }
 
-/**
- * Validate one durable owner-reconciliation fact. It is a local owner
- * transition only: the remote provider state must stay `unknown`, and no
- * resource-close claim may be smuggled through it.
- */
-function assertOwnerReconciliationFact(
-  fact: InteractionParentOwnerReconciliationFact,
-  turn: InteractionTurnIdentity,
-): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent owner reconciliation fact is invalid');
-  }
-  assertTurn(fact.turn);
-  if (!sameTurnIdentity(fact.turn, turn)) {
-    throw new JournalIntegrityError('interaction parent owner reconciliation turn does not match its record turn');
-  }
-  assertInteractionParentExecution(fact.execution, fact.turn);
+function assertOwnerReconciliationFact(fact: InteractionParentOwnerReconciliationFact, turn: InteractionTurnIdentity): void {
+  assertFactHeader(fact, turn, 'owner reconciliation');
   validateProviderBinding(fact.providerBinding);
   validateOccurrenceExecutionOwner(fact.previousOwner);
   validateOccurrenceExecutionOwner(fact.replacementOwner);
-  if (fact.mode !== 'terminal-output' && fact.mode !== 'continue') {
-    throw new JournalIntegrityError('interaction parent owner reconciliation mode is invalid');
-  }
-  if (!Number.isSafeInteger(fact.effectiveExecutionEpoch) || fact.effectiveExecutionEpoch < 1) {
-    throw new JournalIntegrityError('interaction parent owner reconciliation effective epoch is invalid');
-  }
-  if (!Array.isArray(fact.unsettledRequestIds)
-    || fact.unsettledRequestIds.some((requestId) => typeof requestId !== 'string' || requestId.trim() === '')) {
-    throw new JournalIntegrityError('interaction parent owner reconciliation unsettled request ids are invalid');
-  }
-  if (new Set(fact.unsettledRequestIds).size !== fact.unsettledRequestIds.length) {
-    throw new JournalIntegrityError('interaction parent owner reconciliation unsettled request ids repeat');
-  }
-  if (fact.remoteProviderState !== 'unknown') {
-    throw new JournalIntegrityError('interaction parent owner reconciliation cannot claim the remote provider state');
-  }
-  if (typeof fact.reconciledAt !== 'string' || fact.reconciledAt.trim() === '') {
-    throw new JournalIntegrityError('interaction parent owner reconciliation requires a reconciledAt timestamp');
-  }
+  assertJournal(fact.mode === 'terminal-output' || fact.mode === 'continue', 'interaction parent owner reconciliation mode is invalid');
+  assertJournal(Number.isSafeInteger(fact.effectiveExecutionEpoch) && fact.effectiveExecutionEpoch >= 1, 'interaction parent owner reconciliation effective epoch is invalid');
+  assertJournal(
+    Array.isArray(fact.unsettledRequestIds) && !fact.unsettledRequestIds.some((id) => typeof id !== 'string' || id.trim() === ''),
+    'interaction parent owner reconciliation unsettled request ids are invalid',
+  );
+  assertJournal(new Set(fact.unsettledRequestIds).size === fact.unsettledRequestIds.length, 'interaction parent owner reconciliation unsettled request ids repeat');
+  assertJournal(fact.remoteProviderState === 'unknown', 'interaction parent owner reconciliation cannot claim the remote provider state');
+  assertJournal(typeof fact.reconciledAt === 'string' && fact.reconciledAt.trim() !== '', 'interaction parent owner reconciliation requires a reconciledAt timestamp');
 }
 
 function assertProviderSettlementFact(
@@ -349,106 +301,38 @@ function assertProviderSettlementFact(
   turn: InteractionTurnIdentity,
   execution: InteractionParentProviderExecutionIdentityRef,
 ): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent provider settlement receipt is invalid');
-  }
+  assertJournal(fact !== null && typeof fact === 'object', 'interaction parent provider settlement receipt is invalid');
   validateInteractionProviderSettlementReceipt(fact);
-  if (!sameTurnIdentity(fact.settlement.interactionTurn, turn)) {
-    throw new JournalIntegrityError(
-      'interaction parent provider settlement turn does not match its record turn',
-    );
-  }
-  if (execution.runtimeId !== fact.settlement.runtimeId
-    || !sameScopedId(execution.organId, fact.settlement.organId)
-    || !sameScopedId(execution.operationId, fact.settlement.operationId)
-    || execution.executionEpoch !== fact.settlement.executionEpoch
-    || !sameTurnIdentity(execution.interactionTurn, fact.settlement.interactionTurn)) {
-    throw new JournalIntegrityError(
-      'interaction parent provider settlement execution does not match its record execution',
-    );
-  }
+  assertJournal(sameTurnIdentity(fact.settlement.interactionTurn, turn), 'interaction parent provider settlement turn does not match its record turn');
+  assertJournal(
+    execution.runtimeId === fact.settlement.runtimeId
+      && sameScopedId(execution.organId, fact.settlement.organId)
+      && sameScopedId(execution.operationId, fact.settlement.operationId)
+      && execution.executionEpoch === fact.settlement.executionEpoch
+      && sameTurnIdentity(execution.interactionTurn, fact.settlement.interactionTurn),
+    'interaction parent provider settlement execution does not match its record execution',
+  );
 }
 
-/**
- * Validate one durable interrupted-turn discharge. It may only describe the
- * crash-left interrupted shape: it never carries a success, a close or a
- * settled output, and it can only follow the committed input and binding.
- */
-function assertAbandonmentFact(
-  fact: InteractionParentTurnAbandonmentFact,
-  turn: InteractionTurnIdentity,
-): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent turn abandonment fact is invalid');
-  }
-  assertTurn(fact.turn);
-  if (!sameTurnIdentity(fact.turn, turn)) {
-    throw new JournalIntegrityError('interaction parent turn abandonment turn does not match its record turn');
-  }
-  assertInteractionParentExecution(fact.execution, fact.turn);
+function assertAbandonmentFact(fact: InteractionParentTurnAbandonmentFact, turn: InteractionTurnIdentity): void {
+  assertFactHeader(fact, turn, 'turn abandonment');
   validateProviderBinding(fact.providerBinding);
-  if (fact.reason !== 'provider-interrupted-without-terminal-output') {
-    throw new JournalIntegrityError('interaction parent turn abandonment reason is invalid');
-  }
-  if (typeof fact.abandonedAt !== 'string' || fact.abandonedAt.trim() === '') {
-    throw new JournalIntegrityError('interaction parent turn abandonment requires an abandonedAt timestamp');
-  }
+  assertJournal(fact.reason === 'provider-interrupted-without-terminal-output', 'interaction parent turn abandonment reason is invalid');
+  assertJournal(typeof fact.abandonedAt === 'string' && fact.abandonedAt.trim() !== '', 'interaction parent turn abandonment requires an abandonedAt timestamp');
 }
 
-/**
- * Validate one durable failure-closing of an interpreted turn.
- *
- * It says only that this exact terminal output exists and yielded no usable
- * decision, so it may never carry a success, an answer, a close, a settlement or
- * an abandonment claim.
- */
-function assertParseFailureFact(
-  fact: InteractionParentTurnParseFailureFact,
-  turn: InteractionTurnIdentity,
-): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent turn parse failure fact is invalid');
-  }
-  assertTurn(fact.turn);
-  if (!sameTurnIdentity(fact.turn, turn)) {
-    throw new JournalIntegrityError('interaction parent turn parse failure turn does not match its record turn');
-  }
-  assertInteractionParentExecution(fact.execution, fact.turn);
+function assertParseFailureFact(fact: InteractionParentTurnParseFailureFact, turn: InteractionTurnIdentity): void {
+  assertFactHeader(fact, turn, 'turn parse failure');
   validateProviderBinding(fact.providerBinding);
-  if (typeof fact.terminalRequestId !== 'string' || fact.terminalRequestId.trim() === '') {
-    throw new JournalIntegrityError('interaction parent turn parse failure requires a terminal request id');
-  }
-  if (!Number.isInteger(fact.executionEpoch) || fact.executionEpoch < 1) {
-    throw new JournalIntegrityError('interaction parent turn parse failure requires a valid execution epoch');
-  }
-  if (typeof fact.failedAt !== 'string' || fact.failedAt.trim() === '') {
-    throw new JournalIntegrityError('interaction parent turn parse failure requires a failedAt timestamp');
-  }
+  assertJournal(typeof fact.terminalRequestId === 'string' && fact.terminalRequestId.trim() !== '', 'interaction parent turn parse failure requires a terminal request id');
+  assertJournal(Number.isInteger(fact.executionEpoch) && fact.executionEpoch >= 1, 'interaction parent turn parse failure requires a valid execution epoch');
+  assertJournal(typeof fact.failedAt === 'string' && fact.failedAt.trim() !== '', 'interaction parent turn parse failure requires a failedAt timestamp');
 }
 
-/**
- * Validate one durable failure-closing of a physical epoch.
- *
- * It says only that this exact epoch failed before a business turn conclusion, so it
- * may never carry a success, an answer, a close, a settlement or an abandonment
- * claim. The epoch it names must be a real epoch of the committed turn input.
- */
-function assertExecutionFailureFact(
-  fact: InteractionParentTurnExecutionFailureFact,
-  turn: InteractionTurnIdentity,
-): void {
-  if (fact === null || typeof fact !== 'object') {
-    throw new JournalIntegrityError('interaction parent epoch failure fact is invalid');
-  }
-  assertTurn(fact.turn);
-  if (!sameTurnIdentity(fact.turn, turn)) {
-    throw new JournalIntegrityError('interaction parent epoch failure turn does not match its record turn');
-  }
-  assertInteractionParentExecution(fact.execution, fact.turn);
+function assertExecutionFailureFact(fact: InteractionParentTurnExecutionFailureFact, turn: InteractionTurnIdentity): void {
+  assertFactHeader(fact, turn, 'epoch failure');
   validateProviderBinding(fact.providerBinding);
-  if (typeof fact.failedAt !== 'string' || fact.failedAt.trim() === '') {
-    throw new JournalIntegrityError('interaction parent epoch failure requires a failedAt timestamp');
-  }
+  assertJournal(typeof fact.failedAt === 'string' && fact.failedAt.trim() !== '', 'interaction parent epoch failure requires a failedAt timestamp');
 }
 
 function assertRequestRecord(
@@ -456,23 +340,19 @@ function assertRequestRecord(
   turn: InteractionTurnIdentity,
   execution: InteractionParentProviderExecutionIdentityRef,
 ): void {
-  if (record === null || typeof record !== 'object' || record.request === null || typeof record.request !== 'object') {
-    throw new JournalIntegrityError('interaction parent request record is invalid');
-  }
-  if (typeof record.request.turnId !== 'string' || record.request.turnId.trim() === ''
-    || typeof record.request.requestId !== 'string' || record.request.requestId.trim() === '') {
-    throw new JournalIntegrityError('interaction parent request identity is incomplete');
-  }
-  if (record.request.parentRequestId !== undefined
-    && (typeof record.request.parentRequestId !== 'string' || record.request.parentRequestId.trim() === '')) {
-    throw new JournalIntegrityError('interaction parent request parentRequestId is invalid');
-  }
-  if (record.parentRequestId !== undefined && record.parentRequestId !== record.request.parentRequestId) {
-    throw new JournalIntegrityError('interaction parent request parentRequestId does not match its identity');
-  }
-  if (!REQUEST_PHASES.includes(record.phase)) {
-    throw new JournalIntegrityError('interaction parent request phase is invalid');
-  }
+  assertJournal(record !== null && typeof record === 'object' && record.request !== null && typeof record.request === 'object', 'interaction parent request record is invalid');
+  assertJournal(
+    typeof record.request.turnId === 'string' && record.request.turnId.trim() !== ''
+      && typeof record.request.requestId === 'string' && record.request.requestId.trim() !== '',
+    'interaction parent request identity is incomplete',
+  );
+  assertJournal(
+    record.request.parentRequestId === undefined
+      || (typeof record.request.parentRequestId === 'string' && record.request.parentRequestId.trim() !== ''),
+    'interaction parent request parentRequestId is invalid',
+  );
+  assertJournal(record.parentRequestId === undefined || record.parentRequestId === record.request.parentRequestId, 'interaction parent request parentRequestId does not match its identity');
+  assertJournal(REQUEST_PHASES.includes(record.phase), 'interaction parent request phase is invalid');
   assertParentScope(record.scope, turn, execution);
 }
 
@@ -956,164 +836,65 @@ function decodeTurn(records: readonly JournalRecord[], turn: InteractionTurnIden
   };
 }
 
+function rawEvent(
+  turn: InteractionTurnIdentity,
+  execution: InteractionParentProviderExecutionIdentityRef,
+  commitSuffix: string,
+  discriminant: string,
+  extra: Record<string, unknown>,
+): JournalAppendInput {
+  return {
+    commitId: parentRawCommitId(turn, commitSuffix),
+    kind: 'event',
+    scope: parentScope(turn, execution),
+    payload: { kind: INTERACTION_PARENT_RAW_RECORD_TYPE, discriminant, turn, ...extra },
+  };
+}
+
 function toAppendInput(append: InteractionParentTurnAppend): JournalAppendInput {
+  if (append.kind === 'turn-input') {
+    return rawEvent(append.fact.turn, append.fact.execution, 'turn-input', 'turn-input', { fact: append.fact });
+  }
   if (append.kind === 'explicit-end-control') {
     validateExplicitEndControl(append.fact);
-    const fact = append.fact;
-    const key = fact.kind === 'attempt' ? `${fact.attempt.attemptRef}:epoch:${fact.attempt.execution.executionEpoch}`
-      : `${fact.attempt.attemptRef}:${fact.requestId}:${fact.callId}`;
-    return {
-      commitId: parentRawCommitId(append.turn, `explicit-end:${key}`),
-      kind: 'event', scope: parentScope(append.turn, append.execution),
-      payload: { kind: INTERACTION_PARENT_RAW_RECORD_TYPE, discriminant: append.kind,
-        turn: append.turn, execution: append.execution, fact },
-    };
-  }
-  if (append.kind === 'turn-input') {
-    const fact = append.fact;
-    return {
-      commitId: parentRawCommitId(fact.turn, 'turn-input'),
-      kind: 'event',
-      scope: parentScope(fact.turn, fact.execution),
-      payload: { kind: INTERACTION_PARENT_RAW_RECORD_TYPE, discriminant: 'turn-input', turn: fact.turn, fact },
-    };
+    const { attempt } = append.fact;
+    const key = append.fact.kind === 'attempt'
+      ? `${attempt.attemptRef}:epoch:${attempt.execution.executionEpoch}`
+      : `${attempt.attemptRef}:${append.fact.requestId}:${append.fact.callId}`;
+    return rawEvent(append.turn, append.execution, `explicit-end:${key}`, append.kind, { execution: append.execution, fact: append.fact });
   }
   if (append.kind === 'request') {
-    return {
-      commitId: parentRawCommitId(
-        append.turn,
-        `request:${append.record.request.requestId}:${append.record.phase}`,
-      ),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'request',
-        turn: append.turn,
-        execution: append.execution,
-        record: append.record,
-      },
-    };
+    return rawEvent(append.turn, append.execution, `request:${append.record.request.requestId}:${append.record.phase}`, 'request', {
+      execution: append.execution, record: append.record,
+    });
   }
   if (append.kind === 'resource-close') {
-    return {
-      // The original epoch keeps the exact `resource-close` commit id so every
-      // persisted epoch-1 receipt stays byte-for-byte compatible. A later epoch
-      // scopes its own close identity to the real execution epoch.
-      commitId: parentRawCommitId(append.turn,
-        append.execution.executionEpoch === 1 ? 'resource-close' : `resource-close:${append.execution.executionEpoch}`),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'resource-close',
-        turn: append.turn,
-        execution: append.execution,
-        fact: append.fact,
-      },
-    };
+    const suffix = append.execution.executionEpoch === 1 ? 'resource-close' : `resource-close:${append.execution.executionEpoch}`;
+    return rawEvent(append.turn, append.execution, suffix, 'resource-close', { execution: append.execution, fact: append.fact });
   }
   if (append.kind === 'owner-reconciliation') {
-    const generationPair =
-      `owner-reconciliation:${append.fact.previousOwner.daemonGeneration}->${append.fact.replacementOwner.daemonGeneration}`;
-    // A same-generation re-entry (a closed failed epoch resumed by its own
-    // owner) needs the effective epoch in the id so the commit stays idempotent
-    // and distinct from the original distinct-owner takeover.
-    const discriminant = append.fact.previousOwner.daemonGeneration === append.fact.replacementOwner.daemonGeneration
-      ? `${generationPair}:${append.fact.effectiveExecutionEpoch}`
-      : generationPair;
-    return {
-      commitId: parentRawCommitId(append.turn, discriminant),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'owner-reconciliation',
-        turn: append.turn,
-        execution: append.execution,
-        fact: append.fact,
-      },
-    };
+    const pair = `owner-reconciliation:${append.fact.previousOwner.daemonGeneration}->${append.fact.replacementOwner.daemonGeneration}`;
+    const suffix = append.fact.previousOwner.daemonGeneration === append.fact.replacementOwner.daemonGeneration
+      ? `${pair}:${append.fact.effectiveExecutionEpoch}`
+      : pair;
+    return rawEvent(append.turn, append.execution, suffix, 'owner-reconciliation', { execution: append.execution, fact: append.fact });
   }
   if (append.kind === 'provider-settlement') {
-    return {
-      commitId: parentRawCommitId(
-        append.turn,
-        `provider-settlement:${append.execution.executionEpoch}:${canonicalJsonStringify(append.fact.request)}`,
-      ),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'provider-settlement',
-        turn: append.turn,
-        execution: append.execution,
-        fact: append.fact,
-      },
-    };
+    return rawEvent(append.turn, append.execution,
+      `provider-settlement:${append.execution.executionEpoch}:${canonicalJsonStringify(append.fact.request)}`,
+      'provider-settlement', { execution: append.execution, fact: append.fact });
   }
-  if (append.kind === 'turn-abandonment') {
-    return {
-      commitId: parentRawCommitId(append.turn, 'turn-abandonment'),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'turn-abandonment',
-        turn: append.turn,
-        execution: append.execution,
-        fact: append.fact,
-      },
-    };
-  }
-  if (append.kind === 'turn-parse-failure') {
-    return {
-      commitId: parentRawCommitId(append.turn, 'turn-parse-failure'),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'turn-parse-failure',
-        turn: append.turn,
-        execution: append.execution,
-        fact: append.fact,
-      },
-    };
+  if (append.kind === 'turn-abandonment' || append.kind === 'turn-parse-failure') {
+    return rawEvent(append.turn, append.execution, append.kind, append.kind, { execution: append.execution, fact: append.fact });
   }
   if (append.kind === 'turn-execution-failure') {
     const epoch = append.execution.executionEpoch;
-    return {
-      // The original epoch keeps a stable id so the exact retry stays
-      // idempotent; a later epoch scopes its own closure to the real epoch.
-      commitId: parentRawCommitId(append.turn,
-        epoch === 1 ? 'turn-execution-failure' : `turn-execution-failure:${epoch}`),
-      kind: 'event',
-      scope: parentScope(append.turn, append.execution),
-      payload: {
-        kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-        discriminant: 'turn-execution-failure',
-        turn: append.turn,
-        execution: append.execution,
-        fact: append.fact,
-      },
-    };
+    return rawEvent(append.turn, append.execution, epoch === 1 ? 'turn-execution-failure' : `turn-execution-failure:${epoch}`,
+      'turn-execution-failure', { execution: append.execution, fact: append.fact });
   }
   const entry = append.entry;
-  return {
-    commitId: parentRawCommitId(
-      append.turn,
-      `accepted-fact:${entry.envelope.request.requestId}:${entry.envelope.producerSeq}`,
-    ),
-    kind: 'event',
-    scope: parentScope(append.turn, append.execution),
-    payload: {
-      kind: INTERACTION_PARENT_RAW_RECORD_TYPE,
-      discriminant: 'accepted-fact',
-      turn: append.turn,
-      execution: append.execution,
-      entry,
-    },
-  };
+  return rawEvent(append.turn, append.execution, `accepted-fact:${entry.envelope.request.requestId}:${entry.envelope.producerSeq}`,
+    'accepted-fact', { execution: append.execution, entry });
 }
 
 export class JsonlInteractionParentTurnJournal
