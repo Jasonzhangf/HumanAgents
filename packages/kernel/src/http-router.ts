@@ -78,6 +78,8 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         if (!found) return json(res, 404, { error: 'agent not found' });
         const tasks = runner.listTasks();
         return json(res, 200, {
+          sessionId: key,
+          sessionPath: runner.workspaces.sessionPath(key),
           agent: found.agent,
           project: found.project,
           board: { todos: found.project.todos, tasks },
@@ -85,6 +87,18 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           inbox: runner.workspaces.readInbox(key),
           messages: runner.readChatHistory(200, key),
         });
+      }
+      const agentBoardMatch = /^\/api\/agents\/([^/]+)\/board$/.exec(path);
+      if (agentBoardMatch && method === 'POST') {
+        const body = await readBody(req);
+        const project = runner.workspaces.addBoardItem(decodeURIComponent(agentBoardMatch[1]!), String(body.item ?? body.todo ?? ''));
+        return json(res, 200, { todos: project.todos });
+      }
+      const agentTicketMatch = /^\/api\/agents\/([^/]+)\/tickets$/.exec(path);
+      if (agentTicketMatch && method === 'POST') {
+        const body = await readBody(req);
+        const project = runner.workspaces.addTicket(decodeURIComponent(agentTicketMatch[1]!), String(body.ticket ?? ''));
+        return json(res, 200, { tickets: project.tickets });
       }
       const agentPatrolMatch = /^\/api\/agents\/([^/]+)\/patrol$/.exec(path);
       if (agentPatrolMatch && method === 'POST') {

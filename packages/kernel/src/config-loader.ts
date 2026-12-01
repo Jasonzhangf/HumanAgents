@@ -194,7 +194,7 @@ export function createFakeModelStreamer(): (req: ModelRequest) => AsyncGenerator
     const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
     const lastTool = [...req.messages].reverse().find((m) => m.role === 'tool');
 
-    if (sys.includes('Explicit Brain')) {
+    if (sys.includes('Explicit Brain') || sys.includes('Decide how to handle the user input')) {
       const isSimpleQa = lastUser.trim().endsWith('?') || lastUser.trim().endsWith('？') || /^(hi|hello|你好|what is|什么是)/i.test(lastUser.trim());
       const payload = isSimpleQa
         ? JSON.stringify({ kind: 'answer', answer: `已直接回答：${lastUser.trim()}` })

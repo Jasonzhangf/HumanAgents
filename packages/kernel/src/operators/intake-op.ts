@@ -18,13 +18,14 @@ const INTAKE_SYSTEM_PROMPT = [
 export async function intakeOp(input: {
   readonly text: string;
   readonly endpoint: ModelEndpointConfig;
+  readonly systemPrompt?: string;
   readonly signal?: AbortSignal;
   readonly modelStreamer?: (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 }): Promise<ExplicitIntakeDecision> {
   const req: ModelRequest = {
     endpoint: input.endpoint,
     messages: [
-      { role: 'system', content: INTAKE_SYSTEM_PROMPT },
+      { role: 'system', content: input.systemPrompt ?? INTAKE_SYSTEM_PROMPT },
       { role: 'user', content: input.text },
     ],
     stream: false,

@@ -279,25 +279,82 @@ async function openPanel(kind, taskId) {
 
   if (!agent) return;
   const agentState = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/state`).then((r) => r.json());
+  const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
   if (kind === 'board') {
     panelTitleEl.textContent = `Board · ${agent.name}`;
-    panelContentEl.innerHTML = (agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`).join('') || '<div class="msg system">空</div>';
+    panelContentEl.innerHTML = [
+      sessionHeader,
+      `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
+      ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
+    ].join('');
+    document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const input = ev.target.querySelector('input');
+      const item = input.value.trim();
+      if (!item) return;
+      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/board`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ item }) });
+      await openPanel('board');
+    });
   } else if (kind === 'tickets') {
     panelTitleEl.textContent = `Ticket · ${agent.name}`;
-    panelContentEl.innerHTML = (agentState.tickets || []).map((t) => `<div class="sub-card">${esc(t)}</div>`).join('') || '<div class="msg system">空</div>';
+    panelContentEl.innerHTML = [
+      sessionHeader,
+      `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
+      ...((agentState.tickets || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
+    ].join('');
+    document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const input = ev.target.querySelector('input');
+      const ticket = input.value.trim();
+      if (!ticket) return;
+      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/tickets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) });
+      await openPanel('tickets');
+    });
   } else if (kind === 'inbox') {
-    panelTitleEl.textContent = `收件箱 · ${agent.name}`;
+    panelTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
+    const allAgents = [
+      ...state.globalProjects.flatMap((p) => p.agents.map((a) => ({ label: `全局 / ${p.name} / ${a.name}`, key: a.key }))),
+      ...state.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents.map((a) => ({ label: `${w.name} / ${p.name} / ${a.name}`, key: a.key })))),
+    ].filter((a) => a.key !== agent.key);
     const items = agentState.inbox || [];
-    panelContentEl.innerHTML = items.length === 0
-      ? '<div class="msg system">收件箱为空</div>'
-      : items.map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || '消息')}</strong><span>${esc(m.data?.body || '')}</span></div>`).join('');
+    panelContentEl.innerHTML = [
+      sessionHeader,
+      `<form class="sub-card" id="panel-comm-form">
+        <strong>向其他 Agent 投递消息</strong>
+        <select id="comm-target" style="background:var(--surface);color:var(--text);border:none;border-radius:6px;padding:6px;">${allAgents.map((a) => `<option value="${esc(a.key)}">${esc(a.label)}</option>`).join('')}</select>
+        <input id="comm-body" type="text" placeholder="输入消息内容..." style="background:var(--surface);color:var(--text);border:none;border-radius:6px;padding:6px;" required />
+        <button type="submit" class="send-btn">投递</button>
+        <div id="comm-feedback" class="task-meta"></div>
+      </form>`,
+      ...(items.length === 0
+        ? ['<div class="msg system">收件箱为空</div>']
+        : items.map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || '消息')}</strong><span>${esc(m.data?.body || '')}</span></div>`)),
+    ].join('');
+    document.getElementById('panel-comm-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const toAgentKey = document.getElementById('comm-target')?.value;
+      const body = document.getElementById('comm-body')?.value?.trim();
+      const fb = document.getElementById('comm-feedback');
+      if (!toAgentKey || !body) return;
+      const res = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/comm`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ toAgentKey, subject: '控制台投递', body }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (fb) fb.textContent = `权限拒绝：${data.error || res.status}`;
+        return;
+      }
+      await openPanel('inbox');
+    });
   } else if (kind === 'patrol') {
     panelTitleEl.textContent = `巡检配置 · ${agent.name}`;
     const p = agentState.agent?.patrol || {};
-    panelContentEl.innerHTML = `<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
+    panelContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
   } else if (kind === 'comm') {
     panelTitleEl.textContent = '通讯与权限边界';
-    panelContentEl.innerHTML = `<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div><div class="sub-card"><strong>允许工具</strong><span>${esc((agent.allowedTools || []).join(' · '))}</span></div>`;
+    panelContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div><div class="sub-card"><strong>允许工具</strong><span>${esc((agent.allowedTools || []).join(' · '))}</span></div>`;
   }
 }
 

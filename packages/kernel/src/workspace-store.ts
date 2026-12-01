@@ -2,7 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { AGENT_TEMPLATE_TABLE, type ConsoleAgentRole } from './config-table.js';
 import type { JsonlStore } from './jsonl-store.js';
+
+export type { ConsoleAgentRole };
 
 const PROJECT_SESSION_SUBDIRS = ['journal', 'checkpoints', 'index', 'artifacts', 'memory', 'locks', 'run-notes', 'explicit-interaction'] as const;
 
@@ -26,8 +29,6 @@ function ensureProjectSessionLayout(sessionRoot: string, projectKey: string, wor
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   }
 }
-
-export type ConsoleAgentRole = 'ceo' | 'explicit' | 'implicit' | 'memory';
 
 export interface AgentInstanceState {
   readonly key: string;
@@ -66,46 +67,15 @@ export interface WorkspaceRegistry {
   readonly workspaces: WorkspaceNode[];
 }
 
-const ROLE_META: Readonly<Record<ConsoleAgentRole, { name: string; channel: string; tools: readonly string[]; patrolInterval: number; patrolPrompt: string }>> = {
-  ceo: {
-    name: 'CEO',
-    channel: '全局控制台 + 跨工作区路由',
-    tools: ['file.read', 'file.write', 'file.edit', 'bash.exec', 'code.search', 'web.search', 'turn.end', 'comm.send', 'comm.inbox', 'board.read', 'patrol.status', 'ask.user'],
-    patrolInterval: 30,
-    patrolPrompt: '巡检跨工作区阻塞、待验收交付与资源释放。',
-  },
-  explicit: {
-    name: '显式 Agent',
-    channel: '工作区 WebUI 主会话',
-    tools: ['comm.send', 'comm.inbox', 'board.read', 'patrol.status', 'ask.user'],
-    patrolInterval: 20,
-    patrolPrompt: '巡检本工作区运行中任务、waiting 询问与合同验收。',
-  },
-  implicit: {
-    name: '隐式 Agent',
-    channel: '内部队列（向显式 Agent 汇报）',
-    tools: ['file.read', 'file.write', 'file.edit', 'bash.exec', 'code.search', 'web.search', 'turn.end', 'comm.send', 'comm.inbox'],
-    patrolInterval: 5,
-    patrolPrompt: '巡检卡死执行槽位与 10 次暂态重试队列。',
-  },
-  memory: {
-    name: '记忆 Agent',
-    channel: '独立记忆通道（等待用户裁决）',
-    tools: ['comm.send', 'comm.inbox', 'board.read'],
-    patrolInterval: 60,
-    patrolPrompt: '巡检本工作区未审记忆去重与冲突发现。',
-  },
-};
-
 function makeAgent(projId: string, role: ConsoleAgentRole, live: boolean): AgentInstanceState {
-  const m = ROLE_META[role];
+  const m = AGENT_TEMPLATE_TABLE[role];
   return {
     key: `${projId}:${role}`,
     role,
     name: m.name,
     live,
-    reportChannel: m.channel,
-    allowedTools: [...m.tools],
+    reportChannel: m.reportChannel,
+    allowedTools: [...m.allowedTools],
     patrol: {
       enabled: true,
       intervalMinutes: m.patrolInterval,
@@ -368,8 +338,48 @@ export class WorkspaceStore {
     };
   }
 
+  private agentDataDir(agentKey: string): string {
+    const found = this.findAgent(agentKey);
+    if (found) {
+      const isGlobal = this.registry.globalProjects.some((p) => p.id === found.project.id);
+      const projKey = isGlobal ? `global-${found.project.id}` : toProjectKey(found.project.cwd);
+      return join(this.dataRoot, 'sessions', projKey, 'agents', found.agent.role);
+    }
+    return join(this.dataRoot, 'agents', agentKey.replace(/[^a-zA-Z0-9_-]/g, '_'));
+  }
+
+  sessionPath(agentKey: string): string {
+    const target = join(this.agentDataDir(agentKey), 'session.jsonl');
+    const legacy = join(this.dataRoot, 'agents', agentKey.replace(/[^a-zA-Z0-9_-]/g, '_'), 'session.jsonl');
+    if (!existsSync(target) && existsSync(legacy)) return legacy;
+    return target;
+  }
+
   inboxPath(agentKey: string): string {
-    return join(this.dataRoot, 'agents', agentKey.replace(/[^a-zA-Z0-9_-]/g, '_'), 'inbox.jsonl');
+    const target = join(this.agentDataDir(agentKey), 'inbox.jsonl');
+    const legacy = join(this.dataRoot, 'agents', agentKey.replace(/[^a-zA-Z0-9_-]/g, '_'), 'inbox.jsonl');
+    if (!existsSync(target) && existsSync(legacy)) return legacy;
+    return target;
+  }
+
+  addBoardItem(agentKey: string, item: string): ProjectNode {
+    const found = this.findAgent(agentKey);
+    if (!found) throw new Error(`unknown agent: ${agentKey}`);
+    const trimmed = item.trim();
+    if (!trimmed) throw new Error('board item is required');
+    found.project.todos.push(trimmed);
+    this.save();
+    return found.project;
+  }
+
+  addTicket(agentKey: string, ticket: string): ProjectNode {
+    const found = this.findAgent(agentKey);
+    if (!found) throw new Error(`unknown agent: ${agentKey}`);
+    const trimmed = ticket.trim();
+    if (!trimmed) throw new Error('ticket is required');
+    found.project.tickets.push(trimmed);
+    this.save();
+    return found.project;
   }
 
   readInbox(agentKey: string, limit = 50): unknown[] {

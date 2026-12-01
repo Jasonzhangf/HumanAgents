@@ -8,6 +8,7 @@ import {
   analyzeTaskBlocker,
   anthropicCodecOp,
   buildTaskContract,
+  composeAgentSystemPrompt,
   createKernelHttpServer,
   JsonlStore,
   resolveKernelConfig,
@@ -15,6 +16,7 @@ import {
   responsesCodecOp,
   runToolOperator,
   sendAgentMessage,
+  SHARED_AGENT_BASE_PROMPT,
   TaskRunner,
   type ModelEvent,
   type ModelRequest,
@@ -269,7 +271,7 @@ test('turn.end supports compressed checkpoint, rollback with failedAttempt memor
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
       modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
         const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
-        if (sys.includes('Explicit Brain')) {
+        if (sys.includes('Explicit Brain') || sys.includes('Convert the directive into')) {
           yield { type: 'completed', text: JSON.stringify({ kind: 'dispatch', title: 'Rollback Test', directive: 'Try and rollback once' }), toolCalls: [] };
           return;
         }
@@ -445,7 +447,7 @@ test('Checkpoint pruning on rollback, malformed tool JSON hint, auto blocker rec
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
       modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
         const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
-        if (sys.includes('Explicit Brain')) {
+        if (sys.includes('Explicit Brain') || sys.includes('Convert the directive into')) {
           yield { type: 'completed', text: JSON.stringify({ kind: 'dispatch', title: 'AutoRecover', directive: 'Recover from max rounds' }), toolCalls: [] };
           return;
         }
@@ -565,5 +567,49 @@ test('Control layout defaults CEO agentCwd to dataRoot and restores legacy sessi
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(existingWs, { recursive: true, force: true });
+  }
+});
+
+test('Shared AgentTemplate prompt composition and session/board/ticket local persistence survive restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-session-persist-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-ws-persist-'));
+  try {
+    for (const role of ['ceo', 'explicit', 'implicit', 'memory'] as const) {
+      const prompt = composeAgentSystemPrompt(role, 'execution');
+      assert.ok(prompt.includes(SHARED_AGENT_BASE_PROMPT));
+    }
+    assert.notEqual(composeAgentSystemPrompt('explicit', 'execution'), composeAgentSystemPrompt('implicit', 'execution'));
+
+    const runner1 = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (): AsyncGenerator<ModelEvent> {
+        yield { type: 'completed', text: JSON.stringify({ kind: 'answer', answer: 'persisted-ok' }), toolCalls: [] };
+      },
+    });
+    const ws = runner1.workspaces.createWorkspace({ name: 'PersistApp', cwd: wsDir });
+    const explicitKey = `${ws.projects[0]!.id}:explicit`;
+    await runner1.receiveExplicitInput('hello?', { agentKey: explicitKey });
+    runner1.workspaces.addBoardItem(explicitKey, '持久化待办');
+    runner1.workspaces.addTicket(explicitKey, 'TK-PERSIST');
+
+    const sessionFile = runner1.workspaces.sessionPath(explicitKey);
+    assert.ok(sessionFile.includes(join('sessions', wsDir.replace(/[^a-zA-Z0-9._-]/g, '-'), 'agents', 'explicit', 'session.jsonl')));
+    assert.equal(existsSync(sessionFile), true);
+
+    const runner2 = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+    });
+    const history = runner2.readChatHistory(50, explicitKey);
+    assert.ok(history.length >= 2);
+    const proj = runner2.workspaces.findAgent(explicitKey)!.project;
+    assert.ok(proj.todos.includes('持久化待办'));
+    assert.ok(proj.tickets.includes('TK-PERSIST'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
   }
 });

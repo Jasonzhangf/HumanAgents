@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition } from './config-table.js';
+import { composeAgentSystemPrompt, MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition } from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
 import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { anthropicCodecOp } from './operators/anthropic-codec.js';
@@ -187,7 +187,7 @@ export class TaskRunner {
 
   private sessionFilePath(agentKey?: string): string {
     if (!agentKey) return this.chatFilePath;
-    return join(this.options.dataRoot, 'agents', agentKey.replace(/[^a-zA-Z0-9_-]/g, '_'), 'session.jsonl');
+    return this.workspaces.sessionPath(agentKey);
   }
 
   readChatHistory(limit = 200, agentKey?: string): JournalEntry[] {
@@ -236,12 +236,15 @@ export class TaskRunner {
     }
 
     const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
+    const agentRole = agentKey ? (this.workspaces.findAgent(agentKey)?.agent.role ?? 'explicit') : 'explicit';
+    const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake');
     const decision = await runWithRetry(
       async () => {
         try {
           return await intakeOp({
             text,
             endpoint,
+            systemPrompt: intakePrompt,
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
           });
@@ -574,15 +577,14 @@ export class TaskRunner {
       }
     }
 
+    const execRole = snap.agentKey ? (this.workspaces.findAgent(snap.agentKey)?.agent.role ?? 'implicit') : 'implicit';
+    const sysContent = composeAgentSystemPrompt(
+      execRole,
+      'execution',
+      checkpointLines.length > 0 ? checkpointLines.join('\n') : undefined,
+    );
     const messages: ModelMessage[] = [
-      {
-        role: 'system',
-        content: [
-          'You are HumanAgent execution worker. Complete the task concisely using tools when needed.',
-          'Call turn.end when finishing a turn with a compressed checkpoint summary (and rollback directive if rolling back).',
-          ...(checkpointLines.length > 0 ? ['\n' + checkpointLines.join('\n')] : []),
-        ].join('\n'),
-      },
+      { role: 'system', content: sysContent },
       { role: 'user', content: snap.directive },
     ];
 
