@@ -209,10 +209,10 @@ export class TaskRunner {
 
   async receiveExplicitInput(
     text: string,
-    options?: { readonly taskId?: string; readonly agentKey?: string },
+    options?: { readonly taskId?: string; readonly agentKey?: string; readonly mode?: 'auto' | 'steer' | 'queue' },
   ): Promise<{
     readonly interactionId: string;
-    readonly decision: ExplicitIntakeDecision | { readonly kind: 'resumed'; readonly taskId: string };
+    readonly decision: ExplicitIntakeDecision | { readonly kind: 'resumed' | 'steered'; readonly taskId: string };
     readonly task?: TaskSnapshot & { readonly semanticStage: string };
   }> {
     const interactionId = `interaction-${randomUUID().slice(0, 8)}`;
@@ -225,6 +225,7 @@ export class TaskRunner {
         workspaceCwd = found.project.cwd;
       }
     }
+    const priorHistory = this.readChatHistory(12, agentKey);
     this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
 
     if (options?.taskId && this.tasks.get(options.taskId)?.status === 'waiting') {
@@ -237,9 +238,25 @@ export class TaskRunner {
       };
     }
 
+    const activeTask = this.findActiveTaskForAgent(agentKey);
+    if (activeTask && options?.mode === 'steer') {
+      await this.stop(activeTask.taskId, 'steered');
+      const resumed = this.resumeTask(activeTask.taskId, text);
+      this.appendChat('system', `已执行 Steering 转向，任务 ${activeTask.taskId} 保留检查点并按新指令继续`, { taskId: activeTask.taskId }, agentKey);
+      return {
+        interactionId,
+        decision: { kind: 'steered', taskId: activeTask.taskId },
+        task: { ...resumed, semanticStage: this.getSemanticStage(resumed.taskId) },
+      };
+    }
+
     const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
     const agentRole = agentKey ? (this.workspaces.findAgent(agentKey)?.agent.role ?? 'explicit') : 'explicit';
-    const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake');
+    const sessionCkpts = this.buildSessionCheckpointSummary(agentKey);
+    const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake', sessionCkpts);
+    const historyMessages = priorHistory
+      .filter((e) => (e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string')
+      .map((e) => ({ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }));
     const decision = await runWithRetry(
       async () => {
         try {
@@ -247,6 +264,7 @@ export class TaskRunner {
             text,
             endpoint,
             systemPrompt: intakePrompt,
+            historyMessages,
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
           });
@@ -282,7 +300,8 @@ export class TaskRunner {
       this.enqueue(created.taskId);
       const task = this.getTask(created.taskId)!;
       const targetLabel = execAgentKey && execAgentKey !== agentKey ? '隐式 Agent' : '当前 Agent';
-      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并派发至${targetLabel}执行：${task.title}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
+      const queuedNote = activeTask ? '（当前有任务运行，已进入队列等待）' : '';
+      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并派发至${targetLabel}执行：${task.title}${queuedNote}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
       return { interactionId, decision, task };
     }
     if (decision.kind === 'relay') {
@@ -367,6 +386,60 @@ export class TaskRunner {
     return this.tasks.get(taskId)!;
   }
 
+  resumeTask(taskId: string, guidance?: string): TaskSnapshot {
+    const snap = this.tasks.get(taskId);
+    if (!snap) throw new Error(`unknown task: ${taskId}`);
+    if (guidance && guidance.trim()) {
+      return this.appendInput(taskId, guidance.trim());
+    }
+    this.emit(taskId, 'task.resumed', { fromCheckpointId: snap.checkpoint?.checkpointId ?? null });
+    if (!this.active.has(taskId)) this.enqueue(taskId);
+    return this.tasks.get(taskId)!;
+  }
+
+  restartTask(taskId: string): TaskSnapshot {
+    const snap = this.tasks.get(taskId);
+    if (!snap) throw new Error(`unknown task: ${taskId}`);
+    return this.createTask({
+      title: snap.title,
+      directive: snap.directive,
+      agentKey: snap.agentKey,
+      workspaceCwd: snap.workspaceCwd,
+      autoDispatch: true,
+    });
+  }
+
+  private findActiveTaskForAgent(agentKey?: string): TaskSnapshot | undefined {
+    if (!agentKey) return undefined;
+    const siblingImplicit = agentKey.endsWith(':explicit') ? agentKey.replace(/:explicit$/, ':implicit') : undefined;
+    for (const id of this.active) {
+      const t = this.tasks.get(id);
+      if (t && (t.agentKey === agentKey || (siblingImplicit && t.agentKey === siblingImplicit))) {
+        return t;
+      }
+    }
+    return undefined;
+  }
+
+  private buildSessionCheckpointSummary(agentKey?: string, excludeTaskId?: string): string | undefined {
+    if (!agentKey) return undefined;
+    const siblingExplicit = agentKey.endsWith(':implicit') ? agentKey.replace(/:implicit$/, ':explicit') : undefined;
+    const siblingImplicit = agentKey.endsWith(':explicit') ? agentKey.replace(/:explicit$/, ':implicit') : undefined;
+    const related = this.listTasks()
+      .filter((t) => t.taskId !== excludeTaskId && (t.agentKey === agentKey || (siblingExplicit && t.agentKey === siblingExplicit) || (siblingImplicit && t.agentKey === siblingImplicit)))
+      .slice(0, 5);
+    const ckptLines = related
+      .filter((t) => t.checkpoint)
+      .map((t) => `- [${t.taskId}/${t.checkpoint!.outcome}] ${t.title}: ${t.checkpoint!.compressed?.summary ?? t.checkpoint!.summary}`);
+    const recentMsgs = this.readChatHistory(8, siblingExplicit ?? agentKey)
+      .filter((e) => (e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string')
+      .map((e) => `${e.data.role}: ${String(e.data.content).slice(0, 200)}`);
+    const sections: string[] = [];
+    if (ckptLines.length > 0) sections.push('Prior Session Checkpoints:\n' + ckptLines.join('\n'));
+    if (recentMsgs.length > 0) sections.push('Recent Session History:\n' + recentMsgs.join('\n'));
+    return sections.length > 0 ? sections.join('\n\n') : undefined;
+  }
+
   async stop(taskId: string, reason = 'operator-stop'): Promise<TaskSnapshot> {
     const snap = this.tasks.get(taskId);
     if (!snap) throw new Error(`unknown task: ${taskId}`);
@@ -375,11 +448,13 @@ export class TaskRunner {
 
     const scope = this.scopes.get(taskId);
     if (scope) {
+      this.scopes.delete(taskId);
       const cleanupErrors = await scope.abortAndDispose(reason);
       if (cleanupErrors.length > 0) {
         this.emit(taskId, 'task.error', { code: 'stop.cleanup', message: cleanupErrors.join('; '), retryable: false });
       }
     }
+    this.active.delete(taskId);
     if (this.tasks.get(taskId)?.status !== 'stopped') {
       const current = this.tasks.get(taskId)!;
       commitCheckpoint(this.store, taskId, {
@@ -395,10 +470,19 @@ export class TaskRunner {
 
   private drainQueue(): void {
     while (this.active.size < this.maxConcurrent && this.queue.length > 0) {
-      const taskId = this.queue.shift()!;
+      const nextIdx = this.queue.findIndex((id) => {
+        const agentKey = this.tasks.get(id)?.agentKey;
+        if (!agentKey) return true;
+        for (const activeId of this.active) {
+          if (this.tasks.get(activeId)?.agentKey === agentKey) return false;
+        }
+        return true;
+      });
+      if (nextIdx < 0) break;
+      const [taskId] = this.queue.splice(nextIdx, 1);
+      if (!taskId) break;
       this.active.add(taskId);
       void this.runTask(taskId).finally(() => {
-        this.active.delete(taskId);
         this.drainQueue();
       });
     }
@@ -572,7 +656,10 @@ export class TaskRunner {
     } finally {
       this.phases.delete(taskId);
       await scope.dispose();
-      if (this.scopes.get(taskId) === scope) this.scopes.delete(taskId);
+      if (this.scopes.get(taskId) === scope) {
+        this.scopes.delete(taskId);
+        this.active.delete(taskId);
+      }
     }
   }
 
@@ -596,10 +683,15 @@ export class TaskRunner {
     }
 
     const execRole = snap.agentKey ? (this.workspaces.findAgent(snap.agentKey)?.agent.role ?? 'implicit') : 'implicit';
+    const sessionCtx = this.buildSessionCheckpointSummary(snap.agentKey, taskId);
+    const extraParts = [
+      ...(sessionCtx ? [sessionCtx] : []),
+      ...(checkpointLines.length > 0 ? [checkpointLines.join('\n')] : []),
+    ];
     const sysContent = composeAgentSystemPrompt(
       execRole,
       'execution',
-      checkpointLines.length > 0 ? checkpointLines.join('\n') : undefined,
+      extraParts.length > 0 ? extraParts.join('\n\n') : undefined,
     );
     const messages: ModelMessage[] = [
       { role: 'system', content: sysContent },

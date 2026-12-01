@@ -165,7 +165,8 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         if (!text) return json(res, 400, { error: 'input is required' });
         const taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : undefined;
         const agentKey = typeof body.agentKey === 'string' && body.agentKey.trim() ? body.agentKey.trim() : undefined;
-        const result = await runner.receiveExplicitInput(text, { taskId, agentKey });
+        const mode = body.mode === 'steer' || body.mode === 'queue' ? body.mode : 'auto';
+        const result = await runner.receiveExplicitInput(text, { taskId, agentKey, mode });
         return json(res, 200, result);
       }
       if (path === '/api/events' && method === 'GET') {
@@ -222,6 +223,17 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (stopMatch && method === 'POST') {
         const task = await runner.stop(decodeURIComponent(stopMatch[1]!));
         return json(res, 200, { task });
+      }
+      const resumeMatch = /^\/api\/tasks\/([^/]+)\/resume$/.exec(path);
+      if (resumeMatch && method === 'POST') {
+        const body = await readBody(req);
+        const task = runner.resumeTask(decodeURIComponent(resumeMatch[1]!), typeof body.input === 'string' ? body.input : undefined);
+        return json(res, 200, { task });
+      }
+      const startMatch = /^\/api\/tasks\/([^/]+)\/start$/.exec(path);
+      if (startMatch && method === 'POST') {
+        const task = runner.restartTask(decodeURIComponent(startMatch[1]!));
+        return json(res, 201, { task });
       }
       const releaseMatch = /^\/api\/tasks\/([^/]+)\/release$/.exec(path);
       if (releaseMatch && method === 'POST') {

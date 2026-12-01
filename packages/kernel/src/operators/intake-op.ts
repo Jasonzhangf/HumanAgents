@@ -19,6 +19,7 @@ export async function intakeOp(input: {
   readonly text: string;
   readonly endpoint: ModelEndpointConfig;
   readonly systemPrompt?: string;
+  readonly historyMessages?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
   readonly signal?: AbortSignal;
   readonly modelStreamer?: (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 }): Promise<ExplicitIntakeDecision> {
@@ -26,6 +27,7 @@ export async function intakeOp(input: {
     endpoint: input.endpoint,
     messages: [
       { role: 'system', content: input.systemPrompt ?? INTAKE_SYSTEM_PROMPT },
+      ...(input.historyMessages ?? []),
       { role: 'user', content: input.text },
     ],
     stream: false,

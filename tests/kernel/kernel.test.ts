@@ -725,3 +725,92 @@ test('Sandbox config and tool-ops enforce symlink containment, control protectio
     rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('Session history + checkpoint context continuity, resume/start after stop, steering, and per-agent queue', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-ctx-resume-steer-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-ctx-ws-'));
+  try {
+    let sawHistoryInIntake = false;
+    let sawPriorCkptInExec = false;
+    let sawSteerInput = false;
+    let firstStopResolved = false;
+
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
+        const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+        if (sys.includes('Decide how to handle the user input')) {
+          if (req.messages.some((m) => m.role === 'assistant' && m.content.includes('first-qa-reply'))) {
+            sawHistoryInIntake = true;
+          }
+          const payload = lastUser.includes('?')
+            ? JSON.stringify({ kind: 'answer', answer: 'first-qa-reply' })
+            : JSON.stringify({ kind: 'dispatch', title: lastUser.slice(0, 20), directive: lastUser });
+          yield { type: 'completed', text: payload, toolCalls: [] };
+          return;
+        }
+        if (sys.includes('Prior Session Checkpoints:')) sawPriorCkptInExec = true;
+        if (req.messages.some((m) => m.role === 'user' && m.content.includes('steer-to-new-goal'))) {
+          sawSteerInput = true;
+          yield { type: 'completed', text: 'steered-done', toolCalls: [] };
+          return;
+        }
+        if (lastUser.includes('hang-until-stopped') && !firstStopResolved) {
+          firstStopResolved = true;
+          await new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
+          return;
+        }
+        yield { type: 'completed', text: `done:${lastUser}`, toolCalls: [] };
+      },
+    });
+
+    const agentKey = 'gp-mvp:ceo';
+    // 1. First QA + second QA checks session history continuity
+    await runner.receiveExplicitInput('what is alpha?', { agentKey });
+    await runner.receiveExplicitInput('follow up?', { agentKey });
+    assert.equal(sawHistoryInIntake, true);
+
+    // 2. First task commits checkpoint; second task sees Prior Session Checkpoints
+    const d1 = await runner.receiveExplicitInput('run task one', { agentKey });
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(d1.task!.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const d2 = await runner.receiveExplicitInput('run task two', { agentKey });
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(d2.task!.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(sawPriorCkptInExec, true);
+
+    // 3. Stop + Resume (checkpoint continuation) + Start (fresh task)
+    const d3 = await runner.receiveExplicitInput('hang-until-stopped', { agentKey });
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(d3.task!.taskId)?.status === 'running') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const steered = await runner.receiveExplicitInput('steer-to-new-goal', { agentKey, mode: 'steer' });
+    assert.equal(steered.decision.kind, 'steered');
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(d3.task!.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(sawSteerInput, true);
+    assert.equal(runner.getTask(d3.task!.taskId)?.output, 'steered-done');
+
+    // Restart creates a fresh taskId
+    const restarted = runner.restartTask(d3.task!.taskId);
+    assert.notEqual(restarted.taskId, d3.task!.taskId);
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(restarted.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(runner.getTask(restarted.taskId)?.status, 'succeeded');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

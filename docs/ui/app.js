@@ -113,6 +113,7 @@ function renderTasks() {
         </div>`
       : '';
     const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
+    const canResume = ['stopped', 'blocked', 'failed'].includes(t.status);
     return `
       <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
         <div class="task-head">
@@ -127,6 +128,7 @@ function renderTasks() {
           <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
           <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
           ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
+          ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
         </div>
       </article>
     `;
@@ -208,6 +210,8 @@ function renderView() {
     : 'Debug · 上下文分层就绪';
   renderChat(agent);
   renderTasks();
+  const hasRunning = state.tasks.some((t) => t.status === 'running');
+  document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
 }
 
 function parseTraceSemantic(entry) {
@@ -457,6 +461,19 @@ for (const b of document.querySelectorAll('.tool-tab')) {
   });
 }
 
+document.getElementById('steer-btn')?.addEventListener('click', async () => {
+  const input = chatInput.value.trim();
+  if (!input) return;
+  chatInput.value = '';
+  const { agent } = findCurrentSelection();
+  await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input, mode: 'steer', ...(agent ? { agentKey: agent.key } : {}) }),
+  });
+  await refreshAll();
+});
+
 chatForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = chatInput.value.trim();
@@ -520,6 +537,18 @@ document.addEventListener('click', async (e) => {
   const stopBtn = e.target.closest('button[data-stop-task]');
   if (stopBtn) {
     await fetch(`/api/tasks/${encodeURIComponent(stopBtn.getAttribute('data-stop-task'))}/stop`, { method: 'POST' });
+    await refreshAll();
+    return;
+  }
+  const resumeBtn = e.target.closest('button[data-resume-task]');
+  if (resumeBtn) {
+    await fetch(`/api/tasks/${encodeURIComponent(resumeBtn.getAttribute('data-resume-task'))}/resume`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    await refreshAll();
+    return;
+  }
+  const startBtn = e.target.closest('button[data-start-task]');
+  if (startBtn) {
+    await fetch(`/api/tasks/${encodeURIComponent(startBtn.getAttribute('data-start-task'))}/start`, { method: 'POST' });
     await refreshAll();
     return;
   }
