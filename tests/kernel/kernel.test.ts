@@ -460,12 +460,17 @@ test('Checkpoint pruning on rollback, malformed tool JSON hint, auto blocker rec
           return;
         }
         round += 1;
-        if (round <= 20) {
+        if (round === 1) {
+          yield { type: 'tool_call', call: { callId: 'r-1', name: 'turn.end', arguments: { outcome: 'blocked', summary: 'max tool rounds in turn 1' } } };
+          yield { type: 'completed', text: '', toolCalls: [{ callId: 'r-1', name: 'turn.end', arguments: { outcome: 'blocked', summary: 'max tool rounds in turn 1' } }] };
+          return;
+        }
+        assert.ok(sys.includes('Failed Attempt Memories'));
+        if (round <= 26) {
           yield { type: 'tool_call', call: { callId: `r-${round}`, name: 'file.read', arguments: { path: 'missing.txt' } } };
           yield { type: 'completed', text: '', toolCalls: [{ callId: `r-${round}`, name: 'file.read', arguments: { path: 'missing.txt' } }] };
           return;
         }
-        assert.ok(sys.includes('Failed Attempt Memories'));
         yield { type: 'completed', text: 'auto-recovered-ok', toolCalls: [] };
       },
     });

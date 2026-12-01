@@ -699,8 +699,7 @@ export class TaskRunner {
     const messages: ModelMessage[] = this.buildModelContext(taskId, snap);
 
     try {
-      for (let round = 0; round < 20; round++) {
-        if (scope.aborted) break;
+      while (!scope.aborted) {
         this.phases.set(taskId, 'model');
         const result = await runWithRetry(
           async () => this.invokeModel(ctx, { endpoint, messages, tools, signal: scope.signal }),
@@ -803,14 +802,6 @@ export class TaskRunner {
           }
           messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
         }
-      }
-      if (!scope.aborted) {
-        this.checkpoint(taskId, {
-          outcome: 'blocked',
-          summary: 'max tool rounds reached',
-          turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
-          recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
-        });
       }
     } catch (error) {
       if (scope.aborted) {
