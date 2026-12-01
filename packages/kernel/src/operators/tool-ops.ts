@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
 import type { OperatorContext, SandboxConfig, ToolCall, ToolDefinition, ToolResult } from '../types.js';
+import { buildLineDiff, resolveToolSemantic } from './tool-semantics.js';
 
 const BASELINE_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'USER', 'SHELL'] as const;
 const PROTECTED_CONTROL_NAMES = new Set(['internal.toml', 'config.toml']);
@@ -164,6 +165,7 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
   const started = Date.now();
   try {
     let output: string;
+    let diff: string | undefined;
     if (call.name === 'file.read') {
       const { target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), false, ctx.sandbox?.extraAllowedPaths);
       output = await readFile(target, 'utf8');
@@ -171,18 +173,27 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.write');
       const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true, ctx.sandbox?.extraAllowedPaths);
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, String(args.content ?? ''), 'utf8');
-      output = `wrote ${relative(realRoot, target)}`;
+      const previousContent = existsSync(target) ? await readFile(target, 'utf8').catch(() => '') : '';
+      const nextContent = String(args.content ?? '');
+      await writeFile(target, nextContent, 'utf8');
+      const relPath = relative(realRoot, target);
+      diff = buildLineDiff(previousContent, nextContent, relPath);
+      output = `wrote ${relPath}`;
     } else if (call.name === 'file.edit') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.edit');
       const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true, ctx.sandbox?.extraAllowedPaths);
       const current = await readFile(target, 'utf8');
       const needle = String(args.target ?? '');
       if (!current.includes(needle)) {
-        return { callId: call.callId, name: call.name, ok: false, output: `target not found in ${args.path}` };
+        const errOut = `target not found in ${args.path}`;
+        const errSemantic = resolveToolSemantic({ name: call.name, arguments: args, output: errOut, ok: false });
+        return { callId: call.callId, name: call.name, ok: false, output: errOut, semantic: errSemantic };
       }
-      await writeFile(target, current.replace(needle, String(args.replacement ?? '')), 'utf8');
-      output = `edited ${relative(realRoot, target)}`;
+      const nextContent = current.replace(needle, String(args.replacement ?? ''));
+      await writeFile(target, nextContent, 'utf8');
+      const relPath = relative(realRoot, target);
+      diff = buildLineDiff(current, nextContent, relPath);
+      output = `edited ${relPath}`;
     } else if (call.name === 'bash.exec') {
       const mode = ctx.sandbox?.mode ?? 'workspace-write';
       if (mode === 'read-only') throw new Error('sandbox: read-only mode forbids bash.exec');
@@ -226,11 +237,13 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
     } else {
       return { callId: call.callId, name: call.name, ok: false, output: `unknown tool: ${call.name}` };
     }
+    const semantic = resolveToolSemantic({ name: call.name, arguments: args, output, ok: true, ...(diff ? { diff } : {}) });
     ctx.trace('tool.completed', { callId: call.callId, name: call.name, ok: true, durationMs: Date.now() - started });
-    return { callId: call.callId, name: call.name, ok: true, output };
+    return { callId: call.callId, name: call.name, ok: true, output, semantic };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const semantic = resolveToolSemantic({ name: call.name, arguments: args, output: message, ok: false });
     ctx.trace('tool.completed', { callId: call.callId, name: call.name, ok: false, error: message, durationMs: Date.now() - started });
-    return { callId: call.callId, name: call.name, ok: false, output: message };
+    return { callId: call.callId, name: call.name, ok: false, output: message, semantic };
   }
 }

@@ -25,6 +25,8 @@ import type {
   TaskSnapshot,
   TaskStatus,
   ToolCall,
+  ToolCategory,
+  ToolSemantic,
 } from './types.js';
 
 export type ModelStreamer = (req: ModelRequest) => AsyncGenerator<ModelEvent>;
@@ -399,6 +401,12 @@ export class TaskRunner {
     readonly status: 'running' | 'done' | 'failed';
     readonly title: string;
     readonly action: string;
+    readonly category?: ToolCategory;
+    readonly targetPath?: string;
+    readonly summary?: string;
+    readonly diff?: string;
+    readonly preview?: string;
+    readonly output?: string;
     readonly durationMs?: number;
   }> {
     const snap = this.tasks.get(taskId);
@@ -410,6 +418,12 @@ export class TaskRunner {
       status: 'running' | 'done' | 'failed';
       title: string;
       action: string;
+      category?: ToolCategory;
+      targetPath?: string;
+      summary?: string;
+      diff?: string;
+      preview?: string;
+      output?: string;
       durationMs?: number;
     }> = [];
     const toolByCallId = new Map<string, number>();
@@ -428,26 +442,37 @@ export class TaskRunner {
           title: '发出请求等待响应',
           action: `调用 ${String(d.model ?? '模型')}（${Number(d.messageCount ?? 0)} 条上下文）`,
         });
-      } else if (e.kind === 'tool.completed') {
+      } else if (e.kind === 'tool.completed' || e.kind === 'tool.result') {
         const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
         if (prevModel) prevModel.status = 'done';
         const callId = String(d.callId ?? '');
         const ok = d.ok !== false;
-        const sem = (d.semantic as { title?: string; action?: string } | undefined) ?? resolveToolSemantic({
+        const sem = (d.semantic as Partial<ToolSemantic> | undefined) ?? resolveToolSemantic({
           name: String(d.name ?? ''),
+          output: typeof d.output === 'string' ? d.output : undefined,
           ok,
         });
-        const idx = toolByCallId.get(callId);
+        const idx = callId ? toolByCallId.get(callId) : undefined;
         const stepObj = {
           seq: e.seq,
           ts: e.ts,
           status: (ok ? 'done' : 'failed') as 'done' | 'failed',
           title: sem.title || '执行工具',
           action: sem.action || String(d.name ?? ''),
+          ...(sem.category ? { category: sem.category } : {}),
+          ...(sem.targetPath ? { targetPath: sem.targetPath } : {}),
+          ...(sem.summary ? { summary: sem.summary } : {}),
+          ...(sem.diff ? { diff: sem.diff } : {}),
+          ...(sem.preview ? { preview: sem.preview } : {}),
+          ...(typeof d.output === 'string' && d.output.trim() ? { output: d.output.slice(0, 600) } : {}),
           durationMs: typeof d.durationMs === 'number' ? d.durationMs : undefined,
         };
-        if (idx !== undefined) steps[idx] = stepObj;
-        else steps.push(stepObj);
+        if (idx !== undefined) {
+          steps[idx] = { ...steps[idx]!, ...stepObj };
+        } else {
+          if (callId) toolByCallId.set(callId, steps.length);
+          steps.push(stepObj);
+        }
       } else if (e.kind === 'tool.turn_end') {
         const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
         if (prevModel) prevModel.status = 'done';
@@ -791,7 +816,7 @@ export class TaskRunner {
           const callSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
           this.emit(taskId, 'tool.call', { callId: call.callId, name: call.name, arguments: call.arguments, semantic: callSemantic });
           const toolResult = await runToolOperator(ctx, call);
-          const resultSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments, output: toolResult.output, ok: toolResult.ok });
+          const resultSemantic = toolResult.semantic ?? resolveToolSemantic({ name: call.name, arguments: call.arguments, output: toolResult.output, ok: toolResult.ok });
           ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500), semantic: resultSemantic });
           this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, output: toolResult.output.slice(0, 4000), semantic: resultSemantic });
           if (!toolResult.ok && toolResult.output.startsWith('SANDBOX_PATH_APPROVAL_REQUIRED: ') && snap.agentKey) {

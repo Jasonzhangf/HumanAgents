@@ -891,3 +891,66 @@ test('CEO independence, session remove/fork/rerun from first input, and debug re
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('tool semantics classify read/write/search/command and produce real diffs for file.write and file.edit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-tool-sem-'));
+  try {
+    const ctx = {
+      taskId: 't-sem',
+      workspaceRoot: root,
+      signal: new AbortController().signal,
+      trace: () => {},
+      emit: () => {},
+      registerCleanup: () => {},
+    };
+
+    const writeNew = await runToolOperator(ctx, {
+      callId: 'c1',
+      name: 'file.write',
+      arguments: { path: 'hello.txt', content: 'line1\nline2' },
+    });
+    assert.equal(writeNew.ok, true);
+    assert.equal(writeNew.semantic?.category, 'write');
+    assert.equal(writeNew.semantic?.targetPath, 'hello.txt');
+    assert.ok(writeNew.semantic?.diff?.includes('+ line1'));
+    assert.ok(writeNew.semantic?.diff?.includes('+ line2'));
+
+    const writeOverwrite = await runToolOperator(ctx, {
+      callId: 'c2',
+      name: 'file.write',
+      arguments: { path: 'hello.txt', content: 'line1\nline2-updated' },
+    });
+    assert.equal(writeOverwrite.ok, true);
+    assert.equal(writeOverwrite.semantic?.category, 'write');
+    assert.ok(writeOverwrite.semantic?.diff?.includes('- line2'));
+    assert.ok(writeOverwrite.semantic?.diff?.includes('+ line2-updated'));
+
+    const editRes = await runToolOperator(ctx, {
+      callId: 'c3',
+      name: 'file.edit',
+      arguments: { path: 'hello.txt', target: 'line1', replacement: 'line1-edited' },
+    });
+    assert.equal(editRes.ok, true);
+    assert.equal(editRes.semantic?.category, 'write');
+    assert.equal(editRes.semantic?.targetPath, 'hello.txt');
+    assert.ok(editRes.semantic?.diff?.includes('- line1'));
+    assert.ok(editRes.semantic?.diff?.includes('+ line1-edited'));
+
+    const readRes = await runToolOperator(ctx, {
+      callId: 'c4',
+      name: 'file.read',
+      arguments: { path: 'hello.txt' },
+    });
+    assert.equal(readRes.ok, true);
+    assert.equal(readRes.semantic?.category, 'read');
+    assert.equal(readRes.semantic?.targetPath, 'hello.txt');
+    assert.ok(readRes.semantic?.preview?.includes('line1-edited'));
+
+    assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'cat hello.txt' }, output: 'line1-edited', ok: true }).category, 'read');
+    assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'echo ok > out.txt' }, output: '', ok: true }).category, 'write');
+    assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'rg line1 .' }, output: 'hello.txt:1:line1', ok: true }).category, 'search');
+    assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'pnpm test' }, output: 'ok', ok: true }).category, 'command');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

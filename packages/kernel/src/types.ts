@@ -19,10 +19,16 @@ export interface JournalEntry<T = Record<string, unknown>> {
   readonly data: T;
 }
 
+export type ToolCategory = 'read' | 'write' | 'search' | 'command' | 'control';
+
 export interface ToolSemantic {
+  readonly category?: ToolCategory;
   readonly title: string;
   readonly action: string;
   readonly summary?: string;
+  readonly targetPath?: string;
+  readonly diff?: string;
+  readonly preview?: string;
 }
 
 export interface RollbackDirective {
@@ -102,6 +108,7 @@ export interface ToolResult {
   readonly name: string;
   readonly ok: boolean;
   readonly output: string;
+  readonly semantic?: ToolSemantic;
 }
 
 export interface ModelMessage {

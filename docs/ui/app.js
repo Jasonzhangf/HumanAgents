@@ -142,10 +142,29 @@ function renderTasks() {
     const stepsHtml = steps.length > 0
       ? `<div class="task-steps">${steps.map((s) => {
           const icon = s.status === 'running' ? '<span class="pulse-dot"></span>' : (s.status === 'failed' ? '<span>✕</span>' : '<span>✓</span>');
+          const stepCls = s.status === 'failed'
+            ? 'failed'
+            : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
           const timeHtml = s.status === 'running'
             ? `<span class="live-timer" data-started-at="${esc(s.ts)}">${formatElapsed(s.ts)}</span>`
             : (typeof s.durationMs === 'number' ? `<span>${s.durationMs}ms</span>` : '');
-          return `<div class="task-step ${esc(s.status)}"><span style="display:flex;align-items:center;gap:6px;">${icon}<span>${esc(s.title)} · ${esc(s.action)}</span></span>${timeHtml}</div>`;
+          const pathHtml = s.targetPath ? `<span class="task-step-path">${esc(s.targetPath)}</span>` : '';
+          const sumHtml = s.summary
+            ? `<div class="task-step-summary">${pathHtml ? `${pathHtml} · ` : ''}${esc(s.summary)}</div>`
+            : (pathHtml ? `<div class="task-step-summary">${pathHtml}</div>` : '');
+          const diffHtml = s.diff
+            ? `<details open><summary>文件变更 DIFF</summary><div class="diff-block">${String(s.diff).split('\n').map((line) => {
+                const cls = line.startsWith('+') && !line.startsWith('+++')
+                  ? 'diff-add'
+                  : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del' : 'diff-ctx');
+                return `<span class="${cls}">${esc(line)}</span>`;
+              }).join('')}</div></details>`
+            : '';
+          const previewText = s.preview || s.output;
+          const outHtml = !s.diff && previewText
+            ? `<details><summary>${s.category === 'read' ? '查看读取内容' : '查看输出'}</summary><pre>${esc(previewText)}</pre></details>`
+            : '';
+          return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${icon}<span>${esc(s.title)} · ${esc(s.action)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
         }).join('')}</div>`
       : '';
     const waitingHtml = t.status === 'waiting'
