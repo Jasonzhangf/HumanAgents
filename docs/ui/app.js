@@ -94,7 +94,18 @@ function renderChat(agent) {
   }
   chatFeedEl.innerHTML = state.messages.map((m) => {
     const role = m.data?.role || 'system';
-    return `<div class="msg ${esc(role)}">${esc(m.data?.content || '')}</div>`;
+    const content = m.data?.content || '';
+    const seq = m.seq;
+    const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
+    const actionsHtml = canAct
+      ? `<div class="msg-actions">
+          <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
+          <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
+          ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
+          <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
+        </div>`
+      : '';
+    return `<div class="msg ${esc(role)}"><div>${esc(content)}</div>${actionsHtml}</div>`;
   }).join('');
 }
 
@@ -251,20 +262,52 @@ async function openPanel(kind, taskId) {
   }
 
   if (kind === 'context') {
-    panelTitleEl.textContent = '上下文管理 · 分层解析';
-    if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">当前会话暂无任务上下文</div>'; return; }
-    const res = await fetch(`/api/tasks/${encodeURIComponent(targetTaskId)}/context`).then((r) => r.json());
-    const layers = Array.isArray(res.layers) ? res.layers : [];
-    panelContentEl.innerHTML = layers.map((l) => `
+    panelTitleEl.textContent = '上下文管理 · 请求与分层解析';
+    if (!agent) { panelContentEl.innerHTML = '<div class="msg system">当前未选中 Agent</div>'; return; }
+    const q = targetTaskId ? `?taskId=${encodeURIComponent(targetTaskId)}` : '';
+    const res = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/debug-context${q}`).then((r) => r.json());
+    const taskLayers = Array.isArray(res.taskLayers) ? res.taskLayers : [];
+    const requests = Array.isArray(res.requests) ? res.requests : [];
+    if (taskLayers.length === 0 && requests.length === 0) {
+      panelContentEl.innerHTML = '<div class="msg system">当前会话暂无请求或任务上下文</div>';
+      return;
+    }
+    const collapseBar = `<div style="display:flex;justify-content:flex-end;"><button type="button" class="subtle-btn" id="collapse-all-ctx-btn">全部折叠</button></div>`;
+    const taskLayersHtml = taskLayers.map((l) => `
       <div class="ctx-layer">
         <div class="ctx-head">
           <strong>#${l.order} ${esc(l.layer)}</strong>
           <span class="task-meta">${esc(l.role)} · ${l.bytes} B</span>
         </div>
         <div class="task-meta">${esc(l.summary)}</div>
-        <details><summary>展开内容</summary><pre>${esc(l.content)}</pre></details>
+        <details><summary>展开下一层内容</summary><pre>${esc(l.content)}</pre></details>
       </div>
     `).join('');
+    const reqsHtml = requests.slice().reverse().map((r, idx) => {
+      const d = r.data || {};
+      const rLayers = Array.isArray(d.layers) ? d.layers : [];
+      return `
+        <details class="ctx-req-node">
+          <summary>#${requests.length - idx} [${esc(d.phase || 'call')}] ${esc(d.model || '')} · ${rLayers.length} 层</summary>
+          <div class="ctx-req-body">
+            ${rLayers.map((l) => `
+              <details class="sub-card">
+                <summary>#${l.order} ${esc(l.layer)}（${esc(l.role)}）</summary>
+                <pre>${esc(l.content)}</pre>
+              </details>
+            `).join('')}
+            <details class="sub-card">
+              <summary>模型响应结果</summary>
+              <pre>${esc(d.response || '')}</pre>
+            </details>
+          </div>
+        </details>
+      `;
+    }).join('');
+    panelContentEl.innerHTML = collapseBar + taskLayersHtml + reqsHtml;
+    document.getElementById('collapse-all-ctx-btn')?.addEventListener('click', () => {
+      for (const d of panelContentEl.querySelectorAll('details')) d.open = false;
+    });
     return;
   }
 
@@ -560,6 +603,52 @@ document.addEventListener('click', async (e) => {
   const ckptBtn = e.target.closest('button[data-ckpt-task]');
   if (ckptBtn) {
     await openPanel('checkpoints', ckptBtn.getAttribute('data-ckpt-task'));
+    return;
+  }
+  const copyBtn = e.target.closest('button[data-copy-seq]');
+  if (copyBtn) {
+    const seq = Number(copyBtn.getAttribute('data-copy-seq'));
+    const msg = state.messages.find((m) => m.seq === seq);
+    if (msg?.data?.content && navigator.clipboard) {
+      await navigator.clipboard.writeText(String(msg.data.content)).catch(() => {});
+      copyBtn.textContent = '已复制';
+      setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
+    }
+    return;
+  }
+  const removeBtn = e.target.closest('button[data-remove-seq]');
+  if (removeBtn) {
+    const seq = Number(removeBtn.getAttribute('data-remove-seq'));
+    const { agent } = findCurrentSelection();
+    if (agent) {
+      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/remove`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) });
+      await refreshAll();
+    }
+    return;
+  }
+  const forkBtn = e.target.closest('button[data-fork-seq]');
+  if (forkBtn) {
+    const seq = Number(forkBtn.getAttribute('data-fork-seq'));
+    const { agent } = findCurrentSelection();
+    if (agent) {
+      const res = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/fork`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) }).then((r) => r.json());
+      if (res?.project?.id && res?.agentKey) {
+        state.projId = res.project.id;
+        state.agentKey = res.agentKey;
+        state.viewMode = 'agent';
+      }
+      await refreshAll();
+    }
+    return;
+  }
+  const rerunBtn = e.target.closest('button[data-rerun-seq]');
+  if (rerunBtn) {
+    const seq = Number(rerunBtn.getAttribute('data-rerun-seq'));
+    const { agent } = findCurrentSelection();
+    if (agent) {
+      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/rerun`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) });
+      await refreshAll();
+    }
   }
 });
 

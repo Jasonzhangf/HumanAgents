@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CheckpointData, FailedAttemptMemory, JournalEntry, TaskContract, TaskSnapshot, TaskStatus } from './types.js';
 
@@ -58,6 +58,14 @@ export class JsonlStore {
   tail<T = Record<string, unknown>>(filePath: string, limit = 100): JournalEntry<T>[] {
     const all = this.replay<T>(filePath);
     return limit > 0 && all.length > limit ? all.slice(-limit) : all;
+  }
+
+  replace<T = Record<string, unknown>>(filePath: string, entries: readonly JournalEntry<T>[]): void {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const body = entries.map((e) => JSON.stringify(e)).join('\n') + (entries.length > 0 ? '\n' : '');
+    writeFileSync(filePath, body, 'utf8');
+    const last = entries.at(-1);
+    this.seqs.set(filePath, last ? last.seq : 0);
   }
 
   listTaskIds(): string[] {

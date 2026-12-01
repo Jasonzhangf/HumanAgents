@@ -140,6 +140,39 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         });
         return json(res, 200, result);
       }
+      const agentSessionRemoveMatch = /^\/api\/agents\/([^/]+)\/session\/remove$/.exec(path);
+      if (agentSessionRemoveMatch && method === 'POST') {
+        const body = await readBody(req);
+        const key = decodeURIComponent(agentSessionRemoveMatch[1]!);
+        const messages = runner.removeSessionMessage(key, Number(body.seq));
+        return json(res, 200, { messages });
+      }
+      const agentSessionForkMatch = /^\/api\/agents\/([^/]+)\/session\/fork$/.exec(path);
+      if (agentSessionForkMatch && method === 'POST') {
+        const body = await readBody(req);
+        const key = decodeURIComponent(agentSessionForkMatch[1]!);
+        const forked = runner.forkSessionAt(key, Number(body.seq));
+        return json(res, 201, forked);
+      }
+      const agentSessionRerunMatch = /^\/api\/agents\/([^/]+)\/session\/rerun$/.exec(path);
+      if (agentSessionRerunMatch && method === 'POST') {
+        const body = await readBody(req);
+        const key = decodeURIComponent(agentSessionRerunMatch[1]!);
+        const result = await runner.rerunSessionFrom(key, Number(body.seq));
+        return json(res, 200, result);
+      }
+      const agentDebugCtxMatch = /^\/api\/agents\/([^/]+)\/debug-context$/.exec(path);
+      if (agentDebugCtxMatch && method === 'GET') {
+        const key = decodeURIComponent(agentDebugCtxMatch[1]!);
+        const taskId = url.searchParams.get('taskId') || undefined;
+        const siblingImplicit = key.endsWith(':explicit') ? key.replace(/:explicit$/, ':implicit') : undefined;
+        const requests = [
+          ...runner.getAgentDebugRequests(key, 20),
+          ...(siblingImplicit ? runner.getAgentDebugRequests(siblingImplicit, 20) : []),
+        ].sort((a, b) => a.ts.localeCompare(b.ts));
+        const taskLayers = taskId ? runner.getStructuredContext(taskId) : [];
+        return json(res, 200, { agentKey: key, taskId: taskId ?? null, requests, taskLayers });
+      }
       if (path === '/api/auth/session' && method === 'GET') {
         return json(res, 200, { authenticated: true, local: true });
       }

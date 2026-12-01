@@ -814,3 +814,56 @@ test('Session history + checkpoint context continuity, resume/start after stop, 
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('CEO independence, session remove/fork/rerun from first input, and debug request/response layers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-ceo-session-ops-'));
+  try {
+    let runCount = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+        runCount += 1;
+        yield { type: 'completed', text: JSON.stringify({ kind: 'answer', answer: `ans-${runCount}:${lastUser}` }), toolCalls: [] };
+      },
+    });
+
+    const reg = runner.workspaces.list();
+    assert.equal(reg.globalProjects.length, 1);
+    assert.equal(reg.workspaces.length, 0);
+
+    const ceoKey = 'gp-mvp:ceo';
+    await runner.receiveExplicitInput('first request?', { agentKey: ceoKey });
+    await runner.receiveExplicitInput('second request?', { agentKey: ceoKey });
+    const history1 = runner.readChatHistory(50, ceoKey);
+    const firstUser = history1.find((e) => e.data?.role === 'user')!;
+    const secondUser = [...history1].reverse().find((e) => e.data?.role === 'user')!;
+
+    // Fork at first user message -> independent CEO project with sliced history
+    const forked = runner.forkSessionAt(ceoKey, firstUser.seq);
+    assert.equal(forked.messages.length, 1);
+    assert.equal(runner.workspaces.list().globalProjects.length, 2);
+    assert.equal(runner.workspaces.list().workspaces.length, 0);
+
+    // Remove second user message
+    const afterRemove = runner.removeSessionMessage(ceoKey, secondUser.seq);
+    assert.equal(afterRemove.some((e) => e.seq === secondUser.seq), false);
+
+    // Re-run from first user input (recovers from earlier error in CEO session)
+    await runner.rerunSessionFrom(ceoKey, firstUser.seq);
+    const afterRerun = runner.readChatHistory(50, ceoKey);
+    assert.equal(afterRerun.length, 2);
+    assert.ok(String(afterRerun[1]?.data?.content).includes('ans-3:first request?'));
+
+    // Debug requests recorded with layered context
+    const debugReqs = runner.getAgentDebugRequests(ceoKey);
+    assert.ok(debugReqs.length >= 3);
+    const lastDbg = debugReqs.at(-1)!.data as { layers?: unknown[]; response?: string };
+    assert.ok(Array.isArray(lastDbg.layers) && lastDbg.layers.length >= 3);
+    assert.ok(typeof lastDbg.response === 'string' && lastDbg.response.includes('ans-3'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -155,7 +155,10 @@ export class WorkspaceStore {
   private mergeSessionWorkspaces(reg: WorkspaceRegistry, defaultCwd: string): boolean {
     const sessionRoot = join(this.dataRoot, 'sessions');
     if (!existsSync(sessionRoot)) return false;
-    const knownCwds = new Set(reg.workspaces.map((w) => w.cwd));
+    const knownCwds = new Set([
+      ...reg.globalProjects.map((p) => p.cwd),
+      ...reg.workspaces.map((w) => w.cwd),
+    ]);
     let changed = false;
     for (const entry of readdirSync(sessionRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -241,10 +244,11 @@ export class WorkspaceStore {
   createProject(scopeOrWsId: string, name: string): ProjectNode {
     const projId = `proj-${randomUUID().slice(0, 8)}`;
     if (scopeOrWsId === 'global') {
+      const ceoCwd = this.registry.globalProjects[0]?.cwd ?? join(this.dataRoot, 'global', projId);
       const proj: ProjectNode = {
         id: projId,
-        name: name.trim() || `全局项目 ${this.registry.globalProjects.length + 1}`,
-        cwd: join(this.dataRoot, 'global', projId),
+        name: name.trim() || `CEO 项目 ${this.registry.globalProjects.length + 1}`,
+        cwd: ceoCwd,
         bugs: ['暂无'],
         tickets: ['待建档'],
         todos: ['待拆解'],
@@ -419,6 +423,20 @@ export class WorkspaceStore {
       return ws.allowedPaths;
     }
     throw new Error('workspaceId or agentKey is required');
+  }
+
+  forkProjectFromAgent(agentKey: string): { readonly project: ProjectNode; readonly forkedAgentKey: string } {
+    const found = this.findAgent(agentKey);
+    if (!found) throw new Error(`unknown agent: ${agentKey}`);
+    const isGlobal = this.registry.globalProjects.some((p) => p.id === found.project.id);
+    if (isGlobal) {
+      const proj = this.createProject('global', `${found.project.name} (分支)`);
+      return { project: proj, forkedAgentKey: `${proj.id}:${found.agent.role}` };
+    }
+    const ws = this.registry.workspaces.find((w) => w.projects.some((p) => p.id === found.project.id));
+    if (!ws) throw new Error(`workspace not found for agent: ${agentKey}`);
+    const proj = this.createProject(ws.id, `${found.project.name} (分支)`);
+    return { project: proj, forkedAgentKey: `${proj.id}:${found.agent.role}` };
   }
 
   readInbox(agentKey: string, limit = 50): unknown[] {

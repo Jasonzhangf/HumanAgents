@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { composeAgentSystemPrompt, MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition } from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
 import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
@@ -192,6 +192,40 @@ export class TaskRunner {
     return this.workspaces.sessionPath(agentKey);
   }
 
+  private agentDebugTracePath(agentKey?: string): string {
+    return join(dirname(this.sessionFilePath(agentKey)), 'debug-requests.jsonl');
+  }
+
+  removeSessionMessage(agentKey: string | undefined, seq: number): JournalEntry[] {
+    const path = this.sessionFilePath(agentKey);
+    const next = this.store.replay(path).filter((e) => e.seq !== seq);
+    this.store.replace(path, next);
+    return next;
+  }
+
+  forkSessionAt(agentKey: string, seq: number): { readonly project: unknown; readonly agentKey: string; readonly messages: JournalEntry[] } {
+    const { project, forkedAgentKey } = this.workspaces.forkProjectFromAgent(agentKey);
+    const sliced = this.store.replay(this.sessionFilePath(agentKey)).filter((e) => e.seq <= seq);
+    this.store.replace(this.sessionFilePath(forkedAgentKey), sliced);
+    return { project, agentKey: forkedAgentKey, messages: sliced };
+  }
+
+  async rerunSessionFrom(agentKey: string | undefined, seq: number): Promise<unknown> {
+    const path = this.sessionFilePath(agentKey);
+    const all = this.store.replay(path);
+    const target = all.find((e) => e.seq === seq && e.data?.role === 'user');
+    if (!target || typeof target.data?.content !== 'string') {
+      throw new Error(`user message seq=${seq} not found`);
+    }
+    const kept = all.filter((e) => e.seq < seq);
+    this.store.replace(path, kept);
+    return this.receiveExplicitInput(target.data.content, { agentKey });
+  }
+
+  getAgentDebugRequests(agentKey?: string, limit = 30): JournalEntry[] {
+    return this.store.tail(this.agentDebugTracePath(agentKey), limit);
+  }
+
   readChatHistory(limit = 200, agentKey?: string): JournalEntry[] {
     return this.store.tail(this.sessionFilePath(agentKey), limit);
   }
@@ -260,7 +294,7 @@ export class TaskRunner {
     const decision = await runWithRetry(
       async () => {
         try {
-          return await intakeOp({
+          const decision = await intakeOp({
             text,
             endpoint,
             systemPrompt: intakePrompt,
@@ -268,6 +302,18 @@ export class TaskRunner {
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
           });
+          this.store.append(this.agentDebugTracePath(agentKey), 'debug.exchange', {
+            phase: 'intake',
+            model: endpoint.model,
+            protocol: endpoint.protocol,
+            layers: [
+              { order: 1, layer: '系统与会话检查点提示词', role: 'system', content: intakePrompt },
+              { order: 2, layer: '近期会话历史', role: 'history', content: historyMessages.map((m) => `${m.role}: ${m.content}`).join('\n') || '（无历史）' },
+              { order: 3, layer: '当前用户输入', role: 'user', content: text },
+            ],
+            response: JSON.stringify(decision, null, 2),
+          });
+          return decision;
         } catch (err) {
           if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
             throw Object.assign(err, { retryable: true });
@@ -776,6 +822,22 @@ export class TaskRunner {
       }
       throw error;
     }
+    const snapAgentKey = this.tasks.get(ctx.taskId)?.agentKey;
+    const reqLayers = req.messages.map((m, idx) => ({
+      order: idx + 1,
+      layer: m.role === 'system' ? '系统与上下文层' : m.role === 'tool' ? `工具返回 (${m.toolCallId ?? ''})` : m.role === 'assistant' ? '模型轮次/工具调用' : '用户输入',
+      role: m.role,
+      content: m.content || JSON.stringify(m.toolCalls ?? []),
+    }));
+    const respSummary = [text, ...(toolCalls.length > 0 ? [`toolCalls: ${JSON.stringify(toolCalls)}`] : [])].filter(Boolean).join('\n');
+    this.store.append(this.agentDebugTracePath(snapAgentKey), 'debug.exchange', {
+      phase: 'execution',
+      taskId: ctx.taskId,
+      model: req.endpoint.model,
+      protocol: req.endpoint.protocol,
+      layers: reqLayers,
+      response: respSummary || '（空响应）',
+    });
     return { text, toolCalls };
   }
 
