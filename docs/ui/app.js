@@ -30,6 +30,7 @@ const state = {
   debug: true,
   activePanel: null,
   selectedTaskId: null,
+  rerunFromSeq: null,
 };
 
 function esc(v) {
@@ -467,9 +468,14 @@ debugToggleBtn.addEventListener('click', () => {
   renderView();
 });
 
-document.getElementById('add-global-proj-btn').addEventListener('click', async () => {
+document.getElementById('add-global-proj-btn')?.addEventListener('click', async () => {
   await fetch('/api/workspaces/global/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `全局项目 ${state.globalProjects.length + 1}` }) });
   await refreshAll();
+});
+
+document.getElementById('cancel-rerun-btn')?.addEventListener('click', () => {
+  state.rerunFromSeq = null;
+  document.getElementById('rerun-banner')?.classList.add('hidden');
 });
 
 document.getElementById('add-ws-btn').addEventListener('click', async () => {
@@ -523,6 +529,18 @@ chatForm.addEventListener('submit', async (e) => {
   if (!input) return;
   chatInput.value = '';
   const { agent } = findCurrentSelection();
+  if (state.rerunFromSeq !== null && agent) {
+    const seq = state.rerunFromSeq;
+    state.rerunFromSeq = null;
+    document.getElementById('rerun-banner')?.classList.add('hidden');
+    await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/rerun`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ seq, input }),
+    });
+    await refreshAll();
+    return;
+  }
   const res = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -631,12 +649,7 @@ document.addEventListener('click', async (e) => {
     const seq = Number(forkBtn.getAttribute('data-fork-seq'));
     const { agent } = findCurrentSelection();
     if (agent) {
-      const res = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/fork`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) }).then((r) => r.json());
-      if (res?.project?.id && res?.agentKey) {
-        state.projId = res.project.id;
-        state.agentKey = res.agentKey;
-        state.viewMode = 'agent';
-      }
+      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/fork`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) });
       await refreshAll();
     }
     return;
@@ -644,10 +657,17 @@ document.addEventListener('click', async (e) => {
   const rerunBtn = e.target.closest('button[data-rerun-seq]');
   if (rerunBtn) {
     const seq = Number(rerunBtn.getAttribute('data-rerun-seq'));
-    const { agent } = findCurrentSelection();
-    if (agent) {
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/rerun`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) });
-      await refreshAll();
+    const msg = state.messages.find((m) => m.seq === seq);
+    if (msg?.data?.content) {
+      state.rerunFromSeq = seq;
+      chatInput.value = String(msg.data.content);
+      chatInput.focus();
+      const banner = document.getElementById('rerun-banner');
+      const bannerText = document.getElementById('rerun-banner-text');
+      if (banner && bannerText) {
+        bannerText.textContent = `重跑自 #${seq}（可直接发送或编辑后发送）`;
+        banner.classList.remove('hidden');
+      }
     }
   }
 });

@@ -203,23 +203,37 @@ export class TaskRunner {
     return next;
   }
 
-  forkSessionAt(agentKey: string, seq: number): { readonly project: unknown; readonly agentKey: string; readonly messages: JournalEntry[] } {
-    const { project, forkedAgentKey } = this.workspaces.forkProjectFromAgent(agentKey);
-    const sliced = this.store.replay(this.sessionFilePath(agentKey)).filter((e) => e.seq <= seq);
-    this.store.replace(this.sessionFilePath(forkedAgentKey), sliced);
-    return { project, agentKey: forkedAgentKey, messages: sliced };
+  forkSessionAt(agentKey: string, seq: number): { readonly forkId: string; readonly agentKey: string; readonly messages: JournalEntry[] } {
+    const path = this.sessionFilePath(agentKey);
+    const sliced = this.store.replay(path).filter((e) => e.seq <= seq);
+    const forkId = `fork-${randomUUID().slice(0, 8)}`;
+    const archivePath = join(dirname(path), 'forks', `${forkId}.jsonl`);
+    this.store.replace(archivePath, sliced);
+    const inheritedLines = sliced
+      .filter((e) => (e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string')
+      .slice(-10)
+      .map((e) => `${e.data.role}: ${String(e.data.content).slice(0, 240)}`);
+    this.store.replace(path, []);
+    const marker = this.appendChat(
+      'system',
+      `已从 #${seq} 分叉重开会话（继承前序 ${inheritedLines.length} 条上下文）`,
+      { forkId, inheritedContext: inheritedLines.join('\n') },
+      agentKey,
+    );
+    return { forkId, agentKey, messages: [marker] };
   }
 
-  async rerunSessionFrom(agentKey: string | undefined, seq: number): Promise<unknown> {
+  async rerunSessionFrom(agentKey: string | undefined, seq: number, overrideText?: string): Promise<unknown> {
     const path = this.sessionFilePath(agentKey);
     const all = this.store.replay(path);
     const target = all.find((e) => e.seq === seq && e.data?.role === 'user');
     if (!target || typeof target.data?.content !== 'string') {
       throw new Error(`user message seq=${seq} not found`);
     }
+    const nextText = overrideText && overrideText.trim() ? overrideText.trim() : target.data.content;
     const kept = all.filter((e) => e.seq < seq);
     this.store.replace(path, kept);
-    return this.receiveExplicitInput(target.data.content, { agentKey });
+    return this.receiveExplicitInput(nextText, { agentKey });
   }
 
   getAgentDebugRequests(agentKey?: string, limit = 30): JournalEntry[] {
@@ -289,8 +303,15 @@ export class TaskRunner {
     const sessionCkpts = this.buildSessionCheckpointSummary(agentKey);
     const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake', sessionCkpts);
     const historyMessages = priorHistory
-      .filter((e) => (e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string')
-      .map((e) => ({ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }));
+      .flatMap((e) => {
+        if ((e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string') {
+          return [{ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }];
+        }
+        if (e.data?.role === 'system' && typeof e.data?.inheritedContext === 'string' && e.data.inheritedContext.trim()) {
+          return [{ role: 'assistant' as const, content: `[分叉继承上下文]\n${e.data.inheritedContext}` }];
+        }
+        return [];
+      });
     const decision = await runWithRetry(
       async () => {
         try {

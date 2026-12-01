@@ -158,7 +158,8 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (agentSessionRerunMatch && method === 'POST') {
         const body = await readBody(req);
         const key = decodeURIComponent(agentSessionRerunMatch[1]!);
-        const result = await runner.rerunSessionFrom(key, Number(body.seq));
+        const overrideText = typeof body.input === 'string' ? body.input : undefined;
+        const result = await runner.rerunSessionFrom(key, Number(body.seq), overrideText);
         return json(res, 200, result);
       }
       const agentDebugCtxMatch = /^\/api\/agents\/([^/]+)\/debug-context$/.exec(path);

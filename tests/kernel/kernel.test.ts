@@ -841,21 +841,22 @@ test('CEO independence, session remove/fork/rerun from first input, and debug re
     const firstUser = history1.find((e) => e.data?.role === 'user')!;
     const secondUser = [...history1].reverse().find((e) => e.data?.role === 'user')!;
 
-    // Fork at first user message -> independent CEO project with sliced history
-    const forked = runner.forkSessionAt(ceoKey, firstUser.seq);
-    assert.equal(forked.messages.length, 1);
-    assert.equal(runner.workspaces.list().globalProjects.length, 2);
-    assert.equal(runner.workspaces.list().workspaces.length, 0);
-
     // Remove second user message
     const afterRemove = runner.removeSessionMessage(ceoKey, secondUser.seq);
     assert.equal(afterRemove.some((e) => e.seq === secondUser.seq), false);
 
-    // Re-run from first user input (recovers from earlier error in CEO session)
-    await runner.rerunSessionFrom(ceoKey, firstUser.seq);
+    // Re-run from first user input with optional edit
+    await runner.rerunSessionFrom(ceoKey, firstUser.seq, 'edited first request?');
     const afterRerun = runner.readChatHistory(50, ceoKey);
     assert.equal(afterRerun.length, 2);
-    assert.ok(String(afterRerun[1]?.data?.content).includes('ans-3:first request?'));
+    assert.ok(String(afterRerun[1]?.data?.content).includes('ans-3:edited first request?'));
+
+    // Fork at message -> marks & opens fresh session inheriting context without duplicating sidebar project
+    const forked = runner.forkSessionAt(ceoKey, afterRerun[1]!.seq);
+    assert.equal(forked.messages.length, 1);
+    assert.ok(String(forked.messages[0]?.data?.inheritedContext).includes('edited first request?'));
+    assert.equal(runner.workspaces.list().globalProjects.length, 1);
+    assert.equal(runner.workspaces.list().workspaces.length, 0);
 
     // Debug requests recorded with layered context
     const debugReqs = runner.getAgentDebugRequests(ceoKey);

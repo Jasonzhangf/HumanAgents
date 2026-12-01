@@ -9,8 +9,7 @@
 <body>
   <aside class="sidebar" id="sidebar" aria-label="项目与工作区导航">
     <div class="section-head">
-      <span>CEO 项目（独立）</span>
-      <button type="button" class="subtle-btn" id="add-global-proj-btn">+ 项目</button>
+      <span>CEO</span>
     </div>
     <div class="proj-list" id="global-proj-list"></div>
 
@@ -63,6 +62,10 @@
             <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
           </div>
 
+          <div class="debug-bar hidden" id="rerun-banner">
+            <span id="rerun-banner-text"></span>
+            <button type="button" class="subtle-btn" id="cancel-rerun-btn">取消重跑</button>
+          </div>
           <form class="composer" id="chat-form">
             <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动建档执行..."></textarea>
             <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
