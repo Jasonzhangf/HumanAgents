@@ -13,7 +13,7 @@ export function formatCliError(error: unknown, _argv?: readonly string[]): strin
   return error instanceof Error ? error.stack ?? error.message : String(error);
 }
 
-function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number; host: string; logsRoot: string } {
+function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number; host: string; logsRoot: string; sandboxSummary: string } {
   const uiRoot = resolve(readArg(argv, '--ui-root') ?? process.env.HUMANAGENT_UI_ROOT ?? resolve(process.cwd(), 'docs', 'ui'));
   const portArg = readArg(argv, '--port');
   const cfg = resolveKernelConfig({
@@ -30,20 +30,22 @@ function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; ui
     dataRoot: cfg.dataRoot,
     workspaceRoot,
     maxConcurrent: cfg.maxConcurrentTasks,
+    sandbox: cfg.sandbox,
     endpoints: { default: cfg.defaultEndpoint, ...cfg.endpoints },
     modelStreamer: cfg.providerMode === 'fake' ? createFakeModelStreamer() : undefined,
   });
-  return { runner, uiRoot, port: cfg.port, host: cfg.host, logsRoot: cfg.logsRoot };
+  const sandboxSummary = `mode=${cfg.sandbox.mode} network=${cfg.sandbox.network}`;
+  return { runner, uiRoot, port: cfg.port, host: cfg.host, logsRoot: cfg.logsRoot, sandboxSummary };
 }
 
 export function startKernelCli(argv = process.argv.slice(2)): void {
-  const { runner, uiRoot, port, host, logsRoot } = createRunnerFromArgs(argv);
+  const { runner, uiRoot, port, host, logsRoot, sandboxSummary } = createRunnerFromArgs(argv);
   runner.startPatrolLoop();
   const server = createKernelHttpServer(runner, { uiRoot });
   server.listen(port, host, () => {
     const addr = server.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-    const line = `HumanAgent Kernel listening on http://${host}:${boundPort}`;
+    const line = `HumanAgent Kernel listening on http://${host}:${boundPort} [sandbox: ${sandboxSummary}]`;
     console.log(line);
     try {
       mkdirSync(logsRoot, { recursive: true });
@@ -70,7 +72,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       port: portArg !== undefined && portArg !== '' && !Number.isNaN(Number(portArg)) ? Number(portArg) : undefined,
       host: readArg(argv, '--host'),
     });
-    console.log(JSON.stringify({ ok: true, kernel: '@humanagent/kernel', port: cfg.port, host: cfg.host, agentCwd: cfg.agentCwd, maxConcurrentTasks: cfg.maxConcurrentTasks, providerMode: cfg.providerMode, dataRoot: cfg.dataRoot, endpoint: cfg.defaultEndpoint }, null, 2));
+    console.log(JSON.stringify({ ok: true, kernel: '@humanagent/kernel', port: cfg.port, host: cfg.host, agentCwd: cfg.agentCwd, maxConcurrentTasks: cfg.maxConcurrentTasks, sandbox: cfg.sandbox, providerMode: cfg.providerMode, dataRoot: cfg.dataRoot, endpoint: cfg.defaultEndpoint }, null, 2));
     return;
   }
   const { runner } = createRunnerFromArgs(argv);

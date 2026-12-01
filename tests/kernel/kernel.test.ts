@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -611,5 +611,67 @@ test('Shared AgentTemplate prompt composition and session/board/ticket local per
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Sandbox config and tool-ops enforce symlink containment, control protection, read-only, and Seatbelt bash confinement', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-sandbox-root-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-sandbox-ws-'));
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ha-sandbox-outside-'));
+  try {
+    writeFileSync(join(root, 'config.toml'), '[sandbox]\nmode = "read-only"\nnetwork = false\nallowEnvKeys = "CUSTOM_SAFE_VAR"\n');
+    const roCfg = resolveKernelConfig({ dataRoot: root });
+    assert.equal(roCfg.sandbox.mode, 'read-only');
+    assert.equal(roCfg.sandbox.network, false);
+    assert.deepEqual(roCfg.sandbox.allowEnvKeys, ['CUSTOM_SAFE_VAR']);
+
+    const roRes = await runToolOperator(
+      { taskId: 'sb-ro', workspaceRoot: wsDir, sandbox: roCfg.sandbox, signal: new AbortController().signal, emit: () => {}, trace: () => {}, registerCleanup: () => {} },
+      { callId: 'c1', name: 'file.write', arguments: { path: 'a.txt', content: 'x' } },
+    );
+    assert.equal(roRes.ok, false);
+    assert.match(roRes.output, /read-only/);
+
+    // Symlink escape protection
+    symlinkSync(outsideDir, join(wsDir, 'escape-link'));
+    const symRes = await runToolOperator(
+      { taskId: 'sb-sym', workspaceRoot: wsDir, sandbox: { mode: 'workspace-write', network: false, allowEnvKeys: [] }, signal: new AbortController().signal, emit: () => {}, trace: () => {}, registerCleanup: () => {} },
+      { callId: 'c2', name: 'file.write', arguments: { path: 'escape-link/pwn.txt', content: 'x' } },
+    );
+    assert.equal(symRes.ok, false);
+    assert.match(symRes.output, /escapes workspace/);
+
+    // Control file protection
+    const ctrlRes = await runToolOperator(
+      { taskId: 'sb-ctrl', workspaceRoot: wsDir, sandbox: { mode: 'workspace-write', network: false, allowEnvKeys: [] }, signal: new AbortController().signal, emit: () => {}, trace: () => {}, registerCleanup: () => {} },
+      { callId: 'c3', name: 'file.write', arguments: { path: 'internal.toml', content: 'hack' } },
+    );
+    assert.equal(ctrlRes.ok, false);
+    assert.match(ctrlRes.output, /protects control file/);
+
+    // Workspace-write bash.exec Seatbelt & env sanitization
+    process.env.SECRET_SHOULD_NOT_LEAK = 'top-secret';
+    const bashOk = await runToolOperator(
+      { taskId: 'sb-bash-ok', workspaceRoot: wsDir, sandbox: { mode: 'workspace-write', network: false, allowEnvKeys: [] }, signal: new AbortController().signal, emit: () => {}, trace: () => {}, registerCleanup: () => {} },
+      { callId: 'c4', name: 'bash.exec', arguments: { command: 'echo ok > inside.txt && echo "secret=$SECRET_SHOULD_NOT_LEAK"' } },
+    );
+    assert.equal(bashOk.ok, true);
+    assert.match(bashOk.output, /secret=$/);
+    assert.equal(readFileSync(join(wsDir, 'inside.txt'), 'utf8').trim(), 'ok');
+
+    if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+      const outsideFile = join(outsideDir, 'blocked.txt');
+      const bashDeny = await runToolOperator(
+        { taskId: 'sb-bash-deny', workspaceRoot: wsDir, sandbox: { mode: 'workspace-write', network: false, allowEnvKeys: [] }, signal: new AbortController().signal, emit: () => {}, trace: () => {}, registerCleanup: () => {} },
+        { callId: 'c5', name: 'bash.exec', arguments: { command: `touch ${outsideFile}` } },
+      );
+      assert.equal(bashDeny.ok, false);
+      assert.equal(existsSync(outsideFile), false);
+    }
+  } finally {
+    delete process.env.SECRET_SHOULD_NOT_LEAK;
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
   }
 });

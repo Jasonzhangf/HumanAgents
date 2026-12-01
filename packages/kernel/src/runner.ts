@@ -21,6 +21,7 @@ import type {
   ModelMessage,
   ModelRequest,
   OperatorContext,
+  SandboxConfig,
   TaskSnapshot,
   TaskStatus,
   ToolCall,
@@ -34,6 +35,7 @@ export interface TaskRunnerOptions {
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>> & { readonly default: ModelEndpointConfig };
   readonly maxConcurrent?: number;
   readonly retryBaseDelayMs?: number;
+  readonly sandbox?: SandboxConfig;
   readonly modelStreamer?: ModelStreamer;
 }
 
@@ -406,6 +408,7 @@ export class TaskRunner {
     const ctx: OperatorContext = {
       taskId,
       workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+      sandbox: this.options.sandbox,
       signal: scope.signal,
       emit: (kind, data) => this.emit(taskId, kind, data),
       trace: (kind, data) => this.store.append(this.store.tracePath(taskId), kind, data),

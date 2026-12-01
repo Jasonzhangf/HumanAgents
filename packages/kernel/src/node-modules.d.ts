@@ -15,6 +15,7 @@ declare module 'node:crypto' {
 
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
+  export function symlinkSync(target: string, path: string): void;
   export const constants: {
     readonly O_RDONLY: number;
     readonly O_RDWR: number;
@@ -208,7 +209,7 @@ declare module 'node:child_process' {
   export function execFile(
     file: string,
     args: readonly string[],
-    options: { cwd?: string; signal?: AbortSignal; maxBuffer?: number },
-    cb: (err: unknown, result: { stdout: string; stderr: string }) => void,
+    options: { cwd?: string; env?: Record<string, string | undefined>; signal?: AbortSignal; maxBuffer?: number },
+    cb: (err: unknown, stdout: string, stderr: string) => void,
   ): void;
 }

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest } from './types.js';
+import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest, SandboxConfig, SandboxMode } from './types.js';
 
 export interface KernelRuntimeConfig {
   readonly dataRoot: string;
@@ -12,6 +12,7 @@ export interface KernelRuntimeConfig {
   readonly port: number;
   readonly host: string;
   readonly maxConcurrentTasks: number;
+  readonly sandbox: SandboxConfig;
   readonly providerMode: 'rcc' | 'fake';
   readonly defaultEndpoint: ModelEndpointConfig;
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>>;
@@ -91,6 +92,9 @@ export function resolveKernelConfig(overrides?: {
   let port = 10086;
   let host = '127.0.0.1';
   let maxConcurrentTasks = 4;
+  let sandboxMode: SandboxMode = 'workspace-write';
+  let sandboxNetwork = false;
+  let sandboxAllowEnvKeys: string[] = [];
   let rccBaseUrl = 'http://127.0.0.1:4444';
   let model = 'gpt-5.4';
   let protocol: 'responses' | 'anthropic' = 'responses';
@@ -120,6 +124,15 @@ export function resolveKernelConfig(overrides?: {
 
       const execSec = toml.execution as Record<string, unknown> | undefined;
       if (typeof execSec?.maxConcurrentTasks === 'number' && execSec.maxConcurrentTasks > 0) maxConcurrentTasks = execSec.maxConcurrentTasks;
+
+      const sandboxSec = toml.sandbox as Record<string, unknown> | undefined;
+      if (sandboxSec?.mode === 'workspace-write' || sandboxSec?.mode === 'read-only' || sandboxSec?.mode === 'unrestricted') {
+        sandboxMode = sandboxSec.mode;
+      }
+      if (typeof sandboxSec?.network === 'boolean') sandboxNetwork = sandboxSec.network;
+      if (typeof sandboxSec?.allowEnvKeys === 'string') {
+        sandboxAllowEnvKeys = sandboxSec.allowEnvKeys.split(',').map((s) => s.trim()).filter(Boolean);
+      }
 
       const providerSec = toml.provider as Record<string, unknown> | undefined;
       const cfgProvider = providerSec?.provider ?? providerSec?.mode;
@@ -151,6 +164,10 @@ export function resolveKernelConfig(overrides?: {
   if (process.env.RCC_BASE_URL?.trim()) rccBaseUrl = process.env.RCC_BASE_URL.trim();
   if (process.env.HUMANAGENT_MODEL?.trim()) model = process.env.HUMANAGENT_MODEL.trim();
   if (process.env.HUMANAGENT_PROVIDER === 'fake' || process.env.HUMANAGENT_PROVIDER === 'rcc') providerMode = process.env.HUMANAGENT_PROVIDER;
+  const envSandboxMode = process.env.HUMANAGENT_SANDBOX_MODE;
+  if (envSandboxMode === 'workspace-write' || envSandboxMode === 'read-only' || envSandboxMode === 'unrestricted') {
+    sandboxMode = envSandboxMode;
+  }
 
   if (typeof overrides?.port === 'number' && Number.isFinite(overrides.port) && overrides.port >= 0) port = overrides.port;
   if (overrides?.host?.trim()) host = overrides.host.trim();
@@ -174,6 +191,11 @@ export function resolveKernelConfig(overrides?: {
     port,
     host,
     maxConcurrentTasks,
+    sandbox: {
+      mode: sandboxMode,
+      network: sandboxNetwork,
+      allowEnvKeys: sandboxAllowEnvKeys,
+    },
     providerMode,
     defaultEndpoint,
     endpoints: {

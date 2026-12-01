@@ -154,9 +154,18 @@ export interface ErrorPolicyRule {
 
 export type PipelineStep = 'intake' | 'plan' | 'execute' | 'tool' | 'review' | 'checkpoint';
 
+export type SandboxMode = 'workspace-write' | 'read-only' | 'unrestricted';
+
+export interface SandboxConfig {
+  readonly mode: SandboxMode;
+  readonly network: boolean;
+  readonly allowEnvKeys: readonly string[];
+}
+
 export interface OperatorContext {
   readonly taskId: string;
   readonly workspaceRoot: string;
+  readonly sandbox?: SandboxConfig;
   readonly signal: AbortSignal;
   readonly emit: (kind: string, data: Record<string, unknown>) => void;
   readonly trace: (kind: string, data: Record<string, unknown>) => void;

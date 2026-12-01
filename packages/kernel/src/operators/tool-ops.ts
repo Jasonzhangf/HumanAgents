@@ -1,19 +1,47 @@
 import { execFile } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
-import type { OperatorContext, ToolCall, ToolDefinition, ToolResult } from '../types.js';
+import type { OperatorContext, SandboxConfig, ToolCall, ToolDefinition, ToolResult } from '../types.js';
+
+const BASELINE_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'USER', 'SHELL'] as const;
+const PROTECTED_CONTROL_NAMES = new Set(['internal.toml', 'config.toml']);
 
 function runExecFile(
   file: string,
   args: readonly string[],
-  options: { cwd: string; signal: AbortSignal; maxBuffer: number },
+  options: { cwd: string; env?: Record<string, string | undefined>; signal: AbortSignal; maxBuffer: number },
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
-    execFile(file, args, options, (err, result) => {
+    execFile(file, args, options, (err, stdout, stderr) => {
       if (err) reject(err);
-      else resolvePromise(result);
+      else resolvePromise({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
     });
   });
+}
+
+function sanitizeEnv(sandbox?: SandboxConfig): Record<string, string | undefined> {
+  if (sandbox?.mode === 'unrestricted') return { ...process.env };
+  const out: Record<string, string | undefined> = {};
+  for (const key of BASELINE_ENV_KEYS) {
+    if (process.env[key] !== undefined) out[key] = process.env[key];
+  }
+  for (const key of sandbox?.allowEnvKeys ?? []) {
+    if (process.env[key] !== undefined) out[key] = process.env[key];
+  }
+  return out;
+}
+
+function buildSeatbeltProfile(realWorkspaceRoot: string, network: boolean): string {
+  const rules = [
+    '(version 1)',
+    '(allow default)',
+    '(deny file-write*)',
+    `(allow file-write* (subpath ${JSON.stringify(realWorkspaceRoot)}) (literal "/dev/null"))`,
+    `(deny file-write* (literal ${JSON.stringify(resolve(realWorkspaceRoot, 'internal.toml'))}) (literal ${JSON.stringify(resolve(realWorkspaceRoot, 'config.toml'))}) (subpath ${JSON.stringify(resolve(realWorkspaceRoot, 'security'))}))`,
+  ];
+  if (!network) rules.push('(deny network-outbound)');
+  return rules.join('');
 }
 
 export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
@@ -82,13 +110,31 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
 ];
 
-function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {
-  const full = resolve(workspaceRoot, rawPath);
-  const rel = relative(workspaceRoot, full);
-  if (rel.startsWith('..') || resolve(workspaceRoot, rel) !== full) {
+function resolveNearestReal(target: string): string {
+  let cur = target;
+  const tail: string[] = [];
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(relative(parent, cur));
+    cur = parent;
+  }
+  const base = existsSync(cur) ? realpathSync(cur) : cur;
+  return resolve(base, ...tail);
+}
+
+function resolveWorkspacePath(workspaceRoot: string, rawPath: string, forWrite = false): { realRoot: string; target: string } {
+  const realRoot = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot);
+  const full = resolve(realRoot, rawPath);
+  const realTarget = resolveNearestReal(full);
+  const rel = relative(realRoot, realTarget);
+  if (rel.startsWith('..') || resolve(realRoot, rel) !== realTarget) {
     throw new Error(`path escapes workspace: ${rawPath}`);
   }
-  return full;
+  if (forWrite && (PROTECTED_CONTROL_NAMES.has(rel) || rel === 'security' || rel.startsWith('security/'))) {
+    throw new Error(`sandbox protects control file: ${rel}`);
+  }
+  return { realRoot, target: realTarget };
 }
 
 export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Promise<ToolResult> {
@@ -106,32 +152,46 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
   try {
     let output: string;
     if (call.name === 'file.read') {
-      const target = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''));
+      const { target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''));
       output = await readFile(target, 'utf8');
     } else if (call.name === 'file.write') {
-      const target = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''));
+      if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.write');
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, String(args.content ?? ''), 'utf8');
-      output = `wrote ${relative(ctx.workspaceRoot, target)}`;
+      output = `wrote ${relative(realRoot, target)}`;
     } else if (call.name === 'file.edit') {
-      const target = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''));
+      if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.edit');
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true);
       const current = await readFile(target, 'utf8');
       const needle = String(args.target ?? '');
       if (!current.includes(needle)) {
         return { callId: call.callId, name: call.name, ok: false, output: `target not found in ${args.path}` };
       }
       await writeFile(target, current.replace(needle, String(args.replacement ?? '')), 'utf8');
-      output = `edited ${relative(ctx.workspaceRoot, target)}`;
+      output = `edited ${relative(realRoot, target)}`;
     } else if (call.name === 'bash.exec') {
-      const { stdout, stderr } = await runExecFile('zsh', ['-lc', String(args.command ?? '')], {
-        cwd: ctx.workspaceRoot,
+      const mode = ctx.sandbox?.mode ?? 'workspace-write';
+      if (mode === 'read-only') throw new Error('sandbox: read-only mode forbids bash.exec');
+      const command = String(args.command ?? '');
+      const env = sanitizeEnv(ctx.sandbox);
+      const realRoot = existsSync(ctx.workspaceRoot) ? realpathSync(ctx.workspaceRoot) : resolve(ctx.workspaceRoot);
+      const useSeatbelt = mode === 'workspace-write' && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
+      const file = useSeatbelt ? '/usr/bin/sandbox-exec' : 'zsh';
+      const execArgs = useSeatbelt
+        ? ['-p', buildSeatbeltProfile(realRoot, ctx.sandbox?.network ?? false), 'zsh', '-lc', command]
+        : ['-lc', command];
+      const { stdout, stderr } = await runExecFile(file, execArgs, {
+        cwd: realRoot,
+        env,
         signal: ctx.signal,
         maxBuffer: 4 * 1024 * 1024,
       });
       output = [stdout, stderr].filter(Boolean).join('\n').trim() || '(no output)';
     } else if (call.name === 'code.search') {
-      const { stdout } = await runExecFile('rg', ['-n', '--max-count', '50', String(args.query ?? ''), '.'], {
+      const { stdout } = await runExecFile('rg', ['--no-follow', '-n', '--max-count', '50', String(args.query ?? ''), '.'], {
         cwd: ctx.workspaceRoot,
+        env: sanitizeEnv(ctx.sandbox),
         signal: ctx.signal,
         maxBuffer: 2 * 1024 * 1024,
       }).catch((err: { stdout?: string; code?: number }) => {
