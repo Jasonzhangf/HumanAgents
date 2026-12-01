@@ -538,9 +538,8 @@ export interface UiRuntimeMemoryComposition {
  */
 type ServiceExecutionPorts = Pick<
   RuntimeTaskCoordinatorOptions,
-  'admitExecution' | 'createDriver' | 'coldExecution' | 'currentStatePort' | 'currentStateFacts' | 'preparedExecutionStop'
+  'admitExecution' | 'createDriver' | 'coldExecution' | 'currentStatePort' | 'currentStateFacts'
   | 'inspectionStop' | 'executionPlanRevisionPort' | 'roleModelBindings' | 'orchestratorDecisionPort'
-  | 'closeRetainedTransientRetryProvider'
 > & {
   /**
    * The one canonical cold-resume selector. The launch execution composition

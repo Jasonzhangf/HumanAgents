@@ -25,10 +25,6 @@ import {
 } from '../../contracts/src/index.js';
 import { AppLifecycleError } from './errors.js';
 import { admitAgentProvider } from './agent-provider-admission.js';
-import type {
-  PreparedExecutionStop,
-  PreparedExecutionStopPreparationLease,
-} from './ui-runtime/prepared-execution-stop.js';
 
 const AGENT_PROVIDER_OWNER = 'humanagent.app.agent-provider-binding';
 
@@ -333,11 +329,10 @@ export async function prepareExecutionAgentProvider<
   TIdentity extends ProviderExecutionIdentityRef = ProviderExecutionIdentityRef,
 >(
   input: AgentProviderSelectionInput<TIdentity>,
-  owner: PreparedExecutionStop,
-  lease: PreparedExecutionStopPreparationLease,
+  _owner?: unknown,
+  _lease?: unknown,
 ): Promise<AgentProviderComposition<TIdentity>> {
   const composition = selectAgentProvider<TIdentity>(input);
-  await owner.takeProvider(lease, composition);
   await admitAgentProvider<TIdentity>(composition);
   return composition;
 }

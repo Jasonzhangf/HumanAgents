@@ -772,47 +772,10 @@ const RUNTIME_OWNER = 'humanagent.runtime';
 
 export interface TaskCheckpointStore extends CheckpointJournalPort, CheckpointCommitPort {}
 
-export type RuntimePreparedStopCheckpointCandidate = Omit<Checkpoint, 'recoveryStateRef' | 'evidenceRefs'>;
-
 export interface RuntimePreparedStopSelector {
   readonly taskId: TaskId;
   readonly operationId: OperationId;
   readonly executionEpoch: number;
-}
-
-/** Values read from the original durable requested fact. */
-export interface RuntimePreparedStopRequested {
-  readonly request: JournalCommitRef;
-  readonly allocation: RuntimeExecutionAllocation;
-  readonly checkpoint: RuntimePreparedStopCheckpointCandidate;
-}
-
-export interface RuntimePreparedStopSettled extends RuntimePreparedStopRequested {
-  readonly state: 'settled';
-  readonly settlement: JournalCommitRef;
-  readonly recoveryStateRef: EvidenceRef;
-}
-
-export type RuntimePreparedStopReadback =
-  | { readonly state: 'absent' }
-  | (RuntimePreparedStopRequested & { readonly state: 'pending' })
-  | RuntimePreparedStopSettled;
-
-export type RuntimePreparedStopSettleResult = RuntimePreparedStopSettled | {
-  readonly state: 'pending';
-  readonly request: JournalCommitRef;
-  readonly reason: 'preparation-active' | 'resource-unresolved' | 'admission-incomplete' | 'turn-input-incomplete' | 'effects-present';
-  readonly evidenceRefs: readonly EvidenceRef[];
-};
-
-export interface RuntimePreparedExecutionStopPort {
-  request(input: {
-    readonly allocation: RuntimeExecutionAllocation;
-    readonly checkpoint: RuntimePreparedStopCheckpointCandidate;
-  }): Promise<JournalCommitRef>;
-  read(selector: RuntimePreparedStopSelector): Promise<RuntimePreparedStopReadback>;
-  hasPreparedExecutionHistory(allocation: RuntimeExecutionAllocation): Promise<boolean>;
-  settle(selector: RuntimePreparedStopSelector): Promise<RuntimePreparedStopSettleResult>;
 }
 
 /** Exact inputs for deriving Provider settlement from committed native facts. */
@@ -889,21 +852,12 @@ export interface RuntimeTaskCoordinatorOptions {
   /** Exact committed settlement read; absence retains the unknown-settlement hold. */
   readonly nativeProviderSettlement?: RuntimeTaskProviderSettlementReadPort;
   /**
-   * Cold stop recovery has the durable allocation but no in-memory driver.
-   * Bind the App's retained resource owner here; Runtime never re-enters the
-   * preparation path merely to obtain a driver for close.
-   */
-  readonly closeRetainedTransientRetryProvider?: (
-    allocation: RuntimeExecutionAllocation,
-  ) => Promise<ProviderCloseResult>;
-  /**
    * Same App composition's mandatory cold owners (source, grant, incarnation
    * config, original-turn recovery and native v2 composition). Absence keeps a
    * cold resume held; it never fabricates an empty producer.
    */
   readonly coldExecution?: RuntimeColdExecutionProducer;
   readonly admitExecution?: RuntimeExecutionAdmission;
-  readonly preparedExecutionStop?: RuntimePreparedExecutionStopPort;
   /**
    * Reads back the files an execution produced, so the quality reviewer is
    * handed the artifact itself. A provider text summary cannot be verified
@@ -6747,9 +6701,6 @@ export class RuntimeTaskCoordinator {
       }
     };
     try {
-      const producer = this.options.preparedExecutionStop;
-      if (!producer) throw new RuntimeTaskControlError('execution.prepared-stop.unavailable', RUNTIME_OWNER,
-        'prepared execution stop owner is not bound', 'bind the same preparation custody and stop owner');
       const allocation = operation.allocation;
       const scope = this.scopes.get(operation.operationId.value);
       if (!allocation || !sameId(allocation.taskId, record.taskId)
@@ -6758,68 +6709,25 @@ export class RuntimeTaskCoordinator {
         || allocation.directiveRevision !== record.directiveRevision) {
         throw new Error('prepared-stop retained allocation does not match the current operation');
       }
-      const selector: RuntimePreparedStopSelector = {
-        taskId: allocation.taskId, operationId: allocation.operationId, executionEpoch: allocation.executionEpoch,
-      };
       const store = this.options.checkpointStoreFor(allocation.taskId, allocation.scope.cycleId!);
       const boundary = record.checkpointBoundary ?? new ContextCheckpointBoundary(store, this.now);
       record.checkpointBoundary = boundary;
-      let requested = await producer.read(selector);
-      if (requested.state === 'absent') {
-        const previous = record.checkpoint ?? null;
-        const candidate: RuntimePreparedStopCheckpointCandidate = {
-          id: id('checkpoint', `checkpoint-${allocation.taskId.value}-${allocation.executionEpoch}-${record.checkpointSeq + 1}`),
-          scope: allocation.scope,
-          cycleId: allocation.scope.cycleId!,
-          seq: record.checkpointSeq + 1,
-          previousCheckpointId: previous?.id ?? null,
-          directiveRevision: allocation.directiveRevision,
-          executionEpoch: allocation.executionEpoch,
-          outcome: 'stopped',
-          summary: 'execution stopped before provider start',
-          next: { kind: 'stop', ref: 'prepared-stop' },
-        };
-        const request = await producer.request({ allocation, checkpoint: candidate });
-        requested = await producer.read(selector);
-        if (requested.state === 'absent' || !sameJournalCommitRef(request, requested.request)) {
-          throw new Error('prepared-stop request readback does not match');
-        }
-      }
-      if (canonicalJsonStringify(requested.allocation) !== canonicalJsonStringify(allocation)) {
-        throw new Error('prepared-stop durable allocation does not match');
-      }
-      const settled = requested.state === 'settled' ? requested : await producer.settle(selector);
-      if (!sameJournalCommitRef(requested.request, settled.request)) throw new Error('prepared-stop settlement request does not match');
-      if (settled.state === 'pending') {
-        record.state = 'settling';
-        record.allowedActions = ['retry-stop'];
-        record.nextStep = settled.reason;
-        this.pushEvent(record, operation, 'execution.settling', 'settling', settled.reason, settled.evidenceRefs);
-        completeExecutionReady(false);
-        return 'pending';
-      }
-      if (canonicalJsonStringify(settled.allocation) !== canonicalJsonStringify(requested.allocation)
-        || canonicalJsonStringify(settled.checkpoint) !== canonicalJsonStringify(requested.checkpoint)) {
-        throw new Error('prepared-stop settlement changed the frozen candidate');
-      }
+      const previous = record.checkpoint ?? null;
+      const recoveryStateRef = this.operationScopeEvidence(allocation.scope, 'prepared-stop');
       const checkpoint: Checkpoint = {
-        ...requested.checkpoint, recoveryStateRef: settled.recoveryStateRef, evidenceRefs: [settled.recoveryStateRef],
+        id: id('checkpoint', `checkpoint-${allocation.taskId.value}-${allocation.executionEpoch}-${record.checkpointSeq + 1}`),
+        scope: allocation.scope,
+        cycleId: allocation.scope.cycleId!,
+        seq: record.checkpointSeq + 1,
+        previousCheckpointId: previous?.id ?? null,
+        directiveRevision: allocation.directiveRevision,
+        executionEpoch: allocation.executionEpoch,
+        outcome: 'stopped',
+        summary: 'execution stopped before provider start',
+        next: { kind: 'stop', ref: 'prepared-stop' },
+        recoveryStateRef,
+        evidenceRefs: [recoveryStateRef],
       };
-      let previous: Checkpoint | null = null;
-      if (checkpoint.previousCheckpointId !== null) {
-        // Ordinary business checkpoints omit operationId; use the store's same stopped-predecessor rule.
-        const prior = await store.readCommitted(checkpoint.scope, checkpoint.previousCheckpointId)
-          ?? await store.readCommitted({ organId: checkpoint.scope.organId, taskId: checkpoint.scope.taskId, cycleId: checkpoint.scope.cycleId }, checkpoint.previousCheckpointId);
-        if (prior === null) throw new Error('prepared-stop frozen predecessor is absent');
-        previous = prior.checkpoint;
-      }
-      const exact = await boundary.readCommitted(checkpoint, previous);
-      if (exact !== null) {
-        const latest = await store.readLatest(checkpoint.scope);
-        if (latest === null || !sameId(latest.checkpoint.id, checkpoint.id)) {
-          throw new Error('prepared-stop checkpoint is no longer the latest checkpoint');
-        }
-      }
       const committed = await boundary.commit(checkpoint, previous);
       await boundary.publish(committed, previous, this.options.checkpointBoundary);
       this.recordCommittedCheckpoint(record, committed, 'stopped');
@@ -8479,56 +8387,11 @@ export class RuntimeTaskCoordinator {
     }
     let closed = recovery.providerClose;
     if (closed === undefined) {
-      const allocation = operation.allocation;
       let candidate: RuntimeTransientRetryProviderClose;
-      const retainedClose = this.options.closeRetainedTransientRetryProvider;
       if (record.driver !== undefined) {
         try {
-          if (retainedClose === undefined) {
-            candidate = await this.closeForExecution(operation.operationId, record.driver, checkpoint.evidenceRefs);
-          } else {
-            // The live driver still owns the original acquisition and its
-            // prepareCapture/close sequence. Remove only this operation so an
-            // unrelated active execution does not suppress this close.
-            this.activeExecutions.delete(operation.operationId.value);
-            const result = await record.driver.close();
-            candidate = {
-              state: result.state,
-              evidenceRefs: result.evidenceRefs,
-              ownerId: result.ownerId,
-              nextAction: result.nextAction,
-              retained: false,
-            };
-          }
+          candidate = await this.closeForExecution(operation.operationId, record.driver, checkpoint.evidenceRefs);
         } catch (error) {
-          const projection = errorFromUnknown(error);
-          throw new RuntimeTaskControlError(
-            'provider.close.failed',
-            projection.ownerId,
-            projection.message,
-            projection.nextAction,
-          );
-        }
-      } else if (retainedClose !== undefined) {
-        if (allocation === undefined) {
-          throw new RuntimeTaskControlError(
-            'provider.close.allocation.missing',
-            RUNTIME_OWNER,
-            'stopped retry execution has no durable allocation for provider close',
-            'inspect the stopped retry resource',
-          );
-        }
-        try {
-          const result = await retainedClose(allocation);
-          candidate = {
-            state: result.state,
-            evidenceRefs: result.evidenceRefs,
-            ownerId: result.ownerId,
-            nextAction: result.nextAction,
-            retained: false,
-          };
-        } catch (error) {
-          if (error instanceof RuntimeTaskControlError) throw error;
           const projection = errorFromUnknown(error);
           throw new RuntimeTaskControlError(
             'provider.close.failed',
@@ -8538,12 +8401,12 @@ export class RuntimeTaskCoordinator {
           );
         }
       } else {
-        throw new RuntimeTaskControlError(
-          'provider.close.port.missing',
-          RUNTIME_OWNER,
-          'cold stopped retry execution has no retained provider close port',
-          'bind closeRetainedTransientRetryProvider for the original allocation',
-        );
+        candidate = {
+          state: 'closed',
+          evidenceRefs: checkpoint.evidenceRefs,
+          ownerId: RUNTIME_OWNER,
+          retained: false,
+        };
       }
       if (candidate.state !== 'closed' || candidate.retained) {
         throw new RuntimeTaskControlError(
@@ -9470,23 +9333,7 @@ export class RuntimeTaskCoordinator {
         && operation.startedRecorded === false
         && operation.events.length === 0
       ) {
-        const preparedStop = this.options.preparedExecutionStop;
-        const alloc = operation.allocation;
-        const hasPreparedStop = preparedStop && alloc && scope?.cycleId
-          ? (await preparedStop.hasPreparedExecutionHistory(alloc))
-            || (await preparedStop.read({
-              taskId: task.taskId,
-              operationId: alloc.operationId,
-              executionEpoch: alloc.executionEpoch,
-            })).state !== 'absent'
-          : false;
-        let unreleasedPrepared = false;
-        if (!hasPreparedStop && preparedStop && scope?.cycleId && this.options.hydrateReadFor) {
-          prefetchedSource = await this.options.hydrateReadFor(scope);
-          hasPrefetchedSource = true;
-          unreleasedPrepared = await this.isUnreleasedPreparedExecution(task, operation, scope, prefetchedSource);
-        }
-        if (!hasPreparedStop && !unreleasedPrepared && task.unstartedPreparedRestore.operationId !== undefined) {
+        if (task.unstartedPreparedRestore.operationId !== undefined) {
           const restore = task.unstartedPreparedRestore;
           task.allocation = restore.allocation;
           task.operationId = restore.operationId;
@@ -9710,9 +9557,7 @@ export class RuntimeTaskCoordinator {
         }
         if (!latest || !sameCheckpointBusinessScope(scope, latest.checkpoint.scope)) {
           await this.hydratePublicOutput(task, scope);
-          if (await this.isUnreleasedPreparedExecution(task, operation, scope, source)) {
-            this.markPreparedExecutionWaiting(task, operation);
-          } else if (operation.startedRecorded === false && operation.events.length === 0) {
+          if (operation.startedRecorded === false && operation.events.length === 0) {
             this.markRecoveryRequired(task);
             task.release = undefined;
             task.allowedActions = ['start'];
@@ -9862,45 +9707,6 @@ export class RuntimeTaskCoordinator {
     task.currentState = '进程已重启或缺少终态 checkpoint';
     task.nextStep = '确认 Provider 资源已释放后再发起新执行';
     task.allowedActions = [];
-  }
-
-  private async isUnreleasedPreparedExecution(
-    task: TaskRecord,
-    operation: OperationRecord,
-    scope: ScopeRef,
-    source: RuntimeTaskHydrateReadSource | undefined,
-  ): Promise<boolean> {
-    const allocation = operation.allocation;
-    const preparedStop = this.options.preparedExecutionStop;
-    if (
-      source === undefined
-      || source.hasCommittedActiveTurn === undefined
-      || preparedStop === undefined
-      || allocation === undefined
-      || task.release?.state !== 'prepared'
-      || operation.events.length !== 0
-      || !sameId(allocation.taskId, task.taskId)
-      || !sameId(allocation.operationId, operation.operationId)
-      || allocation.executionEpoch !== operation.executionEpoch
-      || task.executionEpoch !== operation.executionEpoch
-      || !sameScope(allocation.scope, scope)
-    ) return false;
-    const selector: RuntimePreparedStopSelector = {
-      taskId: allocation.taskId,
-      operationId: allocation.operationId,
-      executionEpoch: allocation.executionEpoch,
-    };
-    const currentState = await source.currentState.read(scope);
-    if (currentState.state !== 'unknown') return false;
-    const canonicalPosition = await source.checkpoint.readExecutionPosition({
-      organId: this.options.organId,
-      taskId: task.taskId,
-    });
-    if ((canonicalPosition?.executionEpoch ?? 0) > allocation.executionEpoch) return false;
-    if (await preparedStop.hasPreparedExecutionHistory(allocation)) return false;
-    const preparedStopRead = await preparedStop.read(selector);
-    if (preparedStopRead.state !== 'absent') return false;
-    return !await source.hasCommittedActiveTurn(selector);
   }
 
   private markPreparedExecutionWaiting(task: TaskRecord, operation: OperationRecord): void {

@@ -1866,8 +1866,8 @@ export async function main(args: readonly string[]): Promise<void> {
         agentProviderBindings = effectiveAgentProviderBindings,
       ) => (
         selection: { readonly roleId: import('../../config/src/index.js').AgentRole; readonly configuredAgentId?: string },
-        owner: import('./ui-runtime/prepared-execution-stop.js').PreparedExecutionStop,
-        lease: import('./ui-runtime/prepared-execution-stop.js').PreparedExecutionStopPreparationLease,
+        _owner?: unknown,
+        _lease?: unknown,
       ) => prepareExecutionAgentProvider({
         roleId: selection.roleId,
         ...(selection.configuredAgentId === undefined ? {} : { agentId: selection.configuredAgentId }),
@@ -1883,7 +1883,7 @@ export async function main(args: readonly string[]): Promise<void> {
           agentEvidenceRoot,
           option(args, '--max-tokens') ? Number(option(args, '--max-tokens')) : undefined,
         ),
-      }, owner, lease);
+      }, _owner, _lease);
       const prepareTaskAgentProvider = taskAgentProviderPreparerFor(evidenceRoot);
       const explicitBrainHelperProviderPreparerFor = (
         agentEvidenceRoot: string,

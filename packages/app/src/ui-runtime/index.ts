@@ -64,10 +64,6 @@ import {
   createDefaultExecutionComposition,
   createServiceExecutionAdmission,
 } from './execution-composition.js';
-import type {
-  PreparedExecutionStop,
-  PreparedExecutionStopPreparationLease,
-} from './prepared-execution-stop.js';
 import { createPreparedOperationBoundary } from '../prepared-operation-boundary.js';
 import { createJournalCallUsageReader } from './call-usage-journal-read.js';
 import { createJsonlRuntimeTaskCurrentStateJournal } from '../runtime-current-state-journal.js';
@@ -232,8 +228,8 @@ export interface UiRuntimeLaunchOptions {
      */
     readonly prepareTaskAgentProvider?: (
       selection: { readonly roleId: AgentRole; readonly configuredAgentId?: string },
-      owner: PreparedExecutionStop,
-      lease: PreparedExecutionStopPreparationLease,
+      _owner?: unknown,
+      _lease?: unknown,
     ) => Promise<AgentProviderComposition>;
   };
   readonly i2CurrentPosition?: import('./i2-history.js').I2CurrentPositionPort;
@@ -688,8 +684,6 @@ export async function startUiRuntime(options: UiRuntimeLaunchOptions): Promise<U
         return {
           admitExecution: composition.admitExecution,
           createDriver: composition.createExecutionDriver,
-          preparedExecutionStop: composition.preparedExecutionStop,
-          closeRetainedTransientRetryProvider: composition.closeRetainedTransientRetryProvider,
           inspectionStop: composition.inspectionStop,
           coldExecution: {
             resolveColdExecutionResumeRequest: composition.resolveColdExecutionResumeRequest,

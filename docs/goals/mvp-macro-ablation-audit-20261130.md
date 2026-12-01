@@ -50,4 +50,5 @@
 | 第 2 刀（Phase 4） | `5492cb4a7` | 173,079 | 172,024 | -1,055 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
 | 第 3 刀（Phase 1） | `214a0fc46` | 172,024 | 171,666 | -358 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
 | 第 3 刀（Phase 2） | `aad1a0f91` | 171,666 | 171,381 | -285 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
-| 第 4 刀 | _本轮合入_ | 171,381 | 170,994 | -387 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
+| 第 4 刀 | `80f680971` | 171,381 | 170,994 | -387 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
+| 第 1+2 刀（深化：移除预备停止链） | _本轮合入_ | 170,994 | 169,707 | -1,287 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |

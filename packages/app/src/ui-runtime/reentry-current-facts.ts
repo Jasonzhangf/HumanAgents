@@ -820,41 +820,28 @@ export function createJsonlContextCorrectionSubmissionPort(input: {
   };
 }
 
-function readReentryFromRecords(
+function readConditionalRecord<T extends { readonly scope: ScopeRef }>(
   records: readonly JournalRecord[],
   taskScope: ScopeRef,
-  commandId: string,
-): ConditionalReentryReadback | null {
+  decode: (record: JournalRecord) => T | null,
+  matches: (item: T) => boolean,
+  label: string,
+): { readonly record: T; readonly commitRef: JournalCommitRef } | null {
   for (const record of records) {
-    const transition = conditionalReentryFromRecord(record);
-    if (!transition || transition.command.commandId !== commandId) continue;
-    if (!inTaskScope(transition.scope, taskScope)) continue;
-    if (!record.commitId) throw new Error('conditional reentry record has no physical commit identity');
-    return {
-      record: transition,
-      commitRef: { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest },
-    };
+    const item = decode(record);
+    if (!item || !matches(item)) continue;
+    if (!inTaskScope(item.scope, taskScope)) continue;
+    if (!record.commitId) throw new Error(`${label} record has no physical commit identity`);
+    return { record: item, commitRef: { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest } };
   }
   return null;
 }
 
-function readContextCorrectionFromRecords(
-  records: readonly JournalRecord[],
-  taskScope: ScopeRef,
-  commandId: string,
-): ContextCorrectionReadback | null {
-  for (const record of records) {
-    const correction = contextCorrectionFromRecord(record);
-    if (!correction || correction.basis.commandId !== commandId) continue;
-    if (!inTaskScope(correction.scope, taskScope)) continue;
-    if (!record.commitId) throw new Error('context correction record has no physical commit identity');
-    return {
-      record: correction,
-      commitRef: { commitId: record.commitId, journalSeq: record.seq, recordDigest: record.recordDigest },
-    };
-  }
-  return null;
-}
+const readReentryFromRecords = (records: readonly JournalRecord[], taskScope: ScopeRef, commandId: string): ConditionalReentryReadback | null =>
+  readConditionalRecord(records, taskScope, conditionalReentryFromRecord, (t) => t.command.commandId === commandId, 'conditional reentry');
+
+const readContextCorrectionFromRecords = (records: readonly JournalRecord[], taskScope: ScopeRef, commandId: string): ContextCorrectionReadback | null =>
+  readConditionalRecord(records, taskScope, contextCorrectionFromRecord, (c) => c.basis.commandId === commandId, 'context correction');
 
 function boundCheckpointClosureFromRecords(
   records: readonly JournalRecord[],

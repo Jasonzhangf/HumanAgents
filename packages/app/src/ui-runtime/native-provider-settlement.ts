@@ -2,50 +2,9 @@ import type { JsonlOrganJournal, JournalRecord } from '../../../adapters/jsonl/s
 import { canonicalJsonStringify, type ScopeRef } from '../../../contracts/src/index.js';
 import type { ActiveTurnProviderExecutionIdentityRef } from '../../../contracts/src/active-turn-context.js';
 import type { RuntimeTaskProviderSettlementReadPort } from '../../../runtime/src/ui-runtime/coordinator.js';
-import type { PreparedExecutionStopFact } from './prepared-execution-stop.js';
 
 function same(left: unknown, right: unknown): boolean {
   return canonicalJsonStringify(left) === canonicalJsonStringify(right);
-}
-
-/** Close custody is separate from the native capture; follow its exact commit links. */
-function resourceCloses(records: readonly JournalRecord[], scope: ScopeRef,
-  execution: ActiveTurnProviderExecutionIdentityRef): readonly JournalRecord[] {
-  const facts = records.flatMap((record) => {
-    if (record.payload?.['kind'] !== 'prepared-execution-stop/v1' || !same(record.scope, scope)) return [];
-    return [{ record, fact: record.payload['fact'] as PreparedExecutionStopFact }];
-  });
-  const exact = (ref: { commitId: string; journalSeq: number; recordDigest: string }) => facts.find(({ record }) =>
-    record.commitId === ref.commitId && record.seq === ref.journalSeq && record.recordDigest === ref.recordDigest);
-  return facts.flatMap(({ record, fact }) => {
-    if (fact.kind !== 'resource-closed' || fact.receipt.state !== 'closed') return [];
-    const acquisition = exact(fact.acquisition);
-    if (acquisition?.fact.kind !== 'resource-acquired') return [];
-    const preparation = exact(acquisition.fact.resource.preparation);
-    if (preparation?.fact.kind !== 'preparation-entered') return [];
-    const allocation = preparation.fact.allocation;
-    const binding = acquisition.fact.resource.binding;
-    return allocation.runtimeId === execution.runtimeId && allocation.executionEpoch === execution.executionEpoch
-      && same(allocation.scope, scope) && same(allocation.taskId, scope.taskId)
-      && same(allocation.operationId, scope.operationId)
-      && binding.bindingId === fact.receipt.bindingId && binding.providerId === fact.receipt.providerId
-      && binding.protocol === fact.receipt.protocol && preparation.record.seq < acquisition.record.seq
-      && acquisition.record.seq < record.seq ? [record] : [];
-  });
-}
-
-/** Cold-resumed v2 segments use driver-owned close when prepared-execution-stop never took custody. */
-function hasPreparationCustody(records: readonly JournalRecord[], scope: ScopeRef,
-  execution: ActiveTurnProviderExecutionIdentityRef): boolean {
-  return records.some((record) => {
-    if (record.payload?.['kind'] !== 'prepared-execution-stop/v1' || !same(record.scope, scope)) return false;
-    const fact = record.payload['fact'] as PreparedExecutionStopFact | undefined;
-    if (fact?.kind !== 'preparation-entered') return false;
-    const allocation = fact.allocation;
-    return allocation.runtimeId === execution.runtimeId && allocation.executionEpoch === execution.executionEpoch
-      && same(allocation.scope, scope) && same(allocation.taskId, scope.taskId)
-      && same(allocation.operationId, scope.operationId);
-  });
 }
 
 type DrainedRequestTerminalRecord = {
@@ -168,13 +127,6 @@ export function createNativeProviderSettlementReader(input: {
       const closedTerminal = terminal.closed !== undefined;
       if (!completedTerminal && !closedTerminal) {
         return unknown('the latest drained request does not end in an authoritative completed terminal');
-      }
-      const closes = resourceCloses(verification.records, readInput.scope, execution)
-        .filter((record) => record.seq > receipt.journalSeq);
-      const requirePreparedStopClose = capture.version === 1
-        || hasPreparationCustody(verification.records, readInput.scope, execution);
-      if (requirePreparedStopClose && closes.length !== 1) {
-        return unknown('no unique matching committed resource close follows the current capture');
       }
       return {
         state: 'verified',

@@ -574,7 +574,8 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
     ): Promise<CommittedSemanticCheckpoint | null> {
       const records = await verifiedRecords();
       const parsed = parseJournalReceipt(lookup.publicationReceiptRef);
-      if (parsed.scopeDigest !== await scopeDigest(lookup.scope)) {
+      const expectedScopeDigest = await scopeDigest(lookup.scope);
+      if (parsed.scopeDigest !== expectedScopeDigest) {
         failApp('semantic-history-receipt-scope-mismatch', 'publication receipt scope does not match the requested scope');
       }
       const publicationRecord = exactSemanticJournalRecord(records, parsed.seq, parsed.digestHex);
@@ -588,7 +589,6 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
         || !sameScope(publication.checkpoint.checkpoint.scope, lookup.checkpoint.scope)) {
         failApp('semantic-history-lookup-checkpoint-mismatch', 'publication does not reference the requested checkpoint');
       }
-
       const viewParsed = parseJournalReceipt(publication.contextView.receipt.journalReceiptRef);
       const viewRecord = exactSemanticJournalRecord(records, viewParsed.seq, viewParsed.digestHex);
       if (!viewRecord) failApp('semantic-history-context-view-missing', `publication references an uncommitted context view: ${publication.contextView.receipt.journalReceiptRef}`);
@@ -597,36 +597,26 @@ function semanticHistoryJournal(input: SemanticHistoryReadDependencies & {
       if (view.identity !== publication.contextView.identity) {
         failApp('semantic-history-phase-identity-mismatch', 'publication context-view identity does not match the committed context view');
       }
-      const actualViewReceipt = await phaseReceipt({
-        record: viewRecord, phase: 'context-view', identity: view.identity,
-        committedAt: view.committedAt, authority: view.timeAuthority, scope: view.checkpoint.checkpoint.scope,
-      });
-
       const checkpointRelationship = await checkpoints.readNativeCheckpoint({ checkpoint: view.checkpoint.checkpoint });
       if (!checkpointRelationship) failApp('semantic-history-checkpoint-missing', `semantic view references an uncommitted native checkpoint: ${view.checkpoint.checkpoint.id.value}`);
       if (checkpointRelationship.checkpoint.id.value !== view.checkpoint.checkpoint.id.value
-        || checkpointRelationship.checkpoint.executionEpoch !== view.checkpoint.checkpoint.executionEpoch) {
-        failApp('semantic-history-checkpoint-mismatch', 'semantic view checkpoint binding does not match the committed native checkpoint');
-      }
-      if (publication.checkpoint.checkpoint.id.value !== checkpointRelationship.checkpoint.id.value
+        || checkpointRelationship.checkpoint.executionEpoch !== view.checkpoint.checkpoint.executionEpoch
+        || publication.checkpoint.checkpoint.id.value !== checkpointRelationship.checkpoint.id.value
         || publication.checkpoint.checkpoint.executionEpoch !== checkpointRelationship.checkpoint.executionEpoch
         || publication.turn.turnId !== view.turn.turnId) {
         failApp('semantic-history-publication-binding-mismatch', 'publication does not bind the committed context view turn and checkpoint');
       }
-
-      const semantics = decodeSemanticAssetBody(await assets.read(view.semanticAsset));
-      const historyPublication = await phaseReceipt({
-        record: publicationRecord, phase: 'history-publication', identity: publication.identity,
-        committedAt: publication.committedAt, authority: publication.timeAuthority, scope: lookup.scope,
-      });
       if (publication.version !== 1) throw new Error('semantic publication version mismatch');
-      const adoptedChildren: AdoptedChildSourceV1[] = [];
+      const [actualViewReceipt, historyPublication] = await Promise.all([
+        phaseReceipt({ record: viewRecord, phase: 'context-view', identity: view.identity, committedAt: view.committedAt, authority: view.timeAuthority, scope: view.checkpoint.checkpoint.scope }),
+        phaseReceipt({ record: publicationRecord, phase: 'history-publication', identity: publication.identity, committedAt: publication.committedAt, authority: publication.timeAuthority, scope: lookup.scope }),
+      ]);
+      const semantics = decodeSemanticAssetBody(await assets.read(view.semanticAsset));
       const activeTurnRecords = await input.activeTurnJournalFor(view.turn.turnId).replay();
-      for (const source of view.adoptedChildren) {
-        const materialized = await materializeAdoptedChildSource({ source, records: activeTurnRecords, rawContent: input.rawContent });
-        adoptedChildren.push(materialized.source);
-      }
-
+      const adoptedChildren = await Promise.all(
+        view.adoptedChildren.map(async (source) =>
+          (await materializeAdoptedChildSource({ source, records: activeTurnRecords, rawContent: input.rawContent })).source),
+      );
       return await projectCommittedSemanticCheckpointV1({
         turn: view.turn, checkpoint: checkpointRelationship,
         contextView: actualViewReceipt, historyPublication, semantics,
