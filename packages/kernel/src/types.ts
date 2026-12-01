@@ -1,0 +1,119 @@
+export type ProviderProtocol = 'responses' | 'anthropic';
+
+export type BrainRole = 'interaction' | 'orchestration' | 'execution' | 'review' | 'memory';
+
+export type TaskStatus =
+  | 'created'
+  | 'queued'
+  | 'running'
+  | 'waiting'
+  | 'blocked'
+  | 'stopped'
+  | 'succeeded'
+  | 'failed';
+
+export interface JournalEntry<T = Record<string, unknown>> {
+  readonly seq: number;
+  readonly ts: string;
+  readonly kind: string;
+  readonly data: T;
+}
+
+export interface CheckpointData {
+  readonly checkpointId: string;
+  readonly outcome: 'succeeded' | 'stopped' | 'blocked' | 'failed';
+  readonly summary: string;
+  readonly turnCount: number;
+  readonly recoveryState: {
+    readonly lastSeq: number;
+    readonly pendingInput?: string;
+    readonly lastError?: string;
+  };
+}
+
+export interface TaskSnapshot {
+  readonly taskId: string;
+  readonly title: string;
+  readonly directive: string;
+  readonly status: TaskStatus;
+  readonly output: string;
+  readonly turnCount: number;
+  readonly retryCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly checkpoint?: CheckpointData;
+  readonly error?: { readonly code: string; readonly message: string; readonly retryable: boolean };
+  readonly waitingQuestion?: string;
+}
+
+export interface ToolCall {
+  readonly callId: string;
+  readonly name: string;
+  readonly arguments: Record<string, unknown>;
+}
+
+export interface ToolResult {
+  readonly callId: string;
+  readonly name: string;
+  readonly ok: boolean;
+  readonly output: string;
+}
+
+export interface ModelMessage {
+  readonly role: 'system' | 'user' | 'assistant' | 'tool';
+  readonly content: string;
+  readonly toolCalls?: readonly ToolCall[];
+  readonly toolCallId?: string;
+}
+
+export interface ModelEndpointConfig {
+  readonly protocol: ProviderProtocol;
+  readonly baseUrl: string;
+  readonly apiKey?: string;
+  readonly model: string;
+  readonly timeoutMs?: number;
+}
+
+export interface ModelRequest {
+  readonly endpoint: ModelEndpointConfig;
+  readonly messages: readonly ModelMessage[];
+  readonly tools?: readonly ToolDefinition[];
+  readonly signal?: AbortSignal;
+}
+
+export interface ToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+}
+
+export type ModelEvent =
+  | { readonly type: 'text_delta'; readonly delta: string }
+  | { readonly type: 'tool_call'; readonly call: ToolCall }
+  | { readonly type: 'completed'; readonly text: string; readonly toolCalls: readonly ToolCall[] }
+  | { readonly type: 'error'; readonly code: string; readonly message: string; readonly retryable: boolean };
+
+export interface RoleConfig {
+  readonly role: BrainRole;
+  readonly protocol: ProviderProtocol;
+  readonly allowedTools: readonly string[];
+  readonly timeoutMs: number;
+}
+
+export type ErrorDisposition = 'retry' | 'feed_to_model' | 'halt';
+
+export interface ErrorPolicyRule {
+  readonly prefix: string;
+  readonly disposition: ErrorDisposition;
+}
+
+export type PipelineStep = 'intake' | 'plan' | 'execute' | 'tool' | 'review' | 'checkpoint';
+
+export interface OperatorContext {
+  readonly taskId: string;
+  readonly workspaceRoot: string;
+  readonly signal: AbortSignal;
+  readonly emit: (kind: string, data: Record<string, unknown>) => void;
+  readonly trace: (kind: string, data: Record<string, unknown>) => void;
+  readonly registerCleanup: (fn: () => Promise<void> | void) => void;
+}

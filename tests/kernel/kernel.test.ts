@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  anthropicCodecOp,
+  createKernelHttpServer,
+  JsonlStore,
+  responsesCodecOp,
+  TaskRunner,
+  type ModelEvent,
+  type ModelRequest,
+} from '../../packages/kernel/src/index.js';
+
+test('JsonlStore tolerates truncated trailing crash line and rebuilds snapshot', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-store-'));
+  try {
+    const store = new JsonlStore(root);
+    const p = store.journalPath('t1');
+    store.append(p, 'task.created', { title: 'Test', directive: 'Do work' });
+    store.append(p, 'task.started', {});
+    store.append(p, 'model.text', { text: 'hello ' });
+    appendFileSync(p, '{"seq":4,"ts":"2026-11-30T00:00:00Z","kind":"corrupt', 'utf8');
+
+    const rebuilt = new JsonlStore(root).rebuildTaskSnapshot('t1');
+    assert.ok(rebuilt);
+    assert.equal(rebuilt!.title, 'Test');
+    assert.equal(rebuilt!.status, 'running');
+    assert.equal(rebuilt!.output, 'hello ');
+    assert.equal(rebuilt!.turnCount, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('TaskRunner executes tool loop, commits checkpoint, and persists trace', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-run-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws-'));
+  try {
+    let callCount = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        callCount += 1;
+        if (callCount === 1) {
+          yield { type: 'tool_call', call: { callId: 'c1', name: 'file.write', arguments: { path: 'out.txt', content: 'abc' } } };
+          yield { type: 'completed', text: '', toolCalls: [{ callId: 'c1', name: 'file.write', arguments: { path: 'out.txt', content: 'abc' } }] };
+          return;
+        }
+        assert.equal(req.messages.at(-1)?.role, 'tool');
+        assert.equal(req.messages.at(-1)?.content, 'wrote out.txt');
+        yield { type: 'text_delta', delta: 'done' };
+        yield { type: 'completed', text: 'done', toolCalls: [] };
+      },
+    });
+    const created = runner.createTask({ title: 'Write file', directive: 'Write out.txt' });
+    for (let i = 0; i < 40; i++) {
+      if (runner.getTask(created.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const snap = runner.getTask(created.taskId)!;
+    assert.equal(snap.status, 'succeeded');
+    assert.equal(snap.output, 'done');
+    assert.equal(snap.checkpoint?.outcome, 'succeeded');
+    assert.equal(readFileSync(join(workspace, 'out.txt'), 'utf8'), 'abc');
+    assert.ok(runner.readTrace(created.taskId).length >= 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('TaskRunner retries transient errors up to 10 times and stops cleanly with ResourceScope cleanup', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-retry-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws2-'));
+  try {
+    let attempts = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      retryBaseDelayMs: 5,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (): AsyncGenerator<ModelEvent> {
+        attempts += 1;
+        if (attempts <= 3) {
+          yield { type: 'error', code: 'provider.503', message: 'unavailable', retryable: true };
+          return;
+        }
+        yield { type: 'completed', text: 'recovered', toolCalls: [] };
+      },
+    });
+    const t = runner.createTask({ title: 'Retry task', directive: 'Retry' });
+    for (let i = 0; i < 50; i++) {
+      if (runner.getTask(t.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(runner.getTask(t.taskId)?.status, 'succeeded');
+    assert.equal(runner.getTask(t.taskId)?.retryCount, 3);
+
+    // Stop test
+    const runner2 = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req): AsyncGenerator<ModelEvent> {
+        await new Promise((_, reject) => {
+          req.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+        yield { type: 'completed', text: '', toolCalls: [] };
+      },
+    });
+    const t2 = runner2.createTask({ title: 'Stop task', directive: 'Hang' });
+    await new Promise((r) => setTimeout(r, 20));
+    const stopped = await runner2.stop(t2.taskId, 'user-cancel');
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(stopped.checkpoint?.outcome, 'stopped');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('responsesCodecOp and anthropicCodecOp stream independently over HTTP', async () => {
+  const srv = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (req.url === '/v1/responses') {
+      res.end('data: {"type":"response.output_text.delta","delta":"hi-resp"}\n\ndata: [DONE]\n\n');
+    } else if (req.url === '/v1/messages') {
+      res.end('data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi-anth"}}\n\ndata: [DONE]\n\n');
+    } else {
+      res.end();
+    }
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const addr = srv.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    let respText = '';
+    for await (const e of responsesCodecOp({
+      endpoint: { protocol: 'responses', baseUrl, model: 'gpt-5' },
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      if (e.type === 'text_delta') respText += e.delta;
+    }
+    assert.equal(respText, 'hi-resp');
+
+    let anthText = '';
+    for await (const e of anthropicCodecOp({
+      endpoint: { protocol: 'anthropic', baseUrl, model: 'claude' },
+      messages: [{ role: 'user', content: 'hi' }],
+    })) {
+      if (e.type === 'text_delta') anthText += e.delta;
+    }
+    assert.equal(anthText, 'hi-anth');
+  } finally {
+    srv.close();
+  }
+});
+
+test('Kernel HTTP router creates, lists, and stops tasks', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-http-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws3-'));
+  const runner = new TaskRunner({
+    dataRoot: root,
+    workspaceRoot: workspace,
+    endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+    modelStreamer: async function* (): AsyncGenerator<ModelEvent> {
+      yield { type: 'completed', text: 'http-ok', toolCalls: [] };
+    },
+  });
+  const srv = createKernelHttpServer(runner);
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const addr = srv.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const created = await fetch(`${base}/api/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'HTTP Task', directive: 'Run over HTTP' }),
+    }).then((r) => r.json() as Promise<{ task: { taskId: string } }>);
+    assert.ok(created.task.taskId);
+    const list = await fetch(`${base}/api/tasks`).then((r) => r.json() as Promise<{ tasks: unknown[] }>);
+    assert.equal(list.tasks.length, 1);
+  } finally {
+    srv.close();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});

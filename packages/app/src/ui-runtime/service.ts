@@ -6298,256 +6298,63 @@ export class UiRuntimeService {
       ...(interaction.clarifications ?? []).map((entry) => entry.answer?.trim() ?? ''),
     ].filter(Boolean);
     if (utterances.length === 0) return false;
-    const latestUtterance = utterances.at(-1)!;
-    const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume|close|remove|delete|resolve))\b|不要|禁止|严禁|不许|不允许|不准|切勿|请勿|绝不|千万别|千万不要|不想|无意|不打算|不建议|不认为|不觉得|不能让|不让|别让|没让你|不得(?!已|不)|别(?:再)?(?:继续|恢复|接续|重跑|解阻|解除|关闭|取消|移除|删除)|先不(?:要)?(?:继续|恢复|关闭|移除|删除)|无需(?:继续|恢复|解阻|关闭|移除|删除)|无须(?:继续|恢复|解阻|关闭|移除|删除)|不用(?:继续|恢复|解阻|关闭|移除|删除)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复|解阻|关闭)|如何(?:继续|恢复|解阻|关闭)|解释|(?:说明|讲一下|说说).*(?:原因|理由)|的原因(?:[。！!.\s]|$)/i;
-    if (mode === 'continue' && /\b(?:cancel|stop)\b/i.test(latestUtterance)) return false;
-    if (negativeOrMeta.test(latestUtterance)) return false;
-    const unquotedLatest = latestUtterance.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
-    const conditionalOrDeferred = /\b(?:if|unless|when|whenever|once|until|provided(?:\s+that)?|assuming(?:\s+that)?|pending|subject\s+to|contingent\s+(?:on|upon)|depending\s+(?:on|upon)|wait(?:ing)?\s+(?:for|until|on)|on\s+condition(?:\s+(?:of|that))?|must\s+(?:approve|sign|review|confirm)|sign[\s-]+off|tentative(?:ly)?|may(?:be)?|might|perhaps|probably|tomorrow|tonight|later|next\s+(?:week|month|day|morning|afternoon|evening|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|this\s+(?:morning|afternoon|evening|weekend|week|month|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|on\s+(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|the\s+weekend)|at\s+\d+(?::\d+)?\s*(?:am|pm|a\.m\.|p\.m\.|hrs?|o'clock)?|in\s+\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|days?|weeks?)|afterwards|after\s+(?!all\b(?:\s*[,.;!?。！？]|$))\S+|only\s+(?:after|if|when|once)|before\s+(?:continuing|resuming|running|starting|(?:i|we|you)\s+(?:continue|resume|run|start))|hold(?:ing)?\s+(?:off|until)|not\s+yet)\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|假如|要是|万一|只要|取决于|视情况|待(?:批准|审批|确认|签字|审核|通过|完成)|先(?:等|看)|暂定|或许|可能|明天|后天|大后天|稍后|待会|过会|晚点|今晚|下周|下个月|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d+点(?:半|\d+分)?(?:再|继续|执行)|\d+\s*(?:秒|分钟|小时|天)后|先不|暂不|暂缓)|等(?:我|你|他|她|客户|大家|到|一?下).*(?:再|批准|审批|同意|确认|签字|签署|通过)|(?:批准|审批|同意|确认|签字|签署|核准|授权|说完|审核|通过)(?:了?(?:之后|后)(?:再|才)?|了?(?:再|才))/i;
-    if (conditionalOrDeferred.test(unquotedLatest)) return false;
-    const conditionalTargetZh = '(?:(?:之前|刚才|上次|该|本|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:\\s*""\\s*|任务(?:\\s+[A-Za-z0-9:_-]+)?(?:\\s*""\\s*)?)|[A-Za-z0-9:_-]+)';
-    const conditionalExecutionClauseZh = new RegExp(
-      `^(?:(?:你|请|麻烦|帮我|需要)\\s*)*(?:(?:(?:检查|核对|确认|看看?|查一下)(?:一下)?\\s*${conditionalTargetZh}?\\s*(?:是否|有没有)(?:已(?:经)?)?(?:被)?执行(?:过)?[，,\\s]{0,6}没有的话)|(?:${conditionalTargetZh}\\s*(?:尚未|还没|未|没)执行的话))[，,\\s]*(?:需要|要|请|就|立即|直接)+(?:继续执行|重新(?:进行|执行|跑)|恢复(?:执行|运行)|接续执行)(?:\\s*${conditionalTargetZh})?(?:[，,\\s]*(?:并)?(?:汇报|反馈|告知|给出|返回)(?:结果|进展|情况))?[。！!.\\s]*$`,
-    );
-    const unsupportedConditionalSuffix = unquotedLatest.includes('的话')
-      && !conditionalExecutionClauseZh.test(unquotedLatest);
-    if (unsupportedConditionalSuffix) return false;
-    const unparsedAfterQuote = /(?:["”」]|['’](?!(?:[stmd]|ll|re|ve)\b))[\s,;:.!?，。；：、]+(?!(?:please|pls|now|immediately|today|asap)(?:[\s,.!?。！？]*$))[A-Za-z\u4e00-\u9fff]/i;
-    if (unparsedAfterQuote.test(latestUtterance)) return false;
-    const imperativePayloadHeader = latestUtterance.match(/^(?:你|我(?:现在)?|请|麻烦|帮我)?(?:重新(?:进行|执行|跑)|再(?:次|重新)?(?:进行|执行|跑)|继续(?:执行)?|恢复(?:执行)?|接续|重跑|解阻|解决(?:一下)?阻塞|解除阻塞|排查(?:并|后)?恢复|处理阻塞|整理并?派发|派发|关闭|取消|移除|删除)(?:[^：\n]{0,24})(?:任务|工作|流程|执行)[：:]/);
-    const questionCheckText = imperativePayloadHeader !== null ? imperativePayloadHeader[0] : latestUtterance;
-    const explicitQuestion = /[?？]\s*$/.test(questionCheckText)
-      || /^(?:what|why|how|when|where|who|which|should|could|would|can|do|does|did|is|are|may|might)\b/i.test(questionCheckText)
-      || /^(?:什么是|什么叫|怎么理解|如何理解|为什么|是否|能否|可否)|吗[？?]?\s*$/.test(questionCheckText);
-    if (explicitQuestion) return false;
-    const boundaryChar = (ch: string | undefined): boolean => ch === undefined || !/[A-Za-z0-9_\-\u4e00-\u9fff]/.test(ch);
-    const hasExactMention = (haystack: string, needle: string, minLength: number): boolean => {
-      if (needle.length < minLength) return false;
-      let from = 0;
-      while (true) {
-        const idx = haystack.indexOf(needle, from);
-        if (idx < 0) return false;
-        const prev = idx > 0 ? haystack[idx - 1] : undefined;
-        const next = haystack[idx + needle.length];
-        if (boundaryChar(prev) && boundaryChar(next)) return true;
-        from = idx + 1;
-      }
-    };
-    const genericEnTargets = new Set(['it', 'this', 'that', 'now', 'please']);
-    const genericZhTargets = new Set(['吧', '吗', '了', '呢', '一下', '它', '这个', '那个', '本任务', '该任务', '原任务', '旧任务']);
-    const resolvedIds = resolvedTask === undefined
-      ? undefined
-      : new Set([resolvedTask.taskId.value, ...(resolvedExecution ? [resolvedExecution.taskId.value] : [])]);
-    const resolvedTitles = resolvedTask === undefined
-      ? []
-      : [resolvedTask.title.trim().toLowerCase(), ...(resolvedExecution ? [resolvedExecution.title.trim().toLowerCase()] : [])];
-    const resolvedTargetValues = resolvedTask === undefined
-      ? []
-      : [resolvedTask.taskId.value, resolvedTask.title, resolvedExecution?.taskId.value, resolvedExecution?.title]
-          .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-          .map((value) => value.trim().toLowerCase());
-
-    let sawExplicitTarget = false;
-    let sawExplicitTaskIdMention = false;
-    let preflightTargetPool: readonly RuntimeTaskSnapshot[] = allTasks;
-    for (let index = utterances.length - 1; index >= 0; index -= 1) {
-      const utterance = utterances[index]!;
-      if (negativeOrMeta.test(utterance)) continue;
-      const explicitTaskIdMatches = Array.from(new Set([
-        ...[...utterance.matchAll(/\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/g)].map((match) => match[0]),
-        ...allTasks
-          .map((candidate) => candidate.taskId.value)
-          .filter((taskIdValue) => hasExactMention(utterance, taskIdValue, 1)),
-      ]));
-      const lowerUtterance = utterance.toLowerCase();
-      const matchedKnownTitles = allTasks
-        .map((candidate) => candidate.title.trim())
-        .filter((title) => hasExactMention(lowerUtterance, title.toLowerCase(), 4));
-      const commandUtterance = utterance.replace(/^(?:after\s+all,\s+|anyway,\s+)/i, '');
-      const rawEnTarget = commandUtterance.match(/^(?:please\s+)?(?:continue|resume|unblock|resolve|dispatch|close|cancel|remove|delete)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\s+["'“「]?([^"'”」.?？!\n]+)/i)?.[1]?.trim();
-      const namedEnTarget = rawEnTarget && rawEnTarget.length >= 2 && !genericEnTargets.has(rawEnTarget.toLowerCase())
-        ? rawEnTarget
-        : undefined;
-      const isRestatedExecutionPayload = /^(?:你|我|请|麻烦|帮我)?(?:重新(?:进行|执行|跑)|再(?:次|重新)?(?:进行|执行|跑)|继续|恢复)(?:[^：\n]{0,16})(?:本|该|这(?:个|条)|那(?:个|条)|原|旧)(?:的)?任务(?:的)?执行[：:]/.test(utterance);
-      const rawZhTarget = isRestatedExecutionPayload
-        ? undefined
-        : utterance.match(/^(?:你|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|解阻|解除阻塞|解决阻塞|关闭|取消|移除|删除|派发)(?:执行)?(?:之前|刚才|上次|该|本|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:任务|工作|流程)(?:[：:\s"'“「]+|(?:为|是)[：:\s"'“「]*|(?=["'“「A-Za-z0-9\u4e00-\u9fff]))([^\n"'”」。！？?!]+)/)?.[1]?.trim();
-      const trimmedZhTarget = rawZhTarget?.replace(/[，,]\s*(?:并)?(?:汇报|反馈|告知|给出|返回)(?:结果|进展|情况).*$/, '').trim();
-      const namedZhTarget = trimmedZhTarget && trimmedZhTarget.length >= 2 && !genericZhTargets.has(trimmedZhTarget)
-        ? trimmedZhTarget
-        : undefined;
-
-      if (explicitTaskIdMatches.length === 0 && matchedKnownTitles.length === 0
-        && namedEnTarget === undefined && namedZhTarget === undefined) {
-        continue;
-      }
-      sawExplicitTarget = true;
-      if (explicitTaskIdMatches.length > 0) {
-        sawExplicitTaskIdMention = true;
-        preflightTargetPool = allTasks.filter((candidate) => explicitTaskIdMatches.includes(candidate.taskId.value));
-        if (resolvedIds !== undefined && !explicitTaskIdMatches.some((taskId) => resolvedIds.has(taskId))) return false;
-      } else {
-        const titleKeys = new Set<string>([
-          ...matchedKnownTitles.map((title) => title.toLowerCase()),
-          ...(namedEnTarget === undefined ? [] : [namedEnTarget.toLowerCase()]),
-          ...(namedZhTarget === undefined ? [] : [namedZhTarget.toLowerCase()]),
-        ]);
-        preflightTargetPool = allTasks.filter((candidate) => titleKeys.has(candidate.title.trim().toLowerCase()));
-      }
-      const continuableTasks = allTasks.filter((candidate) =>
-        ['created', 'blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
-      if (resolvedTask !== undefined && matchedKnownTitles.length > 0) {
-        const longestMatchLength = Math.max(...matchedKnownTitles.map((title) => title.length));
-        const dominantTitles = new Set(matchedKnownTitles.filter((title) => title.length === longestMatchLength).map((title) => title.toLowerCase()));
-        if (!resolvedTitles.some((title) => dominantTitles.has(title))) return false;
-        if (explicitTaskIdMatches.length === 0) {
-          const matchingContinuable = continuableTasks.filter((candidate) =>
-            dominantTitles.has(candidate.title.trim().toLowerCase()));
-          const matchingPool = matchingContinuable.length > 0
-            ? matchingContinuable
-            : allTasks.filter((candidate) => dominantTitles.has(candidate.title.trim().toLowerCase()));
-          if (resolvedIds !== undefined
-            ? matchingPool.some((candidate) => !resolvedIds.has(candidate.taskId.value))
-            : matchingPool.length > 1) {
-            return false;
-          }
-        }
-      }
-      if (resolvedTask !== undefined && namedEnTarget !== undefined) {
-        if (!resolvedTargetValues.includes(namedEnTarget.toLowerCase())) return false;
-        if (explicitTaskIdMatches.length === 0 && !resolvedIds?.has(namedEnTarget)) {
-          const namedLower = namedEnTarget.toLowerCase();
-          const matchingContinuable = continuableTasks.filter((candidate) =>
-            candidate.title.trim().toLowerCase() === namedLower);
-          const matchingPool = matchingContinuable.length > 0
-            ? matchingContinuable
-            : allTasks.filter((candidate) => candidate.title.trim().toLowerCase() === namedLower);
-          if (matchingPool.some((candidate) => !resolvedIds!.has(candidate.taskId.value))) return false;
-        }
-      }
-      if (resolvedTask !== undefined && namedZhTarget !== undefined) {
-        if (!resolvedTargetValues.includes(namedZhTarget.toLowerCase())) return false;
-        if (explicitTaskIdMatches.length === 0 && !resolvedIds?.has(namedZhTarget)) {
-          const namedLower = namedZhTarget.toLowerCase();
-          const matchingContinuable = continuableTasks.filter((candidate) =>
-            candidate.title.trim().toLowerCase() === namedLower);
-          const matchingPool = matchingContinuable.length > 0
-            ? matchingContinuable
-            : allTasks.filter((candidate) => candidate.title.trim().toLowerCase() === namedLower);
-          if (matchingPool.some((candidate) => !resolvedIds!.has(candidate.taskId.value))) return false;
-        }
-      }
-      if (resolvedTask === undefined && explicitTaskIdMatches.length === 0) {
-        const titleKeys = new Set<string>([
-          ...matchedKnownTitles.map((title) => title.toLowerCase()),
-          ...(namedEnTarget === undefined ? [] : [namedEnTarget.toLowerCase()]),
-          ...(namedZhTarget === undefined ? [] : [namedZhTarget.toLowerCase()]),
-        ]);
-        const matchingContinuable = continuableTasks.filter((candidate) =>
-          titleKeys.has(candidate.title.trim().toLowerCase()));
-        const matchingPool = matchingContinuable.length > 0
-          ? matchingContinuable
-          : allTasks.filter((candidate) => titleKeys.has(candidate.title.trim().toLowerCase()));
-        if (new Set(matchingPool.map((candidate) => candidate.taskId.value)).size > 1) return false;
-      }
-      break;
-    }
-
-    if (!sawExplicitTarget) {
-      const targetPool = mode === 'continue'
-        ? allTasks.filter((candidate) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state))
-        : allTasks.filter((candidate) => candidate.state !== 'running' && candidate.state !== 'settling' && candidate.state !== 'admitted');
-      if (resolvedIds !== undefined) {
-        const continuableOnly = allTasks.filter((candidate) =>
-          ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(candidate.state));
-        if (continuableOnly.some((candidate) => !resolvedIds.has(candidate.taskId.value))
-          && mode === 'continue') {
-          return false;
-        }
-        if (mode !== 'continue' && targetPool.some((candidate) => !resolvedIds.has(candidate.taskId.value))
-          && targetPool.length > 1) {
-          return false;
-        }
-      } else if (mode === 'continue' && new Set(targetPool.map((candidate) => candidate.taskId.value)).size > 1) {
-        return false;
-      }
-    }
-    const latestCommand = latestUtterance.replace(/^(?:after\s+all,\s+|anyway,\s+)/i, '');
-    const isQuestionUtterance = /[？?]\s*$/.test(latestUtterance)
-      || /(?:为什么|为何|怎么没|怎会|能否告知|请告诉我|想知道|查明.*原因|请说明.*原因)/.test(latestUtterance);
-    const bareCommand = /^(?:你|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|继续执行|重新(?:进行|执行|跑))(?:吧|一下|它|本(?:条)?任务|原(?:来|先)?的?任务|旧(?:的)?任务|之前(?:的)?任务|刚才(?:的)?任务)?(?:[，,]\s*(?:并)?(?:汇报|反馈|告知|给出|返回)(?:结果|进展|情况))?[。！!.\s]*$/i;
-    const directedZh = /^(?:你|我(?:现在)?|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|重新(?:进行|执行|跑)|再(?:次|重新)?(?:进行|执行|跑))(?:执行|处理|进行)?(?:之前|刚才|上次|本|该|这(?:个|条)|那(?:个|条)|原|旧|未完成|阻塞|失败|停止|中断)?(?:的)?(?:任务|执行|评估|工作|流程)|^(?:请|麻烦|帮我)?(?:让|把)(?:它|本任务|旧(?:的)?任务|之前(?:的)?任务|这(?:个|条)任务)(?:继续|恢复|重新)(?:执行|跑)?/;
-    const conditionalNotExecutedZh = !isQuestionUtterance
-      && !/(?:不要|不用|不需要|别|勿|先不|暂不)(?:继续|恢复|接续|重跑|重新(?:进行|执行|跑))/i.test(unquotedLatest)
-      && conditionalExecutionClauseZh.test(unquotedLatest);
-    const sequentialContinueZh = !isQuestionUtterance
-      && !conditionalNotExecutedZh
-      && !/(?:不要|不用|不需要|别|勿|先不|暂不)(?:继续|恢复|接续|重跑|重新(?:进行|执行|跑))/i.test(unquotedLatest)
-      && /^(?:(?:你|请|麻烦|帮我|需要|先)\s*)*(?:排查并?解阻|排查|诊断|检查|核对|查看|看看?|查一下|解阻|解决(?:一下)?阻塞|解除阻塞|恢复)\s*(?:一下)?\s*(?:(?:之前|刚才|上次|该|本|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:任务(?:\s+[A-Za-z0-9:_-]+)?|阻塞(?:原因)?|错误|原因|状态|情况|进度|结果)|[A-Za-z0-9:_-]+)?\s*[，,；;]\s*(?:并|然后|并且|接着)?(?:你|请|麻烦|帮我|需要|要)?(?:继续执行|重新(?:进行|执行|跑)|恢复并?执行)(?:之前|刚才|上次|本|该|这(?:个|条)|那(?:个|条)|原|旧|未完成|阻塞|失败|停止)?(?:的)?(?:任务|执行|评估|工作|流程)?(?:[，,\s]*(?:并)?(?:汇报|反馈|告知|给出|返回)(?:结果|进展|情况))?[。！!.\s]*$/.test(unquotedLatest);
-    const bareEn = /^(?:please\s+)?(?:continue|resume)(?:\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped)\s+)*(?:task|job|run|execution|it))?(?:\s*(?:,|and)\s*(?:report|return|summarize)\s+(?:the\s+)?(?:result|results|outcome))?[!.\s]*$/i;
-    const directedEn = /^(?:please\s+)?(?:continue|resume|re-?run|restart)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|paused|old|retained)\s+)*(?:task|job|run|execution)\b/i;
-    const hasTaskIdRef = sawExplicitTaskIdMention || /\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/.test(utterances.join(' '));
-    const unconditionalContinue = bareCommand.test(latestUtterance) || bareEn.test(latestCommand)
-      || directedZh.test(latestUtterance) || sequentialContinueZh || directedEn.test(latestCommand)
-      || (hasTaskIdRef && (/^(?:你|请|麻烦|帮我)?(?:继续|恢复|接续|重跑|重新(?:执行|跑))/i.test(latestUtterance)
-        || /^(?:please\s+)?(?:continue|resume|re-?run|restart)\b/i.test(latestCommand)));
-    const ownExecutedEvidence = (candidate: RuntimeTaskSnapshot): boolean =>
-      candidate.state === 'succeeded'
-      || candidate.operationId !== undefined
-      || (candidate.events?.length ?? 0) > 0
-      || this.hasStartedOrQueuedTaskExecution(candidate);
-    const hasExecutedEvidence = (candidate: RuntimeTaskSnapshot): boolean =>
-      ownExecutedEvidence(candidate)
-      || (childExecutionsByParentId?.get(candidate.taskId.value) ?? []).some((child) => ownExecutedEvidence(child));
-    if (
-      conditionalNotExecutedZh
-      && ((resolvedTask !== undefined || resolvedExecution !== undefined)
-        ? ((resolvedTask !== undefined && hasExecutedEvidence(resolvedTask))
-          || (resolvedExecution !== undefined && hasExecutedEvidence(resolvedExecution)))
-        : (sawExplicitTarget
-          ? (preflightTargetPool.length === 0 || preflightTargetPool.some((candidate) => hasExecutedEvidence(candidate)))
-          : !preflightTargetPool.some((candidate) => !hasExecutedEvidence(candidate))))
-    ) {
+    const latest = utterances.at(-1)!;
+    const negativeOrMeta = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|will\s+not|won't|would\s+not|wouldn't|could\s+not|couldn't|can't|cannot|should\s+not|shouldn't|never|avoid|skip|should\s+i|should\s+we|whether\s+to|could\s+we|would\s+you|explain|describe|how\s+to|not\s+(?:asking|telling|wanting|going)\b|\bnot\s+(?:continue|resume|close|remove|delete|resolve))\b|不要|禁止|严禁|不许|不允许|不准|切勿|请勿|绝不|千万别|千万不要|不想|无意|不打算|不建议|不认为|不觉得|不能让|不让|别让|没让你|别(?:再)?(?:继续|恢复|接续|重跑|解阻|解除|关闭|取消|移除|删除)|先不(?:要)?(?:继续|恢复|关闭|移除|删除)|无需(?:继续|恢复|解阻|关闭|移除|删除)|无须(?:继续|恢复|解阻|关闭|移除|删除)|不用(?:继续|恢复|解阻|关闭|移除|删除)|不会(?:继续|恢复)|不能(?:继续|恢复)|不可(?:继续|恢复)|不该(?:继续|恢复)|是不是该|要不要|是否需要|怎么(?:继续|恢复|解阻|关闭)|如何(?:继续|恢复|解阻|关闭)|解释/i;
+    if (negativeOrMeta.test(latest)) return false;
+    if (mode === 'continue' && /\b(?:cancel|stop)\b/i.test(latest)) return false;
+    const unquoted = latest.replace(/["'“「][^"'”」]+["'”」]/g, ' "" ');
+    if (/\b(?:if|unless|when|whenever|once|until|pending|subject\s+to|tentative|tomorrow|tonight|later|next\s+(?:week|month|day)|wait(?:ing)?\s+(?:for|until))\b|(?:只有当|仅当|除非|一旦|如果|若|倘若|假如|要是|万一|待(?:批准|审批|确认|签字|审核)|暂定|明天|后天|稍后|晚点|下周|下个月|先不|暂不|暂缓)/i.test(unquoted)) {
       return false;
     }
-    const conditionalAuthorized = conditionalNotExecutedZh;
-    const hasContinueIntent = unconditionalContinue || conditionalAuthorized;
-    if (mode === 'continue') return hasContinueIntent;
-
-    const targetRefZh = '(?:之前|刚才|上次|本|该|这(?:个|条)|那(?:个|条)|原|旧)?(?:的)?(?:已?(?:阻塞|关闭|完成|失败)(?:的)?)?(?:任务|执行|流程)';
-    const objectRefZh = `(?:它|${targetRefZh})`;
-    const resolveZh = new RegExp(`(?:解阻|解决(?:一下)?阻塞|解除阻塞|排查(?:阻塞|原因)?并?(?:恢复|解决)|处理阻塞|恢复并?(?:执行|关闭|重新))\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:解阻|解除阻塞|恢复)`);
-    const resolveEn = /\b(?:unblock|resolve(?:\s+the)?\s+blocker|diagnose\s+and\s+(?:recover|resume|resolve))\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed)\s+)*(?:task|job|run|execution)\b/i;
-    const dispatchZh = new RegExp(`(?:派发|重新派发|启动)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:派发|重新派发|启动)`);
-    const dispatchEn = /\b(?:dispatch|re-?dispatch)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|created)\s+)*(?:task|job|run|execution)\b/i;
-    const organizeZh = new RegExp(`(?:整理|拆分|调整|修改)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:整理|拆分|调整|修改)`);
-    const organizeEn = /\b(?:organize|re-?organize|refine|split)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|created)\s+)*(?:task|job|run|execution)\b/i;
-    const closeZh = new RegExp(`(?:关闭|关掉|结项|收口|取消|停止)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:解阻(?:并|后)|解除阻塞(?:并|后)|恢复(?:并|后))?(?:关闭|关掉|结项|收口|取消|停止)`);
-    const closeEn = /\b(?:close|cancel|stop)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed)\s+)*(?:task|job|run|execution)\b/i;
-    const removeZh = new RegExp(`(?:移除|删除|删掉|清理)\\s*${targetRefZh}|^(?:请|麻烦|帮我)?(?:把|将)${objectRefZh}(?:移除|删除|删掉|清理)`);
-    const removeEn = /\b(?:remove|delete)\s+(?:(?:the|this|that|my|previous|blocked|failed|stopped|completed|closed|cancelled)\s+)*(?:task|job|run|execution)\b/i;
-
-    if (mode === 'resolve_blocker') {
-      return hasContinueIntent
-        || resolveZh.test(latestUtterance) || resolveEn.test(latestCommand)
-        || closeZh.test(latestUtterance) || closeEn.test(latestCommand)
-        || (hasTaskIdRef && (/(?:解阻|解除|排查阻塞|恢复并)/.test(latestUtterance) || /\b(?:unblock|resolve)\b/i.test(latestCommand)));
+    const condNotExec = !/(?:不要|不用|不需要|别|勿|先不|暂不)(?:继续|恢复|接续|重跑|重新(?:进行|执行|跑))/i.test(unquoted)
+      && /(?:没有的话|尚未执行的话|还没执行的话|未执行的话|没执行的话)/.test(unquoted);
+    if (unquoted.includes('的话') && !condNotExec) return false;
+    if (/[?？]\s*$/.test(latest) || /^(?:what|why|how|when|where|who|which|should|could|would|can|do|does|did|is|are|may|might)\b/i.test(latest)
+      || /^(?:什么是|什么叫|怎么理解|如何理解|为什么|是否|能否|可否)|吗[？?]?\s*$/.test(latest)) {
+      return false;
     }
-    if (mode === 'dispatch') {
-      return hasContinueIntent
-        || dispatchZh.test(latestUtterance) || dispatchEn.test(latestCommand)
-        || (hasTaskIdRef && (/(?:派发|重新派发|重跑|继续|恢复)/.test(latestUtterance) || /\b(?:dispatch|re-?dispatch|resume|continue)\b/i.test(latestCommand)));
+    const explicitIds = [...latest.matchAll(/\b(?:scheduled-task|ui-task(?:-[a-z]+)?|task)-[A-Za-z0-9_-]+\b/g)].map((m) => m[0]);
+    const latestLower = latest.toLowerCase();
+    const matchedTitles = allTasks.map((t) => t.title.trim()).filter((t) => t.length >= 4 && latestLower.includes(t.toLowerCase()));
+    const continuable = allTasks.filter((c) => ['created', 'blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(c.state));
+    if (explicitIds.length > 0) {
+      if (resolvedTask !== undefined && !explicitIds.includes(resolvedTask.taskId.value) && !explicitIds.includes(resolvedExecution?.taskId.value ?? '')) {
+        return false;
+      }
+    } else if (matchedTitles.length > 0) {
+      const dom = matchedTitles.reduce((a, b) => (a.length >= b.length ? a : b)).toLowerCase();
+      if (resolvedTask !== undefined && resolvedTask.title.trim().toLowerCase() !== dom && resolvedExecution?.title.trim().toLowerCase() !== dom) {
+        return false;
+      }
+      const pool = continuable.filter((c) => c.title.trim().toLowerCase() === dom);
+      if (new Set((pool.length > 0 ? pool : allTasks.filter((c) => c.title.trim().toLowerCase() === dom)).map((c) => c.taskId.value)).size > 1) {
+        return false;
+      }
+    } else if (mode === 'continue') {
+      const targetPool = allTasks.filter((c) => ['blocked', 'failed', 'stopped', 'cancelled', 'waiting'].includes(c.state));
+      if (new Set(targetPool.map((c) => c.taskId.value)).size > 1) return false;
     }
-    if (mode === 'organize') {
-      return organizeZh.test(latestUtterance) || organizeEn.test(latestCommand)
-        || (hasTaskIdRef && (/(?:整理|拆分|调整|修改)/.test(latestUtterance) || /\b(?:organize|refine|split)\b/i.test(latestCommand)));
+    if (condNotExec) {
+      const hasExec = (c: RuntimeTaskSnapshot): boolean => c.state === 'succeeded' || c.operationId !== undefined
+        || (c.events?.length ?? 0) > 0 || this.hasStartedOrQueuedTaskExecution(c)
+        || (childExecutionsByParentId?.get(c.taskId.value) ?? []).some((ch) => hasExec(ch));
+      const targets = resolvedTask !== undefined || resolvedExecution !== undefined
+        ? [resolvedTask, resolvedExecution].filter((t): t is RuntimeTaskSnapshot => t !== undefined)
+        : explicitIds.length > 0 ? allTasks.filter((c) => explicitIds.includes(c.taskId.value)) : allTasks;
+      if (targets.length === 0 || targets.some(hasExec)) return false;
+      if (mode === 'continue' || mode === 'resolve_blocker' || mode === 'dispatch') return true;
+      return false;
     }
-    if (mode === 'close') {
-      return closeZh.test(latestUtterance) || closeEn.test(latestCommand)
-        || (hasTaskIdRef && (/(?:关闭|关掉|结项|收口|取消|停止)/.test(latestUtterance) || /\b(?:close|cancel|stop)\b/i.test(latestCommand)));
-    }
-    return removeZh.test(latestUtterance) || removeEn.test(latestCommand)
-      || (hasTaskIdRef && (/(?:移除|删除|删掉|清理)/.test(latestUtterance) || /\b(?:remove|delete)\b/i.test(latestCommand)));
+    const continueVerb = /(?:继续|恢复|接续|重跑|重新(?:进行|执行|跑))|\b(?:continue|resume|re-?run|restart)\b/i;
+    const modeVerbs: Record<typeof mode, RegExp> = {
+      continue: continueVerb,
+      resolve_blocker: new RegExp(`${continueVerb.source}|(?:解阻|解除阻塞|解决阻塞|排查阻塞|处理阻塞)|\\b(?:unblock|resolve)\\b`, 'i'),
+      dispatch: new RegExp(`${continueVerb.source}|(?:派发|重新派发|启动)|\\b(?:dispatch|re-?dispatch)\\b`, 'i'),
+      organize: /(?:整理|拆分|调整|修改)|\b(?:organize|re-?organize|refine|split)\b/i,
+      close: /(?:关闭|关掉|结项|收口|取消|停止)|\b(?:close|cancel|stop)\b/i,
+      remove: /(?:移除|删除|删掉|清理)|\b(?:remove|delete)\b/i,
+    };
+    return modeVerbs[mode].test(latest);
   }
 
   private explicitTaskResumer(
@@ -8205,44 +8012,39 @@ export class UiRuntimeService {
     const read = readUiRuntimeTaskJournal(source.checkpointsRoot, input.mode);
     if (read.failure !== undefined) return { ok: false, failure: read.failure };
     const scope = { kind: 'task' as const, projectKey: input.projectKey, mode: input.mode, taskId };
+    let actions: ReturnType<UiRuntimeService['actionRecordsForTask']> = [];
+    let raw: Awaited<ReturnType<UiRuntimeService['rawRecordsForTask']>> = [];
+    let nextCursor: string | undefined;
+    let hasMore: boolean;
     if (input.view === 'raw') {
-      const raw = await this.rawRecordsForTask(source, input.mode, taskId, read.records);
-      if (raw.length === 0) return { ok: false, failure: unknownTaskFailure(taskId, input.projectKey, input.mode) };
-      const page = paginateRecords(raw.map((record) => ({ ref: record.ref, record })), cursor, input.limit, 'raw');
+      const items = await this.rawRecordsForTask(source, input.mode, taskId, read.records);
+      if (items.length === 0) return { ok: false, failure: unknownTaskFailure(taskId, input.projectKey, input.mode) };
+      const page = paginateRecords(items.map((record) => ({ ref: record.ref, record })), cursor, input.limit, 'raw');
       if (page.failure !== undefined) return { ok: false, failure: page.failure };
-      return {
-        ok: true,
-        value: {
-          surface: 'runtime-task-records',
-          scope,
-          observedAt: this.now().toISOString(),
-          actions: [],
-          raw: page.items.map((item) => item.record),
-          ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
-          hasMore: page.hasMore,
-        },
-      };
+      raw = page.items.map((item) => item.record);
+      nextCursor = page.nextCursor;
+      hasMore = page.hasMore;
+    } else {
+      const inventory = await this.readDurableInventory(source, input.mode);
+      const entry = inventory.entries.find((candidate) => candidate.snapshot.taskId.value === taskId.value);
+      const items = entry === undefined ? [] : this.actionRecordsForTask(entry.snapshot, input.projectKey, input.mode, taskId, read.records);
+      if (items.length === 0 && entry === undefined && inventory.failures.length > 0) return { ok: false, failure: inventory.failures[0]! };
+      const page = paginateRecords(items.map((action) => ({ ref: action.rawRef, action })), cursor, input.limit, 'actions');
+      if (page.failure !== undefined) return { ok: false, failure: page.failure };
+      actions = page.items.map((item) => item.action);
+      nextCursor = page.nextCursor;
+      hasMore = page.hasMore;
     }
-    const inventory = await this.readDurableInventory(source, input.mode);
-    const entry = inventory.entries.find((candidate) => candidate.snapshot.taskId.value === taskId.value);
-    const actions = entry === undefined
-      ? []
-      : this.actionRecordsForTask(entry.snapshot, input.projectKey, input.mode, taskId, read.records);
-    if (actions.length === 0 && entry === undefined && inventory.failures.length > 0) {
-      return { ok: false, failure: inventory.failures[0]! };
-    }
-    const page = paginateRecords(actions.map((action) => ({ ref: action.rawRef, action })), cursor, input.limit, 'actions');
-    if (page.failure !== undefined) return { ok: false, failure: page.failure };
     return {
       ok: true,
       value: {
         surface: 'runtime-task-records',
         scope,
         observedAt: this.now().toISOString(),
-        actions: page.items.map((item) => item.action),
-        raw: [],
-        ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
-        hasMore: page.hasMore,
+        actions,
+        raw,
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+        hasMore,
       },
     };
   }
@@ -8505,82 +8307,28 @@ export class UiRuntimeService {
    * or advance the current position. `current` comes only from the
    * owner-provided resolver, never from committed history or an event count.
    */
-  async taskBusinessCycles(
-    taskId: TaskId,
-    input: I2HistoryViewedQuery,
-  ): Promise<RuntimeReadResult<RuntimeBusinessCycleHistoryProjection>> {
-    return this.readI2(taskId, input, (reader, taskScope, scope) => reader.listBusinessCycles({
-      taskScope,
-      ...(scope === undefined ? {} : { scope }),
-      limit: input.limit,
-      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-      ...(input.viewed === undefined ? {} : { viewed: input.viewed }),
-    }));
+  taskBusinessCycles(taskId: TaskId, input: I2HistoryViewedQuery): Promise<RuntimeReadResult<RuntimeBusinessCycleHistoryProjection>> {
+    return this.readI2(taskId, input, (r, taskScope, scope) => r.listBusinessCycles({ taskScope, ...(scope && { scope }), limit: input.limit, ...(input.cursor !== undefined && { cursor: input.cursor }), ...(input.viewed !== undefined && { viewed: input.viewed }) }));
   }
 
-  async taskBusinessCycle(
-    taskId: TaskId,
-    cycleId: string,
-    scopeInput?: I2HistoryScopeInput,
-  ): Promise<RuntimeReadResult<RuntimeBusinessCycleEntryProjection>> {
-    return this.readI2(taskId, scopeInput, (reader, taskScope, scope) => reader.readBusinessCycle({
-      taskScope,
-      ...(scope === undefined ? {} : { scope }),
-      cycleId,
-    }));
+  taskBusinessCycle(taskId: TaskId, cycleId: string, scopeInput?: I2HistoryScopeInput): Promise<RuntimeReadResult<RuntimeBusinessCycleEntryProjection>> {
+    return this.readI2(taskId, scopeInput, (r, taskScope, scope) => r.readBusinessCycle({ taskScope, ...(scope && { scope }), cycleId }));
   }
 
-  async taskMilestoneReviews(
-    taskId: TaskId,
-    input: I2HistoryReviewQuery,
-  ): Promise<RuntimeReadResult<RuntimeMilestoneReviewHistoryProjection>> {
-    return this.readI2(taskId, input, (reader, taskScope, scope) => reader.listMilestoneReviews({
-      taskScope,
-      ...(scope === undefined ? {} : { scope }),
-      limit: input.limit,
-      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-      ...(input.cycleId === undefined ? {} : { cycleId: input.cycleId }),
-      ...(input.milestoneId === undefined ? {} : { milestoneId: input.milestoneId }),
-    }));
+  taskMilestoneReviews(taskId: TaskId, input: I2HistoryReviewQuery): Promise<RuntimeReadResult<RuntimeMilestoneReviewHistoryProjection>> {
+    return this.readI2(taskId, input, (r, taskScope, scope) => r.listMilestoneReviews({ taskScope, ...(scope && { scope }), limit: input.limit, ...(input.cursor !== undefined && { cursor: input.cursor }), ...(input.cycleId !== undefined && { cycleId: input.cycleId }), ...(input.milestoneId !== undefined && { milestoneId: input.milestoneId }) }));
   }
 
-  async taskInspectionOccurrences(
-    taskId: TaskId,
-    input: I2HistoryViewedQuery,
-  ): Promise<RuntimeReadResult<RuntimeInspectionOccurrenceHistoryProjection>> {
-    return this.readI2(taskId, input, (reader, taskScope, scope) => reader.listInspectionOccurrences({
-      taskScope,
-      ...(scope === undefined ? {} : { scope }),
-      limit: input.limit,
-      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-      ...(input.viewed === undefined ? {} : { viewed: input.viewed }),
-    }));
+  taskInspectionOccurrences(taskId: TaskId, input: I2HistoryViewedQuery): Promise<RuntimeReadResult<RuntimeInspectionOccurrenceHistoryProjection>> {
+    return this.readI2(taskId, input, (r, taskScope, scope) => r.listInspectionOccurrences({ taskScope, ...(scope && { scope }), limit: input.limit, ...(input.cursor !== undefined && { cursor: input.cursor }), ...(input.viewed !== undefined && { viewed: input.viewed }) }));
   }
 
-  async taskInspectionOccurrence(
-    taskId: TaskId,
-    occurrenceId: string,
-    scopeInput?: I2HistoryScopeInput,
-  ): Promise<RuntimeReadResult<RuntimeInspectionOccurrenceEntryProjection>> {
-    return this.readI2(taskId, scopeInput, (reader, taskScope, scope) => reader.readInspectionOccurrence({
-      taskScope,
-      ...(scope === undefined ? {} : { scope }),
-      occurrenceId,
-    }));
+  taskInspectionOccurrence(taskId: TaskId, occurrenceId: string, scopeInput?: I2HistoryScopeInput): Promise<RuntimeReadResult<RuntimeInspectionOccurrenceEntryProjection>> {
+    return this.readI2(taskId, scopeInput, (r, taskScope, scope) => r.readInspectionOccurrence({ taskScope, ...(scope && { scope }), occurrenceId }));
   }
 
-  async taskInspectionComparison(
-    taskId: TaskId,
-    left: string,
-    right: string,
-    scopeInput?: I2HistoryScopeInput,
-  ): Promise<RuntimeReadResult<RuntimeInspectionComparisonProjection>> {
-    return this.readI2(taskId, scopeInput, (reader, taskScope, scope) => reader.compareInspections({
-      taskScope,
-      ...(scope === undefined ? {} : { scope }),
-      left,
-      right,
-    }));
+  taskInspectionComparison(taskId: TaskId, left: string, right: string, scopeInput?: I2HistoryScopeInput): Promise<RuntimeReadResult<RuntimeInspectionComparisonProjection>> {
+    return this.readI2(taskId, scopeInput, (r, taskScope, scope) => r.compareInspections({ taskScope, ...(scope && { scope }), left, right }));
   }
 
   private async readI2<T>(
@@ -11585,19 +11333,11 @@ export class UiRuntimeService {
     // the materialized Task waits for an independent, granted start.
     const autoStart = await this.executionAutoStartAllowed(task.taskId);
     if (isTaskInputUpdate) {
-      // Route `append`/`change` intents to this task's input mailbox instead of
-      // overwriting its directive with a fresh execution. `appendTaskRevision`
-      // is the single owner of the append-without-overwrite rule; the revision
-      // is retained and consumed by the next execution cycle.
       this.coordinator.appendTaskInput(task.taskId, consumed);
       this.persistExplicitBrainState();
       const current = this.coordinator.taskSnapshot(task.taskId);
       if (executionEpoch === undefined) {
         if (this.isTaskOccupyingExecutionSlot(current) || current.executionRelease === 'prepared') {
-          // The target is busy. Do not start a conflicting execution (that used
-          // to surface as task.busy); keep the confirmed requirement pending in
-          // the FIFO so the running task's terminal wake consumes the appended
-          // input on the next execution cycle instead.
           throw new RequirementAdmissionError({
             status: 'waiting',
             queue: 'interactive',
@@ -11609,14 +11349,7 @@ export class UiRuntimeService {
         }
         const pending = this.coordinator.pendingTaskInput(task.taskId);
         const prompt = pending ? pending.envelope.normalizedInput : consumed.normalizedInput;
-        // A change/append to a settled task is its own execution cycle. Prepare
-        // it as the grant-gated occurrence even before authorization, so the
-        // task-scoped grant releases exactly this change instead of the
-        // requirement silently stopping after the mailbox append. The revision
-        // is consumed by the prepared cycle; release only starts it once the
-        // grant authorizes the origin.
-        const settled = current.executionEpoch !== undefined;
-        if (settled || autoStart) {
+        if (current.executionEpoch !== undefined || autoStart) {
           const execution = this.coordinator.prepareExecution(task.taskId, {
             prompt,
             ...this.defaultOrchestrate(),
@@ -11625,47 +11358,26 @@ export class UiRuntimeService {
           });
           executionEpoch = execution.executionEpoch;
           if (pending) this.coordinator.consumeTaskInput(task.taskId, pending.inputRevision);
-          if (autoStart) {
-            await this.coordinator.releaseExecution(task.taskId, execution.operationId);
-          }
+          if (autoStart) await this.coordinator.releaseExecution(task.taskId, execution.operationId);
         }
       }
-      const started: DispatchLedgerEntry = {
-        ...prepared,
-        operationId,
-        executionEpoch,
-      };
-      this.dispatchLedger.set(consumed.draftId, started);
+      this.dispatchLedger.set(consumed.draftId, { ...prepared, operationId, executionEpoch });
       this.persistExplicitBrainState();
     } else if (executionEpoch === undefined) {
-      if (
-        task.operationId === operationId.value
-        && task.executionEpoch !== undefined
-        && this.coordinator.hasOperationStarted(operationId)
-      ) {
+      if (task.operationId === operationId.value && task.executionEpoch !== undefined && this.coordinator.hasOperationStarted(operationId)) {
         executionEpoch = task.executionEpoch;
       } else {
-        const execution = this.coordinator.prepareExecution(task.taskId, {
+        executionEpoch = this.coordinator.prepareExecution(task.taskId, {
           prompt: consumed.normalizedInput,
           ...this.defaultOrchestrate(),
           operationId,
           ...(implicitRequirement === undefined ? {} : { implicitRequirement }),
-        });
-        executionEpoch = execution.executionEpoch;
+        }).executionEpoch;
       }
-      // A retry may find the identical operation already released or terminal.
-      // Only a prepared allocation owes another release; releasing an already
-      // released cycle would strand the confirmed FIFO entry.
-      if (autoStart && executionEpoch !== undefined
-        && this.coordinator.taskSnapshot(task.taskId).executionRelease === 'prepared') {
+      if (autoStart && executionEpoch !== undefined && this.coordinator.taskSnapshot(task.taskId).executionRelease === 'prepared') {
         await this.coordinator.releaseExecution(task.taskId, operationId);
       }
-      const started: DispatchLedgerEntry = {
-        ...prepared,
-        operationId,
-        executionEpoch,
-      };
-      this.dispatchLedger.set(consumed.draftId, started);
+      this.dispatchLedger.set(consumed.draftId, { ...prepared, operationId, executionEpoch });
       this.persistExplicitBrainState();
     }
     // Allocation alone does not start execution. Only a released operation is watched.

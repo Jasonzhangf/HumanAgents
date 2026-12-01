@@ -25,6 +25,8 @@ importers:
 
   packages/contracts: {}
 
+  packages/kernel: {}
+
 packages:
 
   typescript@5.9.3:

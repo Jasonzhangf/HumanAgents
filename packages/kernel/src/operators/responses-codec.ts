@@ -1,0 +1,113 @@
+import type { ModelEvent, ModelRequest, ToolCall } from '../types.js';
+
+function safeJsonParse(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : { raw };
+  } catch {
+    return { raw };
+  }
+}
+
+export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<ModelEvent> {
+  const url = `${req.endpoint.baseUrl.replace(/\/$/, '')}/v1/responses`;
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (req.endpoint.apiKey) headers.authorization = `Bearer ${req.endpoint.apiKey}`;
+
+  const input = req.messages.map((m) =>
+    m.role === 'tool'
+      ? { type: 'function_call_output', call_id: m.toolCallId ?? '', output: m.content }
+      : { role: m.role === 'system' ? 'developer' : m.role, content: m.content },
+  );
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    signal: req.signal,
+    body: JSON.stringify({
+      model: req.endpoint.model,
+      stream: true,
+      input,
+      ...(req.tools && req.tools.length > 0
+        ? {
+            tools: req.tools.map((t) => ({
+              type: 'function',
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            })),
+          }
+        : {}),
+    }),
+  });
+
+  if (!response.ok || !response.body) {
+    yield {
+      type: 'error',
+      code: `provider.${response.status}`,
+      message: `Responses HTTP ${response.status}`,
+      retryable: response.status === 429 || response.status >= 500,
+    };
+    return;
+  }
+
+  let fullText = '';
+  const pendingArgs = new Map<string, { name: string; args: string }>();
+  const toolCalls: ToolCall[] = [];
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const raw = line.slice(5).trim();
+      if (!raw || raw === '[DONE]') continue;
+      let evt: Record<string, unknown>;
+      try {
+        evt = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const kind = evt.type;
+      if (kind === 'response.output_text.delta' && typeof evt.delta === 'string') {
+        fullText += evt.delta;
+        yield { type: 'text_delta', delta: evt.delta };
+      } else if (kind === 'response.output_item.added') {
+        const item = evt.item as Record<string, unknown> | undefined;
+        if (item?.type === 'function_call' && typeof item.call_id === 'string' && typeof item.name === 'string') {
+          pendingArgs.set(item.call_id, { name: item.name, args: '' });
+        }
+      } else if (kind === 'response.function_call_arguments.delta' && typeof evt.call_id === 'string' && typeof evt.delta === 'string') {
+        const entry = pendingArgs.get(evt.call_id);
+        if (entry) entry.args += evt.delta;
+      } else if (kind === 'response.function_call_arguments.done' && typeof evt.call_id === 'string') {
+        const entry = pendingArgs.get(evt.call_id);
+        const call: ToolCall = {
+          callId: evt.call_id,
+          name: typeof evt.name === 'string' ? evt.name : (entry?.name ?? 'unknown'),
+          arguments: safeJsonParse(typeof evt.arguments === 'string' ? evt.arguments : (entry?.args ?? '{}')),
+        };
+        toolCalls.push(call);
+        yield { type: 'tool_call', call };
+      } else if (kind === 'error') {
+        yield {
+          type: 'error',
+          code: 'provider.stream_error',
+          message: String(evt.message ?? 'Responses stream error'),
+          retryable: true,
+        };
+        return;
+      }
+    }
+  }
+
+  yield { type: 'completed', text: fullText, toolCalls };
+}

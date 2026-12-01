@@ -327,6 +327,31 @@ export async function executeToolWithEffectLedger(
     (item) => item.entry.idempotencyKey === idempotencyKey || item.entry.toolCallId === input.toolCallId,
   );
 
+  const commitAndReturn = async (
+    entry: ToolEffectLedgerEntry,
+    cachedResult: ToolEffectCachedResult,
+    flags: { readonly reusedCommittedEffect?: boolean; readonly reusedReconciledEffect?: boolean } = {},
+  ): Promise<ExecuteToolWithEffectLedgerResult> => {
+    const checkpoint = await commitToolIncrementalCheckpoint({
+      checkpointStore: input.checkpointStore,
+      ownerId,
+      scope: input.scope,
+      turnId: input.turnId,
+      entry,
+      directiveRevision: input.directiveRevision,
+      executionEpoch: input.executionEpoch,
+      recoveryStateRef: input.recoveryStateRef,
+      evidenceRefs: cachedResult.evidenceRefs,
+    });
+    return {
+      result: cachedResult,
+      entry,
+      checkpoint,
+      reusedCommittedEffect: flags.reusedCommittedEffect ?? false,
+      reusedReconciledEffect: flags.reusedReconciledEffect ?? false,
+    };
+  };
+
   if (matching && matching.entry.state === 'effect-committed') {
     const cachedResult: ToolEffectCachedResult = matching.cachedOutput ?? {
       output: JSON.stringify({
@@ -338,24 +363,7 @@ export async function executeToolWithEffectLedger(
       evidenceRefs: [input.recoveryStateRef],
       status: 'succeeded',
     };
-    const checkpoint = await commitToolIncrementalCheckpoint({
-      checkpointStore: input.checkpointStore,
-      ownerId,
-      scope: input.scope,
-      turnId: input.turnId,
-      entry: matching.entry,
-      directiveRevision: input.directiveRevision,
-      executionEpoch: input.executionEpoch,
-      recoveryStateRef: input.recoveryStateRef,
-      evidenceRefs: cachedResult.evidenceRefs,
-    });
-    return {
-      result: cachedResult,
-      entry: matching.entry,
-      checkpoint,
-      reusedCommittedEffect: true,
-      reusedReconciledEffect: false,
-    };
+    return commitAndReturn(matching.entry, cachedResult, { reusedCommittedEffect: true });
   }
 
   if (matching && matching.entry.state === 'reconciled') {
@@ -371,24 +379,7 @@ export async function executeToolWithEffectLedger(
       evidenceRefs: [input.recoveryStateRef],
       status: 'succeeded',
     };
-    const checkpoint = await commitToolIncrementalCheckpoint({
-      checkpointStore: input.checkpointStore,
-      ownerId,
-      scope: input.scope,
-      turnId: input.turnId,
-      entry: matching.entry,
-      directiveRevision: input.directiveRevision,
-      executionEpoch: input.executionEpoch,
-      recoveryStateRef: input.recoveryStateRef,
-      evidenceRefs: reconciledResult.evidenceRefs,
-    });
-    return {
-      result: reconciledResult,
-      entry: matching.entry,
-      checkpoint,
-      reusedCommittedEffect: false,
-      reusedReconciledEffect: true,
-    };
+    return commitAndReturn(matching.entry, reconciledResult, { reusedReconciledEffect: true });
   }
 
   const preDispatchEntry: ToolEffectLedgerEntry = {
@@ -403,95 +394,26 @@ export async function executeToolWithEffectLedger(
     state: 'dispatched-effect-unknown',
     outputArtifactRef: null,
   };
-  await input.ledger.appendToolEffectLedgerEntry({
-    ...preDispatchEntry,
-    scope: input.scope,
-  });
+  await input.ledger.appendToolEffectLedgerEntry({ ...preDispatchEntry, scope: input.scope });
 
   const result = await input.execute();
 
   if (result.status === 'succeeded') {
     const outputArtifactRef =
       result.outputRefs[0] ?? `artifact:tool:${sha256Hex(`${idempotencyKey}:${result.output}`).slice(0, 24)}`;
-    const committedEntry: ToolEffectLedgerEntry = {
-      ...preDispatchEntry,
-      state: 'effect-committed',
-      outputArtifactRef,
-    };
-    await input.ledger.appendToolEffectLedgerEntry({
-      ...committedEntry,
-      scope: input.scope,
-      cachedOutput: result,
-    });
-    const checkpoint = await commitToolIncrementalCheckpoint({
-      checkpointStore: input.checkpointStore,
-      ownerId,
-      scope: input.scope,
-      turnId: input.turnId,
-      entry: committedEntry,
-      directiveRevision: input.directiveRevision,
-      executionEpoch: input.executionEpoch,
-      recoveryStateRef: input.recoveryStateRef,
-      evidenceRefs: result.evidenceRefs,
-    });
-    return {
-      result,
-      entry: committedEntry,
-      checkpoint,
-      reusedCommittedEffect: false,
-      reusedReconciledEffect: false,
-    };
+    const committedEntry: ToolEffectLedgerEntry = { ...preDispatchEntry, state: 'effect-committed', outputArtifactRef };
+    await input.ledger.appendToolEffectLedgerEntry({ ...committedEntry, scope: input.scope, cachedOutput: result });
+    return commitAndReturn(committedEntry, result);
   }
 
   if (effectPolicy === 'readonly') {
-    const failedCleanEntry: ToolEffectLedgerEntry = {
-      ...preDispatchEntry,
-      state: 'effect-failed-clean',
-    };
-    await input.ledger.appendToolEffectLedgerEntry({
-      ...failedCleanEntry,
-      scope: input.scope,
-      cachedOutput: result,
-    });
-    const checkpoint = await commitToolIncrementalCheckpoint({
-      checkpointStore: input.checkpointStore,
-      ownerId,
-      scope: input.scope,
-      turnId: input.turnId,
-      entry: failedCleanEntry,
-      directiveRevision: input.directiveRevision,
-      executionEpoch: input.executionEpoch,
-      recoveryStateRef: input.recoveryStateRef,
-      evidenceRefs: result.evidenceRefs,
-    });
-    return {
-      result,
-      entry: failedCleanEntry,
-      checkpoint,
-      reusedCommittedEffect: false,
-      reusedReconciledEffect: false,
-    };
+    const failedCleanEntry: ToolEffectLedgerEntry = { ...preDispatchEntry, state: 'effect-failed-clean' };
+    await input.ledger.appendToolEffectLedgerEntry({ ...failedCleanEntry, scope: input.scope, cachedOutput: result });
+    return commitAndReturn(failedCleanEntry, result);
   }
 
   // Mutating tool failed with unknown external effect: keep dispatched-effect-unknown and commit incremental checkpoint
-  const checkpoint = await commitToolIncrementalCheckpoint({
-    checkpointStore: input.checkpointStore,
-    ownerId,
-    scope: input.scope,
-    turnId: input.turnId,
-    entry: preDispatchEntry,
-    directiveRevision: input.directiveRevision,
-    executionEpoch: input.executionEpoch,
-    recoveryStateRef: input.recoveryStateRef,
-    evidenceRefs: result.evidenceRefs,
-  });
-  return {
-    result,
-    entry: preDispatchEntry,
-    checkpoint,
-    reusedCommittedEffect: false,
-    reusedReconciledEffect: false,
-  };
+  return commitAndReturn(preDispatchEntry, result);
 }
 
 function guardCheckpointStore(
