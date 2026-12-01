@@ -84,6 +84,9 @@ export class JsonlStore {
     const failedAttempts: FailedAttemptMemory[] = [];
     let contract: TaskContract | undefined;
     let activeNodeId: string | undefined;
+    let agentKey: string | undefined;
+    let workspaceCwd: string | undefined;
+    let autoRecoveryCount = 0;
     let error: TaskSnapshot['error'];
     let waitingQuestion: string | undefined;
 
@@ -93,7 +96,11 @@ export class JsonlStore {
       if (entry.kind === 'task.created') {
         if (typeof d.title === 'string') title = d.title;
         if (typeof d.directive === 'string') directive = d.directive;
+        if (typeof d.agentKey === 'string') agentKey = d.agentKey;
+        if (typeof d.workspaceCwd === 'string') workspaceCwd = d.workspaceCwd;
         status = 'created';
+      } else if (entry.kind === 'pm.auto_recovery') {
+        autoRecoveryCount += 1;
       } else if (entry.kind === 'task.contract') {
         contract = d as unknown as TaskContract;
       } else if (entry.kind === 'task.queued') {
@@ -119,14 +126,30 @@ export class JsonlStore {
       } else if (entry.kind === 'checkpoint.failed_attempt') {
         failedAttempts.push(d as unknown as FailedAttemptMemory);
       } else if (entry.kind === 'checkpoint') {
-        checkpoint = d as unknown as CheckpointData;
-        checkpoints.push(checkpoint);
-        if (checkpoint.outcome === 'rollback') {
-          activeNodeId = checkpoint.rollback?.targetNodeId ?? checkpoint.rollback?.targetCheckpointId;
+        const ckpt = d as unknown as CheckpointData;
+        checkpoint = ckpt;
+        if (ckpt.outcome === 'rollback') {
+          const targetId = ckpt.rollback?.targetCheckpointId;
+          const targetNodeId = ckpt.rollback?.targetNodeId;
+          if (targetId) {
+            const idx = checkpoints.findIndex((c) => c.checkpointId === targetId);
+            if (idx >= 0) {
+              checkpoints.splice(idx + 1);
+              checkpoint = checkpoints[idx]!;
+            }
+          } else if (targetNodeId) {
+            const idx = checkpoints.findIndex((c) => c.nodeId === targetNodeId);
+            if (idx >= 0) {
+              checkpoints.splice(idx + 1);
+              checkpoint = checkpoints[idx]!;
+            }
+          }
+          activeNodeId = targetNodeId ?? checkpoint.nodeId ?? targetId;
           status = 'queued';
         } else {
-          activeNodeId = checkpoint.nodeId ?? activeNodeId;
-          status = checkpoint.outcome;
+          checkpoints.push(ckpt);
+          activeNodeId = ckpt.nodeId ?? activeNodeId;
+          status = ckpt.outcome;
         }
       }
     }
@@ -135,6 +158,9 @@ export class JsonlStore {
       taskId,
       title,
       directive,
+      ...(agentKey ? { agentKey } : {}),
+      ...(workspaceCwd ? { workspaceCwd } : {}),
+      ...(autoRecoveryCount > 0 ? { autoRecoveryCount } : {}),
       status,
       output,
       turnCount,

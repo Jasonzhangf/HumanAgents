@@ -72,6 +72,9 @@ export interface TaskSnapshot {
   readonly taskId: string;
   readonly title: string;
   readonly directive: string;
+  readonly agentKey?: string;
+  readonly workspaceCwd?: string;
+  readonly autoRecoveryCount?: number;
   readonly status: TaskStatus;
   readonly output: string;
   readonly turnCount: number;

@@ -83,7 +83,7 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           board: { todos: found.project.todos, tasks },
           tickets: found.project.tickets,
           inbox: runner.workspaces.readInbox(key),
-          messages: runner.readChatHistory(),
+          messages: runner.readChatHistory(200, key),
         });
       }
       const agentPatrolMatch = /^\/api\/agents\/([^/]+)\/patrol$/.exec(path);
@@ -116,14 +116,16 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         return json(res, 200, runner.status());
       }
       if (path === '/api/chat/history' && method === 'GET') {
-        return json(res, 200, { messages: runner.readChatHistory(), tasks: runner.listTasks() });
+        const agentKey = url.searchParams.get('agentKey') || undefined;
+        return json(res, 200, { messages: runner.readChatHistory(200, agentKey), tasks: runner.listTasks() });
       }
       if (path === '/api/chat' && method === 'POST') {
         const body = await readBody(req);
         const text = String(body.input ?? body.text ?? body.rawInput ?? '').trim();
         if (!text) return json(res, 400, { error: 'input is required' });
         const taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : undefined;
-        const result = await runner.receiveExplicitInput(text, { taskId });
+        const agentKey = typeof body.agentKey === 'string' && body.agentKey.trim() ? body.agentKey.trim() : undefined;
+        const result = await runner.receiveExplicitInput(text, { taskId, agentKey });
         return json(res, 200, result);
       }
       if (path === '/api/events' && method === 'GET') {

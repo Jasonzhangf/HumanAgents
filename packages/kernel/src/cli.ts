@@ -33,6 +33,7 @@ function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; ui
 
 export function startKernelCli(argv = process.argv.slice(2)): void {
   const { runner, uiRoot, port } = createRunnerFromArgs(argv);
+  runner.startPatrolLoop();
   const server = createKernelHttpServer(runner, { uiRoot });
   server.listen(port, '127.0.0.1', () => {
     const addr = server.address();

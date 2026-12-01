@@ -282,9 +282,10 @@ function closePanel() {
 }
 
 async function refreshAll() {
+  const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
   const [wsRes, historyRes, liveRes] = await Promise.all([
     fetch('/api/workspaces').then((r) => r.json()),
-    fetch('/api/chat/history').then((r) => r.json()),
+    fetch(historyUrl).then((r) => r.json()),
     fetch('/api/liveness').then((r) => r.json()),
   ]);
   state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
@@ -346,7 +347,12 @@ chatForm.addEventListener('submit', async (e) => {
   const input = chatInput.value.trim();
   if (!input) return;
   chatInput.value = '';
-  const res = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input }) });
+  const { agent } = findCurrentSelection();
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input, ...(agent ? { agentKey: agent.key } : {}) }),
+  });
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     state.messages.push({ data: { role: 'system', content: `请求失败：${errBody.error || res.status}` } });
@@ -385,8 +391,7 @@ document.addEventListener('click', async (e) => {
     state.projId = agentBtn.getAttribute('data-proj-id');
     state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
     sidebarEl.classList.remove('open');
-    renderSidebar();
-    renderView();
+    void refreshAll();
     return;
   }
   const addProjBtn = e.target.closest('[data-add-proj]');

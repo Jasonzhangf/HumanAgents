@@ -12,6 +12,7 @@ import {
   JsonlStore,
   resolveToolSemantic,
   responsesCodecOp,
+  runToolOperator,
   sendAgentMessage,
   TaskRunner,
   type ModelEvent,
@@ -405,6 +406,80 @@ test('WorkspaceStore, comm permissions, and structured 5-layer Debug context wor
     assert.equal(layers.length, 5);
     assert.deepEqual(layers.map((l) => l.order), [1, 2, 3, 4, 5]);
     assert.ok(layers.every((l) => l.bytes > 0));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('Checkpoint pruning on rollback, malformed tool JSON hint, auto blocker recovery, per-agent isolation, and patrol tick', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-gaps-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws-gaps-'));
+  try {
+    // 1. Malformed tool JSON schema hint
+    const badRes = await runToolOperator(
+      { taskId: 't0', workspaceRoot: workspace, signal: new AbortController().signal, emit: () => ({ seq: 1, ts: '', kind: '', data: {} }), trace: () => ({ seq: 1, ts: '', kind: '', data: {} }), registerCleanup: () => {} },
+      { callId: 'c-bad', name: 'file.write', arguments: { raw: '{bad json' } },
+    );
+    assert.equal(badRes.ok, false);
+    assert.ok(badRes.output.includes('Expected JSON object matching schema'));
+
+    // 2. Multi-checkpoint pruning on rollback
+    const store = new JsonlStore(join(root, 'prune'));
+    const jPath = store.journalPath('t-prune');
+    store.append(jPath, 'task.created', { title: 'Prune', directive: 'Prune test' });
+    store.append(jPath, 'checkpoint', { checkpointId: 'ckpt-1', nodeId: 'n1', outcome: 'succeeded', summary: 'ok1', turnCount: 1, recoveryState: { lastSeq: 2 } });
+    store.append(jPath, 'checkpoint', { checkpointId: 'ckpt-2', nodeId: 'n2', outcome: 'blocked', summary: 'bad2', turnCount: 2, recoveryState: { lastSeq: 3 } });
+    store.append(jPath, 'checkpoint', { checkpointId: 'ckpt-3', outcome: 'rollback', summary: 'rb', turnCount: 2, rollback: { shouldRollback: true, targetCheckpointId: 'ckpt-1', targetNodeId: 'n1', reason: 'bad2' }, recoveryState: { lastSeq: 4 } });
+    const prunedSnap = store.rebuildTaskSnapshot('t-prune')!;
+    assert.equal(prunedSnap.checkpoints?.length, 1);
+    assert.equal(prunedSnap.checkpoints?.[0]?.checkpointId, 'ckpt-1');
+
+    // 3. Auto blocker recovery + per-agent isolation + patrol tick
+    let round = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
+        if (sys.includes('Explicit Brain')) {
+          yield { type: 'completed', text: JSON.stringify({ kind: 'dispatch', title: 'AutoRecover', directive: 'Recover from max rounds' }), toolCalls: [] };
+          return;
+        }
+        round += 1;
+        if (round <= 20) {
+          yield { type: 'tool_call', call: { callId: `r-${round}`, name: 'file.read', arguments: { path: 'missing.txt' } } };
+          yield { type: 'completed', text: '', toolCalls: [{ callId: `r-${round}`, name: 'file.read', arguments: { path: 'missing.txt' } }] };
+          return;
+        }
+        assert.ok(sys.includes('Failed Attempt Memories'));
+        yield { type: 'completed', text: 'auto-recovered-ok', toolCalls: [] };
+      },
+    });
+
+    const implicitKey = 'proj-default:implicit';
+    assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, false);
+    const res = await runner.receiveExplicitInput('Recover from max rounds', { agentKey: implicitKey });
+    assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, true);
+    assert.ok(runner.readChatHistory(50, implicitKey).length >= 2);
+    const taskId = res.task!.taskId;
+    for (let i = 0; i < 60; i++) {
+      if (runner.getTask(taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const finalSnap = runner.getTask(taskId)!;
+    assert.equal(finalSnap.status, 'succeeded');
+    assert.equal(finalSnap.autoRecoveryCount, 1);
+    assert.equal(finalSnap.output, 'auto-recovered-ok');
+
+    // 4. Patrol tick
+    const wt = runner.createTask({ title: 'Waiting task', directive: 'Wait', autoDispatch: false });
+    runner.store.append(runner.store.journalPath(wt.taskId), 'task.waiting', { question: 'Need info?' });
+    runner['refresh'](wt.taskId);
+    const triggered = runner.runPatrolTick(new Date(Date.now() + 120 * 60_000));
+    assert.ok(triggered >= 1);
+    assert.ok(runner.workspaces.readInbox(implicitKey).length >= 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });

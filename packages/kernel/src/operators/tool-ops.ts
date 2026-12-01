@@ -93,6 +93,15 @@ function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {
 
 export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Promise<ToolResult> {
   const args = call.arguments;
+  if (typeof args.raw === 'string' && Object.keys(args).length === 1) {
+    const def = CORE_TOOL_DEFINITIONS.find((t) => t.name === call.name);
+    return {
+      callId: call.callId,
+      name: call.name,
+      ok: false,
+      output: `Invalid JSON arguments for ${call.name}: "${args.raw.slice(0, 120)}". Expected JSON object matching schema: ${JSON.stringify(def?.parameters ?? {})}`,
+    };
+  }
   const started = Date.now();
   try {
     let output: string;

@@ -185,30 +185,49 @@ export class TaskRunner {
     };
   }
 
-  readChatHistory(limit = 200): JournalEntry[] {
-    return this.store.tail(this.chatFilePath, limit);
+  private sessionFilePath(agentKey?: string): string {
+    if (!agentKey) return this.chatFilePath;
+    return join(this.options.dataRoot, 'agents', agentKey.replace(/[^a-zA-Z0-9_-]/g, '_'), 'session.jsonl');
   }
 
-  private appendChat(role: 'user' | 'assistant' | 'system', content: string, extra?: Record<string, unknown>): JournalEntry {
-    const entry = this.store.append(this.chatFilePath, 'chat.message', { role, content, ...extra });
+  readChatHistory(limit = 200, agentKey?: string): JournalEntry[] {
+    return this.store.tail(this.sessionFilePath(agentKey), limit);
+  }
+
+  private appendChat(
+    role: 'user' | 'assistant' | 'system',
+    content: string,
+    extra?: Record<string, unknown>,
+    agentKey?: string,
+  ): JournalEntry {
+    const entry = this.store.append(this.sessionFilePath(agentKey), 'chat.message', { role, content, ...extra });
     for (const listener of this.globalListeners) listener({ entry });
     return entry;
   }
 
   async receiveExplicitInput(
     text: string,
-    options?: { readonly taskId?: string },
+    options?: { readonly taskId?: string; readonly agentKey?: string },
   ): Promise<{
     readonly interactionId: string;
     readonly decision: ExplicitIntakeDecision | { readonly kind: 'resumed'; readonly taskId: string };
     readonly task?: TaskSnapshot & { readonly semanticStage: string };
   }> {
     const interactionId = `interaction-${randomUUID().slice(0, 8)}`;
-    this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined);
+    const agentKey = options?.agentKey;
+    let workspaceCwd: string | undefined;
+    if (agentKey) {
+      const found = this.workspaces.findAgent(agentKey);
+      if (found) {
+        if (!found.agent.live) this.workspaces.setAgentRuntime(agentKey, 'activate');
+        workspaceCwd = found.project.cwd;
+      }
+    }
+    this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
 
     if (options?.taskId && this.tasks.get(options.taskId)?.status === 'waiting') {
       const task = this.appendInput(options.taskId, text);
-      this.appendChat('system', `已将补充信息回传任务 ${options.taskId} 继续执行`, { taskId: options.taskId });
+      this.appendChat('system', `已将补充信息回传任务 ${options.taskId} 继续执行`, { taskId: options.taskId }, agentKey);
       return {
         interactionId,
         decision: { kind: 'resumed', taskId: options.taskId },
@@ -237,21 +256,21 @@ export class TaskRunner {
     );
     if (decision.kind === 'dispatch') {
       const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
-      const created = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: false });
+      const created = this.createTask({ title: decision.title, directive: decision.directive, agentKey, workspaceCwd, autoDispatch: false });
       this.emit(created.taskId, 'task.contract', contract as unknown as Record<string, unknown>);
       this.enqueue(created.taskId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并入队：${task.title}`, { taskId: task.taskId, contractId: contract.contractId });
+      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并入队：${task.title}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
       return { interactionId, decision, task };
     }
     if (decision.kind === 'relay') {
-      const created = this.createTask({ title: text.slice(0, 60), directive: text, autoDispatch: false });
+      const created = this.createTask({ title: text.slice(0, 60), directive: text, agentKey, workspaceCwd, autoDispatch: false });
       this.emit(created.taskId, 'task.waiting', { question: decision.question });
       const task = this.getTask(created.taskId)!;
-      this.appendChat('assistant', decision.question, { taskId: task.taskId });
+      this.appendChat('assistant', decision.question, { taskId: task.taskId }, agentKey);
       return { interactionId, decision, task };
     }
-    this.appendChat('assistant', decision.answer);
+    this.appendChat('assistant', decision.answer, undefined, agentKey);
     return { interactionId, decision };
   }
 
@@ -283,9 +302,21 @@ export class TaskRunner {
     };
   }
 
-  createTask(input: { readonly taskId?: string; readonly title: string; readonly directive: string; readonly autoDispatch?: boolean }): TaskSnapshot {
+  createTask(input: {
+    readonly taskId?: string;
+    readonly title: string;
+    readonly directive: string;
+    readonly agentKey?: string;
+    readonly workspaceCwd?: string;
+    readonly autoDispatch?: boolean;
+  }): TaskSnapshot {
     const taskId = input.taskId ?? `task-${randomUUID().slice(0, 8)}`;
-    this.emit(taskId, 'task.created', { title: input.title, directive: input.directive });
+    this.emit(taskId, 'task.created', {
+      title: input.title,
+      directive: input.directive,
+      ...(input.agentKey ? { agentKey: input.agentKey } : {}),
+      ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+    });
     if (input.autoDispatch !== false) {
       this.enqueue(taskId);
     }
@@ -351,19 +382,21 @@ export class TaskRunner {
     this.scopes.set(taskId, scope);
     this.emit(taskId, 'task.started', {});
 
+    const snap = this.tasks.get(taskId)!;
     const ctx: OperatorContext = {
       taskId,
-      workspaceRoot: this.options.workspaceRoot,
+      workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
       signal: scope.signal,
       emit: (kind, data) => this.emit(taskId, kind, data),
       trace: (kind, data) => this.store.append(this.store.tracePath(taskId), kind, data),
       registerCleanup: (fn) => scope.register(fn),
     };
 
-    const snap = this.tasks.get(taskId)!;
     const roleCfg = ROLE_CONFIG_TABLE.execution;
+    const boundAgent = snap.agentKey ? this.workspaces.findAgent(snap.agentKey)?.agent : undefined;
+    const allowedTools = boundAgent ? boundAgent.allowedTools : roleCfg.allowedTools;
     const endpoint = this.options.endpoints.execution ?? this.options.endpoints.default;
-    const tools = CORE_TOOL_DEFINITIONS.filter((t) => roleCfg.allowedTools.includes(t.name));
+    const tools = CORE_TOOL_DEFINITIONS.filter((t) => allowedTools.includes(t.name));
     const messages: ModelMessage[] = this.buildModelContext(taskId, snap);
 
     try {
@@ -617,6 +650,48 @@ export class TaskRunner {
     return { text, toolCalls };
   }
 
+  private patrolTimer: ReturnType<typeof setInterval> | undefined;
+
+  startPatrolLoop(intervalMs = 60_000): void {
+    if (this.patrolTimer) return;
+    this.patrolTimer = setInterval(() => {
+      this.runPatrolTick();
+    }, intervalMs);
+    (this.patrolTimer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  stopPatrolLoop(): void {
+    if (this.patrolTimer) {
+      clearInterval(this.patrolTimer);
+      this.patrolTimer = undefined;
+    }
+  }
+
+  runPatrolTick(now = new Date()): number {
+    let triggered = 0;
+    const pendingTasks = this.listTasks().filter((t) => t.status === 'waiting' || t.status === 'blocked');
+    const reg = this.workspaces.list();
+    const allAgents = [
+      ...reg.globalProjects.flatMap((p) => p.agents),
+      ...reg.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents)),
+    ];
+    for (const agent of allAgents) {
+      if (!agent.patrol.enabled) continue;
+      const lastMs = agent.patrol.lastRunAt ? Date.parse(agent.patrol.lastRunAt) : 0;
+      if (now.getTime() - lastMs < agent.patrol.intervalMinutes * 60_000) continue;
+      agent.patrol.lastRunAt = now.toISOString();
+      triggered += 1;
+      if (pendingTasks.length > 0) {
+        this.store.append(this.workspaces.inboxPath(agent.key), 'patrol.tick', {
+          agentKey: agent.key,
+          pendingCount: pendingTasks.length,
+          prompt: agent.patrol.prompt,
+        });
+      }
+    }
+    return triggered;
+  }
+
   private checkpoint(taskId: string, input: Parameters<typeof commitCheckpoint>[2]): CheckpointData {
     const ckpt = commitCheckpoint(this.store, taskId, input);
     this.refresh(taskId);
@@ -630,7 +705,33 @@ export class TaskRunner {
       if (snap) {
         const diag = analyzeTaskBlocker(snap);
         this.emit(taskId, 'pm.diagnosis', diag as unknown as Record<string, unknown>);
-        this.appendChat('system', `${diag.diagnosis}${diag.guidance ? ` ${diag.guidance}` : ''}`, { taskId });
+        this.appendChat('system', `${diag.diagnosis}${diag.guidance ? ` ${diag.guidance}` : ''}`, { taskId }, snap.agentKey);
+        if (diag.action === 'rollback_and_retry' && (snap.autoRecoveryCount ?? 0) < 1) {
+          this.emit(taskId, 'pm.auto_recovery', { reason: diag.diagnosis });
+          this.emit(taskId, 'checkpoint.failed_attempt', {
+            checkpointId: ckpt.checkpointId,
+            nodeId: ckpt.nodeId,
+            reason: ckpt.summary,
+            summary: diag.diagnosis,
+            ts: new Date().toISOString(),
+          });
+          const prevValid = (snap.checkpoints ?? []).filter((c) => c.checkpointId !== ckpt.checkpointId).at(-1);
+          commitCheckpoint(this.store, taskId, {
+            outcome: 'rollback',
+            summary: `自动回退重试：${diag.diagnosis}`,
+            turnCount: snap.turnCount,
+            rollback: {
+              shouldRollback: true,
+              targetCheckpointId: prevValid?.checkpointId,
+              targetNodeId: prevValid?.nodeId ?? 'node-root',
+              reason: ckpt.summary,
+            },
+            recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
+          });
+          this.refresh(taskId);
+          if (!this.queue.includes(taskId)) this.queue.push(taskId);
+          queueMicrotask(() => this.drainQueue());
+        }
       }
     }
     return ckpt;
