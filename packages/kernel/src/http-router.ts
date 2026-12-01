@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, resolve } from 'node:path';
+import { resolveToolSemantic } from './operators/tool-semantics.js';
 import type { TaskRunner } from './runner.js';
 
 const MIME: Record<string, string> = {
@@ -112,9 +113,36 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const task = await runner.stop(decodeURIComponent(stopMatch[1]!));
         return json(res, 200, { task });
       }
+      const releaseMatch = /^\/api\/tasks\/([^/]+)\/release$/.exec(path);
+      if (releaseMatch && method === 'POST') {
+        await runner.releaseTaskResources(decodeURIComponent(releaseMatch[1]!));
+        return json(res, 200, { ok: true });
+      }
+      const ckptMatch = /^\/api\/tasks\/([^/]+)\/checkpoint$/.exec(path);
+      if (ckptMatch && method === 'GET') {
+        const taskId = decodeURIComponent(ckptMatch[1]!);
+        const checkpoint = runner.getLatestCheckpoint(taskId);
+        return json(res, 200, { taskId, checkpoint: checkpoint ?? null });
+      }
       const traceMatch = /^\/api\/tasks\/([^/]+)\/trace$/.exec(path);
       if (traceMatch && method === 'GET') {
-        const entries = runner.readTrace(decodeURIComponent(traceMatch[1]!));
+        const entries = runner.readTrace(decodeURIComponent(traceMatch[1]!)).map((e) => {
+          const d = e.data as Record<string, unknown>;
+          if (e.kind.startsWith('tool.') && !d.semantic && typeof d.name === 'string') {
+            return {
+              ...e,
+              data: {
+                ...d,
+                semantic: resolveToolSemantic({
+                  name: d.name,
+                  output: typeof d.output === 'string' ? d.output : undefined,
+                  ok: typeof d.ok === 'boolean' ? d.ok : undefined,
+                }),
+              },
+            };
+          }
+          return e;
+        });
         return json(res, 200, { entries });
       }
       const eventsMatch = /^\/api\/tasks\/([^/]+)\/events$/.exec(path);

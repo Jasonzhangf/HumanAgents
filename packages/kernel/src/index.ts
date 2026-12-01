@@ -7,6 +7,8 @@ export * from './operators/retry-op.js';
 export * from './operators/checkpoint-op.js';
 export * from './operators/intake-op.js';
 export * from './operators/tool-ops.js';
+export * from './operators/tool-semantics.js';
+export * from './operators/pm-op.js';
 export * from './operators/responses-codec.js';
 export * from './operators/anthropic-codec.js';
 export * from './runner.js';

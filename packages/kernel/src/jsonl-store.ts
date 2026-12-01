@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { CheckpointData, JournalEntry, TaskSnapshot, TaskStatus } from './types.js';
+import type { CheckpointData, FailedAttemptMemory, JournalEntry, TaskContract, TaskSnapshot, TaskStatus } from './types.js';
 
 export class JsonlStore {
   private readonly seqs = new Map<string, number>();
@@ -80,6 +80,10 @@ export class JsonlStore {
     const createdAt = entries[0]!.ts;
     let updatedAt = createdAt;
     let checkpoint: CheckpointData | undefined;
+    const checkpoints: CheckpointData[] = [];
+    const failedAttempts: FailedAttemptMemory[] = [];
+    let contract: TaskContract | undefined;
+    let activeNodeId: string | undefined;
     let error: TaskSnapshot['error'];
     let waitingQuestion: string | undefined;
 
@@ -90,6 +94,8 @@ export class JsonlStore {
         if (typeof d.title === 'string') title = d.title;
         if (typeof d.directive === 'string') directive = d.directive;
         status = 'created';
+      } else if (entry.kind === 'task.contract') {
+        contract = d as unknown as TaskContract;
       } else if (entry.kind === 'task.queued') {
         status = 'queued';
       } else if (entry.kind === 'task.started') {
@@ -110,9 +116,18 @@ export class JsonlStore {
           message: typeof d.message === 'string' ? d.message : 'unknown error',
           retryable: d.retryable === true,
         };
+      } else if (entry.kind === 'checkpoint.failed_attempt') {
+        failedAttempts.push(d as unknown as FailedAttemptMemory);
       } else if (entry.kind === 'checkpoint') {
         checkpoint = d as unknown as CheckpointData;
-        status = checkpoint.outcome;
+        checkpoints.push(checkpoint);
+        if (checkpoint.outcome === 'rollback') {
+          activeNodeId = checkpoint.rollback?.targetNodeId ?? checkpoint.rollback?.targetCheckpointId;
+          status = 'queued';
+        } else {
+          activeNodeId = checkpoint.nodeId ?? activeNodeId;
+          status = checkpoint.outcome;
+        }
       }
     }
 
@@ -126,7 +141,11 @@ export class JsonlStore {
       retryCount,
       createdAt,
       updatedAt,
+      ...(activeNodeId ? { activeNodeId } : {}),
+      ...(contract ? { contract } : {}),
       ...(checkpoint ? { checkpoint } : {}),
+      ...(checkpoints.length > 0 ? { checkpoints } : {}),
+      ...(failedAttempts.length > 0 ? { failedAttempts } : {}),
       ...(error ? { error } : {}),
       ...(waitingQuestion ? { waitingQuestion } : {}),
     };

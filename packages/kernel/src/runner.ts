@@ -5,12 +5,15 @@ import { JsonlStore } from './jsonl-store.js';
 import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { anthropicCodecOp } from './operators/anthropic-codec.js';
 import { commitCheckpoint } from './operators/checkpoint-op.js';
+import { analyzeTaskBlocker, buildTaskContract } from './operators/pm-op.js';
 import { responsesCodecOp } from './operators/responses-codec.js';
 import { runWithRetry } from './operators/retry-op.js';
 import { CORE_TOOL_DEFINITIONS, runToolOperator } from './operators/tool-ops.js';
+import { resolveToolSemantic } from './operators/tool-semantics.js';
 import { ResourceScope } from './resource-scope.js';
 import type {
   BrainRole,
+  CheckpointData,
   JournalEntry,
   ModelEndpointConfig,
   ModelEvent,
@@ -92,6 +95,19 @@ export class TaskRunner {
     return t ? { ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId)) } : undefined;
   }
 
+  getLatestCheckpoint(taskId: string): CheckpointData | undefined {
+    return this.tasks.get(taskId)?.checkpoint;
+  }
+
+  async releaseTaskResources(taskId: string): Promise<void> {
+    const scope = this.scopes.get(taskId);
+    if (scope) {
+      await scope.abortAndDispose('pm-release');
+      this.scopes.delete(taskId);
+    }
+    this.emit(taskId, 'pm.resource_released', { ts: new Date().toISOString() });
+  }
+
   status(): {
     readonly ok: true;
     readonly activeCount: number;
@@ -161,9 +177,12 @@ export class TaskRunner {
       { maxRetries: 3, baseDelayMs: 500, signal: new AbortController().signal },
     );
     if (decision.kind === 'dispatch') {
-      const created = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: true });
+      const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
+      const created = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: false });
+      this.emit(created.taskId, 'task.contract', contract as unknown as Record<string, unknown>);
+      this.enqueue(created.taskId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('system', `已创建并入队任务：${task.title}`, { taskId: task.taskId });
+      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并入队：${task.title}`, { taskId: task.taskId, contractId: contract.contractId });
       return { interactionId, decision, task };
     }
     if (decision.kind === 'relay') {
@@ -286,40 +305,7 @@ export class TaskRunner {
     const roleCfg = ROLE_CONFIG_TABLE.execution;
     const endpoint = this.options.endpoints.execution ?? this.options.endpoints.default;
     const tools = CORE_TOOL_DEFINITIONS.filter((t) => roleCfg.allowedTools.includes(t.name));
-    const messages: ModelMessage[] = [
-      { role: 'system', content: 'You are HumanAgent execution worker. Complete the task concisely using tools when needed.' },
-      { role: 'user', content: snap.directive },
-    ];
-    for (const entry of this.readJournal(taskId)) {
-      if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
-        messages.push({ role: 'assistant', content: entry.data.text });
-      } else if (entry.kind === 'tool.call' && typeof entry.data.callId === 'string' && typeof entry.data.name === 'string') {
-        const call: ToolCall = {
-          callId: entry.data.callId,
-          name: entry.data.name,
-          arguments: (entry.data.arguments as Record<string, unknown> | undefined) ?? {},
-        };
-        const last = messages.at(-1);
-        if (last?.role === 'assistant') {
-          messages[messages.length - 1] = { ...last, toolCalls: [...(last.toolCalls ?? []), call] };
-        } else {
-          messages.push({ role: 'assistant', content: '', toolCalls: [call] });
-        }
-      } else if (entry.kind === 'tool.result' && typeof entry.data.callId === 'string') {
-        messages.push({ role: 'tool', toolCallId: entry.data.callId, content: String(entry.data.output ?? '') });
-      } else if (entry.kind === 'task.waiting' && typeof entry.data.question === 'string') {
-        const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';
-        messages.push({ role: 'assistant', content: '', toolCalls: [{ callId, name: 'ask.user', arguments: { question: entry.data.question } }] });
-      } else if (entry.kind === 'task.input' && typeof entry.data.text === 'string') {
-        const prevAsk = [...messages].reverse().find((m) => m.toolCalls?.some((c) => c.name === 'ask.user'));
-        const askCall = prevAsk?.toolCalls?.find((c) => c.name === 'ask.user');
-        if (askCall) {
-          messages.push({ role: 'tool', toolCallId: askCall.callId, content: entry.data.text });
-        } else {
-          messages.push({ role: 'user', content: entry.data.text });
-        }
-      }
-    }
+    const messages: ModelMessage[] = this.buildModelContext(taskId, snap);
 
     try {
       for (let round = 0; round < 20; round++) {
@@ -344,10 +330,12 @@ export class TaskRunner {
         }
         messages.push({ role: 'assistant', content: result.text, ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}) });
         if (result.toolCalls.length === 0) {
+          const summary = result.text.slice(0, 240) || 'completed';
           this.checkpoint(taskId, {
             outcome: 'succeeded',
-            summary: result.text.slice(0, 240) || 'completed',
+            summary,
             turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
+            compressed: { summary, keyFacts: [], artifacts: [] },
             recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
           });
           return;
@@ -357,15 +345,65 @@ export class TaskRunner {
           this.phases.set(taskId, 'tool');
           if (call.name === 'ask.user') {
             const question = String(call.arguments.question ?? '请补充执行所需信息');
-            ctx.trace('tool.ask_user', { callId: call.callId, question });
-            this.emit(taskId, 'task.waiting', { question, callId: call.callId });
+            const semantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
+            ctx.trace('tool.ask_user', { callId: call.callId, question, semantic });
+            this.emit(taskId, 'task.waiting', { question, callId: call.callId, semantic });
+            return;
+          }
+          if (call.name === 'turn.end') {
+            const args = call.arguments;
+            const summary = String(args.summary ?? result.text.slice(0, 240) ?? 'turn completed');
+            const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
+            const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
+            const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
+            const rbRaw = args.rollback as Record<string, unknown> | undefined;
+            const shouldRollback = rbRaw?.shouldRollback === true;
+            const semantic = resolveToolSemantic({ name: call.name, arguments: args });
+            ctx.trace('tool.turn_end', { callId: call.callId, outcome: args.outcome, shouldRollback, semantic });
+
+            if (shouldRollback) {
+              const targetCheckpointId = typeof rbRaw?.targetCheckpointId === 'string' ? rbRaw.targetCheckpointId : undefined;
+              const targetNodeId = typeof rbRaw?.targetNodeId === 'string' ? rbRaw.targetNodeId : undefined;
+              const reason = typeof rbRaw?.reason === 'string' ? rbRaw.reason : 'execution requested rollback';
+              const ckpt = this.checkpoint(taskId, {
+                outcome: 'rollback',
+                nodeId,
+                summary,
+                turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
+                compressed: { summary, keyFacts, artifacts },
+                rollback: { shouldRollback: true, targetCheckpointId, targetNodeId, reason },
+                recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
+              });
+              this.emit(taskId, 'checkpoint.failed_attempt', {
+                checkpointId: ckpt.checkpointId,
+                nodeId: targetNodeId ?? nodeId,
+                reason,
+                summary,
+                ts: new Date().toISOString(),
+              });
+              if (!this.queue.includes(taskId)) this.queue.push(taskId);
+              queueMicrotask(() => this.drainQueue());
+              return;
+            }
+
+            const outcome = args.outcome === 'blocked' ? 'blocked' : 'succeeded';
+            this.checkpoint(taskId, {
+              outcome,
+              nodeId,
+              summary,
+              turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
+              compressed: { summary, keyFacts, artifacts },
+              recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
+            });
             return;
           }
           const t0 = Date.now();
-          this.emit(taskId, 'tool.call', { callId: call.callId, name: call.name, arguments: call.arguments });
+          const callSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
+          this.emit(taskId, 'tool.call', { callId: call.callId, name: call.name, arguments: call.arguments, semantic: callSemantic });
           const toolResult = await runToolOperator(ctx, call);
-          ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500) });
-          this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, output: toolResult.output.slice(0, 4000) });
+          const resultSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments, output: toolResult.output, ok: toolResult.ok });
+          ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500), semantic: resultSemantic });
+          this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, output: toolResult.output.slice(0, 4000), semantic: resultSemantic });
           messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
         }
       }
@@ -408,6 +446,80 @@ export class TaskRunner {
     }
   }
 
+  private buildModelContext(taskId: string, snap: TaskSnapshot): ModelMessage[] {
+    const checkpointLines: string[] = [];
+    if (snap.contract) {
+      checkpointLines.push(`Contract(${snap.contract.contractId}): ${snap.contract.title}`);
+    }
+    if (snap.checkpoints && snap.checkpoints.length > 0) {
+      checkpointLines.push('Committed Checkpoints:');
+      for (const c of snap.checkpoints) {
+        const comp = c.compressed?.summary ?? c.summary;
+        checkpointLines.push(`- [${c.checkpointId}${c.nodeId ? `@${c.nodeId}` : ''}] (${c.outcome}): ${comp}`);
+      }
+    }
+    if (snap.failedAttempts && snap.failedAttempts.length > 0) {
+      checkpointLines.push('Failed Attempt Memories (do NOT repeat these failed paths):');
+      for (const f of snap.failedAttempts) {
+        checkpointLines.push(`- [${f.checkpointId}${f.nodeId ? `@${f.nodeId}` : ''}] reason=${f.reason}: ${f.summary}`);
+      }
+    }
+
+    const messages: ModelMessage[] = [
+      {
+        role: 'system',
+        content: [
+          'You are HumanAgent execution worker. Complete the task concisely using tools when needed.',
+          'Call turn.end when finishing a turn with a compressed checkpoint summary (and rollback directive if rolling back).',
+          ...(checkpointLines.length > 0 ? ['\n' + checkpointLines.join('\n')] : []),
+        ].join('\n'),
+      },
+      { role: 'user', content: snap.directive },
+    ];
+
+    // Live turn full tool history: only replay entries after the last rollback checkpoint.
+    const journal = this.readJournal(taskId);
+    let startIdx = 0;
+    for (let i = journal.length - 1; i >= 0; i--) {
+      const e = journal[i]!;
+      if (e.kind === 'checkpoint' && (e.data as { outcome?: string }).outcome === 'rollback') {
+        startIdx = i + 1;
+        break;
+      }
+    }
+    for (const entry of journal.slice(startIdx)) {
+      if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
+        messages.push({ role: 'assistant', content: entry.data.text });
+      } else if (entry.kind === 'tool.call' && typeof entry.data.callId === 'string' && typeof entry.data.name === 'string') {
+        const call: ToolCall = {
+          callId: entry.data.callId,
+          name: entry.data.name,
+          arguments: (entry.data.arguments as Record<string, unknown> | undefined) ?? {},
+        };
+        const last = messages.at(-1);
+        if (last?.role === 'assistant') {
+          messages[messages.length - 1] = { ...last, toolCalls: [...(last.toolCalls ?? []), call] };
+        } else {
+          messages.push({ role: 'assistant', content: '', toolCalls: [call] });
+        }
+      } else if (entry.kind === 'tool.result' && typeof entry.data.callId === 'string') {
+        messages.push({ role: 'tool', toolCallId: entry.data.callId, content: String(entry.data.output ?? '') });
+      } else if (entry.kind === 'task.waiting' && typeof entry.data.question === 'string') {
+        const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';
+        messages.push({ role: 'assistant', content: '', toolCalls: [{ callId, name: 'ask.user', arguments: { question: entry.data.question } }] });
+      } else if (entry.kind === 'task.input' && typeof entry.data.text === 'string') {
+        const prevAsk = [...messages].reverse().find((m) => m.toolCalls?.some((c) => c.name === 'ask.user'));
+        const askCall = prevAsk?.toolCalls?.find((c) => c.name === 'ask.user');
+        if (askCall) {
+          messages.push({ role: 'tool', toolCallId: askCall.callId, content: entry.data.text });
+        } else {
+          messages.push({ role: 'user', content: entry.data.text });
+        }
+      }
+    }
+    return messages;
+  }
+
   private async invokeModel(ctx: OperatorContext, req: ModelRequest): Promise<{ text: string; toolCalls: ToolCall[] }> {
     const attemptSignal = req.signal
       ? AbortSignal.any([req.signal, AbortSignal.timeout(120_000)])
@@ -446,7 +558,7 @@ export class TaskRunner {
     return { text, toolCalls };
   }
 
-  private checkpoint(taskId: string, input: Parameters<typeof commitCheckpoint>[2]): void {
+  private checkpoint(taskId: string, input: Parameters<typeof commitCheckpoint>[2]): CheckpointData {
     const ckpt = commitCheckpoint(this.store, taskId, input);
     this.refresh(taskId);
     const entry: JournalEntry = { seq: input.recoveryState.lastSeq + 1, ts: new Date().toISOString(), kind: 'checkpoint', data: ckpt as unknown as Record<string, unknown> };
@@ -454,6 +566,15 @@ export class TaskRunner {
     const subs = this.listeners.get(taskId);
     if (subs) for (const listener of subs) listener(entry);
     for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+    if (ckpt.outcome === 'blocked' || ckpt.outcome === 'failed') {
+      const snap = this.tasks.get(taskId);
+      if (snap) {
+        const diag = analyzeTaskBlocker(snap);
+        this.emit(taskId, 'pm.diagnosis', diag as unknown as Record<string, unknown>);
+        this.appendChat('system', `${diag.diagnosis}${diag.guidance ? ` ${diag.guidance}` : ''}`, { taskId });
+      }
+    }
+    return ckpt;
   }
 
   private emit(taskId: string, kind: string, data: Record<string, unknown>): JournalEntry {

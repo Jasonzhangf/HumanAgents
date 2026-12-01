@@ -73,7 +73,7 @@ try {
   await page.locator('button[data-trace-task]').first().click();
   await page.waitForSelector('#trace-drawer:not(.hidden) .trace-item', { timeout: 10000 });
   const traceText = await page.locator('#trace-body').innerText();
-  assert.ok(traceText.includes('file.write'), 'trace drawer must show real tool execution');
+  assert.ok(traceText.includes('写入文件') || traceText.includes('hello-rcc.txt'), 'trace drawer must show semantic tool execution');
 
   // 3. Live RCC Stop: start a long task and stop it cleanly.
   console.log('[real-rcc] step 3: live stop');

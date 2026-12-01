@@ -5,9 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  analyzeTaskBlocker,
   anthropicCodecOp,
+  buildTaskContract,
   createKernelHttpServer,
   JsonlStore,
+  resolveToolSemantic,
   responsesCodecOp,
   TaskRunner,
   type ModelEvent,
@@ -246,6 +249,104 @@ test('TaskRunner auto-recovers interrupted running tasks with tool history on re
     const snap = recovered.getTask('t-crash')!;
     assert.equal(snap.status, 'succeeded');
     assert.equal(snap.output, 'recovered-after-crash');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('turn.end supports compressed checkpoint, rollback with failedAttempt memory, tool semantics, and PM contract', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-rb-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws-rb-'));
+  try {
+    let turn = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
+        if (sys.includes('Explicit Brain')) {
+          yield { type: 'completed', text: JSON.stringify({ kind: 'dispatch', title: 'Rollback Test', directive: 'Try and rollback once' }), toolCalls: [] };
+          return;
+        }
+        turn += 1;
+        if (turn === 1) {
+          yield {
+            type: 'tool_call',
+            call: {
+              callId: 'end-1',
+              name: 'turn.end',
+              arguments: {
+                summary: 'bad approach at node-a',
+                outcome: 'rollback',
+                nodeId: 'node-a',
+                rollback: { shouldRollback: true, targetNodeId: 'node-root', reason: 'wrong path' },
+              },
+            },
+          };
+          yield {
+            type: 'completed',
+            text: '',
+            toolCalls: [{
+              callId: 'end-1',
+              name: 'turn.end',
+              arguments: {
+                summary: 'bad approach at node-a',
+                outcome: 'rollback',
+                nodeId: 'node-a',
+                rollback: { shouldRollback: true, targetNodeId: 'node-root', reason: 'wrong path' },
+              },
+            }],
+          };
+          return;
+        }
+        assert.ok(sys.includes('Failed Attempt Memories'), 'second turn must receive failed attempt memory');
+        assert.ok(sys.includes('wrong path'), 'second turn must receive rollback reason');
+        yield {
+          type: 'tool_call',
+          call: {
+            callId: 'end-2',
+            name: 'turn.end',
+            arguments: { summary: 'completed cleanly after rollback', outcome: 'succeeded', nodeId: 'node-final', keyFacts: ['fixed'] },
+          },
+        };
+        yield {
+          type: 'completed',
+          text: 'done',
+          toolCalls: [{
+            callId: 'end-2',
+            name: 'turn.end',
+            arguments: { summary: 'completed cleanly after rollback', outcome: 'succeeded', nodeId: 'node-final', keyFacts: ['fixed'] },
+          }],
+        };
+      },
+    });
+
+    const dispatched = await runner.receiveExplicitInput('Implement and verify feature');
+    assert.ok(dispatched.task);
+    const taskId = dispatched.task!.taskId;
+    for (let i = 0; i < 40; i++) {
+      if (runner.getTask(taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const snap = runner.getTask(taskId)!;
+    assert.equal(snap.status, 'succeeded');
+    assert.ok(snap.contract?.contractId.startsWith('contract-'));
+    assert.equal(snap.failedAttempts?.length, 1);
+    assert.equal(snap.failedAttempts?.[0]?.reason, 'wrong path');
+    assert.equal(runner.getLatestCheckpoint(taskId)?.compressed?.summary, 'completed cleanly after rollback');
+
+    const explicitSem = resolveToolSemantic({ name: 'file.write', semantic: { title: '自定义标题', action: '自定义动作' } });
+    assert.equal(explicitSem.title, '自定义标题');
+    const parsedSem = resolveToolSemantic({ name: 'file.write', arguments: { path: 'a.ts' }, ok: true });
+    assert.equal(parsedSem.title, '写入文件');
+    assert.equal(parsedSem.action, '写入 a.ts');
+
+    const contract = buildTaskContract({ title: 'T', directive: 'D' });
+    assert.ok(contract.acceptanceCriteria.length >= 1);
+    const diag = analyzeTaskBlocker({ ...snap, status: 'blocked', error: { code: 'x', message: 'max tool rounds reached', retryable: false } });
+    assert.equal(diag.action, 'rollback_and_retry');
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });

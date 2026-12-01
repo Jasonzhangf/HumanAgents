@@ -19,11 +19,48 @@ export interface JournalEntry<T = Record<string, unknown>> {
   readonly data: T;
 }
 
+export interface ToolSemantic {
+  readonly title: string;
+  readonly action: string;
+  readonly summary?: string;
+}
+
+export interface RollbackDirective {
+  readonly shouldRollback: boolean;
+  readonly targetCheckpointId?: string;
+  readonly targetNodeId?: string;
+  readonly reason: string;
+}
+
+export interface FailedAttemptMemory {
+  readonly checkpointId: string;
+  readonly nodeId?: string;
+  readonly reason: string;
+  readonly summary: string;
+  readonly ts: string;
+}
+
+export interface TaskContract {
+  readonly contractId: string;
+  readonly title: string;
+  readonly directive: string;
+  readonly acceptanceCriteria: readonly string[];
+  readonly allowedTools: readonly string[];
+  readonly createdAt: string;
+}
+
 export interface CheckpointData {
   readonly checkpointId: string;
-  readonly outcome: 'succeeded' | 'stopped' | 'blocked' | 'failed';
+  readonly nodeId?: string;
+  readonly outcome: 'succeeded' | 'stopped' | 'blocked' | 'failed' | 'rollback';
   readonly summary: string;
   readonly turnCount: number;
+  readonly compressed?: {
+    readonly summary: string;
+    readonly keyFacts: readonly string[];
+    readonly artifacts: readonly string[];
+  };
+  readonly rollback?: RollbackDirective;
   readonly recoveryState: {
     readonly lastSeq: number;
     readonly pendingInput?: string;
@@ -41,7 +78,11 @@ export interface TaskSnapshot {
   readonly retryCount: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly activeNodeId?: string;
+  readonly contract?: TaskContract;
   readonly checkpoint?: CheckpointData;
+  readonly checkpoints?: readonly CheckpointData[];
+  readonly failedAttempts?: readonly FailedAttemptMemory[];
   readonly error?: { readonly code: string; readonly message: string; readonly retryable: boolean };
   readonly waitingQuestion?: string;
 }

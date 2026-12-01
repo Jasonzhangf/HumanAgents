@@ -56,6 +56,30 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     description: 'Ask the user a clarifying question and pause until answered.',
     parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
   },
+  {
+    name: 'turn.end',
+    description: 'Finish the current live turn with a compressed checkpoint and optional rollback directive.',
+    parameters: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string' },
+        outcome: { type: 'string', enum: ['succeeded', 'blocked', 'rollback'] },
+        keyFacts: { type: 'array', items: { type: 'string' } },
+        artifacts: { type: 'array', items: { type: 'string' } },
+        nodeId: { type: 'string' },
+        rollback: {
+          type: 'object',
+          properties: {
+            shouldRollback: { type: 'boolean' },
+            targetCheckpointId: { type: 'string' },
+            targetNodeId: { type: 'string' },
+            reason: { type: 'string' },
+          },
+        },
+      },
+      required: ['summary', 'outcome'],
+    },
+  },
 ];
 
 function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {

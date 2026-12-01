@@ -19,7 +19,7 @@ export const ROLE_CONFIG_TABLE: Readonly<Record<BrainRole, RoleConfig>> = {
   execution: {
     role: 'execution',
     protocol: 'responses',
-    allowedTools: ['file.read', 'file.write', 'file.edit', 'bash.exec', 'code.search', 'web.search', 'ask.user'],
+    allowedTools: ['file.read', 'file.write', 'file.edit', 'bash.exec', 'code.search', 'web.search', 'ask.user', 'turn.end'],
     timeoutMs: 300_000,
   },
   review: {

@@ -80,6 +80,27 @@ function renderTasks() {
     : state.tasks.map((t) => renderTaskCard(t, true)).join('');
 }
 
+function parseTraceSemantic(entry) {
+  const d = entry?.data || {};
+  if (d.semantic && d.semantic.title) return d.semantic;
+  if (entry.kind === 'model.request') {
+    return { title: '发出模型请求', action: `调用模型 ${d.model || '默认模型'}（上下文 ${d.messageCount ?? 0} 条）` };
+  }
+  if (entry.kind === 'model.delta') {
+    return { title: '接收流式响应', action: `接收文本片段 ${d.bytes ?? 0} 字节` };
+  }
+  if (entry.kind === 'tool.ask_user') {
+    return { title: '向用户询问', action: d.question || '等待补充信息' };
+  }
+  if (entry.kind === 'tool.turn_end') {
+    return { title: '汇总本轮检查点', action: d.shouldRollback ? '触发回退重算' : '提交本轮压缩检查点' };
+  }
+  if (d.name) {
+    return { title: d.ok === false ? '工具执行失败' : '执行工具', action: `操作：${d.name}`, summary: d.output };
+  }
+  return { title: '执行步骤', action: entry.kind || '步骤记录' };
+}
+
 async function openTrace(taskId) {
   state.selectedTraceTaskId = taskId;
   traceDrawerEl.classList.remove('hidden');
@@ -88,10 +109,14 @@ async function openTrace(taskId) {
   const entries = Array.isArray(res.entries) ? res.entries : [];
   traceBodyEl.innerHTML = entries.length === 0
     ? '<div class="msg system">暂无步骤轨迹</div>'
-    : entries.map((e) => `<div class="trace-item">
-        <div><strong>#${e.seq}</strong> · ${escapeHtml(e.ts)}</div>
-        <pre>${escapeHtml(JSON.stringify(e.data))}</pre>
-      </div>`).join('');
+    : entries.map((e) => {
+        const sem = parseTraceSemantic(e);
+        return `<div class="trace-item">
+          <div><strong>#${e.seq} ${escapeHtml(sem.title)}</strong> · ${escapeHtml(sem.action)}</div>
+          ${sem.summary ? `<div class="msg system">${escapeHtml(sem.summary)}</div>` : ''}
+          <details><summary>技术详情</summary><pre>${escapeHtml(JSON.stringify(e.data))}</pre></details>
+        </div>`;
+      }).join('');
 }
 
 async function refreshAll() {
