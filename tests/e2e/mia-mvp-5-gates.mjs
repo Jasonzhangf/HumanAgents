@@ -99,9 +99,11 @@ try {
     assert.equal(check.hasInternalLeak, false, `internal event leaked at ${vp.width}x${vp.height}`);
   }
 
-  // Gate 5: Single-page entry, vertical sidebar (CEO + Workspace->Project->Agents), Project Overview, Debug context drawer, and read-only trace drawer.
+  // Gate 5: Single-page entry, vertical sidebar (CEO default workspace + add Workspace->Project->Agents), Project Overview, Debug context drawer, and read-only trace drawer.
   await page.setViewportSize({ width: 1280, height: 720 });
-  assert.equal(await page.locator('.agent-stack .agent-row').count() >= 4, true, 'vertical agent stack must render');
+  assert.equal(await page.locator('.agent-stack .agent-row').count(), 1, 'default workspace must start with CEO only');
+  await page.click('#add-ws-btn');
+  await page.waitForFunction(() => document.querySelectorAll('.agent-stack .agent-row').length >= 4, null, { timeout: 10000 });
   await page.locator('#open-context-btn').click();
   await page.waitForSelector('#side-panel:not(.hidden) .ctx-layer', { timeout: 10000 });
   assert.equal(await page.locator('#side-panel .ctx-layer').count(), 5, 'Debug context drawer must show 5 ordered layers');
@@ -109,7 +111,7 @@ try {
 
   await page.locator('[data-select-proj]').first().click();
   await page.waitForSelector('#project-overview:not(.hidden) .overview-card', { timeout: 10000 });
-  await page.locator('[data-select-agent]').last().click();
+  await page.locator('[data-select-agent]').first().click();
 
   await page.locator('button[data-trace-task]').first().click();
   await page.waitForSelector('#side-panel:not(.hidden) .trace-item', { timeout: 10000 });

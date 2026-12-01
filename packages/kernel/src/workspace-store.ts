@@ -47,7 +47,7 @@ const ROLE_META: Readonly<Record<ConsoleAgentRole, { name: string; channel: stri
   ceo: {
     name: 'CEO',
     channel: '全局控制台 + 跨工作区路由',
-    tools: ['comm.send', 'comm.inbox', 'board.read', 'patrol.status'],
+    tools: ['file.read', 'file.write', 'file.edit', 'bash.exec', 'code.search', 'web.search', 'turn.end', 'comm.send', 'comm.inbox', 'board.read', 'patrol.status', 'ask.user'],
     patrolInterval: 30,
     patrolPrompt: '巡检跨工作区阻塞、待验收交付与资源释放。',
   },
@@ -109,41 +109,19 @@ export class WorkspaceStore {
         // Re-initialize on corrupt registry file.
       }
     }
-    const wsName = basename(defaultCwd) || 'default';
     const initial: WorkspaceRegistry = {
       globalProjects: [
         {
           id: 'gp-mvp',
           name: '全局 MVP 总控',
-          cwd: join(this.dataRoot, 'global'),
+          cwd: defaultCwd,
           bugs: ['暂无阻塞 Bug'],
           tickets: ['T-001 全局工作区协调与验收'],
           todos: ['跟踪各工作区主线推进'],
           agents: [makeAgent('gp-mvp', 'ceo', true)],
         },
       ],
-      workspaces: [
-        {
-          id: 'ws-default',
-          name: wsName,
-          cwd: defaultCwd,
-          projects: [
-            {
-              id: 'proj-default',
-              name: `${wsName} 主项目`,
-              cwd: defaultCwd,
-              bugs: ['暂无未解决 Bug'],
-              tickets: ['TK-001 核心主线交付'],
-              todos: ['完成真实入口端到端验证'],
-              agents: [
-                makeAgent('proj-default', 'explicit', true),
-                makeAgent('proj-default', 'implicit', false),
-                makeAgent('proj-default', 'memory', false),
-              ],
-            },
-          ],
-        },
-      ],
+      workspaces: [],
     };
     this.save(initial);
     return initial;

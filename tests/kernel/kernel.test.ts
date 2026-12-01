@@ -369,7 +369,8 @@ test('WorkspaceStore, comm permissions, and structured 5-layer Debug context wor
     });
     const list = runner.workspaces.list();
     assert.ok(list.globalProjects.length >= 1);
-    assert.ok(list.workspaces.length >= 1);
+    assert.equal(list.globalProjects[0]?.cwd, workspace);
+    assert.equal(list.workspaces.length, 0);
 
     const createdWs = runner.workspaces.createWorkspace({ name: 'demo', cwd: workspace });
     const proj = runner.workspaces.createProject(createdWs.id, 'sub-proj');
@@ -458,7 +459,10 @@ test('Checkpoint pruning on rollback, malformed tool JSON hint, auto blocker rec
       },
     });
 
-    const implicitKey = 'proj-default:implicit';
+    const ws = runner.workspaces.createWorkspace({ name: 'gaps-ws', cwd: workspace });
+    const implicitKey = `${ws.projects[0]!.id}:implicit`;
+    assert.equal(runner.workspaces.list().workspaces.length, 1);
+    assert.equal(runner.workspaces.list().globalProjects[0]?.cwd, workspace);
     assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, false);
     const res = await runner.receiveExplicitInput('Recover from max rounds', { agentKey: implicitKey });
     assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, true);

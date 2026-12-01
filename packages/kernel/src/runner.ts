@@ -276,7 +276,8 @@ export class TaskRunner {
       this.emit(created.taskId, 'task.contract', contract as unknown as Record<string, unknown>);
       this.enqueue(created.taskId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并派发至隐式 Agent 执行：${task.title}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
+      const targetLabel = execAgentKey && execAgentKey !== agentKey ? '隐式 Agent' : '当前 Agent';
+      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并派发至${targetLabel}执行：${task.title}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
       return { interactionId, decision, task };
     }
     if (decision.kind === 'relay') {
