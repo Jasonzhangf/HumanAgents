@@ -393,6 +393,115 @@ export class TaskRunner {
     return this.store.tail(this.store.tracePath(taskId), limit);
   }
 
+  getTaskSteps(taskId: string): Array<{
+    readonly seq: number;
+    readonly ts: string;
+    readonly status: 'running' | 'done' | 'failed';
+    readonly title: string;
+    readonly action: string;
+    readonly durationMs?: number;
+  }> {
+    const snap = this.tasks.get(taskId);
+    const entries = this.readTrace(taskId, 60);
+    const journal = this.readJournal(taskId);
+    const steps: Array<{
+      seq: number;
+      ts: string;
+      status: 'running' | 'done' | 'failed';
+      title: string;
+      action: string;
+      durationMs?: number;
+    }> = [];
+    const toolByCallId = new Map<string, number>();
+
+    for (const e of entries) {
+      const d = e.data as Record<string, unknown>;
+      if (e.kind === 'model.request') {
+        const prev = steps.at(-1);
+        if (prev && prev.status === 'running' && prev.title === '发出请求等待响应') {
+          prev.status = 'done';
+        }
+        steps.push({
+          seq: e.seq,
+          ts: e.ts,
+          status: snap?.status === 'running' ? 'running' : 'done',
+          title: '发出请求等待响应',
+          action: `调用 ${String(d.model ?? '模型')}（${Number(d.messageCount ?? 0)} 条上下文）`,
+        });
+      } else if (e.kind === 'tool.completed') {
+        const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
+        if (prevModel) prevModel.status = 'done';
+        const callId = String(d.callId ?? '');
+        const ok = d.ok !== false;
+        const sem = (d.semantic as { title?: string; action?: string } | undefined) ?? resolveToolSemantic({
+          name: String(d.name ?? ''),
+          ok,
+        });
+        const idx = toolByCallId.get(callId);
+        const stepObj = {
+          seq: e.seq,
+          ts: e.ts,
+          status: (ok ? 'done' : 'failed') as 'done' | 'failed',
+          title: sem.title || '执行工具',
+          action: sem.action || String(d.name ?? ''),
+          durationMs: typeof d.durationMs === 'number' ? d.durationMs : undefined,
+        };
+        if (idx !== undefined) steps[idx] = stepObj;
+        else steps.push(stepObj);
+      } else if (e.kind === 'tool.turn_end') {
+        const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
+        if (prevModel) prevModel.status = 'done';
+        steps.push({
+          seq: e.seq,
+          ts: e.ts,
+          status: 'done',
+          title: '汇总本轮检查点',
+          action: d.shouldRollback ? '触发回退重算' : '提交压缩检查点',
+        });
+      } else if (e.kind === 'tool.ask_user') {
+        const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
+        if (prevModel) prevModel.status = 'done';
+        steps.push({
+          seq: e.seq,
+          ts: e.ts,
+          status: 'done',
+          title: '向用户询问',
+          action: String(d.question ?? '等待补充信息'),
+        });
+      }
+    }
+
+    // If a tool.call in journal has no tool.completed yet, show it as actively running.
+    if (snap?.status === 'running') {
+      const lastCall = [...journal].reverse().find((j) => j.kind === 'tool.call');
+      const hasResult = lastCall
+        ? journal.some((j) => j.seq > lastCall.seq && j.kind === 'tool.result' && j.data?.callId === lastCall.data?.callId)
+        : true;
+      if (lastCall && !hasResult) {
+        const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
+        if (prevModel) prevModel.status = 'done';
+        const sem = (lastCall.data?.semantic as { title?: string; action?: string } | undefined) ?? resolveToolSemantic({
+          name: String(lastCall.data?.name ?? ''),
+          arguments: lastCall.data?.arguments as Record<string, unknown> | undefined,
+        });
+        steps.push({
+          seq: lastCall.seq,
+          ts: lastCall.ts,
+          status: 'running',
+          title: sem.title || '执行工具等待结果',
+          action: sem.action || String(lastCall.data?.name ?? ''),
+        });
+      }
+    }
+
+    if (snap && snap.status !== 'running') {
+      for (const s of steps) {
+        if (s.status === 'running') s.status = snap.status === 'failed' || snap.status === 'blocked' ? 'failed' : 'done';
+      }
+    }
+    return steps.slice(-12);
+  }
+
   readJournal(taskId: string): JournalEntry[] {
     return this.store.replay(this.store.journalPath(taskId));
   }
@@ -571,7 +680,14 @@ export class TaskRunner {
       },
       signal: scope.signal,
       emit: (kind, data) => this.emit(taskId, kind, data),
-      trace: (kind, data) => this.store.append(this.store.tracePath(taskId), kind, data),
+      trace: (kind, data) => {
+        const entry = this.store.append(this.store.tracePath(taskId), kind, data);
+        if (kind === 'model.request' || kind === 'tool.completed' || kind === 'tool.ask_user' || kind === 'tool.turn_end') {
+          const semanticStage = this.getSemanticStage(taskId);
+          for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+        }
+        return entry;
+      },
       registerCleanup: (fn) => scope.register(fn),
     };
 

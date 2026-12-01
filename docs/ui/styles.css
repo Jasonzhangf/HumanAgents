@@ -192,9 +192,16 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 }
 .task-card.succeeded { border-color: var(--ok-border); }
 .task-card.failed, .task-card.blocked { border-color: var(--fail-border); }
+.task-card.active-run { border-color: var(--muted); }
 .task-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; }
 .task-title { font-weight: 600; }
-.task-stage, .task-meta { font-size: 12px; color: var(--muted); }
+.task-stage, .task-meta { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.task-steps { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: var(--surface-2); border-radius: 7px; }
+.task-step { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.task-step.running { color: var(--text); font-weight: 500; }
+.task-step.failed { color: var(--fail-border); }
+.pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); display: inline-block; flex-shrink: 0; animation: ha-pulse 1.1s ease-in-out infinite; }
+@keyframes ha-pulse { 0%, 100% { opacity: 0.25; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
 .task-output { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 .task-error { font-size: 12px; color: var(--fail-border); }
 .task-actions { display: flex; gap: 6px; flex-wrap: wrap; }

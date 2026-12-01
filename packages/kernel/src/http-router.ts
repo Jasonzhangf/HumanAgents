@@ -183,14 +183,14 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (path === '/api/chat/history' && method === 'GET') {
         const agentKey = url.searchParams.get('agentKey') || undefined;
         const allTasks = runner.listTasks();
-        const tasks = agentKey
+        const tasks = (agentKey
           ? allTasks.filter((t) => {
               if (t.agentKey === agentKey) return true;
               if (agentKey.endsWith(':explicit') && t.agentKey === agentKey.replace(/:explicit$/, ':implicit')) return true;
               if (!t.agentKey && agentKey.endsWith(':ceo')) return true;
               return false;
             })
-          : allTasks;
+          : allTasks).map((t) => ({ ...t, steps: runner.getTaskSteps(t.taskId) }));
         return json(res, 200, { messages: runner.readChatHistory(200, agentKey), tasks });
       }
       if (path === '/api/chat' && method === 'POST') {
