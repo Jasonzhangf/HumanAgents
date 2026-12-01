@@ -513,9 +513,41 @@ test('Control layout defaults CEO agentCwd to dataRoot and restores legacy sessi
 
     const cfg = resolveKernelConfig({ dataRoot: root });
     assert.equal(cfg.agentCwd, root);
+    assert.equal(cfg.port, 10086);
+    assert.equal(cfg.host, '127.0.0.1');
+    assert.equal(cfg.providerMode, 'rcc');
     assert.equal(existsSync(join(root, 'internal.toml')), true);
     assert.equal(existsSync(join(root, 'logs')), true);
     assert.equal(existsSync(join(root, 'sessions')), true);
+
+    writeFileSync(join(root, 'config.toml'), [
+      '[serve]',
+      'port = 19086',
+      'host = "0.0.0.0"',
+      '[provider]',
+      'provider = "fake"',
+      'baseUrl = "http://127.0.0.1:5555"',
+      'model = "custom-model"',
+      'protocol = "anthropic"',
+      'timeoutMs = 45000',
+      '[execution]',
+      'maxConcurrentTasks = 2',
+      '',
+    ].join('\n'));
+    const driven = resolveKernelConfig({ dataRoot: root });
+    assert.equal(driven.port, 19086);
+    assert.equal(driven.host, '0.0.0.0');
+    assert.equal(driven.providerMode, 'fake');
+    assert.equal(driven.defaultEndpoint.baseUrl, 'http://127.0.0.1:5555');
+    assert.equal(driven.defaultEndpoint.model, 'custom-model');
+    assert.equal(driven.defaultEndpoint.protocol, 'anthropic');
+    assert.equal(driven.defaultEndpoint.timeoutMs, 45000);
+    assert.equal(driven.maxConcurrentTasks, 2);
+
+    const overridden = resolveKernelConfig({ dataRoot: root, port: 10086, provider: 'rcc', model: 'override-model' });
+    assert.equal(overridden.port, 10086);
+    assert.equal(overridden.providerMode, 'rcc');
+    assert.equal(overridden.defaultEndpoint.model, 'override-model');
 
     const runner = new TaskRunner({
       dataRoot: root,

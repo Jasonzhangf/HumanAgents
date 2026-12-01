@@ -9,6 +9,9 @@ export interface KernelRuntimeConfig {
   readonly sessionRoot: string;
   readonly logsRoot: string;
   readonly pluginManifest: string;
+  readonly port: number;
+  readonly host: string;
+  readonly maxConcurrentTasks: number;
   readonly providerMode: 'rcc' | 'fake';
   readonly defaultEndpoint: ModelEndpointConfig;
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>>;
@@ -75,6 +78,8 @@ export function resolveKernelConfig(overrides?: {
   readonly rccBaseUrl?: string;
   readonly model?: string;
   readonly provider?: string;
+  readonly port?: number;
+  readonly host?: string;
 }): KernelRuntimeConfig {
   const home = homedir();
   const dataRoot = expandHomePath(overrides?.dataRoot ?? process.env.HUMANAGENT_HOME ?? join(home, '.humanagent'), home);
@@ -82,9 +87,15 @@ export function resolveKernelConfig(overrides?: {
   let sessionRoot = join(dataRoot, 'sessions');
   const logsRoot = join(dataRoot, 'logs');
   let pluginManifest = join(dataRoot, 'plugins', 'manifest.json');
-  let rccBaseUrl = overrides?.rccBaseUrl ?? process.env.RCC_BASE_URL ?? 'http://127.0.0.1:4444';
-  let model = overrides?.model ?? process.env.HUMANAGENT_MODEL ?? 'gpt-5.4';
-  const providerMode = (overrides?.provider ?? process.env.HUMANAGENT_PROVIDER) === 'fake' ? 'fake' : 'rcc';
+
+  let port = 10086;
+  let host = '127.0.0.1';
+  let maxConcurrentTasks = 4;
+  let rccBaseUrl = 'http://127.0.0.1:4444';
+  let model = 'gpt-5.4';
+  let protocol: 'responses' | 'anthropic' = 'responses';
+  let timeoutMs = 120_000;
+  let providerMode: 'rcc' | 'fake' = 'rcc';
 
   const internalPath = join(dataRoot, 'internal.toml');
   if (existsSync(internalPath)) {
@@ -103,16 +114,27 @@ export function resolveKernelConfig(overrides?: {
   if (existsSync(tomlPath)) {
     try {
       const toml = parseSimpleToml(readFileSync(tomlPath, 'utf8'));
+      const serveSec = (toml.serve ?? toml.server) as Record<string, unknown> | undefined;
+      if (typeof serveSec?.port === 'number' && Number.isFinite(serveSec.port) && serveSec.port >= 0) port = serveSec.port;
+      if (typeof serveSec?.host === 'string' && serveSec.host.trim()) host = serveSec.host.trim();
+
+      const execSec = toml.execution as Record<string, unknown> | undefined;
+      if (typeof execSec?.maxConcurrentTasks === 'number' && execSec.maxConcurrentTasks > 0) maxConcurrentTasks = execSec.maxConcurrentTasks;
+
       const providerSec = toml.provider as Record<string, unknown> | undefined;
-      if (typeof providerSec?.baseUrl === 'string') rccBaseUrl = providerSec.baseUrl;
-      if (typeof providerSec?.model === 'string') model = providerSec.model;
+      const cfgProvider = providerSec?.provider ?? providerSec?.mode;
+      if (cfgProvider === 'fake' || cfgProvider === 'rcc') providerMode = cfgProvider;
+      if (typeof providerSec?.baseUrl === 'string' && providerSec.baseUrl.trim()) rccBaseUrl = providerSec.baseUrl.trim();
+      if (typeof providerSec?.model === 'string' && providerSec.model.trim()) model = providerSec.model.trim();
+      if (providerSec?.protocol === 'responses' || providerSec?.protocol === 'anthropic') protocol = providerSec.protocol;
+      if (typeof providerSec?.timeoutMs === 'number' && providerSec.timeoutMs > 0) timeoutMs = providerSec.timeoutMs;
     } catch {
       // Tolerate malformed user TOML and fall back to defaults.
     }
   }
 
   const rccConfigPath = join(home, '.rcc', 'config.json');
-  if (existsSync(rccConfigPath)) {
+  if (!overrides?.model && !process.env.HUMANAGENT_MODEL && existsSync(rccConfigPath)) {
     try {
       const parsed = JSON.parse(readFileSync(rccConfigPath, 'utf8')) as { defaultModel?: string };
       if (typeof parsed.defaultModel === 'string' && parsed.defaultModel.trim()) {
@@ -123,11 +145,24 @@ export function resolveKernelConfig(overrides?: {
     }
   }
 
+  const envPort = process.env.HUMANAGENT_PORT ?? process.env.PORT;
+  if (envPort !== undefined && envPort.trim() !== '' && !Number.isNaN(Number(envPort))) port = Number(envPort);
+  if (process.env.HUMANAGENT_HOST?.trim()) host = process.env.HUMANAGENT_HOST.trim();
+  if (process.env.RCC_BASE_URL?.trim()) rccBaseUrl = process.env.RCC_BASE_URL.trim();
+  if (process.env.HUMANAGENT_MODEL?.trim()) model = process.env.HUMANAGENT_MODEL.trim();
+  if (process.env.HUMANAGENT_PROVIDER === 'fake' || process.env.HUMANAGENT_PROVIDER === 'rcc') providerMode = process.env.HUMANAGENT_PROVIDER;
+
+  if (typeof overrides?.port === 'number' && Number.isFinite(overrides.port) && overrides.port >= 0) port = overrides.port;
+  if (overrides?.host?.trim()) host = overrides.host.trim();
+  if (overrides?.rccBaseUrl?.trim()) rccBaseUrl = overrides.rccBaseUrl.trim();
+  if (overrides?.model?.trim()) model = overrides.model.trim();
+  if (overrides?.provider === 'fake' || overrides?.provider === 'rcc') providerMode = overrides.provider;
+
   const defaultEndpoint: ModelEndpointConfig = {
-    protocol: 'responses',
+    protocol,
     baseUrl: rccBaseUrl,
     model,
-    timeoutMs: 120_000,
+    timeoutMs,
   };
 
   return {
@@ -136,6 +171,9 @@ export function resolveKernelConfig(overrides?: {
     sessionRoot,
     logsRoot,
     pluginManifest,
+    port,
+    host,
+    maxConcurrentTasks,
     providerMode,
     defaultEndpoint,
     endpoints: {

@@ -13,34 +13,37 @@ export function formatCliError(error: unknown, _argv?: readonly string[]): strin
   return error instanceof Error ? error.stack ?? error.message : String(error);
 }
 
-function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number; logsRoot: string } {
-  const port = Number(readArg(argv, '--port') ?? process.env.PORT ?? 4310);
+function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number; host: string; logsRoot: string } {
   const uiRoot = resolve(readArg(argv, '--ui-root') ?? process.env.HUMANAGENT_UI_ROOT ?? resolve(process.cwd(), 'docs', 'ui'));
+  const portArg = readArg(argv, '--port');
   const cfg = resolveKernelConfig({
     dataRoot: readArg(argv, '--data-root'),
     rccBaseUrl: readArg(argv, '--rcc-url'),
     model: readArg(argv, '--model'),
     provider: readArg(argv, '--provider'),
+    port: portArg !== undefined && portArg !== '' && !Number.isNaN(Number(portArg)) ? Number(portArg) : undefined,
+    host: readArg(argv, '--host'),
   });
   const workspaceFlag = readArg(argv, '--workspace');
   const workspaceRoot = resolve(workspaceFlag ?? cfg.agentCwd);
   const runner = new TaskRunner({
     dataRoot: cfg.dataRoot,
     workspaceRoot,
+    maxConcurrent: cfg.maxConcurrentTasks,
     endpoints: { default: cfg.defaultEndpoint, ...cfg.endpoints },
     modelStreamer: cfg.providerMode === 'fake' ? createFakeModelStreamer() : undefined,
   });
-  return { runner, uiRoot, port, logsRoot: cfg.logsRoot };
+  return { runner, uiRoot, port: cfg.port, host: cfg.host, logsRoot: cfg.logsRoot };
 }
 
 export function startKernelCli(argv = process.argv.slice(2)): void {
-  const { runner, uiRoot, port, logsRoot } = createRunnerFromArgs(argv);
+  const { runner, uiRoot, port, host, logsRoot } = createRunnerFromArgs(argv);
   runner.startPatrolLoop();
   const server = createKernelHttpServer(runner, { uiRoot });
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, host, () => {
     const addr = server.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-    const line = `HumanAgent Kernel listening on http://127.0.0.1:${boundPort}`;
+    const line = `HumanAgent Kernel listening on http://${host}:${boundPort}`;
     console.log(line);
     try {
       mkdirSync(logsRoot, { recursive: true });
@@ -54,17 +57,20 @@ export function startKernelCli(argv = process.argv.slice(2)): void {
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const cmd = argv[0];
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
-    console.log('Usage: humanagent <serve|run|resume|stop|doctor|session inspect> [--port N] [--workspace PATH] [--data-root PATH] [--provider rcc|fake] [--model NAME]');
+    console.log('Usage: humanagent <serve|run|resume|stop|doctor|session inspect> [--port N] [--host HOST] [--workspace PATH] [--data-root PATH] [--provider rcc|fake] [--model NAME]');
     return;
   }
   if (cmd === 'doctor') {
+    const portArg = readArg(argv, '--port');
     const cfg = resolveKernelConfig({
       dataRoot: readArg(argv, '--data-root'),
       rccBaseUrl: readArg(argv, '--rcc-url'),
       model: readArg(argv, '--model'),
       provider: readArg(argv, '--provider'),
+      port: portArg !== undefined && portArg !== '' && !Number.isNaN(Number(portArg)) ? Number(portArg) : undefined,
+      host: readArg(argv, '--host'),
     });
-    console.log(JSON.stringify({ ok: true, kernel: '@humanagent/kernel', providerMode: cfg.providerMode, dataRoot: cfg.dataRoot, endpoint: cfg.defaultEndpoint }, null, 2));
+    console.log(JSON.stringify({ ok: true, kernel: '@humanagent/kernel', port: cfg.port, host: cfg.host, agentCwd: cfg.agentCwd, maxConcurrentTasks: cfg.maxConcurrentTasks, providerMode: cfg.providerMode, dataRoot: cfg.dataRoot, endpoint: cfg.defaultEndpoint }, null, 2));
     return;
   }
   const { runner } = createRunnerFromArgs(argv);
