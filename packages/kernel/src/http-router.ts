@@ -1,5 +1,15 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { extname, join, resolve } from 'node:path';
 import type { TaskRunner } from './runner.js';
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -8,13 +18,15 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Uint8Array[] = [];
-  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
-export function createKernelHttpServer(runner: TaskRunner): Server {
+export function createKernelHttpServer(runner: TaskRunner, options?: { readonly uiRoot?: string }): Server {
+  const uiRoot = options?.uiRoot ? resolve(options.uiRoot) : undefined;
+
   return createServer(async (req, res) => {
     const method = req.method ?? 'GET';
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -23,6 +35,27 @@ export function createKernelHttpServer(runner: TaskRunner): Server {
     try {
       if (path === '/api/health' && method === 'GET') {
         return json(res, 200, { ok: true, tasks: runner.listTasks().length });
+      }
+      if (path === '/api/auth/session' && method === 'GET') {
+        return json(res, 200, { authenticated: true, local: true });
+      }
+      if ((path === '/api/runtime/status' || path === '/api/dashboard') && method === 'GET') {
+        return json(res, 200, runner.status());
+      }
+      if (path === '/api/product/board' && method === 'GET') {
+        return json(res, 200, { tasks: runner.listTasks(), activeCount: runner.status().activeCount });
+      }
+      if (path === '/api/product/session' && method === 'GET') {
+        const taskId = url.searchParams.get('taskId');
+        const task = taskId ? runner.getTask(taskId) : runner.listTasks()[0];
+        return json(res, 200, { task: task ?? null, messages: task ? runner.readJournal(task.taskId) : [] });
+      }
+      if (path === '/api/explicit/inputs' && method === 'POST') {
+        const body = await readBody(req);
+        const text = String(body.input ?? body.text ?? body.rawInput ?? '').trim();
+        if (!text) return json(res, 400, { error: 'input is required' });
+        const result = await runner.receiveExplicitInput(text);
+        return json(res, 200, result);
       }
       if (path === '/api/tasks' && method === 'GET') {
         return json(res, 200, { tasks: runner.listTasks() });
@@ -72,6 +105,22 @@ export function createKernelHttpServer(runner: TaskRunner): Server {
         });
         req.on('close', unsubscribe);
         return;
+      }
+
+      if (uiRoot && method === 'GET' && !path.startsWith('/api/')) {
+        const rel = path === '/' ? 'index.html' : path.replace(/^\/+/, '');
+        const candidate = resolve(uiRoot, rel);
+        if (candidate.startsWith(uiRoot) && existsSync(candidate)) {
+          try {
+            const content = readFileSync(candidate, 'utf8');
+            const mime = MIME[extname(candidate)] ?? 'application/octet-stream';
+            res.writeHead(200, { 'content-type': mime });
+            res.end(content);
+            return;
+          } catch {
+            // Fall through to 404 if directory or unreadable.
+          }
+        }
       }
       return json(res, 404, { error: 'not found' });
     } catch (error) {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition } from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
+import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { anthropicCodecOp } from './operators/anthropic-codec.js';
 import { commitCheckpoint } from './operators/checkpoint-op.js';
 import { responsesCodecOp } from './operators/responses-codec.js';
@@ -56,6 +57,46 @@ export class TaskRunner {
 
   getTask(taskId: string): TaskSnapshot | undefined {
     return this.tasks.get(taskId);
+  }
+
+  status(): {
+    readonly ok: true;
+    readonly activeCount: number;
+    readonly queuedCount: number;
+    readonly maxConcurrent: number;
+    readonly tasks: readonly TaskSnapshot[];
+  } {
+    return {
+      ok: true,
+      activeCount: this.active.size,
+      queuedCount: this.queue.length,
+      maxConcurrent: this.maxConcurrent,
+      tasks: this.listTasks(),
+    };
+  }
+
+  async receiveExplicitInput(text: string): Promise<{
+    readonly interactionId: string;
+    readonly decision: ExplicitIntakeDecision;
+    readonly task?: TaskSnapshot;
+  }> {
+    const interactionId = `interaction-${randomUUID().slice(0, 8)}`;
+    const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
+    const decision = await intakeOp({
+      text,
+      endpoint,
+      modelStreamer: this.options.modelStreamer,
+    });
+    if (decision.kind === 'dispatch') {
+      const task = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: true });
+      return { interactionId, decision, task };
+    }
+    if (decision.kind === 'relay') {
+      const task = this.createTask({ title: text.slice(0, 60), directive: text, autoDispatch: false });
+      this.emit(task.taskId, 'task.waiting', { question: decision.question });
+      return { interactionId, decision, task: this.tasks.get(task.taskId)! };
+    }
+    return { interactionId, decision };
   }
 
   readTrace(taskId: string, limit = 200): JournalEntry[] {

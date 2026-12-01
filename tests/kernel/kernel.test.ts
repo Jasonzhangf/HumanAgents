@@ -185,6 +185,20 @@ test('Kernel HTTP router creates, lists, and stops tasks', async () => {
     assert.ok(created.task.taskId);
     const list = await fetch(`${base}/api/tasks`).then((r) => r.json() as Promise<{ tasks: unknown[] }>);
     assert.equal(list.tasks.length, 1);
+
+    const status = await fetch(`${base}/api/dashboard`).then((r) => r.json() as Promise<{ ok: boolean; tasks: unknown[] }>);
+    assert.equal(status.ok, true);
+    assert.equal(status.tasks.length, 1);
+
+    const qa = await runner.receiveExplicitInput('What is 2+2?');
+    assert.equal(qa.decision.kind, 'answer');
+
+    const explicitRes = await fetch(`${base}/api/explicit/inputs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: 'Build the dashboard' }),
+    }).then((r) => r.json() as Promise<{ decision: { kind: string } }>);
+    assert.equal(explicitRes.decision.kind, 'dispatch');
   } finally {
     srv.close();
     rmSync(root, { recursive: true, force: true });
