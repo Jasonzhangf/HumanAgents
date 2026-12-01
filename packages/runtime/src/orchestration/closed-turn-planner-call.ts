@@ -669,11 +669,7 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
     if (cleanup) {
       throw new AggregateError(
         [
-          new ClosedTurnPlannerCallError(
-            'planner.call.released-after-return',
-            'the Planner return is committed but its lease cleanup is still blocked',
-            { scope, nextAction: { kind: 'recover', ref: 'closed-turn-planner-call.lease' }, conditionRef: 'closed-turn-planner-call.lease' },
-          ),
+          plannerCallError('planner.call.released-after-return', 'the Planner return is committed but its lease cleanup is still blocked', scope, 'lease'),
           cleanup,
         ],
         'Planner return committed; lease cleanup failed',
@@ -686,19 +682,10 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
     const checkpointId = input.closure.checkpointId;
     const anchor = await this.deps.checkpoints.readCommitted(scope, checkpointId);
     if (!anchor) {
-      throw new ClosedTurnPlannerCallError(
-        'planner.call.checkpoint-missing',
-        'the exact committed closing checkpoint is not readable',
-        { scope, nextAction: { kind: 'recover', ref: 'closed-turn-planner-call.checkpoint' }, conditionRef: 'closed-turn-planner-call.checkpoint' },
-      );
+      throw plannerCallError('planner.call.checkpoint-missing', 'the exact committed closing checkpoint is not readable', scope, 'checkpoint');
     }
-    if (anchor.checkpoint.id.value !== checkpointId.value
-      || anchor.checkpoint.executionEpoch !== input.allocation.executionEpoch) {
-      throw new ClosedTurnPlannerCallError(
-        'planner.call.checkpoint-mismatch',
-        'the committed checkpoint does not match the closed turn anchor',
-        { scope, nextAction: { kind: 'recover', ref: 'closed-turn-planner-call.checkpoint' }, conditionRef: 'closed-turn-planner-call.checkpoint' },
-      );
+    if (anchor.checkpoint.id.value !== checkpointId.value || anchor.checkpoint.executionEpoch !== input.allocation.executionEpoch) {
+      throw plannerCallError('planner.call.checkpoint-mismatch', 'the committed checkpoint does not match the closed turn anchor', scope, 'checkpoint');
     }
     return anchor;
   }
@@ -714,42 +701,29 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
       scope: input.capabilityScope ?? scope,
     };
     const inputIdentity: CheckpointControlInputIdentity = { requestRef: duty.dutyKey, digest: duty.inputDigest };
-    const request: CheckpointControlBusinessRequest = {
-      requestRef: duty.dutyKey,
-      taskId: input.task.id,
-      owner: this.deps.principalOwner,
-      capability,
-      inputIdentity,
-    };
     try {
-      const admitted = await admitTaskGrantBusiness({
+      const grant = await admitTaskGrantBusiness({
         port: this.deps.taskGrant,
-        request,
+        request: { requestRef: duty.dutyKey, taskId: input.task.id, owner: this.deps.principalOwner, capability, inputIdentity },
         principalOwner: this.deps.principalOwner,
-        register: async (authority, registration) => {
-          const admissionCommitRef = await registration.registerBusiness({
+        register: async (authority, registration) => ({
+          grantCommitRef: authority.commit,
+          admissionCommitRef: await registration.registerBusiness({
             requestRef: duty.dutyKey,
             taskId: input.task.id,
             owner: authority.owner,
             capability,
             inputIdentity,
             grantRevision: authority.grant.revision,
-          });
-          return { grantCommitRef: authority.commit, admissionCommitRef };
-        },
+          }),
+        }),
       });
-      return { state: 'admitted', grant: admitted };
+      return { state: 'admitted', grant };
     } catch (error) {
       if (error instanceof TaskGrantDeniedError || error instanceof AdmissionError) {
         return {
           state: 'denied',
-          issue: issue(
-            'planner.call.admission-denied',
-            error.message,
-            { kind: 'recover', ref: 'closed-turn-planner-call.admission' },
-            scope,
-            'closed-turn-planner-call.admission',
-          ),
+          issue: issue('planner.call.admission-denied', error.message, { kind: 'recover', ref: 'closed-turn-planner-call.admission' }, scope, 'closed-turn-planner-call.admission'),
         };
       }
       throw error;
@@ -772,22 +746,9 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
       scope,
     });
     if (acquired.status !== 'acquired') {
-      return {
-        state: 'unavailable',
-        outcome: {
-          state: acquired.status === 'waiting' ? 'waiting' : 'paused',
-          issue: acquired.issue,
-        },
-      };
+      return { state: 'unavailable', outcome: { state: acquired.status === 'waiting' ? 'waiting' : 'paused', issue: acquired.issue } };
     }
-    return {
-      state: 'acquired',
-      instance: {
-        incarnation: acquired.incarnation,
-        lease: acquired.lease,
-        decision: acquired.decision,
-      },
-    };
+    return { state: 'acquired', instance: { incarnation: acquired.incarnation, lease: acquired.lease, decision: acquired.decision } };
   }
 
   private async commitPreparation(
@@ -807,45 +768,37 @@ class ClosedTurnPlannerCallOwner implements ClosedTurnPlannerCallPort {
       executionEpoch: input.allocation.executionEpoch,
     };
     const invocationId = `closed-turn-planner-invocation:${duty.dutyKey}`;
-    const preparation = {
+    const shared = {
+      invocationId,
+      execution,
+      incarnation: instance.incarnation,
+      lease: instance.lease,
+      decision: instance.decision,
+      grantCommitRef: grant.grantCommitRef,
+      admissionCommitRef: grant.admissionCommitRef,
+      checkpoint: anchor,
+      configuredAgentId: this.deps.agentId,
+    };
+    const preparationCommitRef = await this.deps.journal.append({
+      ...shared,
       stage: 'prepared' as const,
-      invocationId,
-      execution,
-      incarnation: instance.incarnation,
-      lease: instance.lease,
-      decision: instance.decision,
-      grantCommitRef: grant.grantCommitRef,
-      admissionCommitRef: grant.admissionCommitRef,
-      checkpoint: anchor,
       preparedAt: this.now().toISOString(),
-      configuredAgentId: this.deps.agentId,
-    };
-    const preparationCommitRef = await this.deps.journal.append({ ...preparation, kind: 'closed-turn-planner-call', duty });
-    const prepared = {
-      invocationId,
-      execution,
-      scope,
-      assignmentId: instance.incarnation.assignmentId,
-      configuredAgentId: this.deps.agentId,
-      incarnation: instance.incarnation,
-      lease: instance.lease,
-      decision: instance.decision,
-      grantCommitRef: grant.grantCommitRef,
-      admissionCommitRef: grant.admissionCommitRef,
-      checkpoint: anchor,
-      preparationCommitRef,
-    };
-    return { ...prepared, duty };
+      kind: 'closed-turn-planner-call',
+      duty,
+    });
+    return { ...shared, scope, assignmentId: instance.incarnation.assignmentId, preparationCommitRef, duty };
   }
 
   private async release(dutyKey: string | undefined, lease: RuntimePoolLease, scope: ScopeRef): Promise<Error | undefined> {
     const result = await this.deps.pool.release(lease, { scope });
     if (dutyKey !== undefined) this.live.delete(dutyKey);
-    if (result.status === 'released') return undefined;
-    return new ClosedTurnPlannerCallError(
-      'planner.call.release-blocked',
-      result.issue.reason,
-      { scope, nextAction: { kind: 'recover', ref: 'closed-turn-planner-call.lease' }, conditionRef: 'closed-turn-planner-call.lease' },
-    );
+    return result.status === 'released'
+      ? undefined
+      : plannerCallError('planner.call.release-blocked', result.issue.reason, scope, 'lease');
   }
+}
+
+function plannerCallError(code: string, message: string, scope: ScopeRef, refSuffix: 'lease' | 'checkpoint'): ClosedTurnPlannerCallError {
+  const ref = `closed-turn-planner-call.${refSuffix}`;
+  return new ClosedTurnPlannerCallError(code, message, { scope, nextAction: { kind: 'recover', ref }, conditionRef: ref });
 }

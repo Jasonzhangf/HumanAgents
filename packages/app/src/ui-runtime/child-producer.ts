@@ -1011,21 +1011,23 @@ function createChildDeliveryExecutor(input: {
         args.evidenceRefs, 'child delivery evidenceRefs', MAX_CRITERIA_ITEMS, MAX_TARGET_REF, false,
       );
       const judgment = input.kind === 'review' ? readReviewJudgment(args.judgment) : undefined;
-      if (input.kind === 'execution' && (args.judgment !== undefined || args.findings !== undefined)) {
-        throw new Error('an execution delivery carries no review judgment or findings');
-      }
-      if (input.kind === 'execution' && input.inspection !== undefined && args.inspectionOutcome === undefined) {
-        throw new Error('an inspection execution delivery requires its independent inspectionOutcome');
-      }
-      if (input.kind === 'review' && args.inspectionOutcome !== undefined) {
+      if (input.kind === 'execution') {
+        if (args.judgment !== undefined || args.findings !== undefined) {
+          throw new Error('an execution delivery carries no review judgment or findings');
+        }
+        if ((input.inspection !== undefined) !== (args.inspectionOutcome !== undefined)) {
+          throw new Error(
+            input.inspection !== undefined
+              ? 'an inspection execution delivery requires its independent inspectionOutcome'
+              : 'a non-inspection execution cannot carry an inspection outcome',
+          );
+        }
+      } else if (args.inspectionOutcome !== undefined) {
         throw new Error('a review delivery cannot carry an inspection outcome');
       }
       const inspectionOutcome = args.inspectionOutcome === undefined
         ? undefined
         : readInspectionOutcome(args.inspectionOutcome);
-      if (input.kind === 'execution' && input.inspection === undefined && inspectionOutcome !== undefined) {
-        throw new Error('a non-inspection execution cannot carry an inspection outcome');
-      }
       const candidateFindings = judgment !== undefined
         ? parseReviewFindingSelectors(args.findings, judgment)
         : [];

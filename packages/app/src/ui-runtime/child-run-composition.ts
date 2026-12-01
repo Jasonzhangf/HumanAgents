@@ -278,23 +278,17 @@ function childWorkAssignment(
   request: Parameters<BindChildRunPort>[0]['request'],
   incarnation: TaskRuntimeIncarnation,
 ): WorkAssignment {
-  if (request.kind === 'execution') {
-    const assignment = request.input.assignment;
-    if (assignment.executionEpoch !== incarnation.executionEpoch) {
-      throw new StandardTurnEndError(
-        'child-run.assignment-epoch',
-        'the execution assignment epoch does not match the actual child incarnation',
-      );
-    }
-    return assignment;
-  }
-  const review = request.input.reviewAssignment;
-  if (review.executionEpoch !== incarnation.executionEpoch) {
+  const epoch = request.kind === 'execution'
+    ? request.input.assignment.executionEpoch
+    : request.input.reviewAssignment.executionEpoch;
+  if (epoch !== incarnation.executionEpoch) {
     throw new StandardTurnEndError(
       'child-run.assignment-epoch',
-      'the review assignment epoch does not match the actual child incarnation',
+      `the ${request.kind} assignment epoch does not match the actual child incarnation`,
     );
   }
+  if (request.kind === 'execution') return request.input.assignment;
+  const review = request.input.reviewAssignment;
   const criteria = request.input.reviewMaterial.acceptanceCriteria;
   if (criteria.trim() === '') {
     throw new StandardTurnEndError('child-run.review-criteria', 'the verified review material has no acceptance criteria');
@@ -315,18 +309,6 @@ function childWorkAssignment(
     requiredCapabilities: [...review.requiredCapabilities],
     mergeGate: review.mergeGate,
   };
-}
-
-/** The exact immutable initial input bytes for one child run. Never sliced. */
-function childInitialInput(
-  request: Parameters<BindChildRunPort>[0]['request'],
-  assignment: WorkAssignment,
-): string {
-  if (request.kind === 'execution') return request.initialInputText;
-  // The review prompt already carries the acceptance criteria, the subject
-  // bodies and the review delivery instructions, so it is the canonical
-  // initial input, mirroring the execution child's prompt delivery.
-  return request.initialInputText;
 }
 
 /**
@@ -413,7 +395,7 @@ export function createChildRunComposition(input: ChildRunCompositionInput): {
       assetRoot: input.artifactsRoot,
     });
     await active.registerInitialInput(
-      await recovery.writeInitialInput({ scope: childScope, turnId, rawInput: childInitialInput(request, assignment) }),
+      await recovery.writeInitialInput({ scope: childScope, turnId, rawInput: request.initialInputText }),
     );
 
     const rawContent = providerRawContentReader(rawEvidence);

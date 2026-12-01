@@ -1287,6 +1287,28 @@ export class OrchestrationManager {
     }
   }
 
+  private async tryStep<T>(
+    record: AssignmentRecord,
+    scope: ScopeRef,
+    meta: { readonly code: string; readonly conditionRef: string; readonly evidenceRefs?: readonly EvidenceRef[] },
+    fn: () => Promise<T> | T,
+    reviewCommitRefs?: readonly JournalCommitRef[],
+  ): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly result: OrchestrationDispatchResult }> {
+    try {
+      return { ok: true, value: await fn() };
+    } catch (error) {
+      return {
+        ok: false,
+        result: this.blockedResult(
+          record,
+          issueFromUnknown(error, { ...meta, ownerId: this.ownerId, scope }),
+          scope,
+          reviewCommitRefs,
+        ),
+      };
+    }
+  }
+
   private async reviewAndMerge(
     input: DispatchInput,
     record: AssignmentRecord,
@@ -1294,76 +1316,35 @@ export class OrchestrationManager {
   ): Promise<OrchestrationDispatchResult> {
     const reviewAgent = input.reviewAgentOverride ?? this.reviewAgent;
     if (!reviewAgent) {
-      const unavailable = issue(
-        'review-agent-unavailable',
-        this.ownerId,
-        'review agent capability port is not bound',
-        { kind: 'recover', ref: 'orchestration.review.bind' },
-        [evidence(input.scope, 'orchestration.review.unavailable')],
-        'orchestration.review.unavailable',
-      );
-      return this.blockedResult(record, unavailable, input.scope);
+      return this.blockedResult(record, issue('review-agent-unavailable', this.ownerId, 'review agent capability port is not bound',
+        { kind: 'recover', ref: 'orchestration.review.bind' }, [evidence(input.scope, 'orchestration.review.unavailable')],
+        'orchestration.review.unavailable'), input.scope);
     }
 
-    let reviewMaterial: ReviewMaterial;
-    try {
-      // The produced body is carried by the result: the caller cannot know a
-      // body that only exists after the worker ran. A caller-supplied subject
-      // remains an explicit override.
-      const carriedResult = result as WorkResult & {
-        readonly executorEvidence?: readonly ExecutorReviewEvidence[];
-        readonly reviewSubjectBodies?: readonly string[];
-      };
-      const overrides = new Map((input.reviewSubjects ?? []).map((subject) => [subject.ref, subject.body]));
-      const subjects = input.assignment.targetRefs.map((ref, index) => ({
-        ref,
-        body: overrides.get(ref) ?? carriedResult.reviewSubjectBodies?.[index] ?? result.producedArtifactBodies?.[index] ?? '',
+    const fallbackEvidence = result.evidenceRefs.length > 0 ? result.evidenceRefs : undefined;
+    const matStep = await this.tryStep(record, input.scope, {
+      code: 'review-material-invalid', conditionRef: 'orchestration.review.material',
+      evidenceRefs: fallbackEvidence ?? [evidence(input.scope, 'orchestration.review.material')],
+    }, () => {
+      const carried = result as WorkResult & { readonly executorEvidence?: readonly ExecutorReviewEvidence[]; readonly reviewSubjectBodies?: readonly string[] };
+      const overrides = new Map((input.reviewSubjects ?? []).map((s) => [s.ref, s.body]));
+      const subjects = input.assignment.targetRefs.map((ref, idx) => ({
+        ref, body: overrides.get(ref) ?? carried.reviewSubjectBodies?.[idx] ?? result.producedArtifactBodies?.[idx] ?? '',
       }));
-      reviewMaterial = resolveReviewMaterial({
-        workerAssignment: input.assignment,
-        workerResult: result,
-        subjects,
-        executorEvidence: carriedResult.executorEvidence,
-      });
-    } catch (error) {
-      return this.blockedResult(
-        record,
-        issueFromUnknown(error, {
-          code: 'review-material-invalid',
-          ownerId: this.ownerId,
-          scope: input.scope,
-          conditionRef: 'orchestration.review.material',
-          evidenceRefs: result.evidenceRefs.length > 0
-            ? result.evidenceRefs
-            : [evidence(input.scope, 'orchestration.review.material')],
-        }),
-        input.scope,
-      );
-    }
+      return resolveReviewMaterial({ workerAssignment: input.assignment, workerResult: result, subjects, executorEvidence: carried.executorEvidence });
+    });
+    if (!matStep.ok) return matStep.result;
+    const reviewMaterial = matStep.value;
 
-    let reviewAssignments: readonly ReviewAssignment[];
-    try {
-      reviewAssignments = createReviewAssignments({
-        workerAssignment: input.assignment,
-        workerResult: result,
-        ...(input.reviewKinds ? { reviewKinds: input.reviewKinds } : {}),
-        subjectRefs: input.assignment.targetRefs,
-      });
-    } catch (error) {
-      return this.blockedResult(
-        record,
-        issueFromUnknown(error, {
-          code: 'review-assignment-invalid',
-          ownerId: this.ownerId,
-          scope: input.scope,
-          conditionRef: 'orchestration.review.assignment',
-          evidenceRefs: result.evidenceRefs.length > 0
-            ? result.evidenceRefs
-            : [evidence(input.scope, 'orchestration.review.assignment')],
-        }),
-        input.scope,
-      );
-    }
+    const assignStep = await this.tryStep(record, input.scope, {
+      code: 'review-assignment-invalid', conditionRef: 'orchestration.review.assignment',
+      evidenceRefs: fallbackEvidence ?? [evidence(input.scope, 'orchestration.review.assignment')],
+    }, () => createReviewAssignments({
+      workerAssignment: input.assignment, workerResult: result,
+      ...(input.reviewKinds ? { reviewKinds: input.reviewKinds } : {}), subjectRefs: input.assignment.targetRefs,
+    }));
+    if (!assignStep.ok) return assignStep.result;
+    const reviewAssignments = assignStep.value;
 
     const reviewResults: ReviewResult[] = [];
     const reviewCommitRefs: JournalCommitRef[] = [];
@@ -1372,412 +1353,155 @@ export class OrchestrationManager {
       const reviewInvocationId = `invocation:review:${reviewAssignment.assignmentId}:${reviewAssignment.attempt}`;
       const reviewerAgentId = milestoneBinding?.reviewerAgentId ?? reviewAssignment.workerAgentId;
       if (this.childCallPort) {
-        try {
-          // Persist the pre-call checkpoint and invocation association before the
-          // real review port call. The invocation records the real review
-          // assignment, never the parent WorkAssignment.
-          await this.childCallPort.prepare({
-            kind: 'review',
-            invocationId: reviewInvocationId,
-            assignment: reviewAssignment,
-            agentId: reviewerAgentId,
-            attempt: reviewAssignment.attempt,
-            executionEpoch: reviewAssignment.executionEpoch,
-            scope: input.scope,
-          });
-        } catch (error) {
-          return this.blockedResult(
-            record,
-            issueFromUnknown(error, {
-              code: 'orchestration.child-checkpoint-failed',
-              ownerId: this.ownerId,
-              scope: input.scope,
-              conditionRef: 'orchestration.child.checkpoint',
-            }),
-            input.scope,
-            reviewCommitRefs,
-          );
-        }
+        const prep = await this.tryStep(record, input.scope, {
+          code: 'orchestration.child-checkpoint-failed', conditionRef: 'orchestration.child.checkpoint',
+        }, () => this.childCallPort!.prepare({
+          kind: 'review', invocationId: reviewInvocationId, assignment: reviewAssignment,
+          agentId: reviewerAgentId, attempt: reviewAssignment.attempt, executionEpoch: reviewAssignment.executionEpoch, scope: input.scope,
+        }), reviewCommitRefs);
+        if (!prep.ok) return prep.result;
       }
       let reviewResult: ReviewResult;
       if (milestoneBinding) {
-        const durable = await this.runDurableMilestoneReview(
-          input,
-          milestoneBinding,
-          reviewAssignment,
-          input.assignment,
-          result,
-          reviewMaterial,
-        );
-        // A failed durable step must still return the receipts already committed
-        // by the earlier reviews in this loop.
+        const durable = await this.runDurableMilestoneReview(input, milestoneBinding, reviewAssignment, input.assignment, result, reviewMaterial);
         if (!durable.ok) return this.blockedResult(record, durable.issue, input.scope, reviewCommitRefs);
         reviewResult = durable.delivery.result;
         reviewCommitRefs.push(durable.commitRef);
       } else {
-        try {
-          reviewResult = await reviewAgent.review({
-            reviewAssignment,
-            workerAssignment: input.assignment,
-            workerResult: result,
-            reviewMaterial,
-            scope: input.scope,
-          });
-        } catch (error) {
-          return this.blockedResult(
-            record,
-            issueFromUnknown(error, {
-              code: 'review-failed',
-              ownerId: this.ownerId,
-              scope: input.scope,
-              conditionRef: `orchestration.review.${reviewAssignment.reviewKind}`,
-            }),
-            input.scope,
-          );
-        }
-        try {
-          assertReviewResultMatchesAssignment(reviewAssignment, reviewResult);
-        } catch (error) {
-          return this.blockedResult(
-            record,
-            issueFromUnknown(error, {
-              code: 'review-result-invalid',
-              ownerId: this.ownerId,
-              scope: input.scope,
-              conditionRef: 'orchestration.review.result',
-              evidenceRefs: reviewResult.evidenceRefs,
-            }),
-            input.scope,
-          );
-        }
+        const revStep = await this.tryStep(record, input.scope, {
+          code: 'review-failed', conditionRef: `orchestration.review.${reviewAssignment.reviewKind}`,
+        }, () => reviewAgent.review({ reviewAssignment, workerAssignment: input.assignment, workerResult: result, reviewMaterial, scope: input.scope }));
+        if (!revStep.ok) return revStep.result;
+        reviewResult = revStep.value;
+        const validStep = await this.tryStep(record, input.scope, {
+          code: 'review-result-invalid', conditionRef: 'orchestration.review.result', evidenceRefs: reviewResult.evidenceRefs,
+        }, () => assertReviewResultMatchesAssignment(reviewAssignment, reviewResult));
+        if (!validStep.ok) return validStep.result;
       }
       if (this.childCallPort) {
-        try {
-          await this.childCallPort.recordReturn({
-            kind: 'review',
-            invocationId: reviewInvocationId,
-            assignment: reviewAssignment,
-            agentId: reviewerAgentId,
-            attempt: reviewAssignment.attempt,
-            executionEpoch: reviewAssignment.executionEpoch,
-            scope: input.scope,
-            result: reviewResult,
-          });
-        } catch (error) {
-          return this.blockedResult(
-            record,
-            issueFromUnknown(error, {
-              code: 'review-return-failed',
-              ownerId: this.ownerId,
-              scope: input.scope,
-              conditionRef: 'orchestration.review.return',
-              evidenceRefs: reviewResult.evidenceRefs,
-            }),
-            input.scope,
-            reviewCommitRefs,
-          );
-        }
-        try {
-          await this.childCallPort.recordAdoption({
-            kind: 'review',
-            invocationId: reviewInvocationId,
-            assignment: reviewAssignment,
-            result: reviewResult,
-            scope: input.scope,
-          });
-        } catch (error) {
-          return this.blockedResult(
-            record,
-            issueFromUnknown(error, {
-              code: 'review-adoption-failed',
-              ownerId: this.ownerId,
-              scope: input.scope,
-              conditionRef: 'orchestration.review.adoption',
-              evidenceRefs: reviewResult.evidenceRefs,
-            }),
-            input.scope,
-            reviewCommitRefs,
-          );
-        }
-        try {
-          await this.childCallPort.recordReviewCheckpoint({
-            kind: 'review',
-            invocationId: reviewInvocationId,
-            assignment: reviewAssignment,
-            result: reviewResult,
-            scope: input.scope,
-          });
-        } catch (error) {
-          return this.blockedResult(
-            record,
-            issueFromUnknown(error, {
-              code: 'review-checkpoint-failed',
-              ownerId: this.ownerId,
-              scope: input.scope,
-              conditionRef: 'orchestration.review.checkpoint',
-              evidenceRefs: reviewResult.evidenceRefs,
-            }),
-            input.scope,
-            reviewCommitRefs,
-          );
-        }
+        const retStep = await this.tryStep(record, input.scope, {
+          code: 'review-return-failed', conditionRef: 'orchestration.review.return', evidenceRefs: reviewResult.evidenceRefs,
+        }, () => this.childCallPort!.recordReturn({
+          kind: 'review', invocationId: reviewInvocationId, assignment: reviewAssignment, agentId: reviewerAgentId,
+          attempt: reviewAssignment.attempt, executionEpoch: reviewAssignment.executionEpoch, scope: input.scope, result: reviewResult,
+        }), reviewCommitRefs);
+        if (!retStep.ok) return retStep.result;
+        const adoptStep = await this.tryStep(record, input.scope, {
+          code: 'review-adoption-failed', conditionRef: 'orchestration.review.adoption', evidenceRefs: reviewResult.evidenceRefs,
+        }, () => this.childCallPort!.recordAdoption({
+          kind: 'review', invocationId: reviewInvocationId, assignment: reviewAssignment, result: reviewResult, scope: input.scope,
+        }), reviewCommitRefs);
+        if (!adoptStep.ok) return adoptStep.result;
+        const cpStep = await this.tryStep(record, input.scope, {
+          code: 'review-checkpoint-failed', conditionRef: 'orchestration.review.checkpoint', evidenceRefs: reviewResult.evidenceRefs,
+        }, () => this.childCallPort!.recordReviewCheckpoint({
+          kind: 'review', invocationId: reviewInvocationId, assignment: reviewAssignment, result: reviewResult, scope: input.scope,
+        }), reviewCommitRefs);
+        if (!cpStep.ok) return cpStep.result;
       }
-      let recorded: AssignmentRecord;
-      try {
-        recorded = this.graph.recordReviewResult(input.assignment, reviewResult);
-      } catch (error) {
-        return this.blockedResult(
-          record,
-          issueFromUnknown(error, {
-            code: 'review-result-conflict',
-            ownerId: this.ownerId,
-            scope: input.scope,
-            conditionRef: 'orchestration.review.result',
-            evidenceRefs: reviewResult.evidenceRefs,
-          }),
-          input.scope,
-          reviewCommitRefs,
-        );
-      }
-      const persistedReviewResult = recorded.reviewResults.find(
-        (candidate) => candidate.resultId === reviewResult.resultId,
-      );
+      const recStep = await this.tryStep(record, input.scope, {
+        code: 'review-result-conflict', conditionRef: 'orchestration.review.result', evidenceRefs: reviewResult.evidenceRefs,
+      }, () => this.graph.recordReviewResult(input.assignment, reviewResult), reviewCommitRefs);
+      if (!recStep.ok) return recStep.result;
+      const persistedReviewResult = recStep.value.reviewResults.find((c) => c.resultId === reviewResult.resultId);
       if (!persistedReviewResult) {
-        return this.blockedResult(
-          record,
-          issue(
-            'review-result-not-recorded',
-            this.ownerId,
-            'review result was not persisted in the assignment graph',
-            { kind: 'recover', ref: 'orchestration.review.result' },
-            reviewResult.evidenceRefs,
-          ),
-          input.scope,
-          reviewCommitRefs,
-        );
+        return this.blockedResult(record, issue('review-result-not-recorded', this.ownerId,
+          'review result was not persisted in the assignment graph', { kind: 'recover', ref: 'orchestration.review.result' },
+          reviewResult.evidenceRefs), input.scope, reviewCommitRefs);
       }
       reviewResults.push(persistedReviewResult);
       const feedbackIssue = await this.publish({
-        kind: 'review-feedback',
-        assignment: input.assignment,
-        reviewAssignment,
-        reviewResult,
-        ownerId: this.ownerId,
-        scope: input.scope,
-        evidenceRefs: reviewResult.evidenceRefs,
+        kind: 'review-feedback', assignment: input.assignment, reviewAssignment, reviewResult,
+        ownerId: this.ownerId, scope: input.scope, evidenceRefs: reviewResult.evidenceRefs,
       });
       if (feedbackIssue) return this.blockedResult(record, feedbackIssue, input.scope, reviewCommitRefs);
     }
 
-    let gate: ReviewDecision;
-    try {
-      gate = decideReviewGate({
-        workerAssignment: input.assignment,
-        workerResult: result,
-        reviewAssignments,
-        reviewResults,
-        orchestrationManagerId: this.ownerId,
-      });
-    } catch (error) {
-      return this.blockedResult(
-        record,
-        issueFromUnknown(error, {
-          code: 'review-gate-invalid',
-          ownerId: this.ownerId,
-          scope: input.scope,
-          conditionRef: 'orchestration.review.gate',
-          evidenceRefs: result.evidenceRefs.length > 0
-            ? result.evidenceRefs
-            : [evidence(input.scope, 'orchestration.review.gate')],
-        }),
-        input.scope,
-      );
-    }
+    const gateStep = await this.tryStep(record, input.scope, {
+      code: 'review-gate-invalid', conditionRef: 'orchestration.review.gate',
+      evidenceRefs: fallbackEvidence ?? [evidence(input.scope, 'orchestration.review.gate')],
+    }, () => decideReviewGate({
+      workerAssignment: input.assignment, workerResult: result, reviewAssignments, reviewResults, orchestrationManagerId: this.ownerId,
+    }));
+    if (!gateStep.ok) return gateStep.result;
+    const gate = gateStep.value;
 
     if (gate.status === 'remediation') {
       const remediation = input.assignment.attempt < this.maxAttempts
-        ? retryAssignment(input.assignment, {
-            reason: 'review remediation',
-            requiredCapabilities: gate.remediation?.requiredCapabilities,
-          })
+        ? retryAssignment(input.assignment, { reason: 'review remediation', requiredCapabilities: gate.remediation?.requiredCapabilities })
         : undefined;
       const updated = remediation
         ? this.graph.markRetryable(input.assignment, 'review requires remediation', gate.evidenceRefs)
-        : this.graph.markEscalated(
-            input.assignment,
-            'review remediation budget is exhausted',
-            reviewNextAction(gate),
-            gate.evidenceRefs,
-          );
-      const feedbackIssue = await this.publishFailureFeedback(
-        input,
-        updated,
-        remediation ? 'retry' : 'attention',
-        remediation?.attempt,
-      );
+        : this.graph.markEscalated(input.assignment, 'review remediation budget is exhausted', reviewNextAction(gate), gate.evidenceRefs);
+      const feedbackIssue = await this.publishFailureFeedback(input, updated, remediation ? 'retry' : 'attention', remediation?.attempt);
       if (feedbackIssue) return this.blockedResult(updated, feedbackIssue, input.scope, reviewCommitRefs);
       return {
-        status: updated.status,
-        assignment: updated,
-        issue: issue(
-          remediation ? 'review-remediation' : 'review-escalated',
-          this.ownerId,
-          updated.reason,
-          updated.nextAction,
-          updated.evidenceRefs,
-        ),
-        ...(remediation ? { remediation } : {}),
-        reviewResults,
+        status: updated.status, assignment: updated,
+        issue: issue(remediation ? 'review-remediation' : 'review-escalated', this.ownerId, updated.reason, updated.nextAction, updated.evidenceRefs),
+        ...(remediation ? { remediation } : {}), reviewResults,
         ...(reviewCommitRefs.length > 0 ? { reviewCommitRefs } : {}),
       };
     }
     if (gate.status !== 'succeeded' && !reviewWaitingForMerge(gate, input.assignment)) {
-      const blocked = this.graph.markBlocked(
-        input.assignment,
-        reviewGateBlockedReason(gate, reviewResults),
-        reviewNextAction(gate),
-        gate.evidenceRefs,
-      );
-      return this.blockedResult(
-        blocked,
-        issue(
-          `review-${gate.status}`,
-          this.ownerId,
-          blocked.reason,
-          blocked.nextAction,
-          blocked.evidenceRefs,
-        ),
-        input.scope,
-        reviewCommitRefs,
-      );
+      const blocked = this.graph.markBlocked(input.assignment, reviewGateBlockedReason(gate, reviewResults), reviewNextAction(gate), gate.evidenceRefs);
+      return this.blockedResult(blocked, issue(`review-${gate.status}`, this.ownerId, blocked.reason, blocked.nextAction, blocked.evidenceRefs), input.scope, reviewCommitRefs);
     }
     if (input.assignment.mergeGate !== 'required') {
-      const completed = this.graph.markSucceeded(input.assignment, gate.evidenceRefs);
       return {
-        status: 'succeeded',
-        assignment: completed,
-        reviewResults,
+        status: 'succeeded', assignment: this.graph.markSucceeded(input.assignment, gate.evidenceRefs), reviewResults,
         ...(reviewCommitRefs.length > 0 ? { reviewCommitRefs } : {}),
       };
     }
     if (!allReviewsPassed(reviewResults)) {
-      return this.blockedResult(
-        record,
-        issue(
-          'review-not-passed',
-          this.ownerId,
-          'merge gate cannot run before every review passes',
-          { kind: 'recover', ref: 'orchestration.review.gate' },
-          reviewResults.flatMap((review) => review.evidenceRefs),
-        ),
-        input.scope,
-        reviewCommitRefs,
-      );
+      return this.blockedResult(record, issue('review-not-passed', this.ownerId, 'merge gate cannot run before every review passes',
+        { kind: 'recover', ref: 'orchestration.review.gate' }, reviewResults.flatMap((r) => r.evidenceRefs)), input.scope, reviewCommitRefs);
     }
     if (!this.mergeCoordinator) {
-      return this.blockedResult(
-        record,
-        issue(
-          'merge-coordinator-unavailable',
-          this.ownerId,
-          'merge coordinator capability port is not bound',
-          { kind: 'recover', ref: 'orchestration.merge.bind' },
-          [evidence(input.scope, 'orchestration.merge.unavailable')],
-          'orchestration.merge.unavailable',
-        ),
-        input.scope,
-        reviewCommitRefs,
-      );
+      return this.blockedResult(record, issue('merge-coordinator-unavailable', this.ownerId, 'merge coordinator capability port is not bound',
+        { kind: 'recover', ref: 'orchestration.merge.bind' }, [evidence(input.scope, 'orchestration.merge.unavailable')], 'orchestration.merge.unavailable'),
+        input.scope, reviewCommitRefs);
     }
 
-    let mergeOutcome: MergeOutcome;
-    try {
-      mergeOutcome = await this.mergeCoordinator.merge({
-        workerAssignment: input.assignment,
-        workerResult: result,
-        reviewAssignments,
-        reviewResults,
-        ownerId: this.ownerId,
-        scope: input.scope,
+    const mergeStep = await this.tryStep(record, input.scope, {
+      code: 'merge-failed', conditionRef: 'orchestration.merge',
+    }, async () => {
+      const outcome = await this.mergeCoordinator!.merge({
+        workerAssignment: input.assignment, workerResult: result, reviewAssignments, reviewResults, ownerId: this.ownerId, scope: input.scope,
       });
-      for (const evidenceRef of mergeOutcome.evidenceRefs) assertEvidenceRef(evidenceRef);
-    } catch (error) {
-      return this.blockedResult(
-        record,
-        issueFromUnknown(error, {
-          code: 'merge-failed',
-          ownerId: this.ownerId,
-          scope: input.scope,
-          conditionRef: 'orchestration.merge',
-        }),
-        input.scope,
-        reviewCommitRefs,
-      );
-    }
+      for (const evidenceRef of outcome.evidenceRefs) assertEvidenceRef(evidenceRef);
+      return outcome;
+    }, reviewCommitRefs);
+    if (!mergeStep.ok) return mergeStep.result;
+    const mergeOutcome = mergeStep.value;
+
     const mergeFeedbackIssue = await this.publish({
-      kind: 'merge-outcome',
-      assignment: input.assignment,
-      outcome: mergeOutcome,
-      ownerId: this.ownerId,
-      scope: input.scope,
-      evidenceRefs: mergeOutcome.evidenceRefs,
+      kind: 'merge-outcome', assignment: input.assignment, outcome: mergeOutcome,
+      ownerId: this.ownerId, scope: input.scope, evidenceRefs: mergeOutcome.evidenceRefs,
     });
     if (mergeFeedbackIssue) return this.blockedResult(record, mergeFeedbackIssue, input.scope, reviewCommitRefs);
 
     if (mergeOutcome.status !== 'merged') {
-      const mergeEvidenceRefs = mergeOutcome.evidenceRefs.length > 0
-        ? mergeOutcome.evidenceRefs
-        : [evidence(input.scope, 'orchestration.merge')];
-      const blocked = this.graph.markBlocked(
-        input.assignment,
-        mergeOutcome.reason ?? `merge is ${mergeOutcome.status}`,
-        mergeOutcome.nextAction ?? { kind: 'recover', ref: 'orchestration.merge' },
-        mergeEvidenceRefs,
-      );
+      const mergeEvidenceRefs = mergeOutcome.evidenceRefs.length > 0 ? mergeOutcome.evidenceRefs : [evidence(input.scope, 'orchestration.merge')];
+      const blocked = this.graph.markBlocked(input.assignment, mergeOutcome.reason ?? `merge is ${mergeOutcome.status}`,
+        mergeOutcome.nextAction ?? { kind: 'recover', ref: 'orchestration.merge' }, mergeEvidenceRefs);
       return {
-        status: 'blocked',
-        assignment: blocked,
-        issue: issue(
-          `merge-${mergeOutcome.status}`,
-          this.ownerId,
-          blocked.reason,
-          blocked.nextAction,
-          mergeEvidenceRefs,
-        ),
-        reviewResults,
-        mergeOutcome,
-        ...(reviewCommitRefs.length > 0 ? { reviewCommitRefs } : {}),
+        status: 'blocked', assignment: blocked,
+        issue: issue(`merge-${mergeOutcome.status}`, this.ownerId, blocked.reason, blocked.nextAction, mergeEvidenceRefs),
+        reviewResults, mergeOutcome, ...(reviewCommitRefs.length > 0 ? { reviewCommitRefs } : {}),
       };
     }
 
     const finalGate = decideReviewGate({
-      workerAssignment: input.assignment,
-      workerResult: result,
-      reviewAssignments,
-      reviewResults,
-      mergeEvidenceRefs: mergeOutcome.evidenceRefs,
-      orchestrationManagerId: this.ownerId,
+      workerAssignment: input.assignment, workerResult: result, reviewAssignments, reviewResults,
+      mergeEvidenceRefs: mergeOutcome.evidenceRefs, orchestrationManagerId: this.ownerId,
     });
     if (finalGate.status !== 'succeeded') {
-      return this.blockedResult(
-        record,
-        issue(
-          `merge-gate-${finalGate.status}`,
-          this.ownerId,
-          `merge gate did not succeed: ${finalGate.status}`,
-          reviewNextAction(finalGate),
-          finalGate.evidenceRefs,
-        ),
-        input.scope,
-        reviewCommitRefs,
-      );
+      return this.blockedResult(record, issue(`merge-gate-${finalGate.status}`, this.ownerId,
+        `merge gate did not succeed: ${finalGate.status}`, reviewNextAction(finalGate), finalGate.evidenceRefs), input.scope, reviewCommitRefs);
     }
     return {
-      status: 'merged',
-      assignment: this.graph.markMerged(input.assignment, finalGate.evidenceRefs),
-      reviewResults,
-      mergeOutcome,
-      ...(reviewCommitRefs.length > 0 ? { reviewCommitRefs } : {}),
+      status: 'merged', assignment: this.graph.markMerged(input.assignment, finalGate.evidenceRefs),
+      reviewResults, mergeOutcome, ...(reviewCommitRefs.length > 0 ? { reviewCommitRefs } : {}),
     };
   }
 

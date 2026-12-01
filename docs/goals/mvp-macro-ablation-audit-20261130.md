@@ -22,8 +22,8 @@
 - [x] **第 3 刀：显式 Brain 双层镜像账本 + Helper + C07 结束仪式**（Phase 1-2 已在既有契约约束下完成结构性精简，当前 `packages/` **171,381 行**，第 3 刀累计净减 **-643 行**；若需兑现 `-11,000 ~ -12,000` 行整块裁撤，需进一步合并/下线双层镜像账本与 C07 协议）
   - Phase 1 已完成（`214a0fc46`）：精简 `interaction-parent-turn-journal.ts`（抽出 `assertJournal`/`assertFactHeader`/`rawEvent`，`-219 行`）、`interaction-helper-journal.ts`（抽出 `assertHelper`/`committedHandoff` 与 `decodeJournal` 合并，`-118 行`）与 `interaction-parent-turn-raw.ts`（抽出 `commitFingerprintedClosure` 合并 `commitParseFailure`/`commitExecutionFailure`，`-21 行`），净减 **-358 行**。
   - Phase 2 已完成：精简 `explicit-intake.ts`（抽出 `failIntake` 收拢 3 处高重复校验，`-172 行`）、`tool-registry.ts`（`SIMPLE_TOOL_FIELDS` 表驱动替代 `validateToolArguments` 巨型分支，`-80 行`）与 `explicit-brain-runtime.ts`（抽出 `parseFinalOutput`/`completeRecoveredTurn` 并收拢工具分发，`-33 行`），本轮净减 **-285 行**。
-- [ ] **第 4 刀：Child Producer / Inspection / Review / I2 History 编排栈**（当前 **15,993 行 / 35 文件**，目标净减 **-10,000 ~ -12,000 行**）
-  - 核心对象：`child-producer.ts`(2,455)、`orchestration/manager.ts`(1,891)、`inspection-runtime-helpers.ts`(1,135)、`runtime-pool.ts`(765)、`inspection-turn-boundary.ts`(723)、`i2-history.ts`(704)。
+- [x] **第 4 刀：Child Producer / Inspection / Review / I2 History 编排栈**（当前 `packages/` **170,994 行**，本刀在既有契约约束下完成结构性精简，净减 **-387 行**；若需兑现 `-10,000 ~ -12,000` 行整块裁撤，需进一步重构/下线子编排与独立审查契约）
+  - 已完成：精简 `orchestration/manager.ts`（抽出 `tryStep` 折叠 `reviewAndMerge`，`-276 行`）、`orchestration/closed-turn-planner-call.ts`（抽出 `plannerCallError` 并合并准备/释放校验，`-47 行`）、`orchestration/assignment-graph.ts`（抽出 `rejectResult` 收拢 `acceptResult` 校验分支，`-48 行`）、`child-run-composition.ts`（合并 `childWorkAssignment` 校验并移除冗余 `childInitialInput`，`-18 行`）与 `child-producer.ts`（合并 `createChildDeliveryExecutor` 前置校验，`+2 行`）。
 - [ ] **第 5 刀：独立 Memory 子系统（记忆 Agent / 自动 Patch / 边界事件消费）**（当前 **11,847 行 / 11 文件**，目标净减 **-9,000 ~ -11,000 行**）
   - 核心对象：`memory-runtime.ts`(3,291)、`runtime/memory/agent.ts`(1,914)、`adapters/memory/index.ts`(1,778)、`runtime/memory/index.ts`(1,578)、`memory-composition.ts`(1,317)、`runtime/memory/events.ts`(1,168)。
 - [ ] **第 6 刀：通用 Agent-Loop / 13 节点注册表 / 自建 EventBus / 7 层 Tool Gateway & Hand**（当前 **19,071 行 / 75 文件**，目标净减 **-10,000 ~ -13,000 行**）
@@ -49,4 +49,5 @@
 | 第 1 刀（V1/V2 分片移除）+ 第 2 刀（Phase 3） | `a7a2ed120` | 178,114 | 173,079 | -5,035 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
 | 第 2 刀（Phase 4） | `5492cb4a7` | 173,079 | 172,024 | -1,055 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
 | 第 3 刀（Phase 1） | `214a0fc46` | 172,024 | 171,666 | -358 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
-| 第 3 刀（Phase 2） | _本轮合入_ | 171,666 | 171,381 | -285 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
+| 第 3 刀（Phase 2） | `aad1a0f91` | 171,666 | 171,381 | -285 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |
+| 第 4 刀 | _本轮合入_ | 171,381 | 170,994 | -387 | `typecheck` + `test:contracts/core/explicit-brain/journal/checkpoint/context/runtime/app/ui/release` + `build:app` + `appsdk verify .` |

@@ -402,55 +402,31 @@ export class AssignmentGraph {
   acceptResult(key: AssignmentKey, input: AssignmentResultInput): AssignmentResultAcceptance {
     const record = this.assignments.get(assignmentKey(key));
     const ownerId = input.ownerId ?? record?.ownerId ?? this.ownerId;
-    if (!record) {
-      return rejection(
-        'unknown-assignment',
-        ownerId,
-        'work result has no matching assignment',
-        { kind: 'recover', ref: `assignment.${key.assignmentId}` },
-        input.result.evidenceRefs.length > 0
-          ? input.result.evidenceRefs
-          : [evidence(undefined, 'assignment.result.unknown')],
-      );
-    }
+    const rejectResult = (
+      code: Parameters<typeof rejection>[0],
+      message: string,
+      tag: string,
+      refSuffix = '',
+      primary = input.result.evidenceRefs,
+      secondary?: readonly EvidenceRef[],
+    ) => rejection(
+      code,
+      ownerId,
+      message,
+      { kind: 'recover', ref: `assignment.${key.assignmentId}${refSuffix}` },
+      primary.length > 0 ? primary : (secondary && secondary.length > 0 ? secondary : [evidence(record?.assignment.taskId, `assignment.result.${tag}`)]),
+    );
+    if (!record) return rejectResult('unknown-assignment', 'work result has no matching assignment', 'unknown');
     if (record.result) {
       return sameResult(record.result, input.result)
         ? { accepted: true, record: cloneRecord(record), duplicate: true }
-        : rejection(
-            'duplicate-conflict',
-            ownerId,
-            'assignment already accepted a different result',
-            { kind: 'recover', ref: `assignment.${key.assignmentId}` },
-            record.evidenceRefs.length > 0
-              ? record.evidenceRefs
-              : input.result.evidenceRefs.length > 0
-                ? input.result.evidenceRefs
-                : [evidence(record.assignment.taskId, 'assignment.result.duplicate-conflict')],
-          );
+        : rejectResult('duplicate-conflict', 'assignment already accepted a different result', 'duplicate-conflict', '', record.evidenceRefs, input.result.evidenceRefs);
     }
     if (record.status !== 'running') {
-      return rejection(
-        'stale-lease',
-        ownerId,
-        'work result was accepted only while its assignment is running',
-        { kind: 'recover', ref: `assignment.${key.assignmentId}` },
-        input.result.evidenceRefs.length > 0
-          ? input.result.evidenceRefs
-          : record.evidenceRefs.length > 0
-            ? record.evidenceRefs
-            : [evidence(record.assignment.taskId, 'assignment.result.stale')],
-      );
+      return rejectResult('stale-lease', 'work result was accepted only while its assignment is running', 'stale', '', input.result.evidenceRefs, record.evidenceRefs);
     }
     if (input.result.executionEpoch !== record.assignment.executionEpoch) {
-      return rejection(
-        'stale-epoch',
-        ownerId,
-        'work result execution epoch is stale',
-        { kind: 'recover', ref: `assignment.${key.assignmentId}` },
-        input.result.evidenceRefs.length > 0
-          ? input.result.evidenceRefs
-          : [evidence(record.assignment.taskId, 'assignment.result.epoch')],
-      );
+      return rejectResult('stale-epoch', 'work result execution epoch is stale', 'epoch');
     }
     if (
       !input.runtimeBinding
@@ -461,39 +437,15 @@ export class AssignmentGraph {
       || input.runtimeBinding.assignmentId !== record.runtimeBinding.assignmentId
       || input.runtimeBinding.executionEpoch !== record.runtimeBinding.executionEpoch
     ) {
-      return rejection(
-        'stale-lease',
-        ownerId,
-        'work result runtime lease is stale or does not match the running assignment',
-        { kind: 'recover', ref: `assignment.${key.assignmentId}.lease` },
-        input.result.evidenceRefs.length > 0
-          ? input.result.evidenceRefs
-          : [evidence(record.assignment.taskId, 'assignment.result.lease')],
-      );
+      return rejectResult('stale-lease', 'work result runtime lease is stale or does not match the running assignment', 'lease', '.lease');
     }
     if (record.agentId !== input.expectedAgentId || input.result.agentId !== input.expectedAgentId) {
-      return rejection(
-        'wrong-agent',
-        ownerId,
-        'work result agent does not match the assigned agent',
-        { kind: 'recover', ref: `assignment.${key.assignmentId}` },
-        input.result.evidenceRefs.length > 0
-          ? input.result.evidenceRefs
-          : [evidence(record.assignment.taskId, 'assignment.result.agent')],
-      );
+      return rejectResult('wrong-agent', 'work result agent does not match the assigned agent', 'agent');
     }
     try {
       validateWorkResult(input.result, record.assignment);
     } catch (error) {
-      return rejection(
-        'contract-invalid',
-        ownerId,
-        error instanceof ContractError ? error.message : String(error),
-        { kind: 'recover', ref: `assignment.${key.assignmentId}` },
-        input.result.evidenceRefs.length > 0
-          ? input.result.evidenceRefs
-          : [evidence(record.assignment.taskId, 'assignment.result.contract')],
-      );
+      return rejectResult('contract-invalid', error instanceof ContractError ? error.message : String(error), 'contract');
     }
     const criteriaFailure = validateCriteria(record.assignment, input.result, input.criteria);
     if (criteriaFailure) return criteriaRejection(ownerId, criteriaFailure, input.result);
