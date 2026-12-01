@@ -1154,6 +1154,43 @@ export function createProviderExplicitBrainInterpreter(input: {
   const retained = new Map<string, RetainedProviderTurn>();
   const requestKey = (request: Pick<ExplicitBrainInterpretationInput, 'interactionId' | 'inputRevision'>) =>
     `${request.interactionId}\u0000${request.inputRevision}`;
+  const parseFinalOutput = async (
+    target: InteractionParentTurnRawOwner,
+    finalParentOutput: InteractionParentFinalTurnOutput,
+    endResult: Awaited<ReturnType<typeof readExplicitEndOutcome>>,
+    req: ExplicitBrainInterpretationInput,
+    missingEndMessage: string,
+  ): Promise<ExplicitBrainInterpretation> => {
+    try {
+      if (finalParentOutput.turnInput.fact.endProtocol !== undefined && endResult?.kind !== 'accepted') {
+        throw new Error(missingEndMessage);
+      }
+      return endResult?.kind === 'accepted'
+        ? interpretationFromAcceptedEnd(endResult, req)
+        : parseInterpreterOutput(finalParentOutput.assistantText, req, finalParentOutput.assistantContentRefs);
+    } catch (parseError) {
+      return await closeUnparseableTurn(target, parseError);
+    }
+  };
+  const completeRecoveredTurn = async (
+    coldOwner: InteractionParentTurnRawOwner,
+    helpers: ExplicitTurnHelperSession,
+    finalParentOutput: InteractionParentFinalTurnOutput,
+    durableEnd: Awaited<ReturnType<typeof readExplicitEndOutcome>>,
+    req: ExplicitBrainInterpretationInput,
+  ): Promise<ExplicitBrainInterpretation> => {
+    const interpretation = await parseFinalOutput(
+      coldOwner, finalParentOutput, durableEnd, req, 'explicit end recovery requires its durable accepted decision',
+    );
+    await requireColdAnswerSettlement(finalParentOutput, interpretation);
+    await helpers.closeTurnSemanticCheckpoint({
+      finalParentOutput,
+      outcome: durableEnd?.kind === 'accepted' ? semanticOutcomeFromAcceptedEnd(durableEnd) : interpretation,
+      ...(durableEnd?.kind === 'accepted' ? { acceptedEnd: durableEnd } : {}),
+    });
+    req.onStep?.({ kind: 'turn.completed', summary: '显式整理回合已完成', turnId: coldOwner.turn.turnId });
+    return interpretation;
+  };
   const finish = async (live: RetainedProviderTurn, request: ExplicitBrainInterpretationInput) => {
     if (live.owned !== undefined) {
       const receipt = await closeAgentProvider(live.owned, { returnReceipt: true });
@@ -1161,8 +1198,6 @@ export function createProviderExplicitBrainInterpreter(input: {
       live.owned = undefined;
     }
     if (live.closed !== undefined) {
-      // Durable, idempotent commit of the real receipt. A retry after a lost
-      // acknowledgement reuses the retained receipt instead of closing again.
       await live.owner.recordProviderClose({
         providerBinding: live.closed.composition.binding,
         result: live.closed.receipt,
@@ -1177,24 +1212,9 @@ export function createProviderExplicitBrainInterpreter(input: {
     const finalParentOutput = live.reconciled
       ? await live.owner.readReconciledTurnOutput()
       : await live.owner.readFinalTurnOutput();
-    let interpretation: ExplicitBrainInterpretation;
-    try {
-      if (finalParentOutput.turnInput.fact.endProtocol !== undefined && endResult?.kind !== 'accepted') {
-        throw new Error('explicit end protocol requires its durable accepted decision');
-      }
-      interpretation = endResult?.kind === 'accepted'
-        ? interpretationFromAcceptedEnd(endResult, request)
-        : parseInterpreterOutput(
-        finalParentOutput.assistantText,
-        request,
-        finalParentOutput.assistantContentRefs,
-      );
-    } catch (parseError) {
-      // The provider close is already committed here, so the unusable terminal
-      // output can be closed by its own honest fact without leaving the turn
-      // pending forever.
-      return await closeUnparseableTurn(live.owner, parseError);
-    }
+    const interpretation = await parseFinalOutput(
+      live.owner, finalParentOutput, endResult, request, 'explicit end protocol requires its durable accepted decision',
+    );
     if ((live.reconciled || live.publishOnRetry)
       && interpretation.kind === 'answer' && input.publishProviderSettlement !== undefined) {
       if (live.settlement === undefined) {
@@ -1512,28 +1532,7 @@ export function createProviderExplicitBrainInterpreter(input: {
           // read as a false success.
           if (snapshot.resourceClose !== null
             && (await coldOwner.readReconciliationEligibility()).mode === 'terminal-output') {
-            const finalParentOutput = await coldOwner.readClosedTurnOutput();
-            let interpretation: ExplicitBrainInterpretation;
-            try {
-              if (pending.fact.endProtocol !== undefined && durableEnd?.kind !== 'accepted') {
-                throw new Error('explicit end recovery requires its durable accepted decision');
-              }
-              interpretation = durableEnd?.kind === 'accepted' ? interpretationFromAcceptedEnd(durableEnd, effectiveRequest) : parseInterpreterOutput(
-                finalParentOutput.assistantText,
-                effectiveRequest,
-                finalParentOutput.assistantContentRefs,
-              );
-            } catch (parseError) {
-              // The closed turn's own durable terminal output is unusable.
-              // Re-reading it can never recover; close it so new input works.
-              return await closeUnparseableTurn(coldOwner, parseError);
-            }
-            await requireColdAnswerSettlement(finalParentOutput, interpretation);
-            await helpers.closeTurnSemanticCheckpoint({ finalParentOutput,
-              outcome: durableEnd?.kind === 'accepted' ? semanticOutcomeFromAcceptedEnd(durableEnd) : interpretation,
-              ...(durableEnd?.kind === 'accepted' ? { acceptedEnd: durableEnd } : {}) });
-            effectiveRequest.onStep?.({ kind: 'turn.completed', summary: '显式整理回合已完成', turnId: pending.fact.turn.turnId });
-            return interpretation;
+            return await completeRecoveredTurn(coldOwner, helpers, await coldOwner.readClosedTurnOutput(), durableEnd, effectiveRequest);
           }
           const durableHelpers = await input.turnHelperJournal.readTurnHelpers(pending.fact.turn);
           for (const entry of durableHelpers) {
@@ -1559,26 +1558,7 @@ export function createProviderExplicitBrainInterpreter(input: {
             });
           });
           if (reconciliation.fact.mode === 'terminal-output') {
-            const finalParentOutput = await coldOwner.readReconciledTurnOutput();
-            let interpretation: ExplicitBrainInterpretation;
-            try {
-              if (pending.fact.endProtocol !== undefined && durableEnd?.kind !== 'accepted') {
-                throw new Error('explicit end recovery requires its durable accepted decision');
-              }
-              interpretation = durableEnd?.kind === 'accepted' ? interpretationFromAcceptedEnd(durableEnd, effectiveRequest) : parseInterpreterOutput(
-                finalParentOutput.assistantText,
-                effectiveRequest,
-                finalParentOutput.assistantContentRefs,
-              );
-            } catch (parseError) {
-              return await closeUnparseableTurn(coldOwner, parseError);
-            }
-            await requireColdAnswerSettlement(finalParentOutput, interpretation);
-            await helpers.closeTurnSemanticCheckpoint({ finalParentOutput,
-              outcome: durableEnd?.kind === 'accepted' ? semanticOutcomeFromAcceptedEnd(durableEnd) : interpretation,
-              ...(durableEnd?.kind === 'accepted' ? { acceptedEnd: durableEnd } : {}) });
-            effectiveRequest.onStep?.({ kind: 'turn.completed', summary: '显式整理回合已完成', turnId: pending.fact.turn.turnId });
-            return interpretation;
+            return await completeRecoveredTurn(coldOwner, helpers, await coldOwner.readReconciledTurnOutput(), durableEnd, effectiveRequest);
           }
           if (input.prepareAgentProvider === undefined) {
             throw new Error('interaction parent continuation requires an owned provider preparer');
@@ -1919,13 +1899,14 @@ export function createProviderExplicitBrainInterpreter(input: {
                 try {
                   let value: unknown;
                   let managerAction: string | undefined;
+                  const taskId = taskIdArg as string;
                   if (call.toolId === TASK_RESULT_READ_TOOL.toolId) {
-                    value = await request.readTaskResult!(taskIdArg as string);
-                    trackVerifiedTaskIds(taskIdArg as string, value, readTaskResultIds);
+                    value = await request.readTaskResult!(taskId);
+                    trackVerifiedTaskIds(taskId, value, readTaskResultIds);
                   } else if (call.toolId === TASK_DIAGNOSE_TOOL.toolId) {
                     managerAction = 'diagnose';
-                    value = await request.diagnoseTask!(taskIdArg as string);
-                    trackVerifiedTaskIds(taskIdArg as string, value, readTaskResultIds);
+                    value = await request.diagnoseTask!(taskId);
+                    trackVerifiedTaskIds(taskId, value, readTaskResultIds);
                   } else if (call.toolId === TASK_ORGANIZE_TOOL.toolId) {
                     managerAction = 'organize';
                     value = await request.organizeTask!({
@@ -1936,37 +1917,23 @@ export function createProviderExplicitBrainInterpreter(input: {
                     trackVerifiedTaskIds(isNonEmpty(taskIdArg) ? taskIdArg : '', value, readTaskResultIds);
                   } else if (call.toolId === TASK_DISPATCH_TOOL.toolId) {
                     managerAction = 'dispatch';
-                    value = await request.dispatchTask!({
-                      taskId: taskIdArg as string,
-                      ...(isNonEmpty(recordArgs.prompt) ? { prompt: recordArgs.prompt } : {}),
-                    });
+                    value = await request.dispatchTask!({ taskId, ...(isNonEmpty(recordArgs.prompt) ? { prompt: recordArgs.prompt } : {}) });
                   } else if (call.toolId === TASK_RESOLVE_BLOCKER_TOOL.toolId) {
                     managerAction = 'resolve-blocker';
-                    value = await request.resolveTaskBlocker!({
-                      taskId: taskIdArg as string,
-                      ...(isNonEmpty(recordArgs.resolution) ? { resolution: recordArgs.resolution } : {}),
-                    });
+                    value = await request.resolveTaskBlocker!({ taskId, ...(isNonEmpty(recordArgs.resolution) ? { resolution: recordArgs.resolution } : {}) });
                   } else if (call.toolId === TASK_RESUME_TOOL.toolId) {
                     managerAction = 'resume';
-                    value = await request.resumeTask!(taskIdArg as string);
+                    value = await request.resumeTask!(taskId);
                   } else if (call.toolId === TASK_CLOSE_TOOL.toolId) {
                     managerAction = 'close';
                     value = await request.closeTask!({
-                      taskId: taskIdArg as string,
-                      outcome: recordArgs.outcome as 'succeeded' | 'failed' | 'cancelled' | 'stopped',
-                      reason: recordArgs.reason as string,
+                      taskId, outcome: recordArgs.outcome as 'succeeded' | 'failed' | 'cancelled' | 'stopped', reason: recordArgs.reason as string,
                     });
                   } else {
                     managerAction = 'remove';
-                    value = await request.removeTask!(taskIdArg as string);
+                    value = await request.removeTask!(taskId);
                   }
-                  recordExplicitTaskToolDetail(
-                    key,
-                    isNonEmpty(taskIdArg) ? taskIdArg : undefined,
-                    value,
-                    toolDetails,
-                    managerAction,
-                  );
+                  recordExplicitTaskToolDetail(key, isNonEmpty(taskIdArg) ? taskIdArg : undefined, value, toolDetails, managerAction);
                   return { output: JSON.stringify(value), outputRefs: [], evidenceRefs: [], status: 'succeeded' };
                 } catch (error) {
                   if (error instanceof RuntimeTaskControlError) {

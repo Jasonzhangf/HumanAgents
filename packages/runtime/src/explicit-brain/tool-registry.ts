@@ -237,143 +237,74 @@ function assertNoConcreteResource(args: Record<string, unknown>): void {
   }
 }
 
+const SIMPLE_TOOL_FIELDS: Partial<Record<ExplicitBrainModelTool, readonly (string | readonly string[])[]>> = {
+  'attention.ack': ['attentionId'],
+  'attention.resolve': ['attentionId'],
+  'attention.inspect': ['attentionId'],
+  'attention.defer': ['attentionId', 'conditionRef'],
+  'attention.notify': ['attentionId', 'recipientRef', 'messageRef', 'notificationId'],
+  'attention.list': ['scopeRef'],
+  'task.query': [['queryRef', 'taskRef', 'scopeRef']],
+  'task.match': [['queryRef', 'taskRef', 'scopeRef']],
+  'task.diagnose': [['taskId', 'taskRef']],
+  'task.resume': [['taskId', 'taskRef']],
+  'task.dispatch': [['taskId', 'taskRef']],
+  'task.organize': [['taskId', 'taskRef']],
+  'task.resolve_blocker': [['taskId', 'taskRef']],
+  'task.close': [['taskId', 'taskRef']],
+  'task.remove': [['taskId', 'taskRef']],
+  'runtime.status': ['scopeRef'],
+  'queue.inspect': ['scopeRef'],
+  'resource.query': ['scopeRef'],
+  'workspace.list': ['scopeRef'],
+  'file.read': ['pathRef', 'scopeRef'],
+  'agent.query': [['agentRef', 'scopeRef']],
+  'bug.query': ['queryRef'],
+  'bug.inspect': ['bugId'],
+  'channel.query': [['channelId', 'scopeRef']],
+  'memory.inspect': ['sourceRef'],
+  'memory.compare': ['leftRef', 'rightRef'],
+  'memory.operation.status': ['operationId'],
+  'interaction.ask': ['questionRef'],
+  'interaction.propose': ['proposalRef'],
+  'interaction.approve': ['proposalRef', 'confirmationRef'],
+  'channel.reply': ['channelId', 'messageRef'],
+  'channel.notify': ['channelId', 'recipientRef', 'messageRef'],
+  'route.submit': ['routeRef', 'payloadRef'],
+};
+
 function validateToolArguments(toolRef: ExplicitBrainModelTool, args: Readonly<Record<string, unknown>>): void {
-  if (toolRef === 'attention.ack' || toolRef === 'attention.resolve') {
-    assertString(args.attentionId, `${toolRef} attentionId`);
-    return;
-  }
-  if (toolRef === 'attention.defer') {
-    assertString(args.attentionId, 'attention.defer attentionId');
-    assertString(args.conditionRef, 'attention.defer conditionRef');
-    return;
-  }
-  if (toolRef === 'attention.notify') {
-    assertString(args.attentionId, 'attention.notify attentionId');
-    assertString(args.recipientRef, 'attention.notify recipientRef');
-    assertString(args.messageRef, 'attention.notify messageRef');
-    assertString(args.notificationId, 'attention.notify notificationId');
-    return;
-  }
-  if (toolRef === 'attention.list') {
-    assertString(args.scopeRef, 'attention.list scopeRef');
-    return;
-  }
-  if (toolRef === 'attention.inspect') {
-    assertString(args.attentionId, 'attention.inspect attentionId');
-    return;
-  }
-  if (toolRef === 'task.query' || toolRef === 'task.match') {
-    assertString(args.queryRef ?? args.taskRef ?? args.scopeRef, `${toolRef} queryRef, taskRef, or scopeRef`);
-    return;
-  }
-  if (toolRef === 'task.diagnose' || toolRef === 'task.resume' || toolRef === 'task.dispatch'
-    || toolRef === 'task.organize' || toolRef === 'task.resolve_blocker' || toolRef === 'task.close' || toolRef === 'task.remove') {
-    assertString(args.taskId ?? args.taskRef, `${toolRef} taskId`);
-    return;
-  }
-  if (toolRef === 'runtime.status' || toolRef === 'queue.inspect' || toolRef === 'resource.query') {
-    assertString(args.scopeRef, `${toolRef} scopeRef`);
-    return;
-  }
-  if (toolRef === 'workspace.list') {
-    assertString(args.scopeRef, 'workspace.list scopeRef');
-    return;
-  }
-  if (toolRef === 'file.read') {
-    assertString(args.pathRef, 'file.read pathRef');
-    assertString(args.scopeRef, 'file.read scopeRef');
+  const fields = SIMPLE_TOOL_FIELDS[toolRef];
+  if (fields !== undefined) {
+    for (const field of fields) {
+      if (typeof field === 'string') assertString(args[field], `${toolRef} ${field}`);
+      else {
+        const val = field.map((k) => args[k]).find((v) => v !== undefined);
+        assertString(val, `${toolRef} ${field.join(' or ')}`);
+      }
+    }
     return;
   }
   if (toolRef === 'file.search') {
     assertString(args.query, 'file.search query');
     assertString(args.scopeRef, 'file.search scopeRef');
     assertPositiveLimit(args.limit);
-    return;
-  }
-  if (toolRef === 'agent.query') {
-    assertString(args.agentRef ?? args.scopeRef, 'agent.query agentRef or scopeRef');
-    return;
-  }
-  if (toolRef === 'agent.message') {
+  } else if (toolRef === 'agent.message') {
     assertString(args.recipientRef, 'agent.message recipientRef');
     assertString(args.messageRef, 'agent.message messageRef');
     if (!['control', 'data', 'observation'].includes(String(args.messageClass))) {
       throw new ExplicitBrainAdmissionError('invalid-arguments', 'agent.message messageClass is invalid');
     }
-    return;
-  }
-  if (toolRef === 'bug.query') {
-    assertString(args.queryRef, 'bug.query queryRef');
-    return;
-  }
-  if (toolRef === 'bug.inspect') {
-    assertString(args.bugId, 'bug.inspect bugId');
-    return;
-  }
-  if (toolRef === 'channel.query') {
-    assertString(args.channelId ?? args.scopeRef, 'channel.query channelId or scopeRef');
-    return;
-  }
-  if (toolRef === 'memory.search') {
+  } else if (toolRef === 'memory.search') {
     assertString(args.query, 'memory.search query');
     assertPositiveLimit(args.limit);
-    return;
-  }
-  if (toolRef === 'memory.inspect') {
-    assertString(args.sourceRef, 'memory.inspect sourceRef');
-    return;
-  }
-  if (toolRef === 'memory.compare') {
-    assertString(args.leftRef, 'memory.compare leftRef');
-    assertString(args.rightRef, 'memory.compare rightRef');
-    return;
-  }
-  if (toolRef === 'memory.save_candidate') {
+  } else if (toolRef === 'memory.save_candidate') {
     validateMemorySaveCandidateArguments(args as unknown as MemorySaveCandidateArguments);
-    return;
-  }
-  if (toolRef === 'memory.operation.status') {
-    assertString(args.operationId, 'memory.operation.status operationId');
-    return;
-  }
-  if (toolRef === 'interaction.ask') {
-    assertString(args.questionRef, 'interaction.ask questionRef');
-    return;
-  }
-  if (toolRef === 'interaction.propose') {
-    assertString(args.proposalRef, 'interaction.propose proposalRef');
-    return;
-  }
-  if (toolRef === 'interaction.approve') {
-    assertString(args.proposalRef, 'interaction.approve proposalRef');
-    assertString(args.confirmationRef, 'interaction.approve confirmationRef');
-    return;
-  }
-  if (toolRef === 'channel.reply') {
-    assertString(args.channelId, 'channel.reply channelId');
-    assertString(args.messageRef, 'channel.reply messageRef');
-    return;
-  }
-  if (toolRef === 'channel.notify') {
-    assertString(args.channelId, 'channel.notify channelId');
-    assertString(args.recipientRef, 'channel.notify recipientRef');
-    assertString(args.messageRef, 'channel.notify messageRef');
-    return;
-  }
-  if (toolRef === 'route.submit') {
-    assertString(args.routeRef, 'route.submit routeRef');
-    assertString(args.payloadRef, 'route.submit payloadRef');
-    return;
-  }
-  if (toolRef === 'trigger.submit') {
+  } else if (toolRef === 'trigger.submit') {
     validateTriggerSubmit(args as unknown as TriggerSubmitArguments);
-    return;
-  }
-  if (toolRef === 'subscription.request') {
+  } else if (toolRef === 'subscription.request') {
     validateSubscriptionRequest(args as unknown as SubscriptionRequestArguments);
-    return;
-  }
-  if (toolRef === 'requirement.submit') {
+  } else if (toolRef === 'requirement.submit') {
     const input = args as unknown as RequirementSubmitArguments;
     assertString(input.interactionId, 'requirement interactionId');
     assertString(input.draftId, 'requirement draftId');
@@ -381,9 +312,7 @@ function validateToolArguments(toolRef: ExplicitBrainModelTool, args: Readonly<R
     if (!Number.isSafeInteger(input.inputRevision) || input.inputRevision < 1) {
       throw new ExplicitBrainAdmissionError('invalid-arguments', 'requirement inputRevision must be positive');
     }
-    return;
-  }
-  if (toolRef === 'resource.request') {
+  } else if (toolRef === 'resource.request') {
     assertNoConcreteResource(args);
     assertString(args.routeOperationId, 'resource.request routeOperationId');
     assertStringArray(args.capabilityRefs, 'resource.request capabilityRefs');
@@ -393,23 +322,14 @@ function validateToolArguments(toolRef: ExplicitBrainModelTool, args: Readonly<R
     if (!['none', 'checkpoint-boundary'].includes(String(args.preemption))) {
       throw new ExplicitBrainAdmissionError('invalid-arguments', 'resource.request preemption is invalid');
     }
-    return;
-  }
-  if (toolRef === 'attention.triage') {
+  } else if (toolRef === 'attention.triage') {
     validateAttentionTriage(args as unknown as AttentionTriageArguments);
-    return;
-  }
-  if (toolRef === 'bug.report') {
+  } else if (toolRef === 'bug.report') {
     validateBugReport(args as unknown as BugReportArguments);
-    return;
-  }
-  if (toolRef === 'bug.propose-update') {
+  } else if (toolRef === 'bug.propose-update') {
     validateBugProposeUpdate(args as unknown as BugProposeUpdateArguments);
-    return;
-  }
-  if (toolRef === 'bug.resolve' || toolRef === 'bug.reopen') {
+  } else if (toolRef === 'bug.resolve' || toolRef === 'bug.reopen') {
     validateBugTransition(args as unknown as BugTransitionArguments);
-    return;
   }
 }
 

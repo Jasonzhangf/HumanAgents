@@ -424,6 +424,16 @@ export interface RejectDraftInput {
   readonly closedAt?: string;
 }
 
+function failIntake(
+  code: ExplicitIntakeError['code'],
+  message: string,
+  nextAction: string,
+  condition: string,
+  owner: 'explicit-intake' | 'human' | 'runtime-coordinator' = 'explicit-intake',
+): never {
+  throw new ExplicitIntakeError(code, message, { owner, nextAction, condition });
+}
+
 export class ExplicitIntake {
   private readonly interactions = new Map<InteractionId, InteractionRecord>();
   private readonly draftInteractions = new Map<string, InteractionId>();
@@ -1072,73 +1082,21 @@ export class ExplicitIntake {
 
   async prepareConfirmation(input: ConfirmRequirementDraft): Promise<ConfirmedRequirementDraft> {
     const interactionId = this.draftInteractions.get(input.draftId);
-    if (!interactionId) {
-      throw new ExplicitIntakeError(
-        'draft-not-found',
-        'confirmed draft does not exist',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'return-to-matching',
-          condition: 'existing-draft',
-        },
-      );
-    }
-
-    // A route that addresses one interaction while carrying another
-    // interaction's draft must fail closed, not silently confirm the foreign
-    // interaction and leave the addressed one untouched.
+    if (!interactionId) failIntake('draft-not-found', 'confirmed draft does not exist', 'return-to-matching', 'existing-draft');
     if (input.interactionId !== undefined && input.interactionId !== interactionId) {
-      throw new ExplicitIntakeError(
-        'confirmation-stale',
-        'confirmed draft does not belong to this interaction',
-        {
-          owner: 'human',
-          nextAction: 'reconfirm-the-current-draft-revision',
-          condition: `interaction-${interactionId}-owns-draft`,
-        },
-      );
+      failIntake('confirmation-stale', 'confirmed draft does not belong to this interaction', 'reconfirm-the-current-draft-revision', `interaction-${interactionId}-owns-draft`, 'human');
     }
-
     const interaction = this.requireInteraction(interactionId);
     if (interaction.revision) {
-      throw new ExplicitIntakeError(
-        'typed-draft-final-submit-required',
-        'typed draft revisions must use exact revision confirmation and final submission',
-        {
-          owner: 'human',
-          nextAction: 'confirm-and-submit-the-exact-draft-revision',
-          condition: 'typed-draft-final-submit-required',
-        },
-      );
+      failIntake('typed-draft-final-submit-required', 'typed draft revisions must use exact revision confirmation and final submission', 'confirm-and-submit-the-exact-draft-revision', 'typed-draft-final-submit-required', 'human');
     }
     const draft = interaction.draft;
-    if (!draft) {
-      throw this.invalidState('confirm requirement', 'requirement draft is missing', 'return-to-matching');
-    }
-    // The draft must still be the owning interaction's current draft: a
-    // superseded draft from an earlier matching round is not confirmable even
-    // when the route names the right interaction.
+    if (!draft) throw this.invalidState('confirm requirement', 'requirement draft is missing', 'return-to-matching');
     if (draft.draftId !== input.draftId) {
-      throw new ExplicitIntakeError(
-        'confirmation-stale',
-        'confirmed draft is no longer the current draft of this interaction',
-        {
-          owner: 'human',
-          nextAction: 'reconfirm-the-current-draft-revision',
-          condition: 'current-draft-of-interaction',
-        },
-      );
+      failIntake('confirmation-stale', 'confirmed draft is no longer the current draft of this interaction', 'reconfirm-the-current-draft-revision', 'current-draft-of-interaction', 'human');
     }
     if (input.inputRevision !== draft.inputRevision) {
-      throw new ExplicitIntakeError(
-        'confirmation-stale',
-        `confirmation revision ${input.inputRevision} does not match draft revision ${draft.inputRevision}`,
-        {
-          owner: 'human',
-          nextAction: 'reconfirm-the-current-draft-revision',
-          condition: `input-revision-${draft.inputRevision}`,
-        },
-      );
+      failIntake('confirmation-stale', `confirmation revision ${input.inputRevision} does not match draft revision ${draft.inputRevision}`, 'reconfirm-the-current-draft-revision', `input-revision-${draft.inputRevision}`, 'human');
     }
     if (interaction.state === 'confirmed') {
       const confirmation = interaction.confirmation;
@@ -1235,49 +1193,11 @@ export class ExplicitIntake {
   async createDraft(interactionId: InteractionId, intent: DraftIntent): Promise<DraftPreviewReceipt> {
     const interaction = this.requireInteraction(interactionId);
     this.requireDraftRequestKind(interaction, 'create draft');
-    if (interaction.revision) {
-      throw new ExplicitIntakeError(
-        'draft-already-created',
-        'interaction already owns a draft revision',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'refine-the-existing-draft',
-          condition: 'single-draft-per-interaction',
-        },
-      );
-    }
-    if (interaction.confirmation) {
-      throw new ExplicitIntakeError(
-        'draft-confirmation-already-prepared',
-        'cannot create a typed draft after a legacy confirmation was prepared',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'inspect-the-confirmed-requirement',
-          condition: 'unconfirmed-interaction',
-        },
-      );
-    }
-    if (TERMINAL_INTERACTION_STATES.has(interaction.state)) {
-      throw new ExplicitIntakeError(
-        'draft-not-creatable',
-        `cannot create a draft from ${interaction.state}`,
-        {
-          owner: 'explicit-intake',
-          nextAction: 'inspect-interaction-state',
-          condition: 'nonterminal-interaction',
-        },
-      );
-    }
+    if (interaction.revision) failIntake('draft-already-created', 'interaction already owns a draft revision', 'refine-the-existing-draft', 'single-draft-per-interaction');
+    if (interaction.confirmation) failIntake('draft-confirmation-already-prepared', 'cannot create a typed draft after a legacy confirmation was prepared', 'inspect-the-confirmed-requirement', 'unconfirmed-interaction');
+    if (TERMINAL_INTERACTION_STATES.has(interaction.state)) failIntake('draft-not-creatable', `cannot create a draft from ${interaction.state}`, 'inspect-interaction-state', 'nonterminal-interaction');
     if (!intent.goal.trim() || !intent.scope.trim() || !intent.normalizedInput.trim() || !intent.proposal.trim()) {
-      throw new ExplicitIntakeError(
-        'draft-intent-incomplete',
-        'draft intent requires goal, scope, normalizedInput, and proposal',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'provide-the-complete-normalized-intent',
-          condition: 'complete-draft-intent',
-        },
-      );
+      failIntake('draft-intent-incomplete', 'draft intent requires goal, scope, normalizedInput, and proposal', 'provide-the-complete-normalized-intent', 'complete-draft-intent');
     }
     // Own the nested task identity before it becomes durable intake state;
     // callers may mutate their original DraftIntent after confirmation.
@@ -1428,96 +1348,34 @@ export class ExplicitIntake {
     const interaction = this.requireInteraction(input.interactionId);
     const revision = interaction.revision;
     if (!revision || revision.draftId !== input.draftId) {
-      throw new ExplicitIntakeError(
-        'draft-not-found',
-        'confirmed draft does not exist on this interaction',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'inspect-interaction-state',
-          condition: 'existing-draft-revision',
-        },
-      );
+      failIntake('draft-not-found', 'confirmed draft does not exist on this interaction', 'inspect-interaction-state', 'existing-draft-revision');
     }
     try {
-      assertDraftRevisionCurrent(revision, {
-        revisionVersion: input.draftRevisionVersion,
-        revisionHash: input.draftRevisionHash,
-      });
+      assertDraftRevisionCurrent(revision, { revisionVersion: input.draftRevisionVersion, revisionHash: input.draftRevisionHash });
     } catch (error) {
       if (error instanceof DraftRevisionError && error.code === 'stale-revision') {
         throw new DraftRevisionError({
-          code: 'confirmation-stale',
-          message: 'confirmation is not bound to the current draft revision',
-          draftId: revision.draftId,
-          expectedRevisionVersion: input.draftRevisionVersion,
-          actualRevisionVersion: revision.revisionVersion,
-          actualRevisionHash: revision.revisionHash,
+          code: 'confirmation-stale', message: 'confirmation is not bound to the current draft revision',
+          draftId: revision.draftId, expectedRevisionVersion: input.draftRevisionVersion,
+          actualRevisionVersion: revision.revisionVersion, actualRevisionHash: revision.revisionHash,
         });
       }
       throw error;
     }
-    if (interaction.state === 'rejected') {
-      throw new ExplicitIntakeError(
-        'draft-not-confirmable',
-        'cannot confirm a draft from rejected',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'inspect-interaction-state',
-          condition: 'confirmable-draft',
-        },
-      );
-    }
+    if (interaction.state === 'rejected') failIntake('draft-not-confirmable', 'cannot confirm a draft from rejected', 'inspect-interaction-state', 'confirmable-draft');
     if (!input.confirmationRef.trim() || !input.confirmedBy.trim() || !Number.isFinite(Date.parse(input.confirmedAt))) {
-      throw new ExplicitIntakeError(
-        'explicit-confirmation-required',
-        'confirmationRef, confirmedBy, and confirmedAt are required',
-        {
-          owner: 'human',
-          nextAction: 'provide-explicit-confirmation',
-          condition: 'explicit-user-confirmation',
-        },
-      );
+      failIntake('explicit-confirmation-required', 'confirmationRef, confirmedBy, and confirmedAt are required', 'provide-explicit-confirmation', 'explicit-user-confirmation', 'human');
     }
     const existing = (interaction.confirmations ?? []).find((entry) => entry.confirmationRef === input.confirmationRef);
     if (existing) {
-      if (existing.confirmedBy === input.confirmedBy
-        && existing.confirmedAt === input.confirmedAt
-        && existing.payloadRef === input.payloadRef
-        && existing.draftRevisionHash === revision.revisionHash) {
+      if (existing.confirmedBy === input.confirmedBy && existing.confirmedAt === input.confirmedAt
+        && existing.payloadRef === input.payloadRef && existing.draftRevisionHash === revision.revisionHash) {
         return structuredClone(existing);
       }
-      throw new ExplicitIntakeError(
-        'confirmation-stale',
-        'confirmation reference was reused with different content',
-        {
-          owner: 'human',
-          nextAction: 'reconfirm-the-current-draft-revision',
-          condition: 'same-confirmation-identity',
-        },
-      );
+      failIntake('confirmation-stale', 'confirmation reference was reused with different content', 'reconfirm-the-current-draft-revision', 'same-confirmation-identity', 'human');
     }
-    if (interaction.state === 'confirmed') {
-      throw new ExplicitIntakeError(
-        'confirmation-stale',
-        'draft revision already has a different confirmation',
-        {
-          owner: 'human',
-          nextAction: 'reconfirm-the-current-draft-revision',
-          condition: 'same-confirmation-identity',
-        },
-      );
-    }
-    if (interaction.state === 'dispatched') {
-      throw new ExplicitIntakeError(
-        'draft-not-confirmable',
-        `cannot confirm a draft from ${interaction.state}`,
-        {
-          owner: 'explicit-intake',
-          nextAction: 'inspect-interaction-state',
-          condition: 'confirmable-draft',
-        },
-      );
-    }
+    if (interaction.state === 'confirmed') failIntake('confirmation-stale', 'draft revision already has a different confirmation', 'reconfirm-the-current-draft-revision', 'same-confirmation-identity', 'human');
+    if (interaction.state === 'dispatched') failIntake('draft-not-confirmable', `cannot confirm a draft from ${interaction.state}`, 'inspect-interaction-state', 'confirmable-draft');
     const confirmation: DraftConfirmation = {
       confirmationRef: input.confirmationRef,
       confirmedBy: input.confirmedBy,
@@ -1556,39 +1414,9 @@ export class ExplicitIntake {
   async rejectDraft(input: RejectDraftInput): Promise<DraftRejectClosure> {
     const interaction = this.requireInteraction(input.interactionId);
     const revision = interaction.revision;
-    if (!revision) {
-      throw new ExplicitIntakeError(
-        'draft-not-found',
-        'interaction has no draft revision to reject',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'create-the-draft-first',
-          condition: 'existing-draft-revision',
-        },
-      );
-    }
-    if (interaction.state === 'dispatched' || revision.state === 'submitted') {
-      throw new ExplicitIntakeError(
-        'draft-not-rejectable',
-        'cannot reject a submitted draft',
-        {
-          owner: 'explicit-intake',
-          nextAction: 'inspect-interaction-state',
-          condition: 'unsubmitted-draft',
-        },
-      );
-    }
-    if (!input.reason.trim()) {
-      throw new ExplicitIntakeError(
-        'rejection-reason-required',
-        'rejection reason is required',
-        {
-          owner: 'human',
-          nextAction: 'record-rejection-reason',
-          condition: 'explicit-rejection-reason',
-        },
-      );
-    }
+    if (!revision) failIntake('draft-not-found', 'interaction has no draft revision to reject', 'create-the-draft-first', 'existing-draft-revision');
+    if (interaction.state === 'dispatched' || revision.state === 'submitted') failIntake('draft-not-rejectable', 'cannot reject a submitted draft', 'inspect-interaction-state', 'unsubmitted-draft');
+    if (!input.reason.trim()) failIntake('rejection-reason-required', 'rejection reason is required', 'record-rejection-reason', 'explicit-rejection-reason', 'human');
     const rejectionId = input.rejectionId ?? `rejection:${revision.draftId}:${revision.revisionVersion}`;
     const existing = (interaction.rejections ?? []).find((entry) => entry.rejectionId === rejectionId);
     if (existing) {
