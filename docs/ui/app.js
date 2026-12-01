@@ -53,6 +53,7 @@ function renderProjectCard(scopeType, p) {
     <div class="proj-node ${isProjSel ? 'selected-proj' : ''}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}">
         <span>${esc(p.name)}</span>
+        <span class="subtle-btn">${esc((p.tickets || []).length)}</span>
       </div>
       <div class="agent-stack">
         ${p.agents.map((a) => {
@@ -307,14 +308,18 @@ function closePanel() {
 }
 
 async function refreshAll() {
+  const wsRes = await fetch('/api/workspaces').then((r) => r.json());
+  state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
+  state.workspaces = Array.isArray(wsRes.workspaces) ? wsRes.workspaces : [];
+  const { proj, agent } = findCurrentSelection();
+  if (proj && !state.projId) state.projId = proj.id;
+  if (agent && !state.agentKey) state.agentKey = agent.key;
+
   const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
-  const [wsRes, historyRes, liveRes] = await Promise.all([
-    fetch('/api/workspaces').then((r) => r.json()),
+  const [historyRes, liveRes] = await Promise.all([
     fetch(historyUrl).then((r) => r.json()),
     fetch('/api/liveness').then((r) => r.json()),
   ]);
-  state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
-  state.workspaces = Array.isArray(wsRes.workspaces) ? wsRes.workspaces : [];
   state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
   state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
   livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
@@ -422,6 +427,7 @@ document.addEventListener('click', async (e) => {
     state.agentKey = agentBtn.getAttribute('data-select-agent');
     state.projId = agentBtn.getAttribute('data-proj-id');
     state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
+    state.selectedTaskId = null;
     sidebarEl.classList.remove('open');
     void refreshAll();
     return;

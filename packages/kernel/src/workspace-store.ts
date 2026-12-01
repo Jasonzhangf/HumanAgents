@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { JsonlStore } from './jsonl-store.js';
@@ -149,11 +149,35 @@ export class WorkspaceStore {
         workspaces: [],
       };
     }
+    const repaired = this.dedupeProjectIds(reg);
     const merged = this.mergeSessionWorkspaces(reg, defaultCwd);
-    if (merged || !existsSync(this.registryPath)) {
+    if (repaired || merged || !existsSync(this.registryPath)) {
       this.save(reg);
     }
     return reg;
+  }
+
+  private dedupeProjectIds(reg: WorkspaceRegistry): boolean {
+    const seen = new Set<string>();
+    let changed = false;
+    for (const ws of reg.workspaces) {
+      for (let i = 0; i < ws.projects.length; i += 1) {
+        const proj = ws.projects[i]!;
+        if (!seen.has(proj.id)) {
+          seen.add(proj.id);
+          continue;
+        }
+        const nextId = `proj-${createHash('sha1').update(`${ws.cwd}:${i}:${proj.name}`).digest('hex').slice(0, 8)}`;
+        ws.projects[i] = {
+          ...proj,
+          id: nextId,
+          agents: proj.agents.map((a) => ({ ...a, key: `${nextId}:${a.role}` })),
+        };
+        seen.add(nextId);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private mergeSessionWorkspaces(reg: WorkspaceRegistry, defaultCwd: string): boolean {
@@ -173,7 +197,7 @@ export class WorkspaceStore {
         };
         const cwd = typeof parsed.workspaceCwd === 'string' ? parsed.workspaceCwd.trim() : '';
         if (!cwd || cwd === defaultCwd || knownCwds.has(cwd) || !existsSync(cwd)) continue;
-        const projId = `proj-${(parsed.projectKey ?? entry.name).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || randomUUID().slice(0, 8)}`;
+        const projId = `proj-${createHash('sha1').update(cwd).digest('hex').slice(0, 8)}`;
         const name = parsed.workspaceAlias?.trim() || basename(cwd) || entry.name;
         reg.workspaces.push({
           id: `ws-${entry.name}`,

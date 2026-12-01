@@ -142,6 +142,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   flex-direction: column;
   padding: 14px 16px 56px;
   gap: 10px;
+  overflow-y: auto;
 }
 .hidden { display: none !important; }
 
