@@ -83,9 +83,12 @@ function renderSidebar() {
   `).join('');
 }
 
-function renderChat() {
+function renderChat(agent) {
   if (state.messages.length === 0) {
-    chatFeedEl.innerHTML = '<div class="msg system">已就绪：可直接提问，或下达复杂任务自动建档执行。</div>';
+    const emptyMsg = agent && !agent.live
+      ? `${agent.name} 当前处于按需休眠状态。点击右上角「激活 Runtime」或发送消息即可拉起。`
+      : '已就绪：可直接提问，或下达复杂任务自动建档执行。';
+    chatFeedEl.innerHTML = `<div class="msg system">${esc(emptyMsg)}</div>`;
     return;
   }
   chatFeedEl.innerHTML = state.messages.map((m) => {
@@ -155,11 +158,20 @@ function renderView() {
   if (agent && !state.agentKey) state.agentKey = agent.key;
 
   const cwd = ws ? ws.cwd : (proj?.cwd || '');
-  headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
 
   if (state.viewMode === 'project' && proj) {
     headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj.name}`;
-    toggleRuntimeBtn.classList.add('hidden');
+    livenessBadgeEl.textContent = `活跃 Agent：${proj.agents.filter((a) => a.live).length}`;
+    headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
+    toggleRuntimeBtn.classList.remove('hidden');
+    toggleRuntimeBtn.textContent = '进入默认 Agent 会话';
+    for (const b of document.querySelectorAll('.tool-tab')) {
+      const p = b.dataset.panel;
+      b.classList.toggle('hidden', p !== 'session' && p !== 'tickets' && p !== 'board');
+      if (p === 'session') b.textContent = '项目总览';
+      if (p === 'tickets') b.textContent = `Tickets（${proj.tickets?.length ?? 0}）`;
+      if (p === 'board') b.textContent = `待办事项（${proj.todos?.length ?? 0}）`;
+    }
     debugBarEl.classList.add('hidden');
     agentSessionEl.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
@@ -170,17 +182,30 @@ function renderView() {
   projectOverviewEl.classList.add('hidden');
   agentSessionEl.classList.remove('hidden');
   toggleRuntimeBtn.classList.remove('hidden');
+  headerCwdEl.textContent = cwd ? `挂接路径：${cwd}` : '';
+
+  for (const b of document.querySelectorAll('.tool-tab')) {
+    const p = b.dataset.panel;
+    b.classList.remove('hidden');
+    if (p === 'session') b.textContent = 'Session';
+    if (p === 'board') b.textContent = 'Board';
+    if (p === 'tickets') b.textContent = 'Ticket';
+  }
 
   if (agent) {
     headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj?.name || ''} / ${agent.name}`;
+    livenessBadgeEl.textContent = `Runtime：${agent.live ? '已激活' : '按需休眠'} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     toggleRuntimeBtn.textContent = agent.live ? '休眠 / 释放' : '激活 Runtime';
+    chatInput.placeholder = agent.live
+      ? `向 ${agent.name} 发送指令（简单问题直接回答，复杂任务自动建档执行）...`
+      : `向 ${agent.name} 发送指令并激活 Runtime...`;
   }
   debugBarEl.classList.toggle('hidden', !state.debug);
   const latestTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
   debugSummaryEl.textContent = latestTaskId
     ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
     : 'Debug · 上下文分层就绪';
-  renderChat();
+  renderChat(agent);
   renderTasks();
 }
 
@@ -324,7 +349,14 @@ document.getElementById('add-ws-btn').addEventListener('click', async () => {
 });
 
 toggleRuntimeBtn.addEventListener('click', async () => {
-  const { agent } = findCurrentSelection();
+  const { proj, agent } = findCurrentSelection();
+  if (state.viewMode === 'project' && proj) {
+    state.viewMode = 'agent';
+    state.agentKey = proj.agents[0]?.key || null;
+    closePanel();
+    await refreshAll();
+    return;
+  }
   if (!agent) return;
   await fetch(`/api/agents/${encodeURIComponent(agent.key)}/runtime`, {
     method: 'POST',
