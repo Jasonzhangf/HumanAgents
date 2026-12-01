@@ -121,12 +121,27 @@ export class WorkspaceStore {
         workspaces: [],
       };
     }
+    const pruned = this.pruneCeoFromWorkspaces(reg);
     const repaired = this.dedupeProjectIds(reg);
     const merged = this.mergeSessionWorkspaces(reg, defaultCwd);
-    if (repaired || merged || !existsSync(this.registryPath)) {
+    if (pruned || repaired || merged || !existsSync(this.registryPath)) {
       this.save(reg);
     }
     return reg;
+  }
+
+  private isCeoControlPath(cwd: string): boolean {
+    const root = resolve(this.dataRoot);
+    const target = resolve(cwd);
+    return target === root || target === resolve(root, 'workspace') || target.startsWith(`${root}/`);
+  }
+
+  private pruneCeoFromWorkspaces(reg: WorkspaceRegistry): boolean {
+    const before = reg.workspaces.length;
+    const kept = reg.workspaces.filter((w) => !this.isCeoControlPath(w.cwd));
+    if (kept.length === before) return false;
+    (reg as { workspaces: WorkspaceNode[] }).workspaces = kept;
+    return true;
   }
 
   private dedupeProjectIds(reg: WorkspaceRegistry): boolean {
@@ -171,7 +186,7 @@ export class WorkspaceStore {
           workspaceAlias?: string;
         };
         const cwd = typeof parsed.workspaceCwd === 'string' ? parsed.workspaceCwd.trim() : '';
-        if (!cwd || cwd === defaultCwd || knownCwds.has(cwd) || !existsSync(cwd)) continue;
+        if (!cwd || cwd === defaultCwd || this.isCeoControlPath(cwd) || knownCwds.has(cwd) || !existsSync(cwd)) continue;
         const projId = `proj-${createHash('sha1').update(cwd).digest('hex').slice(0, 8)}`;
         const name = parsed.workspaceAlias?.trim() || basename(cwd) || entry.name;
         reg.workspaces.push({
@@ -393,7 +408,11 @@ export class WorkspaceStore {
     const found = this.findAgent(agentKey);
     if (!found) return [];
     if (found.agent.role === 'ceo') {
-      return [...new Set([...(this.registry.ceoAllowedPaths ?? []), ...this.registry.workspaces.map((w) => w.cwd)])];
+      return [...new Set([
+        join(this.dataRoot, 'workspace'),
+        ...(this.registry.ceoAllowedPaths ?? []),
+        ...this.registry.workspaces.map((w) => w.cwd),
+      ])];
     }
     const ws = this.registry.workspaces.find((w) => w.projects.some((p) => p.id === found.project.id));
     return [...(ws?.allowedPaths ?? [])];

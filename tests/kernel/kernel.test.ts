@@ -830,9 +830,19 @@ test('CEO independence, session remove/fork/rerun from first input, and debug re
       },
     });
 
+    const legacyCeoWsDir = join(root, 'workspace');
+    mkdirSync(join(root, 'sessions', '-tmp-ceo-ws'), { recursive: true });
+    mkdirSync(legacyCeoWsDir, { recursive: true });
+    writeFileSync(join(root, 'sessions', '-tmp-ceo-ws', 'project.json'), JSON.stringify({
+      schemaVersion: 1,
+      projectKey: '-tmp-ceo-ws',
+      workspaceCwd: legacyCeoWsDir,
+    }));
+
     const reg = runner.workspaces.list();
     assert.equal(reg.globalProjects.length, 1);
     assert.equal(reg.workspaces.length, 0);
+    assert.ok(runner.workspaces.getAllowedPathsForAgent('gp-mvp:ceo').includes(legacyCeoWsDir));
 
     const ceoKey = 'gp-mvp:ceo';
     await runner.receiveExplicitInput('first request?', { agentKey: ceoKey });
