@@ -216,3 +216,38 @@ test('Kernel HTTP router creates, lists, and stops tasks', async () => {
     rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test('TaskRunner auto-recovers interrupted running tasks with tool history on restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-crash-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-kernel-ws-crash-'));
+  try {
+    const store = new JsonlStore(root);
+    const p = store.journalPath('t-crash');
+    store.append(p, 'task.created', { title: 'Crash recovery', directive: 'Recover after restart' });
+    store.append(p, 'task.queued', {});
+    store.append(p, 'task.started', {});
+    store.append(p, 'tool.call', { callId: 'c1', name: 'file.write', arguments: { path: 'a.txt', content: '1' } });
+    store.append(p, 'tool.result', { callId: 'c1', name: 'file.write', ok: true, output: 'wrote a.txt' });
+
+    const recovered = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      modelStreamer: async function* (req): AsyncGenerator<ModelEvent> {
+        const hasToolResult = req.messages.some((m) => m.role === 'tool' && m.content === 'wrote a.txt');
+        assert.equal(hasToolResult, true);
+        yield { type: 'completed', text: 'recovered-after-crash', toolCalls: [] };
+      },
+    });
+    for (let i = 0; i < 40; i++) {
+      if (recovered.getTask('t-crash')?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const snap = recovered.getTask('t-crash')!;
+    assert.equal(snap.status, 'succeeded');
+    assert.equal(snap.output, 'recovered-after-crash');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});

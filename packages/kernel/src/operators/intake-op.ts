@@ -9,10 +9,10 @@ export type ExplicitIntakeDecision =
 
 const INTAKE_SYSTEM_PROMPT = [
   'You are the Explicit Brain of HumanAgent.',
-  'Decide how to handle the user input and reply with JSON ONLY:',
-  '- Simple question or greeting: {"kind":"answer","answer":"..."}',
-  '- Missing required info before execution: {"kind":"relay","question":"..."}',
-  '- Actionable work or coding/research task: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
+  'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
+  '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
+  '- If the input is purely a general knowledge, math, greeting, or explanation question with NO workspace/tool action -> MUST be: {"kind":"answer","answer":"<plain text answer>"}',
+  '- If required info is missing before execution -> {"kind":"relay","question":"..."}',
 ].join('\n');
 
 export async function intakeOp(input: {
@@ -27,6 +27,7 @@ export async function intakeOp(input: {
       { role: 'system', content: INTAKE_SYSTEM_PROMPT },
       { role: 'user', content: input.text },
     ],
+    stream: false,
     signal: input.signal,
   };
   const stream = input.modelStreamer
@@ -43,30 +44,65 @@ export async function intakeOp(input: {
   }
 
   const trimmed = raw.trim();
-  const jsonStart = trimmed.indexOf('{');
-  const jsonEnd = trimmed.lastIndexOf('}');
-  if (jsonStart >= 0 && jsonEnd > jsonStart) {
-    try {
-      const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>;
-      if (parsed.kind === 'answer' && typeof parsed.answer === 'string') {
-        return { kind: 'answer', answer: parsed.answer };
-      }
-      if (parsed.kind === 'relay' && typeof parsed.question === 'string') {
-        return { kind: 'relay', question: parsed.question };
-      }
-      if (parsed.kind === 'dispatch' && typeof parsed.directive === 'string') {
-        return {
-          kind: 'dispatch',
-          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : input.text.slice(0, 60),
-          directive: parsed.directive,
-        };
-      }
-    } catch {
-      // Tolerant fallback: treat non-JSON response as a direct answer or dispatch.
+  const parsed = extractFirstJsonObject(trimmed);
+  if (parsed) {
+    if (parsed.kind === 'answer' && typeof parsed.answer === 'string') {
+      return { kind: 'answer', answer: parsed.answer };
+    }
+    if (parsed.kind === 'relay' && typeof parsed.question === 'string') {
+      return { kind: 'relay', question: parsed.question };
+    }
+    if (parsed.kind === 'dispatch' && typeof parsed.directive === 'string') {
+      return {
+        kind: 'dispatch',
+        title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : input.text.slice(0, 60),
+        directive: parsed.directive,
+      };
     }
   }
-  if (trimmed.length > 0 && input.text.trim().endsWith('?')) {
+  if (trimmed.length > 0 && (input.text.includes('?') || input.text.includes('？'))) {
     return { kind: 'answer', answer: trimmed };
   }
   return { kind: 'dispatch', title: input.text.trim().slice(0, 60) || 'Task', directive: input.text.trim() };
+}
+
+function extractFirstJsonObject(text: string): Record<string, unknown> | undefined {
+  let start = text.indexOf('{');
+  while (start >= 0) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(text.slice(start, i + 1));
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+              return parsed as Record<string, unknown>;
+            }
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+    start = text.indexOf('{', start + 1);
+  }
+  return undefined;
 }

@@ -78,6 +78,7 @@ export interface ModelRequest {
   readonly endpoint: ModelEndpointConfig;
   readonly messages: readonly ModelMessage[];
   readonly tools?: readonly ToolDefinition[];
+  readonly stream?: boolean;
   readonly signal?: AbortSignal;
 }
 

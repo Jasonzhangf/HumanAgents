@@ -64,7 +64,15 @@ export class TaskRunner {
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
     for (const taskId of this.store.listTaskIds()) {
       const snap = this.store.rebuildTaskSnapshot(taskId);
-      if (snap) this.tasks.set(taskId, snap);
+      if (snap) {
+        this.tasks.set(taskId, snap);
+        if (snap.status === 'queued' || snap.status === 'running') {
+          this.queue.push(taskId);
+        }
+      }
+    }
+    if (this.queue.length > 0) {
+      queueMicrotask(() => this.drainQueue());
     }
   }
 
@@ -134,11 +142,24 @@ export class TaskRunner {
     }
 
     const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
-    const decision = await intakeOp({
-      text,
-      endpoint,
-      modelStreamer: this.options.modelStreamer,
-    });
+    const decision = await runWithRetry(
+      async () => {
+        try {
+          return await intakeOp({
+            text,
+            endpoint,
+            signal: AbortSignal.timeout(120_000),
+            modelStreamer: this.options.modelStreamer,
+          });
+        } catch (err) {
+          if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+            throw Object.assign(err, { retryable: true });
+          }
+          throw err;
+        }
+      },
+      { maxRetries: 3, baseDelayMs: 500, signal: new AbortController().signal },
+    );
     if (decision.kind === 'dispatch') {
       const created = this.createTask({ title: decision.title, directive: decision.directive, autoDispatch: true });
       const task = this.getTask(created.taskId)!;
@@ -272,6 +293,20 @@ export class TaskRunner {
     for (const entry of this.readJournal(taskId)) {
       if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
         messages.push({ role: 'assistant', content: entry.data.text });
+      } else if (entry.kind === 'tool.call' && typeof entry.data.callId === 'string' && typeof entry.data.name === 'string') {
+        const call: ToolCall = {
+          callId: entry.data.callId,
+          name: entry.data.name,
+          arguments: (entry.data.arguments as Record<string, unknown> | undefined) ?? {},
+        };
+        const last = messages.at(-1);
+        if (last?.role === 'assistant') {
+          messages[messages.length - 1] = { ...last, toolCalls: [...(last.toolCalls ?? []), call] };
+        } else {
+          messages.push({ role: 'assistant', content: '', toolCalls: [call] });
+        }
+      } else if (entry.kind === 'tool.result' && typeof entry.data.callId === 'string') {
+        messages.push({ role: 'tool', toolCallId: entry.data.callId, content: String(entry.data.output ?? '') });
       } else if (entry.kind === 'task.waiting' && typeof entry.data.question === 'string') {
         const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';
         messages.push({ role: 'assistant', content: '', toolCalls: [{ callId, name: 'ask.user', arguments: { question: entry.data.question } }] });
@@ -327,9 +362,10 @@ export class TaskRunner {
             return;
           }
           const t0 = Date.now();
+          this.emit(taskId, 'tool.call', { callId: call.callId, name: call.name, arguments: call.arguments });
           const toolResult = await runToolOperator(ctx, call);
           ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500) });
-          this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok });
+          this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, output: toolResult.output.slice(0, 4000) });
           messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
         }
       }
@@ -373,28 +409,39 @@ export class TaskRunner {
   }
 
   private async invokeModel(ctx: OperatorContext, req: ModelRequest): Promise<{ text: string; toolCalls: ToolCall[] }> {
+    const attemptSignal = req.signal
+      ? AbortSignal.any([req.signal, AbortSignal.timeout(120_000)])
+      : AbortSignal.timeout(120_000);
+    const attemptReq: ModelRequest = { ...req, signal: attemptSignal };
     const stream = this.options.modelStreamer
-      ? this.options.modelStreamer(req)
+      ? this.options.modelStreamer(attemptReq)
       : req.endpoint.protocol === 'anthropic'
-        ? anthropicCodecOp(req)
-        : responsesCodecOp(req);
+        ? anthropicCodecOp(attemptReq)
+        : responsesCodecOp(attemptReq);
     ctx.trace('model.request', { protocol: req.endpoint.protocol, model: req.endpoint.model, messageCount: req.messages.length });
     let text = '';
     const toolCalls: ToolCall[] = [];
-    for await (const evt of stream) {
-      if (evt.type === 'text_delta') {
-        text += evt.delta;
-        ctx.trace('model.delta', { bytes: evt.delta.length });
-      } else if (evt.type === 'tool_call') {
-        toolCalls.push(evt.call);
-      } else if (evt.type === 'error') {
-        const disposition = resolveErrorDisposition(evt.code, evt.retryable);
-        const err = Object.assign(new Error(evt.message), { code: evt.code, retryable: disposition === 'retry' });
-        throw err;
-      } else if (evt.type === 'completed') {
-        if (!text && evt.text) text = evt.text;
-        if (toolCalls.length === 0 && evt.toolCalls.length > 0) toolCalls.push(...evt.toolCalls);
+    try {
+      for await (const evt of stream) {
+        if (evt.type === 'text_delta') {
+          text += evt.delta;
+          ctx.trace('model.delta', { bytes: evt.delta.length });
+        } else if (evt.type === 'tool_call') {
+          toolCalls.push(evt.call);
+        } else if (evt.type === 'error') {
+          const disposition = resolveErrorDisposition(evt.code, evt.retryable);
+          const err = Object.assign(new Error(evt.message), { code: evt.code, retryable: disposition === 'retry' });
+          throw err;
+        } else if (evt.type === 'completed') {
+          if (!text && evt.text) text = evt.text;
+          if (toolCalls.length === 0 && evt.toolCalls.length > 0) toolCalls.push(...evt.toolCalls);
+        }
       }
+    } catch (error) {
+      if (!req.signal?.aborted && attemptSignal.aborted) {
+        throw Object.assign(new Error('Provider request timed out'), { code: 'provider.timeout', retryable: true });
+      }
+      throw error;
     }
     return { text, toolCalls };
   }

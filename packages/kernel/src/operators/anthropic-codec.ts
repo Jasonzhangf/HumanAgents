@@ -22,11 +22,20 @@ export async function* anthropicCodecOp(req: ModelRequest): AsyncGenerator<Model
   const systemParts = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   const messages = req.messages
     .filter((m) => m.role !== 'system')
-    .map((m) =>
-      m.role === 'tool'
-        ? { role: 'user', content: [{ type: 'tool_result', tool_use_id: m.toolCallId ?? '', content: m.content }] }
-        : { role: m.role, content: m.content },
-    );
+    .map((m) => {
+      if (m.role === 'tool') {
+        return { role: 'user', content: [{ type: 'tool_result', tool_use_id: m.toolCallId ?? '', content: m.content }] };
+      }
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        const blocks: unknown[] = [];
+        if (m.content) blocks.push({ type: 'text', text: m.content });
+        for (const c of m.toolCalls) {
+          blocks.push({ type: 'tool_use', id: c.callId, name: c.name, input: c.arguments });
+        }
+        return { role: 'assistant', content: blocks };
+      }
+      return { role: m.role, content: m.content };
+    });
 
   const response = await fetch(url, {
     method: 'POST',

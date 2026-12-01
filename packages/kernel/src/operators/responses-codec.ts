@@ -16,11 +16,19 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (req.endpoint.apiKey) headers.authorization = `Bearer ${req.endpoint.apiKey}`;
 
-  const input = req.messages.map((m) =>
-    m.role === 'tool'
-      ? { type: 'function_call_output', call_id: m.toolCallId ?? '', output: m.content }
-      : { role: m.role === 'system' ? 'developer' : m.role, content: m.content },
-  );
+  const input: unknown[] = [];
+  for (const m of req.messages) {
+    if (m.role === 'tool') {
+      input.push({ type: 'function_call_output', call_id: m.toolCallId ?? '', output: m.content });
+    } else if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+      if (m.content) input.push({ role: 'assistant', content: m.content });
+      for (const c of m.toolCalls) {
+        input.push({ type: 'function_call', call_id: c.callId, name: c.name, arguments: JSON.stringify(c.arguments) });
+      }
+    } else {
+      input.push({ role: m.role === 'system' ? 'developer' : m.role, content: m.content });
+    }
+  }
 
   const response = await fetch(url, {
     method: 'POST',
@@ -28,7 +36,7 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
     signal: req.signal,
     body: JSON.stringify({
       model: req.endpoint.model,
-      stream: true,
+      stream: req.stream !== false,
       input,
       ...(req.tools && req.tools.length > 0
         ? {
@@ -57,6 +65,31 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   let hasDeltaText = false;
   const pendingArgs = new Map<string, { name: string; args: string }>();
   const toolCalls: ToolCall[] = [];
+
+  if (response.headers.get('content-type')?.includes('application/json')) {
+    const body = (await response.json()) as { output?: Record<string, unknown>[] };
+    for (const item of body.output ?? []) {
+      if (item.type === 'message' && Array.isArray(item.content)) {
+        for (const part of item.content as Record<string, unknown>[]) {
+          if (part.type === 'output_text' && typeof part.text === 'string') {
+            fullText += part.text;
+            yield { type: 'text_delta', delta: part.text };
+          }
+        }
+      } else if (item.type === 'function_call' && typeof item.call_id === 'string' && typeof item.name === 'string') {
+        const call: ToolCall = {
+          callId: item.call_id,
+          name: item.name,
+          arguments: safeJsonParse(typeof item.arguments === 'string' ? item.arguments : '{}'),
+        };
+        toolCalls.push(call);
+        yield { type: 'tool_call', call };
+      }
+    }
+    yield { type: 'completed', text: fullText, toolCalls };
+    return;
+  }
+
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';

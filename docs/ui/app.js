@@ -127,11 +127,17 @@ chatForm.addEventListener('submit', async (e) => {
   const input = chatInput.value.trim();
   if (!input) return;
   chatInput.value = '';
-  await fetch('/api/chat', {
+  const res = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ input }),
   });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    state.messages.push({ data: { role: 'system', content: `请求失败：${errBody.error || res.status}` } });
+    renderChat();
+    return;
+  }
   await refreshAll();
 });
 
