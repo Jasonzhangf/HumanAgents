@@ -127,7 +127,17 @@ function renderTasks() {
     const isRunning = ['created', 'queued', 'running'].includes(t.status);
     const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isRunning ? 'active-run' : '');
     const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
-    const errHtml = t.error ? `<div class="task-error">${esc(t.error.message)}</div>` : '';
+    const rawReason = t.error?.message
+      || t.blockerDiagnosis?.diagnosis
+      || t.checkpoint?.recoveryState?.lastError
+      || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
+    const normalizedReason = rawReason === 'max tool rounds reached'
+      ? '工具调用轮次已达上限（20 轮），未收敛完成'
+      : rawReason;
+    const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
+    const errHtml = (normalizedReason || t.status === 'blocked' || t.status === 'failed')
+      ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
+      : '';
     const steps = Array.isArray(t.steps) ? t.steps : [];
     const stepsHtml = steps.length > 0
       ? `<div class="task-steps">${steps.map((s) => {

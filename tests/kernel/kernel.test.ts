@@ -355,6 +355,11 @@ test('turn.end supports compressed checkpoint, rollback with failedAttempt memor
     assert.ok(contract.acceptanceCriteria.length >= 1);
     const diag = analyzeTaskBlocker({ ...snap, status: 'blocked', error: { code: 'x', message: 'max tool rounds reached', retryable: false } });
     assert.equal(diag.action, 'rollback_and_retry');
+
+    runner.store.append(runner.store.journalPath(snap.taskId), 'pm.diagnosis', { diagnosis: '工具循环未收敛', guidance: '请补充范围', action: 'escalate_to_user' });
+    const withDiag = runner.store.rebuildTaskSnapshot(snap.taskId)!;
+    assert.equal(withDiag.blockerDiagnosis?.diagnosis, '工具循环未收敛');
+    assert.equal(withDiag.blockerDiagnosis?.guidance, '请补充范围');
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });

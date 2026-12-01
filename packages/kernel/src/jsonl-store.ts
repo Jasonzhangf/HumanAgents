@@ -96,6 +96,7 @@ export class JsonlStore {
     let workspaceCwd: string | undefined;
     let autoRecoveryCount = 0;
     let error: TaskSnapshot['error'];
+    let blockerDiagnosis: TaskSnapshot['blockerDiagnosis'];
     let waitingQuestion: string | undefined;
 
     for (const entry of entries) {
@@ -116,6 +117,7 @@ export class JsonlStore {
       } else if (entry.kind === 'task.started') {
         status = 'running';
         error = undefined;
+        blockerDiagnosis = undefined;
         waitingQuestion = undefined;
       } else if (entry.kind === 'model.text') {
         if (typeof d.text === 'string') output += d.text;
@@ -130,6 +132,12 @@ export class JsonlStore {
           code: typeof d.code === 'string' ? d.code : 'task.error',
           message: typeof d.message === 'string' ? d.message : 'unknown error',
           retryable: d.retryable === true,
+        };
+      } else if (entry.kind === 'pm.diagnosis' && typeof d.diagnosis === 'string') {
+        blockerDiagnosis = {
+          diagnosis: d.diagnosis,
+          ...(typeof d.guidance === 'string' ? { guidance: d.guidance } : {}),
+          ...(typeof d.action === 'string' ? { action: d.action } : {}),
         };
       } else if (entry.kind === 'checkpoint.failed_attempt') {
         failedAttempts.push(d as unknown as FailedAttemptMemory);
@@ -181,6 +189,7 @@ export class JsonlStore {
       ...(checkpoints.length > 0 ? { checkpoints } : {}),
       ...(failedAttempts.length > 0 ? { failedAttempts } : {}),
       ...(error ? { error } : {}),
+      ...(blockerDiagnosis ? { blockerDiagnosis } : {}),
       ...(waitingQuestion ? { waitingQuestion } : {}),
     };
   }

@@ -87,6 +87,7 @@ export interface TaskSnapshot {
   readonly checkpoints?: readonly CheckpointData[];
   readonly failedAttempts?: readonly FailedAttemptMemory[];
   readonly error?: { readonly code: string; readonly message: string; readonly retryable: boolean };
+  readonly blockerDiagnosis?: { readonly diagnosis: string; readonly guidance?: string; readonly action?: string };
   readonly waitingQuestion?: string;
 }
 
