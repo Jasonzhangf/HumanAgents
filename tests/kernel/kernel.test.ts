@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import {
   buildTaskContract,
   createKernelHttpServer,
   JsonlStore,
+  resolveKernelConfig,
   resolveToolSemantic,
   responsesCodecOp,
   runToolOperator,
@@ -487,5 +488,50 @@ test('Checkpoint pruning on rollback, malformed tool JSON hint, auto blocker rec
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('Control layout defaults CEO agentCwd to dataRoot and restores legacy sessions/<projectKey> workspaces', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-kernel-layout-'));
+  const existingWs = mkdtempSync(join(tmpdir(), 'ha-legacy-proj-'));
+  try {
+    const legacyDir = join(root, 'sessions', '-tmp-legacy-proj');
+    mkdirSync(join(legacyDir, 'journal'), { recursive: true });
+    writeFileSync(join(legacyDir, 'project.json'), JSON.stringify({
+      schemaVersion: 1,
+      projectKey: '-tmp-legacy-proj',
+      workspaceCwd: existingWs,
+      workspaceAlias: 'LegacyApp',
+    }));
+    const deadDir = join(root, 'sessions', '-tmp-dead-proj');
+    mkdirSync(deadDir, { recursive: true });
+    writeFileSync(join(deadDir, 'project.json'), JSON.stringify({
+      schemaVersion: 1,
+      projectKey: '-tmp-dead-proj',
+      workspaceCwd: join(root, 'does-not-exist'),
+    }));
+
+    const cfg = resolveKernelConfig({ dataRoot: root });
+    assert.equal(cfg.agentCwd, root);
+    assert.equal(existsSync(join(root, 'internal.toml')), true);
+    assert.equal(existsSync(join(root, 'logs')), true);
+    assert.equal(existsSync(join(root, 'sessions')), true);
+
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: cfg.agentCwd,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+    });
+    const reg = runner.workspaces.list();
+    assert.equal(reg.globalProjects[0]?.cwd, root);
+    assert.equal(reg.workspaces.length, 1);
+    assert.equal(reg.workspaces[0]?.name, 'LegacyApp');
+    assert.equal(reg.workspaces[0]?.cwd, existingWs);
+
+    const created = runner.workspaces.createWorkspace({ name: 'NewProj', cwd: existingWs });
+    assert.ok(created.id.startsWith('ws-'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(existingWs, { recursive: true, force: true });
   }
 });

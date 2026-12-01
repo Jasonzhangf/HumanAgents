@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { createFakeModelStreamer, resolveKernelConfig } from './config-loader.js';
 import { createKernelHttpServer } from './http-router.js';
 import { TaskRunner } from './runner.js';
@@ -12,9 +13,8 @@ export function formatCliError(error: unknown, _argv?: readonly string[]): strin
   return error instanceof Error ? error.stack ?? error.message : String(error);
 }
 
-function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number } {
+function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number; logsRoot: string } {
   const port = Number(readArg(argv, '--port') ?? process.env.PORT ?? 4310);
-  const workspaceRoot = resolve(readArg(argv, '--workspace') ?? process.cwd());
   const uiRoot = resolve(readArg(argv, '--ui-root') ?? process.env.HUMANAGENT_UI_ROOT ?? resolve(process.cwd(), 'docs', 'ui'));
   const cfg = resolveKernelConfig({
     dataRoot: readArg(argv, '--data-root'),
@@ -22,23 +22,32 @@ function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; ui
     model: readArg(argv, '--model'),
     provider: readArg(argv, '--provider'),
   });
+  const workspaceFlag = readArg(argv, '--workspace');
+  const workspaceRoot = resolve(workspaceFlag ?? cfg.agentCwd);
   const runner = new TaskRunner({
     dataRoot: cfg.dataRoot,
     workspaceRoot,
     endpoints: { default: cfg.defaultEndpoint, ...cfg.endpoints },
     modelStreamer: cfg.providerMode === 'fake' ? createFakeModelStreamer() : undefined,
   });
-  return { runner, uiRoot, port };
+  return { runner, uiRoot, port, logsRoot: cfg.logsRoot };
 }
 
 export function startKernelCli(argv = process.argv.slice(2)): void {
-  const { runner, uiRoot, port } = createRunnerFromArgs(argv);
+  const { runner, uiRoot, port, logsRoot } = createRunnerFromArgs(argv);
   runner.startPatrolLoop();
   const server = createKernelHttpServer(runner, { uiRoot });
   server.listen(port, '127.0.0.1', () => {
     const addr = server.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-    console.log(`HumanAgent Kernel listening on http://127.0.0.1:${boundPort}`);
+    const line = `HumanAgent Kernel listening on http://127.0.0.1:${boundPort}`;
+    console.log(line);
+    try {
+      mkdirSync(logsRoot, { recursive: true });
+      appendFileSync(join(logsRoot, `serve-${boundPort}.log`), `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+    } catch {
+      // Ignore non-fatal log write failure.
+    }
   });
 }
 

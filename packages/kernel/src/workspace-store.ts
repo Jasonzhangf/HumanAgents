@@ -1,8 +1,31 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { JsonlStore } from './jsonl-store.js';
+
+const PROJECT_SESSION_SUBDIRS = ['journal', 'checkpoints', 'index', 'artifacts', 'memory', 'locks', 'run-notes', 'explicit-interaction'] as const;
+
+export function toProjectKey(cwd: string): string {
+  return cwd.replace(/[^a-zA-Z0-9._-]/g, '-');
+}
+
+function ensureProjectSessionLayout(sessionRoot: string, projectKey: string, workspaceCwd: string, workspaceAlias?: string): void {
+  const projectRoot = join(sessionRoot, projectKey);
+  for (const sub of PROJECT_SESSION_SUBDIRS) {
+    mkdirSync(join(projectRoot, sub), { recursive: true });
+  }
+  const manifestPath = join(projectRoot, 'project.json');
+  if (!existsSync(manifestPath)) {
+    const manifest = {
+      schemaVersion: 1,
+      projectKey,
+      workspaceCwd,
+      ...(workspaceAlias ? { workspaceAlias } : {}),
+    };
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  }
+}
 
 export type ConsoleAgentRole = 'ceo' | 'explicit' | 'implicit' | 'memory';
 
@@ -102,29 +125,83 @@ export class WorkspaceStore {
   }
 
   private loadOrInit(defaultCwd: string): WorkspaceRegistry {
+    let reg: WorkspaceRegistry | undefined;
     if (existsSync(this.registryPath)) {
       try {
-        return JSON.parse(readFileSync(this.registryPath, 'utf8')) as WorkspaceRegistry;
+        reg = JSON.parse(readFileSync(this.registryPath, 'utf8')) as WorkspaceRegistry;
       } catch {
         // Re-initialize on corrupt registry file.
       }
     }
-    const initial: WorkspaceRegistry = {
-      globalProjects: [
-        {
-          id: 'gp-mvp',
-          name: '全局 MVP 总控',
-          cwd: defaultCwd,
-          bugs: ['暂无阻塞 Bug'],
-          tickets: ['T-001 全局工作区协调与验收'],
-          todos: ['跟踪各工作区主线推进'],
-          agents: [makeAgent('gp-mvp', 'ceo', true)],
-        },
-      ],
-      workspaces: [],
-    };
-    this.save(initial);
-    return initial;
+    if (!reg) {
+      reg = {
+        globalProjects: [
+          {
+            id: 'gp-mvp',
+            name: '全局 MVP 总控',
+            cwd: defaultCwd,
+            bugs: ['暂无阻塞 Bug'],
+            tickets: ['T-001 全局工作区协调与验收'],
+            todos: ['跟踪各工作区主线推进'],
+            agents: [makeAgent('gp-mvp', 'ceo', true)],
+          },
+        ],
+        workspaces: [],
+      };
+    }
+    const merged = this.mergeSessionWorkspaces(reg, defaultCwd);
+    if (merged || !existsSync(this.registryPath)) {
+      this.save(reg);
+    }
+    return reg;
+  }
+
+  private mergeSessionWorkspaces(reg: WorkspaceRegistry, defaultCwd: string): boolean {
+    const sessionRoot = join(this.dataRoot, 'sessions');
+    if (!existsSync(sessionRoot)) return false;
+    const knownCwds = new Set(reg.workspaces.map((w) => w.cwd));
+    let changed = false;
+    for (const entry of readdirSync(sessionRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifestPath = join(sessionRoot, entry.name, 'project.json');
+      if (!existsSync(manifestPath)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+          projectKey?: string;
+          workspaceCwd?: string;
+          workspaceAlias?: string;
+        };
+        const cwd = typeof parsed.workspaceCwd === 'string' ? parsed.workspaceCwd.trim() : '';
+        if (!cwd || cwd === defaultCwd || knownCwds.has(cwd) || !existsSync(cwd)) continue;
+        const projId = `proj-${(parsed.projectKey ?? entry.name).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || randomUUID().slice(0, 8)}`;
+        const name = parsed.workspaceAlias?.trim() || basename(cwd) || entry.name;
+        reg.workspaces.push({
+          id: `ws-${entry.name}`,
+          name,
+          cwd,
+          projects: [
+            {
+              id: projId,
+              name: `${name} 项目`,
+              cwd,
+              bugs: ['暂无'],
+              tickets: ['已从历史会话目录恢复'],
+              todos: ['继续推进'],
+              agents: [
+                makeAgent(projId, 'explicit', false),
+                makeAgent(projId, 'implicit', false),
+                makeAgent(projId, 'memory', false),
+              ],
+            },
+          ],
+        });
+        knownCwds.add(cwd);
+        changed = true;
+      } catch {
+        // Ignore malformed legacy project.json.
+      }
+    }
+    return changed;
   }
 
   private save(next: WorkspaceRegistry = this.registry): void {
@@ -160,6 +237,7 @@ export class WorkspaceStore {
       ],
     };
     this.registry.workspaces.push(ws);
+    ensureProjectSessionLayout(join(this.dataRoot, 'sessions'), toProjectKey(ws.cwd), ws.cwd, ws.name);
     this.save();
     return ws;
   }

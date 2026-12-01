@@ -1,13 +1,44 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest } from './types.js';
 
 export interface KernelRuntimeConfig {
   readonly dataRoot: string;
+  readonly agentCwd: string;
+  readonly sessionRoot: string;
+  readonly logsRoot: string;
+  readonly pluginManifest: string;
   readonly providerMode: 'rcc' | 'fake';
   readonly defaultEndpoint: ModelEndpointConfig;
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>>;
+}
+
+function expandHomePath(rawPath: string, home: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return home;
+  if (trimmed.startsWith('~/')) return join(home, trimmed.slice(2));
+  return resolve(trimmed);
+}
+
+function ensureDefaultControlLayout(dataRoot: string, sessionRoot: string, logsRoot: string): void {
+  for (const dir of [dataRoot, sessionRoot, logsRoot, join(dataRoot, 'main'), join(dataRoot, 'plugins'), join(dataRoot, 'security'), join(dataRoot, 'user')]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const internalPath = join(dataRoot, 'internal.toml');
+  if (!existsSync(internalPath)) {
+    const content = [
+      'schemaVersion = 1',
+      `controlRoot = "${dataRoot}"`,
+      `agentCwd = "${dataRoot}"`,
+      `sessionRoot = "${sessionRoot}"`,
+      `pluginManifest = "${join(dataRoot, 'plugins', 'manifest.json')}"`,
+      'releaseChannel = "stable"',
+      'configPolicy = "internal-overrides-user"',
+      '',
+    ].join('\n');
+    writeFileSync(internalPath, content, 'utf8');
+  }
 }
 
 /** Lightweight TOML key-value & [section] parser for ~/.humanagent/config.toml. */
@@ -46,10 +77,27 @@ export function resolveKernelConfig(overrides?: {
   readonly provider?: string;
 }): KernelRuntimeConfig {
   const home = homedir();
-  const dataRoot = overrides?.dataRoot ?? process.env.HUMANAGENT_HOME ?? join(home, '.humanagent');
+  const dataRoot = expandHomePath(overrides?.dataRoot ?? process.env.HUMANAGENT_HOME ?? join(home, '.humanagent'), home);
+  let agentCwd = dataRoot;
+  let sessionRoot = join(dataRoot, 'sessions');
+  const logsRoot = join(dataRoot, 'logs');
+  let pluginManifest = join(dataRoot, 'plugins', 'manifest.json');
   let rccBaseUrl = overrides?.rccBaseUrl ?? process.env.RCC_BASE_URL ?? 'http://127.0.0.1:4444';
   let model = overrides?.model ?? process.env.HUMANAGENT_MODEL ?? 'gpt-5.4';
   const providerMode = (overrides?.provider ?? process.env.HUMANAGENT_PROVIDER) === 'fake' ? 'fake' : 'rcc';
+
+  const internalPath = join(dataRoot, 'internal.toml');
+  if (existsSync(internalPath)) {
+    try {
+      const internal = parseSimpleToml(readFileSync(internalPath, 'utf8'));
+      if (typeof internal.agentCwd === 'string' && internal.agentCwd.trim()) agentCwd = expandHomePath(internal.agentCwd, home);
+      if (typeof internal.sessionRoot === 'string' && internal.sessionRoot.trim()) sessionRoot = expandHomePath(internal.sessionRoot, home);
+      if (typeof internal.pluginManifest === 'string' && internal.pluginManifest.trim()) pluginManifest = expandHomePath(internal.pluginManifest, home);
+    } catch {
+      // Fall back to default control layout paths on malformed internal.toml.
+    }
+  }
+  ensureDefaultControlLayout(dataRoot, sessionRoot, logsRoot);
 
   const tomlPath = join(dataRoot, 'config.toml');
   if (existsSync(tomlPath)) {
@@ -84,6 +132,10 @@ export function resolveKernelConfig(overrides?: {
 
   return {
     dataRoot,
+    agentCwd,
+    sessionRoot,
+    logsRoot,
+    pluginManifest,
     providerMode,
     defaultEndpoint,
     endpoints: {
