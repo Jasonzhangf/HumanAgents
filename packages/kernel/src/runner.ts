@@ -256,11 +256,27 @@ export class TaskRunner {
     );
     if (decision.kind === 'dispatch') {
       const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
-      const created = this.createTask({ title: decision.title, directive: decision.directive, agentKey, workspaceCwd, autoDispatch: false });
+      let execAgentKey = agentKey;
+      if (agentKey && agentKey.endsWith(':explicit')) {
+        const implicitKey = agentKey.replace(/:explicit$/, ':implicit');
+        const implicitFound = this.workspaces.findAgent(implicitKey);
+        if (implicitFound) {
+          if (!implicitFound.agent.live) this.workspaces.setAgentRuntime(implicitKey, 'activate');
+          execAgentKey = implicitKey;
+          this.store.append(this.workspaces.inboxPath(implicitKey), 'comm.message', {
+            fromAgentKey: agentKey,
+            fromRole: 'explicit',
+            toAgentKey: implicitKey,
+            subject: `派发任务合同 ${contract.contractId}`,
+            body: decision.directive,
+          });
+        }
+      }
+      const created = this.createTask({ title: decision.title, directive: decision.directive, agentKey: execAgentKey, workspaceCwd, autoDispatch: false });
       this.emit(created.taskId, 'task.contract', contract as unknown as Record<string, unknown>);
       this.enqueue(created.taskId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并入队：${task.title}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
+      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并派发至隐式 Agent 执行：${task.title}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
       return { interactionId, decision, task };
     }
     if (decision.kind === 'relay') {

@@ -71,9 +71,10 @@ try {
   assert.ok(written.includes('REAL_RCC_E2E_OK'), `unexpected file content: ${written}`);
 
   await page.locator('button[data-trace-task]').first().click();
-  await page.waitForSelector('#trace-drawer:not(.hidden) .trace-item', { timeout: 10000 });
-  const traceText = await page.locator('#trace-body').innerText();
+  await page.waitForSelector('#side-panel:not(.hidden) .trace-item', { timeout: 10000 });
+  const traceText = await page.locator('#panel-content').innerText();
   assert.ok(traceText.includes('写入文件') || traceText.includes('hello-rcc.txt'), 'trace drawer must show semantic tool execution');
+  await page.click('#close-panel-btn');
 
   // 3. Live RCC Stop: start a long task and stop it cleanly.
   console.log('[real-rcc] step 3: live stop');
