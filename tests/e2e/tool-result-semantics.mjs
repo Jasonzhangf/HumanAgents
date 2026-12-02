@@ -129,6 +129,7 @@ try {
   assert.ok((await viewChangesBtn.count()) >= 1, 'expected View changes button on .edited-files-card');
   await viewChangesBtn.click();
   await page.waitForFunction(() => !document.querySelector('.edited-files-diffs')?.hidden, { timeout: 5000 });
+  await page.waitForSelector('#debug-pane details.debug-fold', { timeout: 5000 });
 
   const domReport = await page.evaluate(() => {
     const ckptNodes = [...document.querySelectorAll('.ckpt-node')].map((el) => el.textContent?.trim());

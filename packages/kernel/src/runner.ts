@@ -314,6 +314,25 @@ export class TaskRunner {
       readonly ownerEpoch: number;
       readonly liveStepCount: number;
     };
+    readonly staticSections: {
+      readonly systemPrompt: string;
+      readonly rolePrompt: string;
+      readonly tools: readonly { readonly name: string; readonly description: string }[];
+    };
+    readonly checkpoints: readonly {
+      readonly checkpointId: string;
+      readonly outcome: string;
+      readonly summary: string;
+      readonly compressed?: { readonly purpose?: string; readonly process?: string; readonly result?: string; readonly summary?: string };
+      readonly detailRef?: { readonly detailId: string };
+    }[];
+    readonly failedAttempts: readonly {
+      readonly checkpointId: string;
+      readonly reason: string;
+      readonly summary: string;
+      readonly detailRef?: { readonly detailId: string };
+    }[];
+    readonly liveTurn: readonly { readonly role: string; readonly content: string }[];
   } {
     const found = this.workspaces.findAgent(agentKey);
     const role = found?.agent.role ?? 'explicit';
@@ -323,6 +342,11 @@ export class TaskRunner {
     );
     const snap = (taskId ? this.tasks.get(taskId) : undefined) ?? candidateTasks[0];
     const sysPrompt = composeAgentSystemPrompt(role, 'execution', this.buildSessionCheckpointSummary(agentKey, snap?.taskId));
+    const roleCfg = ROLE_CONFIG_TABLE.execution;
+    const allowedTools = found?.agent.allowedTools ?? roleCfg.allowedTools;
+    const tools = CORE_TOOL_DEFINITIONS
+      .filter((t) => allowedTools.includes(t.name) || allowedTools.includes(normalizeToolName(t.name)))
+      .map((t) => ({ name: t.name, description: t.description }));
     const ckpts = (snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : [])).map((c) => ({
       checkpointId: c.checkpointId,
       outcome: c.outcome,
@@ -339,6 +363,10 @@ export class TaskRunner {
       ...(f.detailRef?.detailId ? { detailId: f.detailRef.detailId } : {}),
     }));
     const steps = snap ? this.getTaskSteps(snap.taskId) : [];
+    const liveMsgs = snap ? this.buildModelContext(snap.taskId, snap).slice(2).map((m) => ({
+      role: m.role,
+      content: m.content || JSON.stringify(m.toolCalls ?? []),
+    })) : [];
     return {
       persistent: {
         systemPrompt: sysPrompt,
@@ -354,6 +382,25 @@ export class TaskRunner {
         ownerEpoch: snap?.ownerEpoch ?? 0,
         liveStepCount: steps.length,
       },
+      staticSections: {
+        systemPrompt: SHARED_AGENT_BASE_PROMPT,
+        rolePrompt: sysPrompt,
+        tools,
+      },
+      checkpoints: (snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : [])).map((c) => ({
+        checkpointId: c.checkpointId,
+        outcome: c.outcome,
+        summary: c.compressed?.summary ?? c.summary,
+        ...(c.compressed ? { compressed: c.compressed } : {}),
+        ...(c.detailRef ? { detailRef: c.detailRef } : {}),
+      })),
+      failedAttempts: (snap?.failedAttempts ?? []).map((f) => ({
+        checkpointId: f.checkpointId,
+        reason: f.reason,
+        summary: f.summary,
+        ...(f.detailRef ? { detailRef: f.detailRef } : {}),
+      })),
+      liveTurn: liveMsgs,
     };
   }
 
