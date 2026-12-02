@@ -98,8 +98,15 @@ const browser = await chromium.launch({ headless: true });
 
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  // Create a workspace first to ensure initial page load still defaults to focusing CEO
+  await fetch(`${baseUrl}/api/workspaces`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'other-ws', cwd: workspaceRoot }),
+  });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#chat-input');
+  await page.waitForFunction(() => document.querySelector('.agent-row.active')?.textContent?.includes('CEO'), { timeout: 5000 });
 
   await page.fill('#chat-input', '修改 demo.txt 并读取验证');
   await page.click('#send-btn');
