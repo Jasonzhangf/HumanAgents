@@ -2,9 +2,10 @@
 
 - 日期：2026-12-02
 - 实施分支：`codex/ontology-task-lifecycle-gate-bind`
-- 提交：`e7765fc22 governance: bind ontology.task_lifecycle_ownership@1 to a real gate`
+- 提交：`e7765fc22` bind gate · `dd4fde923` 落地报告 · `e2706c9f8` 可执行自检
 - worktree：`/Volumes/extension/code/humanagent/.onto-worktree-ceo`
-- 基线：`origin/main` = `52f1acd18`（2026-12-02 01:44 -0800）
+- 分支基点：`34a0ac959`（merge-base）；本分支创建时 origin/main 同值
+- 当前 origin/main：`5693e83a9`（合并前需 rebase）
 
 ---
 
@@ -120,33 +121,55 @@ L3: checkpoint-single-turn-summary-and-detail.md
 
 ---
 
-## 4. 验证命令（可直接复制）
+## 4. 可运行自检（阶段3 收口，提交 `e2706c9f8`）
+
+`e7765fc22` 把 gate 注册进了治理地图，但当时**没有任何消费者**，所以它仍只是声明。
+`e2706c9f8` 补上 `scripts/ontology-task-lifecycle-gate-check.mjs`，让 gate 变成可执行断言：
+
+| # | 断言 | 说明 |
+|---|---|---|
+| 1 | declaration | verification-map 里有该 gate，且 producer / command / human_contract / required_for[release] 齐备 |
+| 2 | wiring | function-map 通过 `required_gates` 把它挂到 `task_lifecycle_ownership` |
+| 3 | enforcement | **真实运行**：creator=`creator-agent`、owner=`worker-agent` 建任务；`taskCloseOp(worker)` 必须抛 `TASK_CLOSE_FORBIDDEN`，`taskCloseOp(creator)` 必须成功关闭 |
+
+```bash
+pnpm test:ontology-gate        # 3 tests / 3 pass / 0 fail / 0 skip
+```
+
+**负向验证**：把 gate 从 `verification-map.json` 删掉 → check 1 立刻变红（pass 2 / fail 1），证明自检确实在断言而非空跑。
+
+已接入 `package.json`：新增 `test:ontology-gate`，并追加到聚合 `test`。
+
+---
+
+## 5. 验证命令（可直接复制）
 
 ```bash
 cd /Volumes/extension/code/humanagent/.onto-worktree-ceo
 
 # 1) 基线
-git log -1 --oneline                       # e7765fc22
-git diff --numstat origin/main..HEAD       # 3 files
+git log -1 --oneline                       # e2706c9f8
+git log --oneline 34a0ac959..HEAD          # 3 commits
 
-# 2) 记忆完整性
+# 2) 记忆完整性（与 origin/main 逐字节一致）
 git ls-files memory/L2 | wc -l             # 58
 git ls-files memory/L3 | wc -l             # 74
-ls memory/L2/checkpoint-single-turn-summary-and-detail.md
+git diff --quiet origin/main -- memory && echo "memory == origin/main"
 
 # 3) gate 绑定（双向）
 python3 -c "import json;print([g['gate_id'] for g in json.load(open('.appsdk/maps/verification-map.json'))['gates']].count('ontology_task_lifecycle_ownership'))"   # 1
 python3 -c "import json;print([f for f in json.load(open('.appsdk/maps/function-map.json'))['functions'] if f['function_id']=='task_lifecycle_ownership'])"         # 1 entry
 
-# 4) gate 命令（需可联网环境 install 后）
-pnpm install --frozen-lockfile && pnpm test:kernel
+# 4) gate 自检（可运行，无需联网）
+pnpm build:kernel && pnpm test:ontology-gate   # 3 pass / 0 fail
 ```
 
 ---
 
-## 5. 遗留事项
+## 6. 遗留事项
 
-1. **推送**：本环境无网络（`github.com` 不可解析），提交仅在本地分支 `codex/ontology-task-lifecycle-gate-bind`，未 push。
-2. **gate 实跑**：`pnpm test:kernel` 需在可联网 CI 验证。
-3. **L3 审批**：`ontology-task-lifecycle-ownership` 仍为 candidate，绑定 gate 不构成审批，需用户单独批准升 L2。
-4. **主工作树未同步**：`/Volumes/extension/code/humanagent` 仍是 detached `4eae74e4c` + 89 脏文件，本次未触碰。
+1. ~~推送~~ → **已完成**：分支 `codex/ontology-task-lifecycle-gate-bind` 已推送到 origin，远端 HEAD = `e2706c9f89841c08700592ad55d7bed3d3dec496`，与本地一致。尚未合并进 `main`，等待审阅。
+2. **L3 审批**：`ontology-task-lifecycle-ownership` 仍为 `candidate`。按用户裁决，以 **L2 rev2（approved, axis=relation）** 为权威依据；L3 rev1 保留为候选稿，绑定 gate 不构成审批。
+3. **分支基线**：本分支基于 `34a0ac959`，当前 origin/main 已前进（需在合并时 rebase）。上游 `45eb2439a` 用 kernel 测试实现了另外 6 个 gate，与本 gate 不重叠。
+4. **主工作树未同步**：`/Volumes/extension/code/humanagent` 仍为 detached 旧树 + 脏文件，本次全程未触碰。
+5. **evidence 自引用**：8 条 L2 规则的 evidence 引用自身路径，与 origin/main 逐字节一致（上游既有），按用户裁决维持不动。
