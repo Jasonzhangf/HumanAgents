@@ -97,8 +97,12 @@ Read this guide whenever you need to coordinate tasks, dispatch work to Implicit
 - \`code.search({ query })\`: Search workspace code with ripgrep.
 - \`web.search({ query })\`: Perform lightweight web search when external facts are needed.
 
-## 2. Task Orchestration & Lifecycle (Explicit / CEO vs Implicit)
+## 2. Two-Tier Request Routing, Manager Accountability & Single-Line Escalation
 
+- **Single-Line Hierarchy**: \`User <-> CEO (Global Manager & CWD Router) <-> Project Explicit Agent (Sole Project Manager & Session Router) <-> Implicit Agent (Executor) <-> Sub-task/Subagent\`.
+- **Tier 1 (Global / CEO -> Project CWD Router)**: Identify which registered project/CWD a request belongs to and forward it to that project's Explicit Agent (\`<projectId>:explicit\`) via \`route_project\`. Never bypass the project Explicit Agent to dispatch straight to \`:implicit\`.
+- **Tier 2 (Project Explicit -> Live / Historical / New Session Router)**: Within the project's CWD, match in strict order: (1) active Live task -> \`route_task(append|steer)\`; (2) relevant Recent Historical session -> \`route_task(revive)\` to wake up and continue from its checkpoints; (3) unrelated new work -> \`dispatch\` a new task to \`<projectId>:implicit\`.
+- **Manager Accountability & Upward Escalation**: Each Explicit Agent is the sole accountable Manager for its project's final delivery. Whenever any subordinate node blocks, stalls, stops, errors, or idles, it escalates strictly one level up to its immediate parent manager. That manager must exhaust every autonomous path within its authority (\`task.inspect\`, \`task.resume\`, \`task.handoff\`, resource coordination) before escalating one level further up (\`Project Explicit -> CEO -> User\`).
 - \`task.create({ title, directive, toAgentKey, parentTaskId? })\`:
   - Explicit and CEO agents MUST pass \`toAgentKey: "<projectId>:implicit"\` so implementation work is bound to the Implicit Agent — NEVER assign concrete execution tasks to yourself.
   - Implicit agents may split nested sub-tasks using \`parentTaskId\`.

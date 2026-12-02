@@ -136,12 +136,13 @@ export interface TaskHandoffInput {
   readonly reason?: string;
   readonly progressNote?: string;
   readonly resumeCheckpointId?: string;
+  readonly allowReopen?: boolean;
 }
 
 export function taskHandoffOp(store: JsonlStore, input: TaskHandoffInput): TaskSnapshot {
   const { snapshot } = store.casTaskTransition(input.taskId, input.expectedEpoch, 'task.handoff', (current) => {
     if (!current) throw new Error(`unknown task: ${input.taskId}`);
-    if (current.stage === 'closed') {
+    if (current.stage === 'closed' && !input.allowReopen) {
       throw Object.assign(new Error(`TASK_ALREADY_CLOSED: ${input.taskId}`), { code: 'TASK_ALREADY_CLOSED' });
     }
     return {

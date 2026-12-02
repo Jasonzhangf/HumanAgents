@@ -279,8 +279,13 @@ export class TaskRunner {
     const found = this.workspaces.findAgent(explicitKey);
     const ep = this.options.endpoints.interaction ?? this.options.endpoints.default;
     const scope = new ResourceScope();
-    const sysPrompt = AGENT_TEMPLATE_TABLE.explicit.rolePrompt;
-    const prompt = `[SUPERVISION_INTERRUPT · ${event.kind}]\n你负责的任务 ${event.taskId}（${snap.title}）触发了监督中断：${event.detail}\n\n请先调用 task.inspect(taskId="${event.taskId}") 查看隐式执行者当前状态与最近步骤：\n- 若可自主推动或原路恢复，请调用 task.resume(taskId="${event.taskId}", guidance="...") 或 task.handoff；\n- 若必须由用户决策或补充信息，请调用 ask.user 询问用户。`;
+    const role = found?.agent.role ?? 'explicit';
+    const sysPrompt = AGENT_TEMPLATE_TABLE[role].rolePrompt;
+    const parentManagerHint =
+      role === 'explicit'
+        ? '- 若确实超出本项目职责/授权范围无法推进，可向上一级管理者 gp-mvp:ceo 升级（comm.send / task.handoff），或仅在必须由用户亲自决策/授权时调用 ask.user。'
+        : '- 若必须由用户亲自决策或补充信息，请调用 ask.user 询问用户。';
+    const prompt = `[SUPERVISION_INTERRUPT · ${event.kind}]\n作为该项目的唯一交付负责人（Manager），你管理的任务 ${event.taskId}（${snap.title}）触发了单线向上升级中断：${event.detail}\n\n请严格按 Manager 职责推进：\n1. 先调用 task.inspect(taskId="${event.taskId}") 查清下级执行者当前状态、检查点与阻塞原因；\n2. 围绕项目最终交付目标，优先在自身职责范围内想尽一切合规办法自主推动前进（调用 task.resume(taskId="${event.taskId}", guidance="...") 或 task.handoff 调整方案/协调资源）；\n3. ${parentManagerHint}`;
     try {
       await this.runAgentTurn({
         agentKey: explicitKey,
@@ -870,11 +875,19 @@ export class TaskRunner {
 
   async receiveExplicitInput(
     text: string,
-    options?: { readonly taskId?: string; readonly agentKey?: string; readonly mode?: 'auto' | 'steer' | 'queue' },
+    options?: {
+      readonly taskId?: string;
+      readonly agentKey?: string;
+      readonly mode?: 'auto' | 'steer' | 'queue';
+      readonly hopDepth?: number;
+      readonly forwardedFrom?: string;
+    },
   ): Promise<{
     readonly interactionId: string;
     readonly decision: ExplicitIntakeDecision | { readonly kind: 'resumed' | 'steered'; readonly taskId: string };
     readonly task?: TaskSnapshot & { readonly semanticStage: string };
+    readonly routedProjectId?: string;
+    readonly routedToAgentKey?: string;
   }> {
     const interactionId = `interaction-${randomUUID().slice(0, 8)}`;
     const agentKey = options?.agentKey;
@@ -945,8 +958,14 @@ export class TaskRunner {
     this.setExplicitState(agentKey, 'INTAKING');
     const sessionCkpts = this.buildSessionCheckpointSummary(agentKey);
     const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake', sessionCkpts);
-    const managedTasks = this.listTasks(projectId)
-      .filter((t) => t.creatorId === agentKey || t.managerId === agentKey || t.agentKey === agentKey)
+    const hopDepth = options?.hopDepth ?? 0;
+    const allManagedTasks = this.listTasks(projectId).filter(
+      (t) => t.creatorId === agentKey || t.managerId === agentKey || t.agentKey === agentKey,
+    );
+    const isTerminalStatus = (status: string, stage?: string): boolean =>
+      status === 'succeeded' || status === 'stopped' || status === 'failed' || stage === 'closed';
+    const managedTasks = allManagedTasks
+      .filter((t) => !isTerminalStatus(t.status, t.stage))
       .slice(0, 12)
       .map((t) => ({
         taskId: t.taskId,
@@ -956,6 +975,26 @@ export class TaskRunner {
         currentOwner: t.currentOwner,
         summary: t.checkpoint?.summary,
       }));
+    const historicalTasks = allManagedTasks
+      .filter((t) => isTerminalStatus(t.status, t.stage))
+      .slice(0, 10)
+      .map((t) => ({
+        taskId: t.taskId,
+        title: t.title,
+        status: t.status,
+        stage: t.stage,
+        currentOwner: t.currentOwner,
+        summary: t.checkpoint?.compressed?.summary ?? t.checkpoint?.summary ?? t.output,
+      }));
+    const availableProjects = hopDepth < 2
+      ? this.workspaces.list().workspaces.flatMap((ws) =>
+          ws.projects.flatMap((p) => {
+            const exp = p.agents.find((a) => a.role === 'explicit');
+            if (!exp || exp.key === agentKey || exp.key === options?.forwardedFrom) return [];
+            return [{ projectId: p.id, projectName: p.name, cwd: p.cwd, explicitKey: exp.key }];
+          }),
+        )
+      : [];
     const availableTargets = this.workspaces.list().workspaces.flatMap((ws) =>
       ws.projects.flatMap((p) => {
         const imp = p.agents.find((a) => a.role === 'implicit');
@@ -981,6 +1020,8 @@ export class TaskRunner {
             systemPrompt: intakePrompt,
             historyMessages,
             managedTasks,
+            historicalTasks,
+            availableProjects,
             availableTargets,
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
@@ -1022,20 +1063,83 @@ export class TaskRunner {
       { maxRetries: 3, baseDelayMs: 500, signal: new AbortController().signal },
     );
 
+    const forwardToProjectExplicit = async (
+      targetProj: { readonly projectId: string; readonly projectName: string; readonly cwd: string; readonly explicitKey: string },
+      forwardDirective: string,
+      reason?: string,
+    ) => {
+      const targetFound = this.workspaces.findAgent(targetProj.explicitKey);
+      if (targetFound && !targetFound.agent.live) {
+        this.workspaces.setAgentRuntime(targetProj.explicitKey, 'activate');
+      }
+      if (agentKey) {
+        sendAgentMessage({
+          store: this.store,
+          workspaces: this.workspaces,
+          fromAgentKey: agentKey,
+          toAgentKey: targetProj.explicitKey,
+          kind: 'directive',
+          subject: `项目/CWD 路由转交：${targetProj.projectName}`,
+          body: forwardDirective,
+        });
+      }
+      const forwarded = await this.receiveExplicitInput(forwardDirective, {
+        agentKey: targetProj.explicitKey,
+        mode: options?.mode,
+        hopDepth: hopDepth + 1,
+        forwardedFrom: agentKey,
+      });
+      this.setExplicitState(agentKey, 'SUPERVISING');
+      this.appendChat(
+        'system',
+        `已按项目/CWD 路由转交「${targetProj.projectName}」显式负责人（${targetProj.explicitKey}）处理${forwarded.task ? ` → 任务 ${forwarded.task.taskId}` : ''}`,
+        forwarded.task ? { taskId: forwarded.task.taskId, routedProjectId: targetProj.projectId } : { routedProjectId: targetProj.projectId },
+        agentKey,
+      );
+      return {
+        interactionId,
+        decision: {
+          kind: 'route_project' as const,
+          projectId: targetProj.projectId,
+          directive: forwardDirective,
+          ...(reason ? { reason } : {}),
+        },
+        routedProjectId: targetProj.projectId,
+        routedToAgentKey: targetProj.explicitKey,
+        ...(forwarded.task ? { task: forwarded.task } : {}),
+      };
+    };
+
+    if (decision.kind === 'route_project' && hopDepth < 2) {
+      const targetProj = availableProjects.find(
+        (p) =>
+          p.projectId === decision.projectId ||
+          p.explicitKey === decision.projectId ||
+          p.projectName.toLowerCase() === decision.projectId.toLowerCase(),
+      );
+      if (targetProj) {
+        return forwardToProjectExplicit(targetProj, decision.directive, decision.reason);
+      }
+    }
+
     if (decision.kind === 'route_task') {
       const target = this.tasks.get(decision.taskId);
       if (target) {
+        const isRevive = decision.action === 'revive' || isTerminalStatus(target.status, target.stage);
         if (decision.action === 'steer' && this.active.has(target.taskId)) {
           await this.stop(target.taskId, 'steered');
         }
         const updated = this.appendInput(target.taskId, decision.directive, {
           rawUserText: text,
           comprehendedBy: agentKey,
+          reviveHistorical: isRevive,
         });
         this.setExplicitState(agentKey, 'SUPERVISING');
         this.appendChat(
           'system',
-          `已将输入关联到任务 ${target.taskId}（${target.title}）继续推进`,
+          isRevive
+            ? `已唤醒历史会话任务 ${target.taskId}（${target.title}）并沿已有检查点继续推进`
+            : `已将输入关联到活跃任务 ${target.taskId}（${target.title}）继续推进`,
           { taskId: target.taskId },
           agentKey,
         );
@@ -1048,6 +1152,21 @@ export class TaskRunner {
     }
 
     if (decision.kind === 'dispatch') {
+      // Tier 1 safeguard: when CEO dispatches a request matching an existing project/CWD, route to that project's Explicit Agent first!
+      if (agentKey && agentKey.endsWith(':ceo') && hopDepth === 0 && availableProjects.length > 0) {
+        const hay = `${text}\n${decision.directive}`.toLowerCase();
+        const matchedProject = availableProjects.find((p) => {
+          if (decision.targetAgentKey && (decision.targetAgentKey === p.explicitKey || decision.targetAgentKey === `${p.projectId}:implicit`)) {
+            return true;
+          }
+          const base = p.cwd.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+          const pname = p.projectName.toLowerCase();
+          return (base && hay.includes(base)) || (pname && hay.includes(pname)) || hay.includes(p.cwd.toLowerCase());
+        });
+        if (matchedProject) {
+          return forwardToProjectExplicit(matchedProject, decision.directive, 'ceo_project_cwd_match');
+        }
+      }
       const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
       const creatorId = agentKey ?? 'gp-mvp:ceo';
       let execAgentKey = agentKey;
@@ -1146,7 +1265,12 @@ export class TaskRunner {
       return { interactionId, decision, task };
     }
 
-    const replyText = decision.kind === 'answer' ? decision.answer : `未找到目标任务 ${decision.taskId}`;
+    const replyText =
+      decision.kind === 'answer'
+        ? decision.answer
+        : decision.kind === 'route_project'
+          ? `未找到目标项目 ${decision.projectId}`
+          : `未找到目标任务 ${decision.taskId}`;
     this.setExplicitState(agentKey, 'REPORTING');
     this.appendChat('assistant', replyText, undefined, agentKey);
     this.setExplicitState(agentKey, 'IDLE_LISTENING');
@@ -1519,7 +1643,7 @@ export class TaskRunner {
   appendInput(
     taskId: string,
     text: string,
-    meta?: { readonly rawUserText?: string; readonly comprehendedBy?: string },
+    meta?: { readonly rawUserText?: string; readonly comprehendedBy?: string; readonly reviveHistorical?: boolean },
   ): TaskSnapshot {
     const snap = this.tasks.get(taskId);
     if (!snap) throw new Error(`unknown task: ${taskId}`);
@@ -1530,15 +1654,22 @@ export class TaskRunner {
       this.workspaces.grantAllowedPath({ agentKey: snap.agentKey, path: pendingPath });
     }
     const targetExecOwner = snap.agentKey ?? (snap.currentOwner !== 'user' ? snap.currentOwner : undefined) ?? snap.creatorId ?? 'gp-mvp:ceo';
-    if (snap.currentOwner === 'user') {
+    const isHistoricalClosed =
+      Boolean(meta?.reviveHistorical) ||
+      snap.stage === 'closed' ||
+      snap.status === 'succeeded' ||
+      snap.status === 'stopped' ||
+      snap.status === 'failed';
+    if (snap.currentOwner === 'user' || isHistoricalClosed) {
       taskHandoffOp(this.store, {
         taskId,
-        fromActorId: meta?.comprehendedBy ?? snap.proxyAgent ?? 'user',
+        fromActorId: meta?.comprehendedBy ?? snap.proxyAgent ?? snap.creatorId ?? 'user',
         toOwner: targetExecOwner,
         expectedEpoch: snap.ownerEpoch,
         stage: 'executing',
-        reason: 'user_reply_comprehended',
+        reason: snap.currentOwner === 'user' ? 'user_reply_comprehended' : 'historical_session_revived',
         progressNote: text,
+        allowReopen: isHistoricalClosed,
       });
       this.refresh(taskId);
     }

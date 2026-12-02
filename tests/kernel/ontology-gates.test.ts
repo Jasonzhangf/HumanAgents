@@ -306,3 +306,106 @@ test('Gate 6 (gate-request-debug-inspector): debug.exchange records unique reque
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Gate 7 (gate-two-tier-project-session-routing): CEO routes by CWD to project Explicit, which routes Live -> Historical Revive -> New Implicit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-router-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-router-alpha-'));
+  try {
+    let targetProjectId = '';
+    const seenIntakePrompts: string[] = [];
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: root,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: async function* (req) {
+        const sys = req.messages[0]?.content ?? '';
+        const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+        if (sys.includes('JSON ONLY')) {
+          seenIntakePrompts.push(sys);
+          // Tier 1: CEO sees Available Projects and routes alpha-app requests to project Explicit
+          if (sys.includes('Global Request & Response Router') && lastUser.includes('alpha-app')) {
+            const out = JSON.stringify({
+              kind: 'route_project',
+              projectId: targetProjectId,
+              directive: lastUser,
+              reason: 'matched alpha-app CWD',
+            });
+            yield { type: 'completed', text: out, toolCalls: [] };
+            return;
+          }
+          // Tier 2b: Project Explicit sees historical session for auth-bug and revives it
+          if (sys.includes('Recent Historical Sessions in Current CWD') && lastUser.includes('继续修 auth-bug')) {
+            const match = sys.match(/- (task-[a-z0-9]+) \[historical\//);
+            if (match) {
+              const out = JSON.stringify({
+                kind: 'route_task',
+                taskId: match[1],
+                action: 'revive',
+                directive: '继续补齐 auth-bug 单测',
+              });
+              yield { type: 'completed', text: out, toolCalls: [] };
+              return;
+            }
+          }
+          // Tier 2c: Project Explicit dispatches new task when unrelated
+          const out = JSON.stringify({
+            kind: 'dispatch',
+            title: lastUser.includes('billing') ? '实现 billing 模块' : '修复 auth-bug',
+            directive: lastUser,
+          });
+          yield { type: 'completed', text: out, toolCalls: [] };
+          return;
+        }
+        const call = {
+          callId: `end-${Math.random().toString(36).slice(2, 6)}`,
+          name: 'turn.end',
+          arguments: { outcome: 'succeeded', summary: `完成：${lastUser.slice(0, 30)}`, userSummary: `已完成：${lastUser}` },
+        };
+        yield { type: 'tool_call', call };
+        yield { type: 'completed', text: '', toolCalls: [call] };
+      },
+    });
+
+    const ws = runner.workspaces.createWorkspace({ name: 'alpha-app', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    targetProjectId = proj.id;
+    const explicitKey = `${proj.id}:explicit`;
+    const implicitKey = `${proj.id}:implicit`;
+
+    // 1) CEO receives request for alpha-app -> routes to alpha-app:explicit -> dispatches Task 1 to alpha-app:implicit
+    const hop1 = await runner.receiveExplicitInput('帮我在 alpha-app 修复 auth-bug', { agentKey: 'gp-mvp:ceo' });
+    assert.equal(hop1.decision.kind, 'route_project');
+    assert.equal(hop1.routedProjectId, proj.id);
+    assert.equal(hop1.routedToAgentKey, explicitKey);
+    assert.ok(hop1.task, 'routed project Explicit must dispatch task to project Implicit');
+    const task1Id = hop1.task!.taskId;
+    assert.equal(hop1.task!.creatorId, explicitKey, 'task creator must be project Explicit, not CEO bypassing Explicit');
+    assert.equal(hop1.task!.agentKey, implicitKey, 'task executor must be project Implicit');
+
+    for (let i = 0; i < 60; i += 1) {
+      if (runner.getTask(task1Id)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(runner.getTask(task1Id)?.status, 'succeeded');
+
+    // 2) CEO receives related follow-up for alpha-app -> routes to alpha-app:explicit -> revives historical Task 1!
+    const hop2 = await runner.receiveExplicitInput('在 alpha-app 继续修 auth-bug 并补单测', { agentKey: 'gp-mvp:ceo' });
+    assert.equal(hop2.decision.kind, 'route_project');
+    assert.equal(hop2.routedToAgentKey, explicitKey);
+    assert.equal(hop2.task?.taskId, task1Id, 'historical follow-up must revive the same taskId instead of creating a duplicate');
+    for (let i = 0; i < 60; i += 1) {
+      const snap = runner.getTask(task1Id);
+      if (snap && snap.status === 'succeeded' && (snap.checkpoints?.length ?? 0) >= 2) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok((runner.getTask(task1Id)?.checkpoints?.length ?? 0) >= 2, 'revived historical task must accumulate a new checkpoint on the same taskId');
+
+    // 3) Unrelated request in alpha-app -> creates a brand-new Task 2
+    const hop3 = await runner.receiveExplicitInput('在 alpha-app 新增 billing 计费模块', { agentKey: 'gp-mvp:ceo' });
+    assert.equal(hop3.decision.kind, 'route_project');
+    assert.ok(hop3.task?.taskId && hop3.task.taskId !== task1Id, 'unrelated request must create a new taskId');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

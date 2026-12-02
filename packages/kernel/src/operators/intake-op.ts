@@ -4,11 +4,17 @@ import { responsesCodecOp } from './responses-codec.js';
 
 export type ExplicitIntakeDecision =
   | { readonly kind: 'answer'; readonly answer: string }
+  | {
+      readonly kind: 'route_project';
+      readonly projectId: string;
+      readonly directive: string;
+      readonly reason?: string;
+    }
   | { readonly kind: 'dispatch'; readonly title: string; readonly directive: string; readonly targetAgentKey?: string }
   | {
       readonly kind: 'route_task';
       readonly taskId: string;
-      readonly action: 'append' | 'steer';
+      readonly action: 'append' | 'steer' | 'revive';
       readonly directive: string;
     }
   | {
@@ -26,14 +32,23 @@ export interface ManagedTaskSummary {
   readonly summary?: string;
 }
 
+export interface AvailableProjectSummary {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly cwd: string;
+  readonly explicitKey: string;
+}
+
 const INTAKE_SYSTEM_PROMPT = [
-  'You are the Explicit Agent of HumanAgent running on the shared Skeleton+Operators runtime.',
-  'You and the project Implicit Agent possess the full toolset (shell, file.read, file.write, file.edit, code.search, web.search, task.*, comm.*, board.read). NEVER answer that you lack shell/git/file tools.',
-  'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
-  '- If the input is a follow-up, modification, or steering instruction for an existing managed task -> MUST be: {"kind":"route_task","taskId":"<existing taskId>","action":"append"|"steer","directive":"clear continuation directive"}',
-  '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do new coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
-  '- If the input is purely a general knowledge, math, greeting, or explanation question with NO workspace/tool action -> MUST be: {"kind":"answer","answer":"<plain text answer>"}',
-  '- If required info is missing before execution -> {"kind":"relay","question":"...","options":[{"id":"opt1","label":"..."}]}',
+  'You are an Explicit Orchestrator (Request & Response Router) of HumanAgent running on the shared Skeleton+Operators runtime.',
+  'You and project Implicit Agents possess the full toolset (shell, file.read, file.write, file.edit, code.search, web.search, task.*, comm.*, board.read). NEVER answer that you lack shell/git/file tools.',
+  'Follow the strict two-tier routing hierarchy and reply with JSON ONLY (no markdown fences):',
+  '1. [Tier 1 — Project/CWD Routing]: If Available Projects lists an existing project/CWD that this request belongs to -> MUST return: {"kind":"route_project","projectId":"<projectId>","directive":"<clear request>","reason":"why this project/CWD matches"}',
+  '2. [Tier 2a — Live Session Routing in current CWD]: If the request relates to an active Live Task in this CWD -> MUST return: {"kind":"route_task","taskId":"<liveTaskId>","action":"append"|"steer","directive":"clear continuation directive"}',
+  '3. [Tier 2b — Historical Session Revival in current CWD]: If no Live Task matches, check Recent Historical Sessions in this CWD; if a prior session is clearly relevant -> MUST return: {"kind":"route_task","taskId":"<historicalTaskId>","action":"revive","directive":"clear continuation directive"}',
+  '4. [Tier 2c — New Implicit Task]: If unrelated to any live or historical session and asks for workspace/coding/research/tool work -> MUST return: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
+  '5. [Direct Q&A]: If purely a general knowledge, math, greeting, or explanation question with NO workspace/tool action -> MUST return: {"kind":"answer","answer":"<plain text answer>"}',
+  '6. [Clarify]: If required info is missing before routing/execution -> {"kind":"relay","question":"...","options":[{"id":"opt1","label":"..."}]}',
 ].join('\n');
 
 export async function intakeOp(input: {
@@ -42,18 +57,28 @@ export async function intakeOp(input: {
   readonly systemPrompt?: string;
   readonly historyMessages?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
   readonly managedTasks?: readonly ManagedTaskSummary[];
+  readonly historicalTasks?: readonly ManagedTaskSummary[];
+  readonly availableProjects?: readonly AvailableProjectSummary[];
   readonly availableTargets?: readonly { readonly projectName: string; readonly cwd: string; readonly implicitKey: string }[];
   readonly signal?: AbortSignal;
   readonly modelStreamer?: (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 }): Promise<ExplicitIntakeDecision> {
+  const projectLines = (input.availableProjects ?? []).map(
+    (p) => `- projectId=${p.projectId} name=${p.projectName} cwd=${p.cwd} explicitOwner=${p.explicitKey}`,
+  );
   const managedLines = (input.managedTasks ?? []).slice(0, 12).map(
     (t) => `- ${t.taskId} [${t.status}${t.stage ? `/${t.stage}` : ''}] owner=${t.currentOwner ?? 'none'}: ${t.title}${t.summary ? ` (${t.summary.slice(0, 80)})` : ''}`,
+  );
+  const historicalLines = (input.historicalTasks ?? []).slice(0, 10).map(
+    (t) => `- ${t.taskId} [historical/${t.status}]: ${t.title}${t.summary ? ` (${t.summary.slice(0, 100)})` : ''}`,
   );
   const targetLines = (input.availableTargets ?? []).map(
     (tg) => `- ${tg.implicitKey} (project=${tg.projectName}, cwd=${tg.cwd})`,
   );
   const extraSections = [
-    managedLines.length > 0 ? `Managed Tasks Catalog:\n${managedLines.join('\n')}` : '',
+    projectLines.length > 0 ? `Available Projects (CWD Routing Table — check first):\n${projectLines.join('\n')}` : '',
+    managedLines.length > 0 ? `Live Tasks in Current CWD (check before historical):\n${managedLines.join('\n')}` : '',
+    historicalLines.length > 0 ? `Recent Historical Sessions in Current CWD (revive if relevant):\n${historicalLines.join('\n')}` : '',
     targetLines.length > 0 ? `Available Implicit Executors:\n${targetLines.join('\n')}` : '',
   ].filter(Boolean);
   const sysContent = extraSections.length > 0
@@ -100,11 +125,24 @@ export async function intakeOp(input: {
         : undefined;
       return { kind: 'relay', question: parsed.question, ...(options && options.length > 0 ? { options } : {}) };
     }
-    if (parsed.kind === 'route_task' && typeof parsed.taskId === 'string' && parsed.taskId.trim()) {
+    if (parsed.kind === 'route_project' && typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+      return {
+        kind: 'route_project',
+        projectId: parsed.projectId.trim(),
+        directive: typeof parsed.directive === 'string' && parsed.directive.trim() ? parsed.directive.trim() : input.text.trim(),
+        ...(typeof parsed.reason === 'string' && parsed.reason.trim() ? { reason: parsed.reason.trim() } : {}),
+      };
+    }
+    if ((parsed.kind === 'route_task' || parsed.kind === 'revive_task') && typeof parsed.taskId === 'string' && parsed.taskId.trim()) {
+      const action = parsed.kind === 'revive_task' || parsed.action === 'revive'
+        ? 'revive'
+        : parsed.action === 'steer'
+          ? 'steer'
+          : 'append';
       return {
         kind: 'route_task',
         taskId: parsed.taskId.trim(),
-        action: parsed.action === 'steer' ? 'steer' : 'append',
+        action,
         directive: typeof parsed.directive === 'string' && parsed.directive.trim() ? parsed.directive.trim() : input.text.trim(),
       };
     }
