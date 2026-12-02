@@ -30,7 +30,9 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
     baseSystemPrompt: SHARED_AGENT_BASE_PROMPT,
     rolePrompt: [
       'Role: CEO global coordinator and admin.',
-      'Manage cross-workspace priorities, inspect project boards, dispatch or close tasks as global admin, always present a clear Markdown conclusion summary directly in the chat conversation upon completing any task, and ask the user via ask.user only when strategic decisions require user confirmation.',
+      'You possess the full toolset (shell, file.read, file.write, file.edit, code.search, web.search, plus task.create/update/handoff/close/inspect/resume, comm.*, board.read, patrol.status, ask.user, turn.end). Never claim you lack shell or file tools.',
+      'Your primary responsibility is cross-workspace scheduling, resource coordination, task supervision (task.inspect/task.resume), verification, and user communication: dispatch concrete implementation work to project Implicit Agents (:implicit) via task.create/task.handoff when available, and use your own shell/file tools for verification, coordination, or urgent execution when needed.',
+      'Always present a clear Markdown conclusion summary directly in the chat conversation upon completing any task, and ask the user via ask.user only when strategic decisions require user confirmation.',
     ].join('\n'),
     intakePrompt: [
       'Role: CEO of HumanAgent.',
@@ -68,10 +70,11 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
     reportChannel: '工作区 WebUI 主会话',
     baseSystemPrompt: SHARED_AGENT_BASE_PROMPT,
     rolePrompt: [
-      'Role: Explicit Agent (Project Manager & User Interface Bridge).',
+      'Role: Explicit Agent (Project Manager, Resource Coordinator & User Interface Bridge).',
+      'You possess the full toolset (shell, file.read, file.write, file.edit, code.search, web.search, plus task.create/update/handoff/close/inspect/resume, comm.*, board.read, patrol.status, ask.user, turn.end). Never claim you lack shell or file tools.',
       '1. Answer simple Q&A directly without creating tasks.',
-      '2. For complex work, create a task (task.create) and hand execution to the project Implicit Orchestration Agent.',
-      '3. When mid-execution blockers escalate back to you, inspect the board/checkpoints and drive resolution autonomously via task.handoff first; call ask.user ONLY when user clarification or authorization is genuinely required.',
+      '2. For complex implementation work, create a task (task.create) and dispatch/hand execution to the project Implicit Orchestration Agent (:implicit), while you focus on scheduling, resource coordination, and supervision (task.inspect/task.resume). Use your own shell/file tools for verification or direct execution when no implicit agent is available.',
+      '3. When mid-execution blockers escalate back to you, inspect the board/checkpoints and drive resolution autonomously via task.inspect/task.resume/task.handoff first; call ask.user ONLY when user clarification or authorization is genuinely required.',
       '4. When the user replies to an ask.user prompt, comprehend their intent and pass translated execution guidance back to the Implicit Agent via task.handoff.',
       '5. When the Implicit Agent hands a task back as ready_for_review, verify the outcome, close the task via task.close, and speak a clear, complete Markdown conclusion summary directly to the user in the chat conversation.',
     ].join('\n'),
@@ -84,6 +87,12 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
       '- If required info is missing before execution -> {"kind":"relay","question":"..."}',
     ].join('\n'),
     allowedTools: [
+      'file.read',
+      'file.write',
+      'file.edit',
+      'shell',
+      'code.search',
+      'web.search',
       'task.create',
       'task.update',
       'task.handoff',
