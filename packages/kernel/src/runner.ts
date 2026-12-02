@@ -106,6 +106,7 @@ export class TaskRunner {
   private readonly tasks = new Map<string, TaskSnapshot>();
   private readonly scopes = new Map<string, ResourceScope>();
   private readonly phases = new Map<string, 'model' | 'tool'>();
+  private readonly activeModelCalls = new Map<string, { readonly ts: string; readonly model: string; readonly messageCount: number }>();
   private readonly listeners = new Map<string, Set<TaskListener>>();
   private readonly globalListeners = new Set<GlobalEventListener>();
   private readonly queue: string[] = [];
@@ -884,21 +885,7 @@ export class TaskRunner {
 
     for (const e of entries) {
       const d = e.data as Record<string, unknown>;
-      if (e.kind === 'model.request') {
-        const prev = steps.at(-1);
-        if (prev && prev.status === 'running' && prev.title === '发出请求等待响应') {
-          prev.status = 'done';
-        }
-        steps.push({
-          seq: e.seq,
-          ts: e.ts,
-          status: snap?.status === 'running' ? 'running' : 'done',
-          title: '发出请求等待响应',
-          action: `调用 ${String(d.model ?? '模型')}（${Number(d.messageCount ?? 0)} 条上下文）`,
-        });
-      } else if (e.kind === 'tool.completed' || e.kind === 'tool.result') {
-        const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
-        if (prevModel) prevModel.status = 'done';
+      if (e.kind === 'tool.completed' || e.kind === 'tool.result') {
         const callId = String(d.callId ?? '');
         const ok = d.ok !== false;
         const sem = (d.semantic as Partial<ToolSemantic> | undefined) ?? resolveToolSemantic({
@@ -976,6 +963,16 @@ export class TaskRunner {
       for (const s of steps) {
         if (s.status === 'running') s.status = snap.status === 'failed' || snap.status === 'blocked' ? 'failed' : 'done';
       }
+    }
+    const activeCall = this.activeModelCalls.get(taskId);
+    if (activeCall && snap?.status === 'running') {
+      steps.push({
+        seq: (steps.at(-1)?.seq ?? 0) + 1,
+        ts: activeCall.ts,
+        status: 'running',
+        title: '发出请求等待响应',
+        action: `调用 ${activeCall.model}（${activeCall.messageCount} 条上下文）`,
+      });
     }
     return steps;
   }
@@ -2245,14 +2242,17 @@ export class TaskRunner {
       : req.endpoint.protocol === 'anthropic'
         ? anthropicCodecOp(attemptReq)
         : responsesCodecOp(attemptReq);
-    ctx.trace('model.request', { protocol: req.endpoint.protocol, model: req.endpoint.model, messageCount: req.messages.length });
+    const activeEntry = { ts: new Date().toISOString(), model: req.endpoint.model, messageCount: req.messages.length };
+    this.activeModelCalls.set(ctx.taskId, activeEntry);
+    const transientEntry: JournalEntry = { seq: 0, ts: activeEntry.ts, kind: 'model.request', data: activeEntry };
+    const semanticStage = this.getSemanticStage(ctx.taskId);
+    for (const listener of this.globalListeners) listener({ taskId: ctx.taskId, entry: transientEntry, semanticStage });
     let text = '';
     const toolCalls: ToolCall[] = [];
     try {
       for await (const evt of stream) {
         if (evt.type === 'text_delta') {
           text += evt.delta;
-          ctx.trace('model.delta', { bytes: evt.delta.length });
         } else if (evt.type === 'tool_call') {
           toolCalls.push(evt.call);
         } else if (evt.type === 'error') {
@@ -2269,6 +2269,8 @@ export class TaskRunner {
         throw Object.assign(new Error('Provider request timed out'), { code: 'provider.timeout', retryable: true });
       }
       throw error;
+    } finally {
+      this.activeModelCalls.delete(ctx.taskId);
     }
     const snapAgentKey = debugAgentKey ?? this.tasks.get(ctx.taskId)?.agentKey;
     const reqLayers = req.messages.map((m, idx) => ({

@@ -406,7 +406,12 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       }
       const traceMatch = /^\/api\/tasks\/([^/]+)\/trace$/.exec(path);
       if (traceMatch && method === 'GET') {
-        const entries = runner.readTrace(decodeURIComponent(traceMatch[1]!)).map((e) => {
+        const taskId = decodeURIComponent(traceMatch[1]!);
+        const rawTrace = runner.readTrace(taskId);
+        const source = rawTrace.length > 0
+          ? rawTrace
+          : runner.readJournal(taskId).filter((e) => e.kind === 'task.created' || e.kind === 'model.text' || e.kind === 'checkpoint');
+        const entries = source.map((e) => {
           const d = e.data as Record<string, unknown>;
           if (e.kind.startsWith('tool.') && !d.semantic && typeof d.name === 'string') {
             return {

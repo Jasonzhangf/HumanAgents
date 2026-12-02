@@ -83,9 +83,11 @@ test('TaskRunner executes tool loop, commits checkpoint, and persists trace', as
     assert.equal(snap.output, 'done');
     assert.equal(snap.checkpoint?.outcome, 'succeeded');
     assert.equal(readFileSync(join(workspace, 'out.txt'), 'utf8'), 'abc');
-    assert.ok(runner.readTrace(created.taskId).length >= 2);
+    const traceEntries = runner.readTrace(created.taskId);
+    assert.ok(traceEntries.length >= 2);
+    assert.equal(traceEntries.some((e) => e.kind === 'model.request' || e.kind === 'model.delta'), false);
     const steps = runner.getTaskSteps(created.taskId);
-    assert.ok(steps.some((s) => s.title === '发出请求等待响应' && s.status === 'done'));
+    assert.equal(steps.some((s) => s.title === '发出请求等待响应'), false);
     assert.ok(steps.some((s) => s.title === '写入文件' && s.status === 'done' && typeof s.durationMs === 'number'));
   } finally {
     rmSync(root, { recursive: true, force: true });

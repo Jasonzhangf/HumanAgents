@@ -270,8 +270,15 @@ function renderChat(agent) {
     return a.order - b.order;
   });
   const itemsHtml = timeline.map((item) => item.html).join('');
+  const alreadyPersisted = Boolean(
+    state.pendingText && state.messages.some(
+      (m) => m.data?.role === 'user'
+        && String(m.data?.content || '').trim() === state.pendingText.trim()
+        && Date.parse(m.ts || '') >= (state.pendingIntakeStartedAt - 5000),
+    ),
+  );
   const pendingHtml = state.pendingIntakeStartedAt
-    ? `${state.pendingText ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
+    ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
   chatFeedEl.innerHTML = itemsHtml + pendingHtml;
