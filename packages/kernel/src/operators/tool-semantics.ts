@@ -425,6 +425,25 @@ export function resolveToolSemantic(input: {
         ...(summary ? { summary } : {}),
       };
     }
+    case 'task.inspect': {
+      const tId = typeof args.taskId === 'string' && args.taskId ? args.taskId : '当前任务';
+      return {
+        category: 'read',
+        title: `检查任务与隐式执行状态${statusTag}`,
+        action: `查看 ${tId} 的负责人、空闲时长、最近步骤与检查点`,
+        ...(summary ? { summary } : {}),
+      };
+    }
+    case 'task.resume': {
+      const tId = typeof args.taskId === 'string' && args.taskId ? args.taskId : '当前任务';
+      const guide = typeof args.guidance === 'string' && args.guidance.trim() ? `（附带指引：${args.guidance.trim()}）` : '';
+      return {
+        category: 'control',
+        title: `原路恢复并推动任务${statusTag}`,
+        action: `唤醒 ${tId} 从最近检查点继续执行${guide}`,
+        ...(summary ? { summary } : {}),
+      };
+    }
     case 'comm.send': {
       const to = humanizeActor(args.toAgentKey);
       const subj = typeof args.subject === 'string' && args.subject ? `「${args.subject}」` : '';

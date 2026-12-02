@@ -896,7 +896,10 @@ test('CEO independence, session remove/fork/rerun from first input, and debug re
     assert.ok(debugReqs.length >= 3);
     const lastDbg = debugReqs.at(-1)!.data as { layers?: unknown[]; response?: string };
     assert.ok(Array.isArray(lastDbg.layers) && lastDbg.layers.length >= 3);
-    assert.ok(typeof lastDbg.response === 'string' && lastDbg.response.includes('ans-3'));
+    const respText = typeof lastDbg.response === 'string'
+      ? lastDbg.response
+      : String((lastDbg.response as { text?: unknown } | undefined)?.text ?? '');
+    assert.ok(respText.includes('ans-3'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -298,3 +298,34 @@ export interface OperatorContext {
   readonly registerCleanup: (fn: () => Promise<void> | void) => void;
   readonly invokeKernelTool?: (name: string, args: Record<string, unknown>, callId: string) => Promise<ToolResult | undefined>;
 }
+
+export type ExplicitAgentState =
+  | 'DORMANT'
+  | 'RECOVERING'
+  | 'IDLE_LISTENING'
+  | 'INTAKING'
+  | 'SUPERVISING'
+  | 'WAITING_USER'
+  | 'REVIEWING'
+  | 'REPORTING';
+
+export type ExplicitInterruptKind = 'implicit_idle' | 'stopped' | 'blocked' | 'error';
+
+export interface ExplicitRecoveryReport {
+  readonly trigger: string;
+  readonly explicitKey: string;
+  readonly auditedTaskIds: readonly string[];
+  readonly resumedTaskIds: readonly string[];
+  readonly waitingTaskIds: readonly string[];
+  readonly blockedTaskIds: readonly string[];
+  readonly reviewTaskIds: readonly string[];
+  readonly summary: string;
+}
+
+export interface DebugRequestDiff {
+  readonly prevRequestId: string;
+  readonly currRequestId: string;
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+  readonly changed: readonly string[];
+}

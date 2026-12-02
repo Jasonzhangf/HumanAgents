@@ -6,15 +6,31 @@ export type ExplicitIntakeDecision =
   | { readonly kind: 'answer'; readonly answer: string }
   | { readonly kind: 'dispatch'; readonly title: string; readonly directive: string }
   | {
+      readonly kind: 'route_task';
+      readonly taskId: string;
+      readonly action: 'append' | 'steer';
+      readonly directive: string;
+    }
+  | {
       readonly kind: 'relay';
       readonly question: string;
       readonly options?: readonly { readonly id: string; readonly label: string; readonly description?: string }[];
     };
 
+export interface ManagedTaskSummary {
+  readonly taskId: string;
+  readonly title: string;
+  readonly status: string;
+  readonly stage?: string;
+  readonly currentOwner?: string;
+  readonly summary?: string;
+}
+
 const INTAKE_SYSTEM_PROMPT = [
   'You are the Explicit Agent of HumanAgent running on the shared Skeleton+Operators runtime.',
   'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
-  '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
+  '- If the input is a follow-up, modification, or steering instruction for an existing managed task -> MUST be: {"kind":"route_task","taskId":"<existing taskId>","action":"append"|"steer","directive":"clear continuation directive"}',
+  '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do new coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
   '- If the input is purely a general knowledge, math, greeting, or explanation question with NO workspace/tool action -> MUST be: {"kind":"answer","answer":"<plain text answer>"}',
   '- If required info is missing before execution -> {"kind":"relay","question":"...","options":[{"id":"opt1","label":"..."}]}',
 ].join('\n');
@@ -24,13 +40,20 @@ export async function intakeOp(input: {
   readonly endpoint: ModelEndpointConfig;
   readonly systemPrompt?: string;
   readonly historyMessages?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
+  readonly managedTasks?: readonly ManagedTaskSummary[];
   readonly signal?: AbortSignal;
   readonly modelStreamer?: (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 }): Promise<ExplicitIntakeDecision> {
+  const managedLines = (input.managedTasks ?? []).slice(0, 12).map(
+    (t) => `- ${t.taskId} [${t.status}${t.stage ? `/${t.stage}` : ''}] owner=${t.currentOwner ?? 'none'}: ${t.title}${t.summary ? ` (${t.summary.slice(0, 80)})` : ''}`,
+  );
+  const sysContent = managedLines.length > 0
+    ? `${input.systemPrompt ?? INTAKE_SYSTEM_PROMPT}\n\nManaged Tasks Catalog:\n${managedLines.join('\n')}`
+    : (input.systemPrompt ?? INTAKE_SYSTEM_PROMPT);
   const req: ModelRequest = {
     endpoint: input.endpoint,
     messages: [
-      { role: 'system', content: input.systemPrompt ?? INTAKE_SYSTEM_PROMPT },
+      { role: 'system', content: sysContent },
       ...(input.historyMessages ?? []),
       { role: 'user', content: input.text },
     ],
@@ -67,6 +90,14 @@ export async function intakeOp(input: {
             }))
         : undefined;
       return { kind: 'relay', question: parsed.question, ...(options && options.length > 0 ? { options } : {}) };
+    }
+    if (parsed.kind === 'route_task' && typeof parsed.taskId === 'string' && parsed.taskId.trim()) {
+      return {
+        kind: 'route_task',
+        taskId: parsed.taskId.trim(),
+        action: parsed.action === 'steer' ? 'steer' : 'append',
+        directive: typeof parsed.directive === 'string' && parsed.directive.trim() ? parsed.directive.trim() : input.text.trim(),
+      };
     }
     if (parsed.kind === 'dispatch' && typeof parsed.directive === 'string') {
       return {

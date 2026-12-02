@@ -20,7 +20,7 @@
     "build:release:gate": "node scripts/build-release.mjs",
     "test:kernel": "pnpm build:kernel && tsc -p tests/kernel/tsconfig.json && node --test dist/tests/kernel/tests/kernel/kernel.test.js",
     "test:release": "node --test tests/release/release-gates.test.mjs tests/release/dagpipe-binding.test.mjs",
-    "test:compiled:services": "node --test dist/tests/kernel/tests/kernel/kernel.test.js",
+    "test:compiled:services": "node --test dist/tests/kernel/tests/kernel/kernel.test.js dist/tests/kernel/tests/kernel/ontology-gates.test.js",
     "test": "pnpm test:kernel && pnpm test:release",
     "e2e:mia": "pnpm build:app && node tests/e2e/mia-mvp-5-gates.mjs",
     "doctor": "pnpm build:app && node dist/app/app/src/cli.js doctor",

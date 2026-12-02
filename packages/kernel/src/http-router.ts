@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, resolve } from 'node:path';
 import { sendAgentMessage } from './operators/comm-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
-import type { TaskRunner } from './runner.js';
+import { buildDebugRequestDiff, type TaskRunner } from './runner.js';
 import type { TaskStage } from './types.js';
 
 const MIME: Record<string, string> = {
@@ -188,9 +188,13 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const key = decodeURIComponent(agentDebugCtxMatch[1]!);
         const taskId = url.searchParams.get('taskId') || undefined;
         const allRequests = runner.getAgentDebugRequests(key, 30).sort((a, b) => a.ts.localeCompare(b.ts));
-        const requests = taskId
+        const filtered = taskId
           ? allRequests.filter((r) => (r.data as { taskId?: string } | undefined)?.taskId === taskId)
           : allRequests;
+        const requests = filtered.map((r, i) => ({
+          ...r,
+          diffWithPrev: i > 0 ? buildDebugRequestDiff(filtered[i - 1]!, r) : null,
+        }));
         const taskLayers = taskId ? runner.getStructuredContext(taskId) : [];
         const view = runner.getDebugContextView(key, taskId);
         return json(res, 200, { agentKey: key, taskId: taskId ?? null, requests, taskLayers, view });

@@ -354,6 +354,13 @@ export function createFakeModelStreamer(): (req: ModelRequest) => AsyncGenerator
       return;
     }
 
+    if (lastUser.startsWith("[显式补充指令]\n")) {
+      const text = `已根据补充信息完成任务：${lastUser.slice("[显式补充指令]\n".length)}`;
+      yield { type: "text_delta", delta: text };
+      yield { type: "completed", text, toolCalls: [] };
+      return;
+    }
+
     if (lastTool) {
       const text = `已根据补充信息完成任务：${lastTool.content}`;
       yield { type: "text_delta", delta: text };

@@ -139,6 +139,29 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: 'task.inspect',
+    description: 'Inspect the live execution state, owner, idle duration, recent trace steps, and checkpoints of a managed task and its implicit executor.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'task.resume',
+    description: 'Resume or push a stalled, stopped, or interrupted task along its existing checkpoint path, optionally with new guidance.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        guidance: { type: 'string' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
     name: 'comm.send',
     description: 'Send a task-mounted or general message to another agent with delivery receipt.',
     parameters: {

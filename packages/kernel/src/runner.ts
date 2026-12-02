@@ -32,6 +32,10 @@ import { WorkspaceStore } from './workspace-store.js';
 import type {
   BrainRole,
   CheckpointData,
+  DebugRequestDiff,
+  ExplicitAgentState,
+  ExplicitInterruptKind,
+  ExplicitRecoveryReport,
   JournalEntry,
   MemoryCandidate,
   ModelEndpointConfig,
@@ -63,9 +67,42 @@ export interface TaskRunnerOptions {
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>> & { readonly default: ModelEndpointConfig };
   readonly maxConcurrent?: number;
   readonly retryBaseDelayMs?: number;
+  readonly idleThresholdMs?: number;
   readonly sandbox?: SandboxConfig;
   readonly modelStreamer?: ModelStreamer;
   readonly autoCreatorReview?: boolean;
+}
+
+export function buildDebugRequestDiff(prevEntry: JournalEntry, currEntry: JournalEntry): DebugRequestDiff {
+  const pData = (prevEntry?.data ?? {}) as Record<string, unknown>;
+  const cData = (currEntry?.data ?? {}) as Record<string, unknown>;
+  const prevReqId = String(pData.requestId ?? `seq-${prevEntry?.seq ?? 0}`);
+  const currReqId = String(cData.requestId ?? `seq-${currEntry?.seq ?? 0}`);
+  const toLines = (d: Record<string, unknown>): string[] => {
+    const reqObj = d.request as { messages?: readonly { role?: string; content?: string }[] } | undefined;
+    if (reqObj && Array.isArray(reqObj.messages)) {
+      return reqObj.messages.map((m, i) => `[#${i + 1} ${String(m.role ?? '')}] ${String(m.content ?? '').slice(0, 200)}`);
+    }
+    const layers = Array.isArray(d.layers) ? (d.layers as Array<{ order?: number; role?: string; content?: string }>) : [];
+    return layers.map((l, i) => `[#${l.order ?? i + 1} ${String(l.role ?? '')}] ${String(l.content ?? '').slice(0, 200)}`);
+  };
+  const prevLines = toLines(pData);
+  const currLines = toLines(cData);
+  const prevSet = new Set(prevLines);
+  const currSet = new Set(currLines);
+  const added = currLines.filter((l) => !prevSet.has(l));
+  const removed = prevLines.filter((l) => !currSet.has(l));
+  const changed: string[] = [];
+  const pResp = typeof (pData.response as { text?: unknown } | undefined)?.text === 'string'
+    ? String((pData.response as { text: string }).text)
+    : String(pData.response ?? '');
+  const cResp = typeof (cData.response as { text?: unknown } | undefined)?.text === 'string'
+    ? String((cData.response as { text: string }).text)
+    : String(cData.response ?? '');
+  if (pResp !== cResp) {
+    changed.push(`response: ${pResp.slice(0, 80)} -> ${cResp.slice(0, 80)}`);
+  }
+  return { prevRequestId: prevReqId, currRequestId: currReqId, added, removed, changed };
 }
 
 export type TaskListener = (entry: JournalEntry) => void;
@@ -115,6 +152,10 @@ export class TaskRunner {
   private readonly memoryRunning = new Set<string>();
   private readonly maxConcurrent: number;
   private readonly autoCreatorReview: boolean;
+  private readonly idleThresholdMs: number;
+  private readonly explicitStates = new Map<string, ExplicitAgentState>();
+  private readonly agentRequestSeqs = new Map<string, number>();
+  private readonly interruptCooldown = new Map<string, number>();
   private readonly startedAt = Date.now();
   private readonly chatFilePath: string;
 
@@ -124,7 +165,144 @@ export class TaskRunner {
     this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
     this.autoCreatorReview = options.autoCreatorReview !== false;
+    this.idleThresholdMs = options.idleThresholdMs ?? 120_000;
     this.recoverInterruptedTasks();
+  }
+
+  getExplicitAgentState(agentKey: string): ExplicitAgentState {
+    const existing = this.explicitStates.get(agentKey);
+    if (existing) return existing;
+    const found = this.workspaces.findAgent(agentKey);
+    return found?.agent.live ? 'IDLE_LISTENING' : 'DORMANT';
+  }
+
+  private setExplicitState(agentKey: string | undefined, state: ExplicitAgentState): void {
+    if (!agentKey) return;
+    const found = this.workspaces.findAgent(agentKey);
+    const role = found?.agent.role;
+    if (role !== 'explicit' && role !== 'ceo' && !agentKey.endsWith(':explicit') && !agentKey.endsWith(':ceo')) return;
+    this.explicitStates.set(agentKey, state);
+  }
+
+  private nextDebugRequestId(agentKey?: string): { readonly requestId: string; readonly agentSeq: number } {
+    const k = agentKey ?? 'default';
+    const next = (this.agentRequestSeqs.get(k) ?? 0) + 1;
+    this.agentRequestSeqs.set(k, next);
+    return { requestId: `req-${randomUUID().slice(0, 8)}`, agentSeq: next };
+  }
+
+  async runExplicitRecoveryAudit(explicitKey: string, trigger = 'resume'): Promise<ExplicitRecoveryReport> {
+    this.setExplicitState(explicitKey, 'RECOVERING');
+    const managed = [...this.tasks.values()].filter(
+      (t) =>
+        t.stage !== 'closed' &&
+        (t.creatorId === explicitKey || t.managerId === explicitKey || t.proxyAgent === explicitKey || t.agentKey === explicitKey),
+    );
+    const auditedTaskIds: string[] = [];
+    const resumedTaskIds: string[] = [];
+    const waitingTaskIds: string[] = [];
+    const blockedTaskIds: string[] = [];
+    const reviewTaskIds: string[] = [];
+
+    for (const t of managed) {
+      auditedTaskIds.push(t.taskId);
+      if (t.status === 'waiting' || t.stage === 'waiting_user') {
+        waitingTaskIds.push(t.taskId);
+      } else if (t.status === 'blocked' || t.status === 'failed' || t.stage === 'blocked_escalated') {
+        blockedTaskIds.push(t.taskId);
+      } else if (t.status === 'ready_for_review' || t.stage === 'ready_for_review') {
+        reviewTaskIds.push(t.taskId);
+        if (this.autoCreatorReview && t.creatorId) {
+          void this.runCreatorReviewAndClose(t.taskId);
+        }
+      } else if (t.status === 'stopped' || (!this.active.has(t.taskId) && !this.queue.includes(t.taskId) && (t.status === 'running' || t.status === 'queued'))) {
+        this.resumeTask(t.taskId);
+        resumedTaskIds.push(t.taskId);
+      }
+    }
+
+    const summary = [
+      `[恢复审视报告 · ${trigger}]`,
+      `- 已核对未关闭任务：${auditedTaskIds.length} 条`,
+      `- 已原路恢复执行：${resumedTaskIds.length > 0 ? resumedTaskIds.join(', ') : '无'}`,
+      `- 待用户补充（waiting）：${waitingTaskIds.length > 0 ? waitingTaskIds.join(', ') : '无'}`,
+      `- 受阻待协调（blocked）：${blockedTaskIds.length > 0 ? blockedTaskIds.join(', ') : '无'}`,
+      `- 待验收关闭（ready_for_review）：${reviewTaskIds.length > 0 ? reviewTaskIds.join(', ') : '无'}`,
+    ].join('\n');
+
+    this.appendChat('assistant', summary, { isRecoveryReport: true }, explicitKey);
+    if (waitingTaskIds.length > 0) this.setExplicitState(explicitKey, 'WAITING_USER');
+    else if (resumedTaskIds.length > 0 || blockedTaskIds.length > 0) this.setExplicitState(explicitKey, 'SUPERVISING');
+    else if (reviewTaskIds.length > 0) this.setExplicitState(explicitKey, 'REVIEWING');
+    else this.setExplicitState(explicitKey, 'IDLE_LISTENING');
+
+    return {
+      trigger,
+      explicitKey,
+      auditedTaskIds,
+      resumedTaskIds,
+      waitingTaskIds,
+      blockedTaskIds,
+      reviewTaskIds,
+      summary,
+    };
+  }
+
+  async triggerExplicitInterrupt(
+    explicitKey: string,
+    event: { readonly kind: ExplicitInterruptKind; readonly taskId: string; readonly detail: string },
+  ): Promise<void> {
+    const dedupKey = `${explicitKey}:${event.taskId}:${event.kind}`;
+    const now = Date.now();
+    const lastTs = this.interruptCooldown.get(dedupKey) ?? 0;
+    if (now - lastTs < 15_000) return;
+    this.interruptCooldown.set(dedupKey, now);
+
+    this.store.append(this.workspaces.inboxPath(explicitKey), 'explicit.interrupt', {
+      taskId: event.taskId,
+      interruptKind: event.kind,
+      detail: event.detail,
+      ts: new Date(now).toISOString(),
+    });
+    this.setExplicitState(explicitKey, 'SUPERVISING');
+
+    const snap = this.tasks.get(event.taskId);
+    if (!snap || snap.stage === 'closed' || !this.options.modelStreamer) return;
+
+    const found = this.workspaces.findAgent(explicitKey);
+    const ep = this.options.endpoints.interaction ?? this.options.endpoints.default;
+    const scope = new ResourceScope();
+    const sysPrompt = AGENT_TEMPLATE_TABLE.explicit.rolePrompt;
+    const prompt = `[SUPERVISION_INTERRUPT · ${event.kind}]\n你负责的任务 ${event.taskId}（${snap.title}）触发了监督中断：${event.detail}\n\n请先调用 task.inspect(taskId="${event.taskId}") 查看隐式执行者当前状态与最近步骤：\n- 若可自主推动或原路恢复，请调用 task.resume(taskId="${event.taskId}", guidance="...") 或 task.handoff；\n- 若必须由用户决策或补充信息，请调用 ask.user 询问用户。`;
+    try {
+      await this.runAgentTurn({
+        agentKey: explicitKey,
+        role: found?.agent.role ?? 'explicit',
+        endpoint: ep,
+        systemPrompt: sysPrompt,
+        initialMessages: [
+          { role: 'system', content: `${SHARED_AGENT_BASE_PROMPT}\n\n${sysPrompt}` },
+          { role: 'user', content: prompt },
+        ],
+        allowedTools: found?.agent.allowedTools ?? AGENT_TEMPLATE_TABLE.explicit.allowedTools,
+        workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+        taskId: event.taskId,
+        projectId: snap.projectId ?? found?.project.id,
+        scope,
+        onAskUser: (_call, pendingAsk) => {
+          const updated = this.transitionToWaitingUser(event.taskId, { ...pendingAsk, askedBy: explicitKey }, explicitKey);
+          this.appendChat('assistant', pendingAsk.question, { taskId: event.taskId, pendingAsk: updated.pendingAsk }, explicitKey);
+          this.setExplicitState(explicitKey, 'WAITING_USER');
+        },
+      });
+    } catch {
+      // Supervision turn failure must not crash caller
+    } finally {
+      await scope.abortAndDispose('explicit_interrupt_done');
+      if (this.getExplicitAgentState(explicitKey) === 'SUPERVISING') {
+        this.setExplicitState(explicitKey, 'IDLE_LISTENING');
+      }
+    }
   }
 
   /**
@@ -697,8 +875,20 @@ export class TaskRunner {
 
     const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
     const agentRole = agentKey ? (this.workspaces.findAgent(agentKey)?.agent.role ?? 'explicit') : 'explicit';
+    this.setExplicitState(agentKey, 'INTAKING');
     const sessionCkpts = this.buildSessionCheckpointSummary(agentKey);
     const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake', sessionCkpts);
+    const managedTasks = this.listTasks(projectId)
+      .filter((t) => t.creatorId === agentKey || t.managerId === agentKey || t.agentKey === agentKey)
+      .slice(0, 12)
+      .map((t) => ({
+        taskId: t.taskId,
+        title: t.title,
+        status: t.status,
+        stage: t.stage,
+        currentOwner: t.currentOwner,
+        summary: t.checkpoint?.summary,
+      }));
     const historyMessages = priorHistory.flatMap((e) => {
       if ((e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string') {
         return [{ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }];
@@ -717,19 +907,35 @@ export class TaskRunner {
             endpoint,
             systemPrompt: intakePrompt,
             historyMessages,
+            managedTasks,
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
           });
+          const reqMeta = this.nextDebugRequestId(agentKey);
+          const layers = [
+            { order: 1, layer: '系统与会话检查点提示词', role: 'system', content: intakePrompt },
+            { order: 2, layer: '近期会话历史', role: 'history', content: historyMessages.map((m) => `${m.role}: ${m.content}`).join('\n') || '（无历史）' },
+            { order: 3, layer: '当前用户输入', role: 'user', content: text },
+          ];
           this.store.append(this.agentDebugTracePath(agentKey), 'debug.exchange', {
+            requestId: reqMeta.requestId,
+            agentSeq: reqMeta.agentSeq,
+            agentKey: agentKey ?? null,
             phase: 'intake',
             model: endpoint.model,
             protocol: endpoint.protocol,
-            layers: [
-              { order: 1, layer: '系统与会话检查点提示词', role: 'system', content: intakePrompt },
-              { order: 2, layer: '近期会话历史', role: 'history', content: historyMessages.map((m) => `${m.role}: ${m.content}`).join('\n') || '（无历史）' },
-              { order: 3, layer: '当前用户输入', role: 'user', content: text },
-            ],
-            response: JSON.stringify(d, null, 2),
+            layers,
+            request: {
+              systemPrompt: intakePrompt,
+              rolePrompt: intakePrompt,
+              tools: [],
+              checkpoints: [],
+              messages: [...historyMessages, { role: 'user', content: text }],
+            },
+            response: {
+              text: JSON.stringify(d, null, 2),
+              toolCalls: [],
+            },
           });
           return d;
         } catch (err) {
@@ -741,6 +947,31 @@ export class TaskRunner {
       },
       { maxRetries: 3, baseDelayMs: 500, signal: new AbortController().signal },
     );
+
+    if (decision.kind === 'route_task') {
+      const target = this.tasks.get(decision.taskId);
+      if (target) {
+        if (decision.action === 'steer' && this.active.has(target.taskId)) {
+          await this.stop(target.taskId, 'steered');
+        }
+        const updated = this.appendInput(target.taskId, decision.directive, {
+          rawUserText: text,
+          comprehendedBy: agentKey,
+        });
+        this.setExplicitState(agentKey, 'SUPERVISING');
+        this.appendChat(
+          'system',
+          `已将输入关联到任务 ${target.taskId}（${target.title}）继续推进`,
+          { taskId: target.taskId },
+          agentKey,
+        );
+        return {
+          interactionId,
+          decision: { kind: 'resumed', taskId: target.taskId },
+          task: this.projectTask(updated),
+        };
+      }
+    }
 
     if (decision.kind === 'dispatch') {
       const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
@@ -819,7 +1050,10 @@ export class TaskRunner {
       return { interactionId, decision, task };
     }
 
-    this.appendChat('assistant', decision.answer, undefined, agentKey);
+    const replyText = decision.kind === 'answer' ? decision.answer : `未找到目标任务 ${decision.taskId}`;
+    this.setExplicitState(agentKey, 'REPORTING');
+    this.appendChat('assistant', replyText, undefined, agentKey);
+    this.setExplicitState(agentKey, 'IDLE_LISTENING');
     return { interactionId, decision };
   }
 
@@ -1604,6 +1838,49 @@ export class TaskRunner {
       };
     }
 
+    if (toolName === 'task.inspect') {
+      const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
+      const snap = targetTaskId ? this.getTask(targetTaskId) : undefined;
+      if (!snap) throw new Error(`unknown task: ${targetTaskId}`);
+      const updatedMs = Date.parse(snap.updatedAt || snap.createdAt) || Date.now();
+      const idleMs = Math.max(0, Date.now() - updatedMs);
+      const recentSteps = this.getTaskSteps(targetTaskId).slice(-8);
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({
+          taskId: snap.taskId,
+          title: snap.title,
+          status: snap.status,
+          stage: snap.stage,
+          semanticStage: snap.semanticStage,
+          currentOwner: snap.currentOwner,
+          agentKey: snap.agentKey,
+          ownerEpoch: snap.ownerEpoch,
+          active: this.active.has(targetTaskId),
+          queued: this.queue.includes(targetTaskId),
+          idleMs,
+          stalled: snap.status === 'running' && !this.active.has(targetTaskId) ? true : idleMs >= this.idleThresholdMs,
+          checkpointCount: snap.checkpoints?.length ?? (snap.checkpoint ? 1 : 0),
+          recentSteps,
+        }),
+      };
+    }
+
+    if (toolName === 'task.resume') {
+      const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
+      if (!targetTaskId) throw new Error('taskId is required for task.resume');
+      const guidance = typeof args.guidance === 'string' && args.guidance.trim() ? args.guidance.trim() : undefined;
+      const resumed = this.resumeTask(targetTaskId, guidance);
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ taskId: resumed.taskId, status: resumed.status, stage: resumed.stage, currentOwner: resumed.currentOwner }),
+      };
+    }
+
     if (toolName === 'comm.send') {
       const res = sendAgentMessage({
         store: this.store,
@@ -2281,7 +2558,8 @@ export class TaskRunner {
 
     const ownerKey = snap.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap.agentKey;
     const execRole = ownerKey ? (this.workspaces.findAgent(ownerKey)?.agent.role ?? 'implicit') : 'implicit';
-    const sessionCtx = this.buildSessionCheckpointSummary(ownerKey, taskId);
+    const isExplicitContext = execRole === 'explicit' || execRole === 'ceo';
+    const sessionCtx = isExplicitContext ? this.buildSessionCheckpointSummary(ownerKey, taskId) : undefined;
     const extraParts = [
       ...(sessionCtx ? [sessionCtx] : []),
       ...(checkpointLines.length > 0 ? [checkpointLines.join('\n')] : []),
@@ -2331,15 +2609,17 @@ export class TaskRunner {
       } else if (entry.kind === 'tool.result' && typeof entry.data.callId === 'string') {
         messages.push({ role: 'tool', toolCallId: entry.data.callId, content: String(entry.data.output ?? '') });
       } else if (entry.kind === 'task.waiting' && typeof entry.data.question === 'string') {
-        const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';
-        messages.push({ role: 'assistant', content: '', toolCalls: [{ callId, name: 'ask.user', arguments: { question: entry.data.question } }] });
+        if (isExplicitContext) {
+          const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';
+          messages.push({ role: 'assistant', content: '', toolCalls: [{ callId, name: 'ask.user', arguments: { question: entry.data.question } }] });
+        }
       } else if (entry.kind === 'task.input' && typeof entry.data.text === 'string') {
-        const prevAsk = [...messages].reverse().find((m) => m.toolCalls?.some((c) => c.name === 'ask.user'));
+        const prevAsk = isExplicitContext ? [...messages].reverse().find((m) => m.toolCalls?.some((c) => c.name === 'ask.user')) : undefined;
         const askCall = prevAsk?.toolCalls?.find((c) => c.name === 'ask.user');
         if (askCall) {
           messages.push({ role: 'tool', toolCallId: askCall.callId, content: entry.data.text });
         } else {
-          messages.push({ role: 'user', content: entry.data.text });
+          messages.push({ role: 'user', content: `[显式补充指令]\n${entry.data.text}` });
         }
       }
     }
@@ -2391,6 +2671,7 @@ export class TaskRunner {
       this.activeModelCalls.delete(ctx.taskId);
     }
     const snapAgentKey = debugAgentKey ?? this.tasks.get(ctx.taskId)?.agentKey;
+    const reqMeta = this.nextDebugRequestId(snapAgentKey);
     const reqLayers = req.messages.map((m, idx) => ({
       order: idx + 1,
       layer: m.role === 'system' ? '系统与上下文层' : m.role === 'tool' ? `工具返回 (${m.toolCallId ?? ''})` : m.role === 'assistant' ? '模型轮次/工具调用' : '用户输入',
@@ -2398,13 +2679,39 @@ export class TaskRunner {
       content: m.content || JSON.stringify(m.toolCalls ?? []),
     }));
     const respSummary = [text, ...(toolCalls.length > 0 ? [`toolCalls: ${JSON.stringify(toolCalls)}`] : [])].filter(Boolean).join('\n');
+    const snapForDebug = this.tasks.get(ctx.taskId);
+    const debugTools = (req.tools ?? []).map((t) => ({ name: t.name, description: t.description }));
+    const debugCheckpoints = (snapForDebug?.checkpoints ?? (snapForDebug?.checkpoint ? [snapForDebug.checkpoint] : [])).map((c) => ({
+      checkpointId: c.checkpointId,
+      outcome: c.outcome,
+      summary: c.compressed?.summary ?? c.summary,
+    }));
     this.store.append(this.agentDebugTracePath(snapAgentKey), 'debug.exchange', {
+      requestId: reqMeta.requestId,
+      agentSeq: reqMeta.agentSeq,
+      agentKey: snapAgentKey ?? null,
       phase: 'execution',
       taskId: ctx.taskId,
       model: req.endpoint.model,
       protocol: req.endpoint.protocol,
       layers: reqLayers,
-      response: respSummary || '（空响应）',
+      request: {
+        systemPrompt: req.messages[0]?.content ?? '',
+        rolePrompt: req.messages[0]?.content ?? '',
+        tools: debugTools,
+        checkpoints: debugCheckpoints,
+        messages: req.messages.slice(1).map((m) => ({
+          role: m.role,
+          content: m.content,
+          ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+          ...(m.toolCalls ? { toolCalls: m.toolCalls } : {}),
+        })),
+      },
+      response: {
+        text: text || '',
+        toolCalls,
+        summary: respSummary || '（空响应）',
+      },
     });
     return { text, toolCalls };
   }
@@ -2476,7 +2783,9 @@ export class TaskRunner {
             { role: 'system', content: sysPrompt },
             { role: 'user', content: `执行周期巡检（项目=${project.name}，待跟进任务=${pendingTasks.length}，待审记忆=${pendingMemories.length}）` },
           ],
-          allowedTools: ['board.read', 'comm.inbox', 'turn.end'],
+          allowedTools: agent.role === 'explicit' || agent.role === 'ceo'
+            ? ['task.inspect', 'task.resume', 'task.handoff', 'ask.user', 'board.read', 'comm.inbox', 'turn.end']
+            : ['board.read', 'comm.inbox', 'turn.end'],
           workspaceRoot: project.cwd,
           projectId: project.id,
           scope,
@@ -2525,6 +2834,11 @@ export class TaskRunner {
             reason: ckpt.summary,
           });
           this.refresh(taskId);
+          void this.triggerExplicitInterrupt(explicitOwner, {
+            kind: ckpt.outcome === 'failed' ? 'error' : 'blocked',
+            taskId,
+            detail: ckpt.summary,
+          });
         }
 
         const diag = analyzeTaskBlocker(this.tasks.get(taskId)!);

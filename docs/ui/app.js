@@ -34,6 +34,8 @@ const state = {
   pillStickToBottom: true,
   sessionStickToBottom: true,
   debugStickToBottom: true,
+  debugReqIndex: null,
+  debugShowDiff: false,
   waitingDrafts: new Map(),
   debug: true,
   activePanel: null,
@@ -859,8 +861,20 @@ async function renderDebugPane(agent, taskId) {
   if (!debugPaneEl || !state.debug) return;
   if (!debugPaneEl.dataset.scrollBound) {
     debugPaneEl.dataset.scrollBound = '1';
+    debugPaneEl.setAttribute('tabindex', '0');
     debugPaneEl.addEventListener('scroll', () => {
       state.debugStickToBottom = (debugPaneEl.scrollHeight - debugPaneEl.scrollTop - debugPaneEl.clientHeight) < 60;
+    });
+    debugPaneEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        const total = Number(debugPaneEl.dataset.reqTotal || '0');
+        if (total <= 0) return;
+        const cur = state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1);
+        state.debugReqIndex = ev.key === 'ArrowUp' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
+        const sel = findCurrentSelection();
+        if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
+      }
     });
   }
   const prevDebugScroll = debugPaneEl.scrollTop;
@@ -870,7 +884,33 @@ async function renderDebugPane(agent, taskId) {
   const data = await fetch(`/api/agents/${encodeURIComponent(ctxAgentKey)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
   if (!data?.view) return;
   const { staticSections, checkpoints, failedAttempts, liveTurn } = data.view;
-  const latestReq = Array.isArray(data.requests) ? data.requests.at(-1)?.data : null;
+  const reqList = Array.isArray(data.requests) ? data.requests : [];
+  debugPaneEl.dataset.reqTotal = String(reqList.length);
+  const reqIdx = reqList.length > 0
+    ? (state.debugReqIndex === null ? reqList.length - 1 : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
+    : -1;
+  const activeReqItem = reqIdx >= 0 ? reqList[reqIdx] : null;
+  const activeReqData = activeReqItem?.data || null;
+  const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '无请求');
+  const reqStruct = activeReqData?.request || null;
+  const respStruct = activeReqData?.response || null;
+  const respText = typeof respStruct === 'string'
+    ? respStruct
+    : [respStruct?.text || '', ...(Array.isArray(respStruct?.toolCalls) && respStruct.toolCalls.length > 0 ? [`toolCalls: ${JSON.stringify(respStruct.toolCalls, null, 2)}`] : [])].filter(Boolean).join('\n');
+  const reqMsgsText = Array.isArray(reqStruct?.messages)
+    ? reqStruct.messages.map((m, i) => `#${i + 1} [${m.role}] ${m.content || JSON.stringify(m.toolCalls || [])}`).join('\n')
+    : '';
+  const diffObj = activeReqItem?.diffWithPrev || null;
+  const diffHtml = state.debugShowDiff && diffObj
+    ? `<div class="debug-entry">
+        <div><strong>上下文 Diff (${esc(diffObj.prevRequestId)} → ${esc(diffObj.currRequestId)})</strong></div>
+        <div class="diff-block">${[
+          ...(diffObj.added || []).map((l) => `<span class="diff-add">+ ${esc(l)}</span>`),
+          ...(diffObj.removed || []).map((l) => `<span class="diff-del">- ${esc(l)}</span>`),
+          ...(diffObj.changed || []).map((l) => `<span class="diff-ctx">~ ${esc(l)}</span>`),
+        ].join('') || '<span class="diff-ctx">无上下文变化</span>'}</div>
+      </div>`
+    : '';
   const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const ckptHtml = checkpoints.length > 0
     ? checkpoints.map((c) => `
@@ -892,9 +932,20 @@ async function renderDebugPane(agent, taskId) {
   const liveText = liveTurn.length > 0
     ? liveTurn.map((m) => `[${m.role}] ${m.content}`).join('\n')
     : '当前轮次尚未产生中间消息';
-  const focusLabel = taskObj ? `${taskObj.title.slice(0, 18)}${taskObj.title.length > 18 ? '…' : ''} (${taskId})` : agent.name;
+  const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${taskId})` : agent.name;
   debugPaneEl.innerHTML = `
     <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(taskId || '')}">${esc(focusLabel)}</span></div>
+    ${reqList.length > 0 ? `
+      <div class="debug-nav-bar" style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;margin-bottom:6px;">
+        <span>请求 ${reqIdx + 1}/${reqList.length} · <code>${esc(reqIdLabel)}</code></span>
+        <span style="display:flex;gap:4px;">
+          <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一条</button>
+          <button type="button" class="subtle-btn" data-debug-nav="next" ${reqIdx >= reqList.length - 1 ? 'disabled' : ''}>↓ 下一条</button>
+          <button type="button" class="subtle-btn" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}</button>
+        </span>
+      </div>
+    ` : ''}
+    ${diffHtml}
     <div class="debug-section-title">固定提示词与工具（默认折叠）</div>
     <details class="debug-fold"><summary>系统提示词</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
     <details class="debug-fold"><summary>角色提示词</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
@@ -906,7 +957,10 @@ async function renderDebugPane(agent, taskId) {
     <div class="debug-entry live">
       <div><strong>当前活动轮次（${liveTurn.length} 条）</strong></div>
       <pre style="margin:4px 0 0 0;white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:200px;overflow-y:auto;">${esc(liveText)}</pre>
-      ${latestReq ? `<details class="debug-fold" style="margin-top:6px;"><summary>最新请求与响应（${esc(latestReq.phase || 'execution')}）</summary><pre>${esc(latestReq.response || '')}</pre></details>` : ''}
+      ${activeReqData ? `
+        <details class="debug-fold" style="margin-top:6px;"><summary>Request 结构（${esc(activeReqData.phase || 'execution')} · ${esc(reqIdLabel)}）</summary><pre>${esc(reqMsgsText || JSON.stringify(activeReqData.layers || [], null, 2))}</pre></details>
+        <details class="debug-fold" style="margin-top:4px;"><summary>Response 结构（${esc(reqIdLabel)}）</summary><pre>${esc(respText || '（空响应）')}</pre></details>
+      ` : ''}
     </div>
   `;
   debugPaneEl.scrollTop = state.debugStickToBottom ? debugPaneEl.scrollHeight : prevDebugScroll;
@@ -1321,6 +1375,25 @@ document.addEventListener('submit', async (e) => {
 });
 
 document.addEventListener('click', async (e) => {
+  const debugNavBtn = e.target.closest('button[data-debug-nav]');
+  if (debugNavBtn) {
+    const dir = debugNavBtn.getAttribute('data-debug-nav');
+    const total = Number(debugPaneEl?.dataset.reqTotal || '0');
+    if (total > 0) {
+      const cur = state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1);
+      state.debugReqIndex = dir === 'prev' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
+    }
+    return;
+  }
+  const debugDiffBtn = e.target.closest('button[data-debug-diff-toggle]');
+  if (debugDiffBtn) {
+    state.debugShowDiff = !state.debugShowDiff;
+    const sel = findCurrentSelection();
+    if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
+    return;
+  }
   const askOptBtn = e.target.closest('button[data-ask-opt][data-ask-task]');
   if (askOptBtn) {
     const tid = askOptBtn.getAttribute('data-ask-task');
