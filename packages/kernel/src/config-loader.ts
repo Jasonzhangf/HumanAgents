@@ -93,7 +93,7 @@ export function resolveKernelConfig(overrides?: {
 
   let port = 10086;
   let host = '127.0.0.1';
-  let maxConcurrentTasks = 4;
+  let maxConcurrentTasks = 8;
   let sandboxMode: SandboxMode = 'unrestricted';
   let sandboxNetwork = true;
   let sandboxAllowEnvKeys: string[] = [];

@@ -411,8 +411,12 @@ export class TaskRunner {
     const isQueuedInQueue = this.queue.includes(taskId) && !this.active.has(taskId);
     if ((snap.status === 'queued' || isQueuedInQueue) && this.active.size > 0) {
       const ownerKey = snap.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap.agentKey;
-      const activeSnaps = [...this.active].map((id) => this.tasks.get(id)).filter((t): t is TaskSnapshot => Boolean(t));
-      const blocker = activeSnaps.find((t) => (t.currentOwner && t.currentOwner !== 'user' ? t.currentOwner : t.agentKey) === ownerKey) ?? activeSnaps[0];
+      const activeSnaps = [...this.active]
+        .map((id) => this.tasks.get(id))
+        .filter((t): t is TaskSnapshot => Boolean(t && t.status !== 'waiting'));
+      const blocker =
+        activeSnaps.find((t) => (t.currentOwner && t.currentOwner !== 'user' ? t.currentOwner : t.agentKey) === ownerKey) ??
+        activeSnaps[0];
       if (blocker) return `排队中（等待「${blocker.title.slice(0, 14)}」完成）`;
     }
     return toSemanticStage(snap.status, this.phases.get(taskId), snap.stage);
@@ -940,6 +944,33 @@ export class TaskRunner {
     }
 
     this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
+
+    // Direct follow-up conversation inside a specific Implicit Runtime (1 runtime = 1 task, append to same taskId).
+    if (agentKey && agentKey.endsWith(':implicit') && options?.taskId) {
+      const target = this.tasks.get(options.taskId);
+      if (target) {
+        const isTerminal =
+          target.status === 'succeeded' || target.status === 'stopped' || target.status === 'failed' || target.stage === 'closed';
+        const updated = this.appendInput(target.taskId, text, {
+          rawUserText: text,
+          comprehendedBy: agentKey,
+          reviveHistorical: isTerminal,
+        });
+        this.appendChat(
+          'system',
+          isTerminal
+            ? `已在当前隐式 Runtime 唤醒任务 ${target.taskId} 并追加指令继续执行`
+            : `已在当前隐式 Runtime 向任务 ${target.taskId} 追加指令`,
+          { taskId: target.taskId },
+          agentKey,
+        );
+        return {
+          interactionId,
+          decision: { kind: 'resumed', taskId: target.taskId },
+          task: this.projectTask(updated),
+        };
+      }
+    }
 
     const activeTask = this.findActiveTaskForAgent(agentKey);
     if (activeTask && options?.mode === 'steer') {
@@ -1814,10 +1845,12 @@ export class TaskRunner {
       const nextIdx = this.queue.findIndex((id) => {
         const snap = this.tasks.get(id);
         const ownerKey = snap?.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap?.agentKey;
-        if (!ownerKey) return true;
+        // Implicit Agents support multiple concurrent runtimes per CWD (1 runtime = 1 task, bounded by maxConcurrent).
+        if (!ownerKey || ownerKey.endsWith(':implicit')) return true;
         for (const activeId of this.active) {
           const activeSnap = this.tasks.get(activeId);
-          const activeOwner = activeSnap?.currentOwner && activeSnap.currentOwner !== 'user' ? activeSnap.currentOwner : activeSnap?.agentKey;
+          if (!activeSnap || activeSnap.status === 'waiting') continue;
+          const activeOwner = activeSnap.currentOwner && activeSnap.currentOwner !== 'user' ? activeSnap.currentOwner : activeSnap.agentKey;
           if (activeOwner === ownerKey) return false;
         }
         return true;

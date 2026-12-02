@@ -468,3 +468,73 @@ test('Gate 8 (gate-intake-hallucinated-task-fallback): nonexistent route_task UU
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Gate 9 (gate-implicit-multi-runtime-and-followup): same-CWD implicit tasks run concurrently across multiple runtimes and support direct same-task follow-up', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-multi-rt-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-multi-rt-ws-'));
+  try {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      maxConcurrent: 4,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: async function* (req) {
+        const sys = req.messages[0]?.content ?? '';
+        if (sys.includes('JSON ONLY')) {
+          const userText = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+          yield {
+            type: 'completed',
+            text: JSON.stringify({ kind: 'dispatch', title: userText.slice(0, 20), directive: userText }),
+            toolCalls: [],
+          };
+          return;
+        }
+        inFlight += 1;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
+        await new Promise((r) => setTimeout(r, 80));
+        inFlight -= 1;
+        const call = {
+          callId: `end-${Math.random().toString(36).slice(2, 6)}`,
+          name: 'turn.end',
+          arguments: { outcome: 'succeeded', summary: '隐式并发任务完成', userSummary: '已完成' },
+        };
+        yield { type: 'tool_call', call };
+        yield { type: 'completed', text: '', toolCalls: [call] };
+      },
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'multi-rt-proj', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const explicitKey = `${proj.id}:explicit`;
+    const implicitKey = `${proj.id}:implicit`;
+
+    // Dispatch 2 independent tasks to the same project's Implicit Agent -> must run concurrently in 2 runtimes!
+    const [r1, r2] = await Promise.all([
+      runner.receiveExplicitInput('执行任务一', { agentKey: explicitKey }),
+      runner.receiveExplicitInput('执行任务二', { agentKey: explicitKey }),
+    ]);
+    const t1 = r1.task!.taskId;
+    const t2 = r2.task!.taskId;
+    assert.notEqual(t1, t2);
+    for (let i = 0; i < 60; i += 1) {
+      if (runner.getTask(t1)?.status === 'succeeded' && runner.getTask(t2)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(peakInFlight >= 2, `expected >= 2 concurrent implicit runtimes, got peak=${peakInFlight}`);
+
+    // Follow-up conversation directly inside Implicit Runtime for t1 -> appends to SAME taskId!
+    const follow = await runner.receiveExplicitInput('在任务一上继续补充细节', { agentKey: implicitKey, taskId: t1 });
+    assert.equal(follow.decision.kind, 'resumed');
+    assert.equal(follow.task?.taskId, t1);
+    for (let i = 0; i < 60; i += 1) {
+      const snap = runner.getTask(t1);
+      if (snap && snap.status === 'succeeded' && (snap.checkpoints?.length ?? 0) >= 2) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok((runner.getTask(t1)?.checkpoints?.length ?? 0) >= 2, 'follow-up on implicit runtime must commit a 2nd checkpoint on same taskId');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

@@ -25,6 +25,7 @@ const state = {
   workspaces: [],
   messages: [],
   tasks: [],
+  allTasks: [],
   viewMode: 'agent', // 'project' | 'agent' | 'history'
   scopeType: 'workspace', // 'global' | 'workspace'
   projId: null,
@@ -83,11 +84,36 @@ function renderProjectCard(scopeType, p) {
       ${isExpanded ? `
       <div class="agent-stack">
         ${p.agents.map((a) => {
-          const isAct = state.viewMode === 'agent' && state.agentKey === a.key;
+          const isImplicit = a.role === 'implicit' || a.key.endsWith(':implicit');
+          const implicitTasks = isImplicit
+            ? state.allTasks
+                .filter((t) => t.agentKey === a.key || t.currentOwner === a.key)
+                .sort((x, y) => {
+                  const xLive = ['running', 'queued', 'waiting', 'blocked'].includes(x.status) ? 0 : 1;
+                  const yLive = ['running', 'queued', 'waiting', 'blocked'].includes(y.status) ? 0 : 1;
+                  if (xLive !== yLive) return xLive - yLive;
+                  return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
+                })
+            : [];
+          const liveRtCount = implicitTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
+          const statusLabel = isImplicit && liveRtCount > 0 ? `${liveRtCount} 运行中` : (a.live ? '活跃' : '休眠');
+          const nestedRts = isImplicit && implicitTasks.length > 0
+            ? `<div class="implicit-rt-list">${implicitTasks.slice(0, 5).map((rt) => {
+                const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
+                const rtLive = ['running', 'queued'].includes(rt.status);
+                const dotCls = rtLive ? 'rt-dot live' : (rt.status === 'succeeded' ? 'rt-dot ok' : (rt.status === 'blocked' || rt.status === 'failed' ? 'rt-dot err' : 'rt-dot'));
+                return `<button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} (${esc(rt.taskId)})">
+                  <span class="${dotCls}"></span>
+                  <span class="implicit-rt-title">${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''}</span>
+                  <span class="muted">${esc(rt.status === 'running' ? '执行中' : (rt.status === 'queued' ? '排队' : (rt.status === 'succeeded' ? '完成' : rt.status)))}</span>
+                </button>`;
+              }).join('')}</div>`
+            : '';
           return `<button type="button" class="agent-row ${a.live ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
             <span>${esc(a.name)}</span>
-            <span>${a.live ? '活跃' : '休眠'}</span>
-          </button>`;
+            <span>${esc(statusLabel)}</span>
+          </button>${nestedRts}`;
         }).join('')}
         ${historyBtn}
         ${memApprovalBtn}
@@ -300,14 +326,36 @@ function renderChat(agent) {
     if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
   }
-  const taskById = new Map(state.tasks.map((t) => [t.taskId, t]));
+  const isImplicitView = Boolean(agent && (agent.role === 'implicit' || agent.key.endsWith(':implicit')));
+  if (isImplicitView && !state.selectedTaskId && state.tasks.length > 0) {
+    state.selectedTaskId = state.tasks[0].taskId;
+  }
+  const focusedImplicitTask = isImplicitView && state.selectedTaskId
+    ? state.tasks.find((t) => t.taskId === state.selectedTaskId)
+    : null;
+  const visibleTasks = focusedImplicitTask ? [focusedImplicitTask] : state.tasks.slice(0, 12);
+  const visibleMessages = focusedImplicitTask
+    ? state.messages.filter((m) => !m.data?.taskId || m.data.taskId === focusedImplicitTask.taskId)
+    : state.messages;
+  const implicitRtBarHtml = isImplicitView
+    ? `<div class="implicit-rt-bar">
+        <span class="muted">隐式 Runtime（1 Runtime = 1 任务）：</span>
+        ${state.tasks.slice(0, 8).map((rt) => `
+          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
+            ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
+          </button>
+        `).join('')}
+        ${agent.key.endsWith(':implicit') ? `<button type="button" class="subtle-btn" data-select-agent="${esc(agent.key.replace(/:implicit$/, ':explicit'))}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">← 返回显式 Agent</button>` : ''}
+      </div>`
+    : '';
+  const taskById = new Map(visibleTasks.map((t) => [t.taskId, t]));
   const tasksWithSpokenConclusion = new Set(
-    state.messages
+    visibleMessages
       .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
       .map((m) => m.data.taskId),
   );
   const timeline = [
-    ...state.messages.map((m, idx) => {
+    ...visibleMessages.map((m, idx) => {
       let sortMs = Date.parse(m.ts || '') || 0;
       const linkedTask = m.data?.taskId ? taskById.get(m.data.taskId) : null;
       if (linkedTask) {
@@ -326,7 +374,7 @@ function renderChat(agent) {
         html: renderMessageHtml(m),
       };
     }),
-    ...state.tasks.slice(0, 12).map((t, idx) => ({
+    ...visibleTasks.map((t, idx) => ({
       kind: 'task',
       sortMs: Date.parse(t.createdAt || '') || 0,
       order: idx,
@@ -337,7 +385,7 @@ function renderChat(agent) {
     if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
     return a.order - b.order;
   });
-  const itemsHtml = timeline.map((item) => item.html).join('');
+  const itemsHtml = implicitRtBarHtml + timeline.map((item) => item.html).join('');
   const alreadyPersisted = Boolean(
     state.pendingText && state.messages.some(
       (m) => m.data?.role === 'user'
@@ -662,6 +710,7 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
       ${errHtml}
       ${waitingHtml}
       <div class="task-actions">
+        ${t.agentKey && t.agentKey.endsWith(':implicit') && state.agentKey !== t.agentKey ? `<button type="button" class="send-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey)}" data-proj-id="${esc(t.projectId || '')}">进入隐式 Runtime →</button>` : ''}
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
         ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
@@ -1342,12 +1391,14 @@ async function refreshAll() {
     if (agent && !state.agentKey) state.agentKey = agent.key;
 
     const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
-    const [historyRes, liveRes] = await Promise.all([
+    const [historyRes, liveRes, allTasksRes] = await Promise.all([
       fetch(historyUrl).then((r) => r.json()),
       fetch('/api/liveness').then((r) => r.json()),
+      fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] })),
     ]);
     state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
     state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
+    state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : (Array.isArray(allTasksRes) ? allTasksRes : []);
     livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
     renderSidebar();
     renderView();
@@ -1468,10 +1519,15 @@ chatForm.addEventListener('submit', async (e) => {
       await refreshAll();
       return;
     }
+    const isImplicitFocused = Boolean(agent && (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId);
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ input, ...(agent ? { agentKey: agent.key } : {}) }),
+      body: JSON.stringify({
+        input,
+        ...(agent ? { agentKey: agent.key } : {}),
+        ...(isImplicitFocused ? { taskId: state.selectedTaskId } : {}),
+      }),
     });
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -1645,6 +1701,42 @@ document.addEventListener('click', async (e) => {
     renderView();
     return;
   }
+  const jumpImplicitBtn = e.target.closest('[data-jump-implicit-runtime]');
+  if (jumpImplicitBtn) {
+    const targetTaskId = jumpImplicitBtn.getAttribute('data-jump-implicit-runtime');
+    const targetAgentKey = jumpImplicitBtn.getAttribute('data-agent-key');
+    let targetProjId = jumpImplicitBtn.getAttribute('data-proj-id') || '';
+    let targetScope = jumpImplicitBtn.getAttribute('data-scope-type') || 'workspace';
+    if (!targetProjId && targetAgentKey) {
+      for (const p of state.globalProjects) {
+        if (p.agents.some((a) => a.key === targetAgentKey)) {
+          targetProjId = p.id;
+          targetScope = 'global';
+        }
+      }
+      for (const ws of state.workspaces) {
+        for (const p of ws.projects) {
+          if (p.agents.some((a) => a.key === targetAgentKey)) {
+            targetProjId = p.id;
+            targetScope = 'workspace';
+          }
+        }
+      }
+    }
+    if (targetProjId) state.expandedProjIds.add(targetProjId);
+    state.viewMode = 'agent';
+    state.historyScope = null;
+    state.sessionStickToBottom = true;
+    state.debugStickToBottom = true;
+    if (targetAgentKey) state.agentKey = targetAgentKey;
+    if (targetProjId) state.projId = targetProjId;
+    state.scopeType = targetScope;
+    state.selectedTaskId = targetTaskId;
+    state.debugReqIndex = null;
+    sidebarEl.classList.remove('open');
+    void refreshAll();
+    return;
+  }
   const agentBtn = e.target.closest('[data-select-agent]');
   if (agentBtn) {
     state.viewMode = 'agent';
@@ -1797,11 +1889,31 @@ document.addEventListener('click', async (e) => {
   if (!e.target.closest('button, a, input, textarea, select, summary, form')) {
     const focusHolder = e.target.closest('.subtask-row[data-subtask-id], .task-card[data-task-id], .msg[data-task-id]');
     const clickedTid = focusHolder?.getAttribute('data-subtask-id') || focusHolder?.getAttribute('data-task-id');
-    if (clickedTid && clickedTid !== state.selectedTaskId) {
-      state.selectedTaskId = clickedTid;
-      debugSummaryEl.textContent = `Debug · 当前焦点任务 ${clickedTid} 上下文分层就绪`;
-      const { agent } = findCurrentSelection();
-      if (state.debug && agent) void renderDebugPane(agent, clickedTid);
+    if (clickedTid) {
+      const clickedTask = state.tasks.find((t) => t.taskId === clickedTid) || state.allTasks.find((t) => t.taskId === clickedTid);
+      if (
+        e.target.closest('.task-head') &&
+        clickedTask?.agentKey &&
+        clickedTask.agentKey.endsWith(':implicit') &&
+        state.agentKey !== clickedTask.agentKey
+      ) {
+        const targetProjId = clickedTask.projectId || state.projId;
+        if (targetProjId) state.expandedProjIds.add(targetProjId);
+        state.viewMode = 'agent';
+        state.historyScope = null;
+        state.agentKey = clickedTask.agentKey;
+        if (targetProjId) state.projId = targetProjId;
+        state.selectedTaskId = clickedTid;
+        state.debugReqIndex = null;
+        void refreshAll();
+        return;
+      }
+      if (clickedTid !== state.selectedTaskId) {
+        state.selectedTaskId = clickedTid;
+        debugSummaryEl.textContent = `Debug · 当前焦点任务 ${clickedTid} 上下文分层就绪`;
+        const { agent } = findCurrentSelection();
+        if (state.debug && agent) void renderDebugPane(agent, clickedTid);
+      }
     }
   }
 });

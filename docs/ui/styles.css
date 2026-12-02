@@ -454,3 +454,16 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .debug-ckpt-md { margin-top: 6px; max-height: 260px; overflow-y: auto; font-size: 12px; line-height: 1.5; color: var(--text); }
 .debug-ckpt-md h3 { font-size: 11.5px; margin: 6px 0 3px; color: #93c5fd; }
 .debug-ckpt-md p { margin: 2px 0 4px; }
+
+.implicit-rt-list { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; margin: 2px 0 4px; border-left: 1px dashed var(--divider); }
+.implicit-rt-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; background: transparent; border: none; border-radius: 6px; padding: 4px 8px; font-size: 11px; color: var(--muted); cursor: pointer; text-align: left; }
+.implicit-rt-row:hover { background: var(--surface-2); color: var(--text); }
+.implicit-rt-row.active { background: var(--surface-2); color: var(--text); font-weight: 600; }
+.implicit-rt-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.rt-dot.live { background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.7); }
+.rt-dot.ok { background: #22c55e; }
+.rt-dot.err { background: #ef4444; }
+.implicit-rt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--divider); border-radius: 8px; margin-bottom: 8px; font-size: 11.5px; }
+.implicit-rt-bar .active-rt { border-color: #38bdf8; color: #7dd3fc; }
+.task-head { cursor: pointer; }
