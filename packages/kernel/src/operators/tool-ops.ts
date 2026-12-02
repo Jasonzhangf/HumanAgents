@@ -68,7 +68,7 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     },
   },
   {
-    name: 'bash.exec',
+    name: 'shell',
     description: 'Run a shell command in the workspace.',
     parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
   },
@@ -155,10 +155,36 @@ function resolveWorkspacePath(
   return { realRoot, target: realTarget };
 }
 
+export function normalizeToolName(name: string): string {
+  switch (name) {
+    case 'shell':
+    case 'bash':
+    case 'exec_command':
+    case 'bash.exec':
+      return 'bash.exec';
+    case 'read_file':
+    case 'file.read':
+      return 'file.read';
+    case 'write_file':
+    case 'file.write':
+      return 'file.write';
+    case 'edit_file':
+    case 'file.edit':
+      return 'file.edit';
+    case 'grep_search':
+    case 'search_files':
+    case 'code.search':
+      return 'code.search';
+    default:
+      return name;
+  }
+}
+
 export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Promise<ToolResult> {
+  const toolName = normalizeToolName(call.name);
   const args = call.arguments;
   if (typeof args.raw === 'string' && Object.keys(args).length === 1) {
-    const def = CORE_TOOL_DEFINITIONS.find((t) => t.name === call.name);
+    const def = CORE_TOOL_DEFINITIONS.find((t) => normalizeToolName(t.name) === toolName);
     return {
       callId: call.callId,
       name: call.name,
@@ -170,12 +196,13 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
   try {
     let output: string;
     let diff: string | undefined;
-    if (call.name === 'file.read') {
-      const { target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), false, ctx.sandbox?.extraAllowedPaths);
+    const filePathArg = String(args.path ?? args.file_path ?? '');
+    if (toolName === 'file.read') {
+      const { target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, false, ctx.sandbox?.extraAllowedPaths);
       output = await readFile(target, 'utf8');
-    } else if (call.name === 'file.write') {
+    } else if (toolName === 'file.write') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.write');
-      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true, ctx.sandbox?.extraAllowedPaths);
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, true, ctx.sandbox?.extraAllowedPaths);
       await mkdir(dirname(target), { recursive: true });
       const previousContent = existsSync(target) ? await readFile(target, 'utf8').catch(() => '') : '';
       const nextContent = String(args.content ?? '');
@@ -183,25 +210,25 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       const relPath = relative(realRoot, target);
       diff = buildLineDiff(previousContent, nextContent, relPath);
       output = `wrote ${relPath}`;
-    } else if (call.name === 'file.edit') {
+    } else if (toolName === 'file.edit') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.edit');
-      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, String(args.path ?? ''), true, ctx.sandbox?.extraAllowedPaths);
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, true, ctx.sandbox?.extraAllowedPaths);
       const current = await readFile(target, 'utf8');
-      const needle = String(args.target ?? '');
+      const needle = String(args.target ?? args.old_string ?? '');
       if (!current.includes(needle)) {
-        const errOut = `target not found in ${args.path}`;
-        const errSemantic = resolveToolSemantic({ name: call.name, arguments: args, output: errOut, ok: false });
+        const errOut = `target not found in ${filePathArg}`;
+        const errSemantic = resolveToolSemantic({ name: toolName, arguments: args, output: errOut, ok: false });
         return { callId: call.callId, name: call.name, ok: false, output: errOut, semantic: errSemantic };
       }
-      const nextContent = current.replace(needle, String(args.replacement ?? ''));
+      const nextContent = current.replace(needle, String(args.replacement ?? args.new_string ?? ''));
       await writeFile(target, nextContent, 'utf8');
       const relPath = relative(realRoot, target);
       diff = buildLineDiff(current, nextContent, relPath);
       output = `edited ${relPath}`;
-    } else if (call.name === 'bash.exec') {
+    } else if (toolName === 'bash.exec') {
       const mode = ctx.sandbox?.mode ?? 'workspace-write';
       if (mode === 'read-only') throw new Error('sandbox: read-only mode forbids bash.exec');
-      const command = String(args.command ?? '');
+      const command = String(args.command ?? args.cmd ?? '');
       const env = sanitizeEnv(ctx.sandbox);
       const realRoot = existsSync(ctx.workspaceRoot) ? realpathSync(ctx.workspaceRoot) : resolve(ctx.workspaceRoot);
       const useSeatbelt = mode === 'workspace-write' && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
@@ -216,7 +243,7 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
         maxBuffer: 4 * 1024 * 1024,
       });
       output = [stdout, stderr].filter(Boolean).join('\n').trim() || '(no output)';
-    } else if (call.name === 'code.search') {
+    } else if (toolName === 'code.search') {
       const { stdout } = await runExecFile('rg', ['--no-follow', '-n', '--max-count', '50', String(args.query ?? ''), '.'], {
         cwd: ctx.workspaceRoot,
         env: sanitizeEnv(ctx.sandbox),
@@ -227,7 +254,7 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
         throw err;
       });
       output = stdout.trim() || '(no matches)';
-    } else if (call.name === 'web.search') {
+    } else if (toolName === 'web.search') {
       const q = encodeURIComponent(String(args.query ?? ''));
       const res = await fetch(`https://api.duckduckgo.com/?q=${q}&format=json&no_html=1`, { signal: ctx.signal }).catch(() => undefined);
       if (res?.ok) {
@@ -236,12 +263,12 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       } else {
         output = `web.search unavailable for: ${String(args.query ?? '')}`;
       }
-    } else if (call.name === 'ask.user') {
+    } else if (toolName === 'ask.user') {
       output = String(args.question ?? '请提供更多信息');
     } else {
       return { callId: call.callId, name: call.name, ok: false, output: `unknown tool: ${call.name}` };
     }
-    const semantic = resolveToolSemantic({ name: call.name, arguments: args, output, ok: true, ...(diff ? { diff } : {}) });
+    const semantic = resolveToolSemantic({ name: toolName, arguments: args, output, ok: true, ...(diff ? { diff } : {}) });
     ctx.trace('tool.completed', { callId: call.callId, name: call.name, ok: true, durationMs: Date.now() - started });
     return { callId: call.callId, name: call.name, ok: true, output, semantic };
   } catch (error) {

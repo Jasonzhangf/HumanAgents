@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { composeAgentSystemPrompt, MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition } from './config-table.js';
+import { composeAgentSystemPrompt, MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition, SHARED_AGENT_BASE_PROMPT } from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
 import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { anthropicCodecOp } from './operators/anthropic-codec.js';
@@ -8,13 +8,14 @@ import { commitCheckpoint } from './operators/checkpoint-op.js';
 import { analyzeTaskBlocker, buildTaskContract } from './operators/pm-op.js';
 import { responsesCodecOp } from './operators/responses-codec.js';
 import { runWithRetry } from './operators/retry-op.js';
-import { CORE_TOOL_DEFINITIONS, runToolOperator } from './operators/tool-ops.js';
+import { CORE_TOOL_DEFINITIONS, normalizeToolName, runToolOperator } from './operators/tool-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
 import { ResourceScope } from './resource-scope.js';
 import { WorkspaceStore } from './workspace-store.js';
 import type {
   BrainRole,
   CheckpointData,
+  FailedAttemptMemory,
   JournalEntry,
   ModelEndpointConfig,
   ModelEvent,
@@ -160,6 +161,41 @@ export class TaskRunner {
       },
     ];
     return layers.map((l) => ({ ...l, bytes: Buffer.from(l.content, 'utf8').length }));
+  }
+
+  getDebugContextView(agentKey: string, taskId?: string): {
+    readonly staticSections: {
+      readonly systemPrompt: string;
+      readonly rolePrompt: string;
+      readonly tools: readonly { readonly name: string; readonly description: string }[];
+    };
+    readonly checkpoints: readonly CheckpointData[];
+    readonly failedAttempts: readonly FailedAttemptMemory[];
+    readonly liveTurn: readonly { readonly role: string; readonly content: string }[];
+  } {
+    const boundAgent = this.workspaces.findAgent(agentKey)?.agent;
+    const role = boundAgent?.role ?? 'implicit';
+    const roleCfg = ROLE_CONFIG_TABLE.execution;
+    const allowedTools = boundAgent ? boundAgent.allowedTools : roleCfg.allowedTools;
+    const tools = CORE_TOOL_DEFINITIONS
+      .filter((t) => allowedTools.includes(t.name) || allowedTools.includes(normalizeToolName(t.name)))
+      .map((t) => ({ name: t.name, description: t.description }));
+    const rolePrompt = composeAgentSystemPrompt(role, 'execution');
+    const snap = taskId ? this.tasks.get(taskId) : undefined;
+    const liveMsgs = snap ? this.buildModelContext(snap.taskId, snap).slice(2).map((m) => ({
+      role: m.role,
+      content: m.content || JSON.stringify(m.toolCalls ?? []),
+    })) : [];
+    return {
+      staticSections: {
+        systemPrompt: SHARED_AGENT_BASE_PROMPT,
+        rolePrompt,
+        tools,
+      },
+      checkpoints: snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : []),
+      failedAttempts: snap?.failedAttempts ?? [],
+      liveTurn: liveMsgs,
+    };
   }
 
   async releaseTaskResources(taskId: string): Promise<void> {
@@ -739,7 +775,7 @@ export class TaskRunner {
     const boundAgent = snap.agentKey ? this.workspaces.findAgent(snap.agentKey)?.agent : undefined;
     const allowedTools = boundAgent ? boundAgent.allowedTools : roleCfg.allowedTools;
     const endpoint = this.options.endpoints.execution ?? this.options.endpoints.default;
-    const tools = CORE_TOOL_DEFINITIONS.filter((t) => allowedTools.includes(t.name));
+    const tools = CORE_TOOL_DEFINITIONS.filter((t) => allowedTools.includes(t.name) || allowedTools.includes(normalizeToolName(t.name)));
     const messages: ModelMessage[] = this.buildModelContext(taskId, snap);
 
     try {
@@ -821,18 +857,24 @@ export class TaskRunner {
             });
             const detailRef = { detailId, traceSeq: detailEntry.seq };
             ctx.trace('tool.turn_end', { callId: call.callId, outcome: args.outcome, shouldRollback, detailRef, semantic });
-            const fileChangeMap = new Map<string, { added: number; removed: number }>();
+            const fileChangeMap = new Map<string, { added: number; removed: number; diffs: string[] }>();
             for (const st of turnSteps) {
               if (st.category === 'write' && st.status === 'done' && st.targetPath && st.diff) {
-                const cur = fileChangeMap.get(st.targetPath) ?? { added: 0, removed: 0 };
+                const cur = fileChangeMap.get(st.targetPath) ?? { added: 0, removed: 0, diffs: [] };
                 for (const line of st.diff.split('\n')) {
                   if (line.startsWith('+ ') || (line.startsWith('+') && !line.startsWith('+++'))) cur.added += 1;
                   else if (line.startsWith('- ') || (line.startsWith('-') && !line.startsWith('---'))) cur.removed += 1;
                 }
+                cur.diffs.push(st.diff);
                 fileChangeMap.set(st.targetPath, cur);
               }
             }
-            const fileChanges = [...fileChangeMap.entries()].map(([path, c]) => ({ path, added: c.added, removed: c.removed }));
+            const fileChanges = [...fileChangeMap.entries()].map(([path, c]) => ({
+              path,
+              added: c.added,
+              removed: c.removed,
+              diff: c.diffs.join('\n'),
+            }));
             const compressed = {
               summary,
               ...(purpose ? { purpose } : {}),

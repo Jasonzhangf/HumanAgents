@@ -78,7 +78,7 @@ export interface CheckpointData {
     readonly result?: string;
     readonly keyFacts: readonly string[];
     readonly artifacts: readonly string[];
-    readonly fileChanges?: readonly { readonly path: string; readonly added: number; readonly removed: number }[];
+    readonly fileChanges?: readonly { readonly path: string; readonly added: number; readonly removed: number; readonly diff?: string }[];
   };
   readonly detailRef?: TurnDetailRef;
   readonly rollback?: RollbackDirective;

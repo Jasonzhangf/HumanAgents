@@ -172,7 +172,8 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           ...(siblingImplicit ? runner.getAgentDebugRequests(siblingImplicit, 20) : []),
         ].sort((a, b) => a.ts.localeCompare(b.ts));
         const taskLayers = taskId ? runner.getStructuredContext(taskId) : [];
-        return json(res, 200, { agentKey: key, taskId: taskId ?? null, requests, taskLayers });
+        const view = runner.getDebugContextView(key, taskId);
+        return json(res, 200, { agentKey: key, taskId: taskId ?? null, requests, taskLayers, view });
       }
       if (path === '/api/auth/session' && method === 'GET') {
         return json(res, 200, { authenticated: true, local: true });

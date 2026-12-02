@@ -7,6 +7,7 @@ const livenessBadgeEl = document.getElementById('liveness-badge');
 const toggleRuntimeBtn = document.getElementById('toggle-runtime-btn');
 const debugBarEl = document.getElementById('debug-bar');
 const debugSummaryEl = document.getElementById('debug-summary');
+const debugPaneEl = document.getElementById('debug-pane');
 const debugToggleBtn = document.getElementById('debug-toggle-btn');
 const projectOverviewEl = document.getElementById('project-overview');
 const agentSessionEl = document.getElementById('agent-session');
@@ -236,8 +237,26 @@ function formatElapsed(iso) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function renderDiffLines(diff) {
+  return String(diff).split('\n').map((line) => {
+    const cls = line.startsWith('+') && !line.startsWith('+++')
+      ? 'diff-add'
+      : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del' : 'diff-ctx');
+    return `<span class="${cls}">${esc(line)}</span>`;
+  }).join('');
+}
+
 function renderStepItem(s) {
-  const icon = s.status === 'running' ? '<span class="pulse-dot"></span>' : (s.status === 'failed' ? '<span>✕</span>' : '<span>✓</span>');
+  const dot = s.status === 'running'
+    ? '<span class="pulse-dot"></span>'
+    : (s.status === 'failed' ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>');
+  const catIcon = s.category === 'write'
+    ? '✎'
+    : s.category === 'search'
+      ? '⌕'
+      : s.category === 'read'
+        ? '📄'
+        : '›';
   const stepCls = s.status === 'failed'
     ? 'failed'
     : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
@@ -250,18 +269,13 @@ function renderStepItem(s) {
     ? `<div class="task-step-summary">${pathHtml ? `${pathHtml} · ` : ''}${esc(s.summary)}</div>`
     : (pathHtml ? `<div class="task-step-summary">${pathHtml}</div>` : '');
   const diffHtml = s.diff
-    ? `<details open><summary>文件变更 DIFF</summary><div class="diff-block">${String(s.diff).split('\n').map((line) => {
-        const cls = line.startsWith('+') && !line.startsWith('+++')
-          ? 'diff-add'
-          : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del' : 'diff-ctx');
-        return `<span class="${cls}">${esc(line)}</span>`;
-      }).join('')}</div></details>`
+    ? `<details><summary>查看变更 DIFF</summary><div class="diff-block">${renderDiffLines(s.diff)}</div></details>`
     : '';
   const previewText = s.preview || s.output;
   const outHtml = !s.diff && previewText
     ? `<details><summary>${s.category === 'read' ? '查看读取内容' : '查看输出'}</summary><pre>${esc(previewText)}</pre></details>`
     : '';
-  return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${icon}<span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
+  return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${dot}<span class="step-cat-icon">${catIcon}</span><span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
 }
 
 function renderFailedBranch(taskId, f) {
@@ -282,9 +296,10 @@ function renderEditedFilesCard(checkpoints) {
   const map = new Map();
   for (const c of checkpoints) {
     for (const fc of (c.compressed?.fileChanges || [])) {
-      const cur = map.get(fc.path) || { added: 0, removed: 0 };
+      const cur = map.get(fc.path) || { added: 0, removed: 0, diffs: [] };
       cur.added += Number(fc.added || 0);
       cur.removed += Number(fc.removed || 0);
+      if (fc.diff) cur.diffs.push(fc.diff);
       map.set(fc.path, cur);
     }
   }
@@ -296,10 +311,18 @@ function renderEditedFilesCard(checkpoints) {
     totalDel += s.removed;
     return `<div class="edited-files-row"><span>${esc(path)}</span><span><span class="stat-add">+${s.added}</span><span class="stat-del">-${s.removed}</span></span></div>`;
   }).join('');
+  const allDiffs = [...map.values()].flatMap((s) => s.diffs).filter(Boolean).join('\n');
+  const viewChangesBtn = allDiffs
+    ? `<button type="button" class="subtle-btn" data-toggle-changes>View changes</button>`
+    : '';
+  const diffsBox = allDiffs
+    ? `<div class="edited-files-diffs" hidden><div class="diff-block">${renderDiffLines(allDiffs)}</div></div>`
+    : '';
   return `
     <div class="edited-files-card">
-      <div class="edited-files-head"><span>修改了 ${map.size} 个文件</span><span><span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span></div>
+      <div class="edited-files-head"><span>修改了 ${map.size} 个文件 <span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span>${viewChangesBtn}</div>
       ${rows}
+      ${diffsBox}
     </div>
   `;
 }
@@ -501,13 +524,66 @@ function renderView() {
       : `向 ${agent.name} 发送指令并激活 Runtime...`;
   }
   debugBarEl.classList.toggle('hidden', !state.debug);
-  const latestTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
+  debugPaneEl?.classList.toggle('hidden', !state.debug || state.viewMode !== 'agent');
+  const focusTask = state.tasks.find((t) => t.taskId === state.selectedTaskId)
+    || state.tasks.find((t) => ['running', 'queued', 'waiting'].includes(t.status))
+    || state.tasks[0];
+  const latestTaskId = focusTask?.taskId;
   debugSummaryEl.textContent = latestTaskId
     ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
     : 'Debug · 上下文分层就绪';
   renderChat(agent);
   const hasRunning = state.tasks.some((t) => t.status === 'running');
   document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
+  if (state.debug && state.viewMode === 'agent' && agent) {
+    void renderDebugPane(agent, latestTaskId);
+  }
+}
+
+async function renderDebugPane(agent, taskId) {
+  if (!debugPaneEl || !state.debug) return;
+  const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
+  const data = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
+  if (!data?.view) return;
+  const { staticSections, checkpoints, failedAttempts, liveTurn } = data.view;
+  const latestReq = Array.isArray(data.requests) ? data.requests.at(-1)?.data : null;
+  const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
+  const ckptHtml = checkpoints.length > 0
+    ? checkpoints.map((c) => `
+        <div class="debug-entry">
+          <div><strong>${esc(c.checkpointId)}</strong> · ${esc(c.outcome)}</div>
+          ${c.compressed?.purpose ? `<div><span class="ckpt-field-label">目的</span>${esc(c.compressed.purpose)}</div>` : ''}
+          ${c.compressed?.process ? `<div><span class="ckpt-field-label">过程</span>${esc(c.compressed.process)}</div>` : ''}
+          <div><span class="ckpt-field-label">结果</span>${esc(c.compressed?.result || c.compressed?.summary || c.summary)}</div>
+          ${c.detailRef ? `<div class="muted">detailRef: ${esc(c.detailRef.detailId)}</div>` : ''}
+        </div>
+      `).join('')
+    : '<div class="muted">暂无已提交 Checkpoint</div>';
+  const failHtml = failedAttempts.map((f) => `
+    <div class="debug-entry fail">
+      <div><strong>失败分支 ${esc(f.checkpointId)}</strong> · ${esc(f.reason)}</div>
+      <div>${esc(f.summary)}</div>
+    </div>
+  `).join('');
+  const liveText = liveTurn.length > 0
+    ? liveTurn.map((m) => `[${m.role}] ${m.content}`).join('\n')
+    : '当前轮次尚未产生中间消息';
+  debugPaneEl.innerHTML = `
+    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted">${esc(taskId || agent.name)}</span></div>
+    <div class="debug-section-title">固定提示词与工具（默认折叠）</div>
+    <details class="debug-fold"><summary>系统提示词</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
+    <details class="debug-fold"><summary>角色提示词</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
+    <details class="debug-fold"><summary>工具列表（${(staticSections.tools || []).length}）</summary><pre>${esc(toolsText)}</pre></details>
+    <div class="debug-section-title">Checkpoints（${checkpoints.length}）</div>
+    ${ckptHtml}
+    ${failHtml}
+    <div class="debug-section-title">Lifetime / Live Turn</div>
+    <div class="debug-entry live">
+      <div><strong>当前活动轮次（${liveTurn.length} 条）</strong></div>
+      <pre style="margin:4px 0 0 0;white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:200px;overflow-y:auto;">${esc(liveText)}</pre>
+      ${latestReq ? `<details class="debug-fold" style="margin-top:6px;"><summary>最新请求与响应（${esc(latestReq.phase || 'execution')}）</summary><pre>${esc(latestReq.response || '')}</pre></details>` : ''}
+    </div>
+  `;
 }
 
 function parseTraceSemantic(entry) {
@@ -913,6 +989,13 @@ document.addEventListener('click', async (e) => {
   const ckptBtn = e.target.closest('button[data-ckpt-task]');
   if (ckptBtn) {
     await openPanel('checkpoints', ckptBtn.getAttribute('data-ckpt-task'));
+    return;
+  }
+  const toggleChangesBtn = e.target.closest('button[data-toggle-changes]');
+  if (toggleChangesBtn) {
+    const card = toggleChangesBtn.closest('.edited-files-card');
+    const diffsEl = card?.querySelector('.edited-files-diffs');
+    if (diffsEl) diffsEl.hidden = !diffsEl.hidden;
     return;
   }
   const detailBtn = e.target.closest('button[data-detail-task]');

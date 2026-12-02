@@ -115,13 +115,24 @@ export function resolveToolSemantic(input: {
     return input.semantic;
   }
   const args = input.arguments ?? {};
-  const path = typeof args.path === 'string' ? args.path : '';
+  const normalizedName = input.name === 'shell' || input.name === 'bash' || input.name === 'exec_command'
+    ? 'bash.exec'
+    : input.name === 'read_file'
+      ? 'file.read'
+      : input.name === 'write_file'
+        ? 'file.write'
+        : input.name === 'edit_file'
+          ? 'file.edit'
+          : input.name === 'grep_search' || input.name === 'search_files'
+            ? 'code.search'
+            : input.name;
+  const path = typeof args.path === 'string' ? args.path : (typeof args.file_path === 'string' ? args.file_path : '');
   const query = typeof args.query === 'string' ? args.query : '';
-  const cmd = typeof args.command === 'string' ? args.command : '';
+  const cmd = typeof args.command === 'string' ? args.command : (typeof args.cmd === 'string' ? args.cmd : '');
   const statusTag = input.ok === false ? '（失败）' : '';
-  const summary = summarizeToolOutput(input.name, args, input.output, input.ok);
+  const summary = summarizeToolOutput(normalizedName, args, input.output, input.ok);
 
-  switch (input.name) {
+  switch (normalizedName) {
     case 'file.read': {
       const preview = input.ok !== false && input.output ? input.output.slice(0, 400) : undefined;
       return {

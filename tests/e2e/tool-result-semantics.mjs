@@ -124,13 +124,21 @@ try {
     return document.querySelectorAll('.ckpt-detail-box:not([hidden]) .task-step').length >= 3;
   }, { timeout: 10000 });
 
+  // Click View changes on .edited-files-card
+  const viewChangesBtn = page.locator('.edited-files-card button[data-toggle-changes]').first();
+  assert.ok((await viewChangesBtn.count()) >= 1, 'expected View changes button on .edited-files-card');
+  await viewChangesBtn.click();
+  await page.waitForFunction(() => !document.querySelector('.edited-files-diffs')?.hidden, { timeout: 5000 });
+
   const domReport = await page.evaluate(() => {
     const ckptNodes = [...document.querySelectorAll('.ckpt-node')].map((el) => el.textContent?.trim());
     const failedBranches = [...document.querySelectorAll('.failed-branch')].map((el) => el.textContent?.trim());
     const writeOk = [...document.querySelectorAll('.ckpt-detail-box .task-step.write-ok')];
     const failed = [...document.querySelectorAll('.ckpt-detail-box .task-step.failed')];
-    const diffAdds = [...document.querySelectorAll('.ckpt-detail-box .diff-add')].map((el) => el.textContent?.trim());
-    const diffDels = [...document.querySelectorAll('.ckpt-detail-box .diff-del')].map((el) => el.textContent?.trim());
+    const okDots = [...document.querySelectorAll('.ckpt-detail-box .step-dot.ok')];
+    const failDots = [...document.querySelectorAll('.ckpt-detail-box .step-dot.fail')];
+    const diffAdds = [...document.querySelectorAll('.edited-files-diffs .diff-add, .ckpt-detail-box .diff-add')].map((el) => el.textContent?.trim());
+    const diffDels = [...document.querySelectorAll('.edited-files-diffs .diff-del, .ckpt-detail-box .diff-del')].map((el) => el.textContent?.trim());
     const readPres = [...document.querySelectorAll('.ckpt-detail-box details pre')].map((el) => el.textContent ?? '');
     const bodyText = document.body.innerText;
     return {
@@ -143,14 +151,20 @@ try {
       hasEditedFilesCard: document.querySelectorAll('.edited-files-card').length >= 1
         && (document.querySelector('.edited-files-card')?.textContent?.includes('demo.txt') ?? false),
       hasWorkedToggle: document.querySelectorAll('.worked-toggle').length >= 1,
+      hasDebugPaneVisible: Boolean(document.querySelector('#debug-pane') && !document.querySelector('#debug-pane')?.classList.contains('hidden')),
+      hasDebugFoldedStatic: document.querySelectorAll('#debug-pane details.debug-fold').length >= 3
+        && [...document.querySelectorAll('#debug-pane details.debug-fold')].every((el) => !el.hasAttribute('open')),
+      hasDebugCheckpointsAndLifetime: (document.querySelector('#debug-pane')?.textContent?.includes('Checkpoints') ?? false)
+        && (document.querySelector('#debug-pane')?.textContent?.includes('Lifetime / Live Turn') ?? false),
       hasFormattedMdList: document.querySelectorAll('.ckpt-detail-box .md-body ol li, .ckpt-detail-box .md-body ul li').length >= 2,
       hasPurposeProcessResult: bodyText.includes('目的') && bodyText.includes('过程') && bodyText.includes('结果'),
       hasNoExecCmdLabel: !bodyText.includes('执行命令'),
       hasNoLineCountStats: !/已读取 \d+ 行|已写入（\d+ 行|输出 \d+ 行/.test(bodyText),
       writeOkCount: writeOk.length,
       failedCount: failed.length,
-      writeBorderColor: writeOk[0] ? getComputedStyle(writeOk[0]).borderTopColor : null,
-      failBorderColor: failed[0] ? getComputedStyle(failed[0]).borderTopColor : null,
+      stepBorderStyle: writeOk[0] ? getComputedStyle(writeOk[0]).borderTopStyle : null,
+      okDotColor: okDots[0] ? getComputedStyle(okDots[0]).backgroundColor : null,
+      failDotColor: failDots[0] ? getComputedStyle(failDots[0]).backgroundColor : null,
       diffAdds,
       diffDels,
       readPres,
@@ -162,14 +176,18 @@ try {
   assert.equal(domReport.hasConclusionBlock, true, 'completed task must render .task-conclusion with 目标/做了什么/结果');
   assert.equal(domReport.hasEditedFilesCard, true, 'completed task must render Codex-style .edited-files-card');
   assert.equal(domReport.hasWorkedToggle, true, 'completed task must render .worked-toggle');
+  assert.equal(domReport.hasDebugPaneVisible, true, 'debug pane must be visible by default');
+  assert.equal(domReport.hasDebugFoldedStatic, true, 'static prompts/tools in debug pane must be folded');
+  assert.equal(domReport.hasDebugCheckpointsAndLifetime, true, 'debug pane must show Checkpoints and Lifetime');
   assert.equal(domReport.hasFormattedMdList, true, 'markdown lists must render as HTML <li> elements');
   assert.equal(domReport.hasPurposeProcessResult, true, 'checkpoint must display 目的/过程/结果');
   assert.equal(domReport.hasNoExecCmdLabel, true, 'must not render 执行命令');
   assert.equal(domReport.hasNoLineCountStats, true, 'must not render line/byte count stats');
   assert.ok(domReport.writeOkCount >= 1, 'expanded detail must render .task-step.write-ok');
   assert.ok(domReport.failedCount >= 1, 'expanded failed branch detail must render .task-step.failed');
-  assert.equal(domReport.writeBorderColor, 'rgb(22, 163, 74)');
-  assert.equal(domReport.failBorderColor, 'rgb(220, 38, 38)');
+  assert.equal(domReport.stepBorderStyle, 'none', 'tool steps must be borderless');
+  assert.equal(domReport.okDotColor, 'rgb(22, 163, 74)');
+  assert.equal(domReport.failDotColor, 'rgb(220, 38, 38)');
   assert.ok(domReport.diffDels.some((l) => l.includes('- beta')));
   assert.ok(domReport.diffAdds.some((l) => l.includes('+ beta-updated')));
   assert.ok(domReport.readPres.some((p) => p.includes('beta-updated')));

@@ -956,6 +956,13 @@ test('tool semantics classify read/write/search/command and produce real diffs f
     assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'echo ok > out.txt' }, output: '', ok: true }).category, 'write');
     assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'rg line1 .' }, output: 'hello.txt:1:line1', ok: true }).category, 'search');
     assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'pnpm test' }, output: 'ok', ok: true }).category, 'command');
+
+    const shellAlias = await runToolOperator(ctx, { callId: 'c-shell', name: 'shell', arguments: { command: 'echo aliased' } });
+    assert.equal(shellAlias.ok, true);
+    assert.equal(shellAlias.output, 'aliased');
+    const bashAlias = await runToolOperator(ctx, { callId: 'c-bash-alias', name: 'bash', arguments: { command: 'echo bash-ok' } });
+    assert.equal(bashAlias.ok, true);
+    assert.equal(bashAlias.output, 'bash-ok');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
