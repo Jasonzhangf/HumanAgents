@@ -252,6 +252,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .task-card.succeeded { border-color: transparent; }
 .task-card.failed, .task-card.blocked { border-color: var(--fail-border); }
 .task-card.active-run { border-color: var(--muted); }
+.task-card.selected-focus { box-shadow: inset 2px 0 0 var(--text); }
 .task-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; }
 .task-title { font-weight: 600; }
 .task-stage, .task-meta { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }

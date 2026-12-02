@@ -647,7 +647,6 @@ export class TaskRunner {
       }
     }
     const priorHistory = this.readChatHistory(12, agentKey);
-    this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
 
     // Waiting-user task: Explicit Agent comprehends user reply first, then atomically hands back to executor!
     const waitingTarget =
@@ -659,11 +658,12 @@ export class TaskRunner {
         : undefined);
 
     if (waitingTarget && waitingTarget.status === 'waiting') {
-      const proxyExplicit = waitingTarget.proxyAgent ?? agentKey ?? waitingTarget.creatorId ?? 'explicit';
+      const proxyExplicit = waitingTarget.pendingAsk?.askedBy ?? waitingTarget.proxyAgent ?? agentKey ?? waitingTarget.creatorId ?? 'explicit';
+      this.appendChat('user', text, { taskId: waitingTarget.taskId }, proxyExplicit);
       const comprehended = await this.comprehendUserReplyViaExplicit({
         snap: waitingTarget,
         userReply: text,
-        explicitKey: agentKey ?? waitingTarget.proxyAgent,
+        explicitKey: proxyExplicit,
       });
       const task = this.appendInput(waitingTarget.taskId, comprehended, {
         rawUserText: text,
@@ -673,7 +673,7 @@ export class TaskRunner {
         'system',
         `显式 Agent 已理解补充说明并移交任务 ${waitingTarget.taskId} 继续执行：${comprehended}`,
         { taskId: waitingTarget.taskId },
-        agentKey,
+        proxyExplicit,
       );
       return {
         interactionId,
@@ -681,6 +681,8 @@ export class TaskRunner {
         task: { ...task, semanticStage: this.getSemanticStage(task.taskId) },
       };
     }
+
+    this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
 
     const activeTask = this.findActiveTaskForAgent(agentKey);
     if (activeTask && options?.mode === 'steer') {

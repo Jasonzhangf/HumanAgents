@@ -188,10 +188,13 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const key = decodeURIComponent(agentDebugCtxMatch[1]!);
         const taskId = url.searchParams.get('taskId') || undefined;
         const siblingImplicit = key.endsWith(':explicit') ? key.replace(/:explicit$/, ':implicit') : undefined;
-        const requests = [
-          ...runner.getAgentDebugRequests(key, 20),
-          ...(siblingImplicit ? runner.getAgentDebugRequests(siblingImplicit, 20) : []),
+        const allRequests = [
+          ...runner.getAgentDebugRequests(key, 30),
+          ...(siblingImplicit ? runner.getAgentDebugRequests(siblingImplicit, 30) : []),
         ].sort((a, b) => a.ts.localeCompare(b.ts));
+        const requests = taskId
+          ? allRequests.filter((r) => (r.data as { taskId?: string } | undefined)?.taskId === taskId)
+          : allRequests;
         const taskLayers = taskId ? runner.getStructuredContext(taskId) : [];
         const view = runner.getDebugContextView(key, taskId);
         return json(res, 200, { agentKey: key, taskId: taskId ?? null, requests, taskLayers, view });

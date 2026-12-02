@@ -233,7 +233,8 @@ function renderMessageHtml(m) {
         <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
       </div>`
     : '';
-  return `<div class="msg ${esc(role)}"><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  const taskAttr = m.data?.taskId ? ` data-task-id="${esc(m.data.taskId)}"` : '';
+  return `<div class="msg ${esc(role)}"${taskAttr}><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 function captureWaitingInputFocus(container) {
@@ -620,8 +621,9 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId));
+  const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   return `
-    <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
+    <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head">
         <span class="task-title">${esc(t.title)}</span>
         <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}</span>
@@ -885,8 +887,10 @@ async function renderDebugPane(agent, taskId) {
   const liveText = liveTurn.length > 0
     ? liveTurn.map((m) => `[${m.role}] ${m.content}`).join('\n')
     : '当前轮次尚未产生中间消息';
+  const taskObj = taskId ? state.tasks.find((t) => t.taskId === taskId) : null;
+  const focusLabel = taskObj ? `${taskObj.title.slice(0, 18)}${taskObj.title.length > 18 ? '…' : ''} (${taskId})` : (taskId || agent.name);
   debugPaneEl.innerHTML = `
-    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted">${esc(taskId || agent.name)}</span></div>
+    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(taskId || '')}">${esc(focusLabel)}</span></div>
     <div class="debug-section-title">固定提示词与工具（默认折叠）</div>
     <details class="debug-fold"><summary>系统提示词</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
     <details class="debug-fold"><summary>角色提示词</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
@@ -1287,25 +1291,47 @@ document.addEventListener('input', (e) => {
   }
 });
 
+async function submitWaitingAnswer(taskId, input) {
+  if (!taskId || !input) return;
+  state.waitingDrafts.delete(taskId);
+  const targetTask = state.tasks.find((t) => t.taskId === taskId);
+  const targetAgentKey = targetTask?.pendingAsk?.askedBy
+    || targetTask?.proxyAgent
+    || targetTask?.creatorId
+    || findCurrentSelection().agent?.key;
+  await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) }),
+  });
+  await refreshAll();
+}
+
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('form[data-waiting-task]');
   if (!form) return;
   e.preventDefault();
   const taskId = form.getAttribute('data-waiting-task');
   const input = form.querySelector('input')?.value?.trim();
-  if (!taskId || !input) return;
-  state.waitingDrafts.delete(taskId);
-  const { agent } = findCurrentSelection();
-  await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input, taskId, ...(agent ? { agentKey: agent.key } : {}) }) });
-  await refreshAll();
+  await submitWaitingAnswer(taskId, input);
 });
 
 document.addEventListener('click', async (e) => {
+  const askOptBtn = e.target.closest('button[data-ask-opt][data-ask-task]');
+  if (askOptBtn) {
+    const tid = askOptBtn.getAttribute('data-ask-task');
+    const opt = askOptBtn.getAttribute('data-ask-opt');
+    await submitWaitingAnswer(tid, opt);
+    return;
+  }
   const pillBtn = e.target.closest('button[data-pill-task]');
   if (pillBtn) {
     const tid = pillBtn.getAttribute('data-pill-task');
+    state.selectedTaskId = tid;
     state.openPillTaskId = state.openPillTaskId === tid ? null : tid;
     renderTaskPills();
+    const { agent } = findCurrentSelection();
+    if (state.debug && agent) void renderDebugPane(agent, tid);
     return;
   }
   const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
@@ -1501,6 +1527,17 @@ document.addEventListener('click', async (e) => {
         bannerText.textContent = `重跑自 #${seq}（可直接发送或编辑后发送）`;
         banner.classList.remove('hidden');
       }
+    }
+    return;
+  }
+  if (!e.target.closest('button, a, input, textarea, select, summary, form')) {
+    const focusHolder = e.target.closest('.subtask-row[data-subtask-id], .task-card[data-task-id], .msg[data-task-id]');
+    const clickedTid = focusHolder?.getAttribute('data-subtask-id') || focusHolder?.getAttribute('data-task-id');
+    if (clickedTid && clickedTid !== state.selectedTaskId) {
+      state.selectedTaskId = clickedTid;
+      debugSummaryEl.textContent = `Debug · 当前焦点任务 ${clickedTid} 上下文分层就绪`;
+      const { agent } = findCurrentSelection();
+      if (state.debug && agent) void renderDebugPane(agent, clickedTid);
     }
   }
 });
