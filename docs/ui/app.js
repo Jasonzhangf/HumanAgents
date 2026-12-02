@@ -304,6 +304,9 @@ function renderDiffLines(diff) {
 }
 
 function renderStepItem(s) {
+  if (s.action === 'model.text') {
+    return `<div class="step-narrative md-body">${renderMarkdown(s.title || '')}</div>`;
+  }
   const dot = s.status === 'running'
     ? '<span class="pulse-dot"></span>'
     : (s.status === 'failed' ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>');
@@ -481,9 +484,43 @@ function renderPendingMemoryGroupsHtml(groups) {
   `).join('');
 }
 
+function resolveRootTaskId(task, taskMap) {
+  let curr = task;
+  const visited = new Set();
+  while (curr?.parentTaskId && taskMap.has(curr.parentTaskId) && !visited.has(curr.taskId)) {
+    visited.add(curr.taskId);
+    curr = taskMap.get(curr.parentTaskId);
+  }
+  return curr?.taskId || task.taskId;
+}
+
+function getSubtasksForRoot(rootTaskId) {
+  const taskMap = new Map(state.tasks.map((item) => [item.taskId, item]));
+  return state.tasks.filter((item) => item.taskId !== rootTaskId && resolveRootTaskId(item, taskMap) === rootTaskId);
+}
+
+function renderSubtasksHtml(subtasks) {
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
+  const rows = subtasks.map((sub) => {
+    const isSubRunning = sub.status === 'running';
+    const dot = isSubRunning
+      ? '<span class="pulse-dot"></span>'
+      : (sub.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((sub.status === 'failed' || sub.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>'));
+    const owner = formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
+    return `
+      <div class="subtask-row" data-subtask-id="${esc(sub.taskId)}">
+        <span class="subtask-main">${dot}<span class="subtask-title">${esc(sub.title)}</span><span class="muted">· ${esc(owner)} · ${esc(sub.semanticStage || sub.status)}</span></span>
+        <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
+      </div>
+    `;
+  }).join('');
+  return `<div class="task-subtasks"><div class="task-subtasks-head">关联子任务（${subtasks.length}）</div>${rows}</div>`;
+}
+
 function renderTaskCardHtml(t, hasSpokenConclusion = false) {
   const isRunning = ['created', 'queued', 'running'].includes(t.status);
-  const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isRunning ? 'active-run' : '');
+  const isActivelyRunning = t.status === 'running';
+  const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isActivelyRunning ? 'active-run' : '');
   const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
   const rawReason = t.error?.message
     || t.blockerDiagnosis?.diagnosis
@@ -526,6 +563,7 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
     ? '<span class="pulse-dot"></span>'
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+  const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId));
   return `
     <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
       <div class="task-head">
@@ -534,11 +572,12 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
       </div>
       ${ownerMetaHtml}
       ${retryHtml}
+      ${subtasksHtml}
       ${conclusionHtml}
       ${editedFilesHtml}
       ${stepsHtml}
       ${ckptTreeHtml}
-      ${t.output && !hasSpokenConclusion ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
+      ${t.output && !isRunning && t.status !== 'waiting' && !hasSpokenConclusion && !conclusionHtml ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
       ${errHtml}
       ${waitingHtml}
       <div class="task-actions">
@@ -653,20 +692,33 @@ function renderView() {
 
 function renderTaskPills() {
   if (!taskPillBarEl) return;
-  const activeOrRecent = state.tasks.filter((t) => ['created', 'queued', 'running', 'waiting', 'ready_for_review'].includes(t.status));
-  const pillTasks = (activeOrRecent.length > 0 ? activeOrRecent : state.tasks.slice(0, 1)).slice(0, 3);
+  const taskMap = new Map(state.tasks.map((t) => [t.taskId, t]));
+  const rootGroups = new Map();
+  for (const t of state.tasks) {
+    const rootId = resolveRootTaskId(t, taskMap);
+    if (!rootGroups.has(rootId)) rootGroups.set(rootId, []);
+    rootGroups.get(rootId).push(t);
+  }
+  const rootTasks = state.tasks.filter((t) => !t.parentTaskId || !taskMap.has(t.parentTaskId));
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'ready_for_review'].includes(s);
+  const activeOrRecent = rootTasks.filter((root) => (rootGroups.get(root.taskId) || [root]).some((item) => isLiveStatus(item.status)));
+  const pillTasks = (activeOrRecent.length > 0 ? activeOrRecent : rootTasks.slice(0, 1)).slice(0, 3);
   if (pillTasks.length === 0) {
     taskPillBarEl.innerHTML = '';
     return;
   }
   const pillsHtml = pillTasks.map((t) => {
-    const isActive = ['created', 'queued', 'running'].includes(t.status);
-    const dot = isActive
+    const group = rootGroups.get(t.taskId) || [t];
+    const subCount = Math.max(0, group.length - 1);
+    const activeChild = group.find((item) => item.status === 'running') || t;
+    const isRunningNow = activeChild.status === 'running';
+    const dot = isRunningNow
       ? '<span class="pulse-dot"></span>'
-      : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>'));
-    const timer = isActive ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+      : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>'));
+    const timer = isRunningNow ? `<span class="live-timer" data-started-at="${esc(activeChild.createdAt)}">${formatElapsed(activeChild.createdAt)}</span>` : '';
     const shortTitle = t.title.length > 14 ? `${t.title.slice(0, 14)}…` : t.title;
-    return `<button type="button" class="task-pill ${esc(t.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(shortTitle)}</span><span class="muted">${esc(t.semanticStage || t.status)}</span>${timer}</button>`;
+    const subBadge = subCount > 0 ? `<span class="muted">(${subCount} 子任务)</span>` : '';
+    return `<button type="button" class="task-pill ${esc(activeChild.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(shortTitle)}</span>${subBadge}<span class="muted">${esc(activeChild.semanticStage || activeChild.status)}</span>${timer}</button>`;
   }).join('');
   const openTask = state.openPillTaskId ? state.tasks.find((t) => t.taskId === state.openPillTaskId) : null;
   const popoverHtml = openTask

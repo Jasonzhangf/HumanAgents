@@ -205,10 +205,21 @@ export class TaskRunner {
     return tools;
   }
 
+  private projectTask(t: TaskSnapshot): TaskSnapshot & { readonly semanticStage: string } {
+    const isQueuedInQueue = this.queue.includes(t.taskId) && !this.active.has(t.taskId);
+    const status = isQueuedInQueue && t.status === 'running' ? 'queued' : t.status;
+    return {
+      ...t,
+      status,
+      semanticStage: this.getSemanticStage(t.taskId),
+    };
+  }
+
   getSemanticStage(taskId: string): string {
     const snap = this.tasks.get(taskId);
     if (!snap) return '未知状态';
-    if (snap.status === 'queued' && this.active.size > 0) {
+    const isQueuedInQueue = this.queue.includes(taskId) && !this.active.has(taskId);
+    if ((snap.status === 'queued' || isQueuedInQueue) && this.active.size > 0) {
       const ownerKey = snap.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap.agentKey;
       const activeSnaps = [...this.active].map((id) => this.tasks.get(id)).filter((t): t is TaskSnapshot => Boolean(t));
       const blocker = activeSnaps.find((t) => (t.currentOwner && t.currentOwner !== 'user' ? t.currentOwner : t.agentKey) === ownerKey) ?? activeSnaps[0];
@@ -220,13 +231,13 @@ export class TaskRunner {
   listTasks(projectId?: string): Array<TaskSnapshot & { readonly semanticStage: string }> {
     const all = [...this.tasks.values()]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((t) => ({ ...t, semanticStage: this.getSemanticStage(t.taskId) }));
+      .map((t) => this.projectTask(t));
     return projectId ? this.workspaces.filterTasksForProject(projectId, all) : all;
   }
 
   getTask(taskId: string): (TaskSnapshot & { readonly semanticStage: string }) | undefined {
     const t = this.tasks.get(taskId);
-    return t ? { ...t, semanticStage: this.getSemanticStage(t.taskId) } : undefined;
+    return t ? this.projectTask(t) : undefined;
   }
 
   getLatestCheckpoint(taskId: string): CheckpointData | undefined {
@@ -921,6 +932,16 @@ export class TaskRunner {
           if (callId) toolByCallId.set(callId, steps.length);
           steps.push(stepObj);
         }
+      } else if (e.kind === 'model.text' && typeof d.text === 'string' && d.text.trim()) {
+        const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
+        if (prevModel) prevModel.status = 'done';
+        steps.push({
+          seq: e.seq,
+          ts: e.ts,
+          status: 'done',
+          title: d.text.trim(),
+          action: 'model.text',
+        });
       } else if (e.kind === 'tool.turn_end') {
         const prevModel = [...steps].reverse().find((s) => s.title === '发出请求等待响应' && s.status === 'running');
         if (prevModel) prevModel.status = 'done';
@@ -944,7 +965,7 @@ export class TaskRunner {
       }
     }
 
-    if (snap?.status === 'running') {
+    if (snap?.status === 'running' && !this.queue.includes(taskId)) {
       const lastCall = [...journal].reverse().find((j) => j.kind === 'tool.call');
       const hasResult = lastCall
         ? journal.some((j) => j.seq > lastCall.seq && j.kind === 'tool.result' && j.data?.callId === lastCall.data?.callId)
@@ -1331,6 +1352,9 @@ export class TaskRunner {
       lastText = result.text;
       if (result.text && opts.taskId) {
         this.emit(opts.taskId, 'model.text', { text: result.text });
+        if (result.toolCalls.length > 0 && result.text.trim()) {
+          this.store.append(this.store.tracePath(opts.taskId), 'model.text', { text: result.text });
+        }
       }
       messages.push({
         role: 'assistant',

@@ -261,6 +261,12 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .step-dot.ok { background: var(--ok-border); }
 .step-dot.fail { background: var(--fail-border); }
 .step-cat-icon { font-size: 11px; opacity: 0.78; flex-shrink: 0; }
+.step-narrative { font-size: 13px; color: var(--text); padding: 4px 2px; line-height: 1.55; }
+.task-subtasks { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: var(--surface-2); border-radius: 7px; font-size: 12px; }
+.task-subtasks-head { font-size: 11px; color: var(--muted); font-weight: 600; }
+.subtask-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.subtask-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.subtask-title { color: var(--text); font-weight: 500; }
 .diff-block { margin: 4px 0 0 14px; padding: 6px 8px; background: var(--surface); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; overflow-x: auto; white-space: pre; }
 .diff-add { color: var(--ok-border); display: block; }
 .diff-del { color: var(--fail-border); display: block; }
