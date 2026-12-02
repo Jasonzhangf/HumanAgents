@@ -8,6 +8,7 @@ const toggleRuntimeBtn = document.getElementById('toggle-runtime-btn');
 const debugBarEl = document.getElementById('debug-bar');
 const debugSummaryEl = document.getElementById('debug-summary');
 const debugPaneEl = document.getElementById('debug-pane');
+const taskPillBarEl = document.getElementById('task-pill-bar');
 const debugToggleBtn = document.getElementById('debug-toggle-btn');
 const projectOverviewEl = document.getElementById('project-overview');
 const agentSessionEl = document.getElementById('agent-session');
@@ -642,11 +643,39 @@ function renderView() {
     ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
     : 'Debug · 上下文分层就绪';
   renderChat(agent);
+  renderTaskPills();
   const hasRunning = state.tasks.some((t) => t.status === 'running');
   document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
   if (state.debug && state.viewMode === 'agent' && agent) {
     void renderDebugPane(agent, latestTaskId);
   }
+}
+
+function renderTaskPills() {
+  if (!taskPillBarEl) return;
+  const activeOrRecent = state.tasks.filter((t) => ['created', 'queued', 'running', 'waiting', 'ready_for_review'].includes(t.status));
+  const pillTasks = (activeOrRecent.length > 0 ? activeOrRecent : state.tasks.slice(0, 1)).slice(0, 3);
+  if (pillTasks.length === 0) {
+    taskPillBarEl.innerHTML = '';
+    return;
+  }
+  const pillsHtml = pillTasks.map((t) => {
+    const isActive = ['created', 'queued', 'running'].includes(t.status);
+    const dot = isActive
+      ? '<span class="pulse-dot"></span>'
+      : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>'));
+    const timer = isActive ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+    const shortTitle = t.title.length > 14 ? `${t.title.slice(0, 14)}…` : t.title;
+    return `<button type="button" class="task-pill ${esc(t.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(shortTitle)}</span><span class="muted">${esc(t.semanticStage || t.status)}</span>${timer}</button>`;
+  }).join('');
+  const openTask = state.openPillTaskId ? state.tasks.find((t) => t.taskId === state.openPillTaskId) : null;
+  const popoverHtml = openTask
+    ? `<div class="task-pill-popover">
+        ${renderTaskCardHtml(openTask, false)}
+        <button type="button" class="send-btn" data-open-drawer-task="${esc(openTask.taskId)}">查看执行详情与会话 ›</button>
+      </div>`
+    : '';
+  taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
 }
 
 async function renderDebugPane(agent, taskId) {
@@ -1077,6 +1106,21 @@ document.addEventListener('submit', async (e) => {
 });
 
 document.addEventListener('click', async (e) => {
+  const pillBtn = e.target.closest('button[data-pill-task]');
+  if (pillBtn) {
+    const tid = pillBtn.getAttribute('data-pill-task');
+    state.openPillTaskId = state.openPillTaskId === tid ? null : tid;
+    renderTaskPills();
+    return;
+  }
+  const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
+  if (openDrawerBtn) {
+    const tid = openDrawerBtn.getAttribute('data-open-drawer-task');
+    state.openPillTaskId = null;
+    renderTaskPills();
+    await openPanel('trace', tid);
+    return;
+  }
   const projBtn = e.target.closest('[data-select-proj]');
   if (projBtn) {
     state.viewMode = 'project';

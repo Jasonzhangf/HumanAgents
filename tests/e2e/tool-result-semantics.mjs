@@ -125,6 +125,15 @@ try {
       && document.querySelectorAll('.task-card > .task-steps').length === 0;
   }, { timeout: 15000 });
 
+  // Verify task pill in Session/Board bar -> click opens popover card -> click opens right drawer
+  const pillBtn = page.locator('#task-pill-bar .task-pill').first();
+  assert.ok((await pillBtn.count()) >= 1, 'expected .task-pill in #task-pill-bar');
+  await pillBtn.click();
+  await page.waitForSelector('.task-pill-popover .task-card', { timeout: 5000 });
+  await page.locator('.task-pill-popover button[data-open-drawer-task]').click();
+  await page.waitForSelector('#side-panel:not(.hidden)', { timeout: 5000 });
+  await page.locator('#close-panel-btn').click();
+
   // Expand checkpoint detail & failed branch detail via detailRef pointer
   const detailButtons = await page.locator('button[data-detail-task]').all();
   assert.ok(detailButtons.length >= 2, `expected >= 2 detail buttons, got ${detailButtons.length}`);

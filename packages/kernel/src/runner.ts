@@ -207,19 +207,26 @@ export class TaskRunner {
 
   getSemanticStage(taskId: string): string {
     const snap = this.tasks.get(taskId);
-    return snap ? toSemanticStage(snap.status, this.phases.get(taskId), snap.stage) : '未知状态';
+    if (!snap) return '未知状态';
+    if (snap.status === 'queued' && this.active.size > 0) {
+      const ownerKey = snap.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap.agentKey;
+      const activeSnaps = [...this.active].map((id) => this.tasks.get(id)).filter((t): t is TaskSnapshot => Boolean(t));
+      const blocker = activeSnaps.find((t) => (t.currentOwner && t.currentOwner !== 'user' ? t.currentOwner : t.agentKey) === ownerKey) ?? activeSnaps[0];
+      if (blocker) return `排队中（等待「${blocker.title.slice(0, 14)}」完成）`;
+    }
+    return toSemanticStage(snap.status, this.phases.get(taskId), snap.stage);
   }
 
   listTasks(projectId?: string): Array<TaskSnapshot & { readonly semanticStage: string }> {
     const all = [...this.tasks.values()]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((t) => ({ ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId), t.stage) }));
+      .map((t) => ({ ...t, semanticStage: this.getSemanticStage(t.taskId) }));
     return projectId ? this.workspaces.filterTasksForProject(projectId, all) : all;
   }
 
   getTask(taskId: string): (TaskSnapshot & { readonly semanticStage: string }) | undefined {
     const t = this.tasks.get(taskId);
-    return t ? { ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId), t.stage) } : undefined;
+    return t ? { ...t, semanticStage: this.getSemanticStage(t.taskId) } : undefined;
   }
 
   getLatestCheckpoint(taskId: string): CheckpointData | undefined {
