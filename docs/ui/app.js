@@ -31,6 +31,9 @@ const state = {
   agentKey: null,
   historyScope: null,
   expandedProjIds: new Set(),
+  pillStickToBottom: true,
+  sessionStickToBottom: true,
+  debugStickToBottom: true,
   debug: true,
   activePanel: null,
   selectedTaskId: null,
@@ -234,7 +237,13 @@ function renderMessageHtml(m) {
 
 function renderChat(agent) {
   const scrollEl = document.getElementById('session-scroll');
-  const nearBottom = !scrollEl || (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 120;
+  if (scrollEl && !scrollEl.dataset.scrollBound) {
+    scrollEl.dataset.scrollBound = '1';
+    scrollEl.addEventListener('scroll', () => {
+      state.sessionStickToBottom = (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 80;
+    });
+  }
+  const nearBottom = state.sessionStickToBottom;
   if (state.messages.length === 0 && state.tasks.length === 0 && !state.pendingIntakeStartedAt) {
     const emptyMsg = agent && !agent.live
       ? `${agent.name} 当前处于按需休眠状态。点击右上角「激活 Runtime」或发送消息即可拉起。`
@@ -778,17 +787,39 @@ function renderTaskPills() {
     return `<button type="button" class="task-pill ${esc(activeChild.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(shortTitle)}</span>${subBadge}<span class="muted">${esc(activeChild.semanticStage || activeChild.status)}</span>${timer}</button>`;
   }).join('');
   const openTask = state.openPillTaskId ? state.tasks.find((t) => t.taskId === state.openPillTaskId) : null;
+  const prevPopover = taskPillBarEl.querySelector('.task-pill-popover');
+  const isSameOpen = Boolean(openTask && prevPopover && prevPopover.getAttribute('data-popover-task') === openTask.taskId);
+  const prevScrollTop = prevPopover ? prevPopover.scrollTop : 0;
+  if (!isSameOpen) state.pillStickToBottom = true;
   const popoverHtml = openTask
-    ? `<div class="task-pill-popover">
+    ? `<div class="task-pill-popover" data-popover-task="${esc(openTask.taskId)}">
         ${renderTaskCardHtml(openTask, false)}
         <button type="button" class="send-btn" data-open-drawer-task="${esc(openTask.taskId)}">查看执行详情与会话 ›</button>
       </div>`
     : '';
   taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
+  const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
+  if (newPopover) {
+    if (isSameOpen && !state.pillStickToBottom) {
+      newPopover.scrollTop = prevScrollTop;
+    } else {
+      newPopover.scrollTop = newPopover.scrollHeight;
+    }
+    newPopover.addEventListener('scroll', () => {
+      state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
+    });
+  }
 }
 
 async function renderDebugPane(agent, taskId) {
   if (!debugPaneEl || !state.debug) return;
+  if (!debugPaneEl.dataset.scrollBound) {
+    debugPaneEl.dataset.scrollBound = '1';
+    debugPaneEl.addEventListener('scroll', () => {
+      state.debugStickToBottom = (debugPaneEl.scrollHeight - debugPaneEl.scrollTop - debugPaneEl.clientHeight) < 60;
+    });
+  }
+  const prevDebugScroll = debugPaneEl.scrollTop;
   const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
   const data = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
   if (!data?.view) return;
@@ -831,6 +862,9 @@ async function renderDebugPane(agent, taskId) {
       ${latestReq ? `<details class="debug-fold" style="margin-top:6px;"><summary>最新请求与响应（${esc(latestReq.phase || 'execution')}）</summary><pre>${esc(latestReq.response || '')}</pre></details>` : ''}
     </div>
   `;
+  debugPaneEl.scrollTop = state.debugStickToBottom ? debugPaneEl.scrollHeight : prevDebugScroll;
+  const livePre = debugPaneEl.querySelector('.debug-entry.live pre');
+  if (livePre) livePre.scrollTop = livePre.scrollHeight;
 }
 
 function parseTraceSemantic(entry) {
@@ -880,6 +914,7 @@ async function openPanel(kind, taskId) {
             <details><summary>技术详情</summary><pre>${esc(JSON.stringify(e.data))}</pre></details>
           </div>`;
         }).join('');
+    panelContentEl.scrollTop = panelContentEl.scrollHeight;
     return;
   }
 
@@ -1275,6 +1310,9 @@ document.addEventListener('click', async (e) => {
   const agentBtn = e.target.closest('[data-select-agent]');
   if (agentBtn) {
     state.viewMode = 'agent';
+    state.historyScope = null;
+    state.sessionStickToBottom = true;
+    state.debugStickToBottom = true;
     state.agentKey = agentBtn.getAttribute('data-select-agent');
     state.projId = agentBtn.getAttribute('data-proj-id');
     state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
