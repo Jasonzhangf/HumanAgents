@@ -109,33 +109,43 @@ try {
   await page.waitForSelector('#chat-input');
   await page.waitForFunction(() => document.querySelector('.agent-row.active')?.textContent?.includes('CEO'), { timeout: 5000 });
 
+  // Verify workspace projects start collapsed and expand on click
+  assert.strictEqual(await page.locator('#workspace-tree .agent-stack').count(), 0, 'workspace projects should start collapsed');
+  await page.locator('#workspace-tree [data-select-proj]').first().click();
+  await page.waitForSelector('#workspace-tree .agent-stack .agent-row', { timeout: 5000 });
+  // Click again to collapse and return to CEO agent session
+  await page.locator('#workspace-tree [data-select-proj]').first().click();
+  assert.strictEqual(await page.locator('#workspace-tree .agent-stack').count(), 0, 'workspace project should collapse on second click');
+  await page.locator('#global-proj-list [data-select-agent]').first().click();
+  await page.waitForFunction(() => document.querySelector('.agent-row.active')?.textContent?.includes('CEO'), { timeout: 5000 });
+
   await page.fill('#chat-input', '修改 demo.txt 并读取验证');
   await page.click('#send-btn');
 
-  // Reload mid-inference while task is actively running and verify UI keeps updating to completion
+  // While task is live: verify pulsing task pill in Session/Board bar -> click opens popover card -> click opens right drawer
   await page.waitForSelector('.task-card.active-run', { timeout: 10000 });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-
-  // After turn.end completes, live .task-steps on the task card is replaced by .checkpoint-tree
-  await page.waitForFunction(() => {
-    const text = document.body.innerText;
-    return text.includes('已完成')
-      && document.querySelectorAll('.ckpt-node').length >= 1
-      && document.querySelectorAll('.failed-branch').length >= 1
-      && document.querySelectorAll('.task-card > .task-steps').length === 0;
-  }, { timeout: 15000 });
-
-  // Verify task pill in Session/Board bar -> click opens popover card -> click opens right drawer
   const pillBtn = page.locator('#task-pill-bar .task-pill').first();
-  assert.ok((await pillBtn.count()) >= 1, 'expected .task-pill in #task-pill-bar');
+  assert.ok((await pillBtn.count()) >= 1, 'expected live .task-pill in #task-pill-bar');
   await pillBtn.click();
   await page.waitForSelector('.task-pill-popover .task-card', { timeout: 5000 });
   await page.locator('.task-pill-popover button[data-open-drawer-task]').click();
   await page.waitForSelector('#side-panel:not(.hidden)', { timeout: 5000 });
   await page.locator('#close-panel-btn').click();
 
+  await page.reload({ waitUntil: 'domcontentloaded' });
+
+  // After turn.end completes, live .task-steps on the task card is replaced by .checkpoint-tree and live pill bar clears
+  await page.waitForFunction(() => {
+    const text = document.body.innerText;
+    return text.includes('已完成')
+      && document.querySelectorAll('.ckpt-node').length >= 1
+      && document.querySelectorAll('.failed-branch').length >= 1
+      && document.querySelectorAll('.task-card > .task-steps').length === 0
+      && document.querySelectorAll('#task-pill-bar .task-pill').length === 0;
+  }, { timeout: 15000 });
+
   // Expand checkpoint detail & failed branch detail via detailRef pointer
-  const detailButtons = await page.locator('button[data-detail-task]').all();
+  const detailButtons = await page.locator('#agent-session button[data-detail-task]').all();
   assert.ok(detailButtons.length >= 2, `expected >= 2 detail buttons, got ${detailButtons.length}`);
   for (const btn of detailButtons) {
     await btn.click();
@@ -196,6 +206,12 @@ try {
   });
 
   assert.ok(domReport.ckptCount >= 1);
+
+  // Verify CEO formal task history entry shows completed tasks separately from Board/Ticket/Inbox/Patrol
+  await page.locator('[data-open-history="ceo"]').click();
+  await page.waitForSelector('.history-list .task-card', { timeout: 5000 });
+  await page.locator('[data-back-to-session]').click();
+  await page.waitForSelector('#agent-session:not(.hidden)', { timeout: 5000 });
   assert.ok(domReport.failedBranchCount >= 1);
   assert.equal(domReport.hasConclusionBlock, true, 'completed task must render .task-conclusion with 目标/做了什么/结果');
   assert.equal(domReport.hasEditedFilesCard, true, 'completed task must render Codex-style .edited-files-card');

@@ -25,10 +25,12 @@ const state = {
   workspaces: [],
   messages: [],
   tasks: [],
-  viewMode: 'agent', // 'project' | 'agent'
+  viewMode: 'agent', // 'project' | 'agent' | 'history'
   scopeType: 'workspace', // 'global' | 'workspace'
   projId: null,
   agentKey: null,
+  historyScope: null,
+  expandedProjIds: new Set(),
   debug: true,
   activePanel: null,
   selectedTaskId: null,
@@ -55,12 +57,19 @@ function findCurrentSelection() {
 
 function renderProjectCard(scopeType, p) {
   const isProjSel = state.viewMode === 'project' && state.projId === p.id;
+  const isGlobal = scopeType === 'global';
+  const isExpanded = isGlobal || state.expandedProjIds.has(p.id);
+  const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
+  const historyBtn = isGlobal
+    ? `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="ceo" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">总控汇报</span></button>`
+    : `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="project" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">已完成</span></button>`;
   return `
-    <div class="proj-node ${isProjSel ? 'selected-proj' : ''}">
+    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}">
-        <span>${esc(p.name)}</span>
+        <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span>${esc(p.name)}</span></span>
         <span class="subtle-btn">${esc((p.tickets || []).length)}</span>
       </div>
+      ${isExpanded ? `
       <div class="agent-stack">
         ${p.agents.map((a) => {
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key;
@@ -69,7 +78,8 @@ function renderProjectCard(scopeType, p) {
             <span>${a.live ? '活跃' : '休眠'}</span>
           </button>`;
         }).join('')}
-      </div>
+        ${historyBtn}
+      </div>` : ''}
     </div>
   `;
 }
@@ -624,12 +634,60 @@ async function renderProjectOverview(proj) {
   `;
 }
 
+async function renderTaskHistoryView(scope) {
+  projectOverviewEl.innerHTML = '<div class="msg system">加载任务历史...</div>';
+  const isCeo = scope?.kind === 'ceo';
+  let tasks = [];
+  let titleText = 'CEO 任务历史 · 总控汇报';
+  if (isCeo) {
+    const res = await fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] }));
+    const all = Array.isArray(res.tasks) ? res.tasks : state.tasks;
+    tasks = all.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status) && (!t.parentTaskId || !all.some((p) => p.taskId === t.parentTaskId)));
+  } else {
+    const projId = scope?.projId || state.projId;
+    const ov = projId ? await fetch(`/api/projects/${encodeURIComponent(projId)}/overview`).then((r) => r.json()).catch(() => ({})) : {};
+    const all = Array.isArray(ov.tasks) ? ov.tasks : [];
+    const projName = ov.project?.name || projId || '项目';
+    titleText = `${projName} · 任务历史（已完成）`;
+    tasks = all.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status));
+  }
+  const headerHtml = `
+    <div class="history-head">
+      <div>
+        <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
+        <div class="task-meta">共 ${tasks.length} 条已完结任务（与 Board / Ticket / 收件箱 / 巡检独立）</div>
+      </div>
+      <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
+    </div>
+  `;
+  const listHtml = tasks.length === 0
+    ? '<div class="msg system">暂无已完成任务</div>'
+    : `<div class="history-list">${tasks.map((t) => renderTaskCardHtml(t, false)).join('')}</div>`;
+  projectOverviewEl.innerHTML = headerHtml + listHtml;
+}
+
 function renderView() {
   const { ws, proj, agent } = findCurrentSelection();
   if (proj && !state.projId) state.projId = proj.id;
   if (agent && !state.agentKey) state.agentKey = agent.key;
 
   const cwd = ws ? ws.cwd : (proj?.cwd || '');
+
+  if (state.viewMode === 'history') {
+    const isCeo = state.historyScope?.kind === 'ceo';
+    headerTitleEl.textContent = isCeo ? '全局 / CEO / 任务历史（总控汇报）' : `${ws ? ws.name + ' / ' : ''}${proj?.name || ''} / 任务历史`;
+    livenessBadgeEl.textContent = isCeo ? '总控正式历史入口' : '项目已完成任务历史';
+    headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
+    toggleRuntimeBtn.classList.add('hidden');
+    for (const b of document.querySelectorAll('.tool-tab')) b.classList.add('hidden');
+    debugBarEl.classList.add('hidden');
+    debugPaneEl?.classList.add('hidden');
+    agentSessionEl.classList.add('hidden');
+    projectOverviewEl.classList.remove('hidden');
+    renderTaskPills();
+    void renderTaskHistoryView(state.historyScope);
+    return;
+  }
 
   if (state.viewMode === 'project' && proj) {
     headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj.name}`;
@@ -701,8 +759,7 @@ function renderTaskPills() {
   }
   const rootTasks = state.tasks.filter((t) => !t.parentTaskId || !taskMap.has(t.parentTaskId));
   const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'ready_for_review'].includes(s);
-  const activeOrRecent = rootTasks.filter((root) => (rootGroups.get(root.taskId) || [root]).some((item) => isLiveStatus(item.status)));
-  const pillTasks = (activeOrRecent.length > 0 ? activeOrRecent : rootTasks.slice(0, 1)).slice(0, 3);
+  const pillTasks = rootTasks.filter((root) => (rootGroups.get(root.taskId) || [root]).some((item) => isLiveStatus(item.status))).slice(0, 4);
   if (pillTasks.length === 0) {
     taskPillBarEl.innerHTML = '';
     return;
@@ -1062,7 +1119,9 @@ document.getElementById('cancel-rerun-btn')?.addEventListener('click', () => {
 
 document.getElementById('add-ws-btn').addEventListener('click', async () => {
   const idx = state.workspaces.length + 1;
-  await fetch('/api/workspaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `workspace-${idx}`, cwd: `/tmp/workspace-${idx}` }) });
+  const res = await fetch('/api/workspaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `workspace-${idx}`, cwd: `/tmp/workspace-${idx}` }) });
+  const data = await res.json().catch(() => null);
+  for (const p of (data?.workspace?.projects || [])) state.expandedProjIds.add(p.id);
   await refreshAll();
 });
 
@@ -1173,11 +1232,41 @@ document.addEventListener('click', async (e) => {
     await openPanel('trace', tid);
     return;
   }
+  const openHistoryBtn = e.target.closest('[data-open-history]');
+  if (openHistoryBtn) {
+    const kind = openHistoryBtn.getAttribute('data-open-history');
+    const projId = openHistoryBtn.getAttribute('data-proj-id');
+    state.viewMode = 'history';
+    state.historyScope = { kind: kind === 'ceo' ? 'ceo' : 'project', projId };
+    if (projId) state.projId = projId;
+    sidebarEl.classList.remove('open');
+    renderSidebar();
+    renderView();
+    return;
+  }
+  const backSessionBtn = e.target.closest('[data-back-to-session]');
+  if (backSessionBtn) {
+    state.viewMode = 'agent';
+    state.historyScope = null;
+    renderSidebar();
+    renderView();
+    return;
+  }
   const projBtn = e.target.closest('[data-select-proj]');
   if (projBtn) {
+    const pid = projBtn.getAttribute('data-select-proj');
+    const scope = projBtn.getAttribute('data-scope-type') || 'workspace';
+    if (scope !== 'global') {
+      if (state.expandedProjIds.has(pid)) {
+        state.expandedProjIds.delete(pid);
+        renderSidebar();
+        return;
+      }
+      state.expandedProjIds.add(pid);
+    }
     state.viewMode = 'project';
-    state.projId = projBtn.getAttribute('data-select-proj');
-    state.scopeType = projBtn.getAttribute('data-scope-type') || 'workspace';
+    state.projId = pid;
+    state.scopeType = scope;
     sidebarEl.classList.remove('open');
     renderSidebar();
     renderView();
@@ -1197,7 +1286,9 @@ document.addEventListener('click', async (e) => {
   const addProjBtn = e.target.closest('[data-add-proj]');
   if (addProjBtn) {
     const wsId = addProjBtn.getAttribute('data-add-proj');
-    await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '新项目' }) });
+    const res = await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '新项目' }) });
+    const data = await res.json().catch(() => null);
+    if (data?.project?.id) state.expandedProjIds.add(data.project.id);
     await refreshAll();
     return;
   }

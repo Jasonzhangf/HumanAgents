@@ -82,6 +82,11 @@ body {
   font-weight: 500;
   padding: 2px 4px;
 }
+.proj-row-title { display: inline-flex; align-items: center; gap: 6px; }
+.proj-caret { font-size: 11px; color: var(--muted); width: 10px; display: inline-block; }
+.history-entry { border-top: 1px dashed var(--divider); margin-top: 2px; padding-top: 5px; }
+.history-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.history-list { display: flex; flex-direction: column; gap: 10px; }
 
 .agent-stack {
   display: flex;
@@ -90,7 +95,7 @@ body {
   padding-left: 8px;
   border-left: 1px solid var(--divider);
 }
-.agent-row {
+.agent-row, .history-row {
   width: 100%;
   display: flex;
   justify-content: space-between;
@@ -102,7 +107,8 @@ body {
   text-align: left;
 }
 .agent-row.live { color: var(--text); }
-.agent-row.active { background: var(--text); color: var(--bg); font-weight: 600; }
+.agent-row.active, .history-row.active { background: var(--text); color: var(--bg); font-weight: 600; }
+.history-row { border-top: 1px dashed var(--divider); margin-top: 2px; padding-top: 5px; color: var(--text); }
 
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; position: relative; }
 .toolbar-wrap {
