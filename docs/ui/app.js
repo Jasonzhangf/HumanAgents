@@ -1005,6 +1005,8 @@ async function renderDebugPane(agent, taskId) {
         <div class="debug-budget-breakdown">
           <span>系统 ${esc(fmtTokens(budget.systemPromptTokens))}</span>
           <span>角色 ${esc(fmtTokens(budget.rolePromptTokens))}</span>
+          <span>AGENTS ${esc(fmtTokens(budget.agentsMdTokens || 0))}</span>
+          <span>Skills ${esc(fmtTokens(budget.skillsTokens || 0))}</span>
           <span>工具 ${esc(fmtTokens(budget.toolsTokens))}</span>
           <span>Checkpoints ${esc(fmtTokens(budget.checkpointsTotalTokens))}</span>
           <span>Live Turn ${esc(fmtTokens(budget.liveTurnTokens))}</span>
@@ -1018,6 +1020,14 @@ async function renderDebugPane(agent, taskId) {
       </div>`
     : '';
   const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
+  const agentsMdList = Array.isArray(staticSections.agentsMd) ? staticSections.agentsMd : [];
+  const agentsMdText = agentsMdList.length > 0
+    ? agentsMdList.map((d) => `=== [${d.scope}] ${d.path} (${fmtTokens(d.tokens)} tokens) ===\n${d.content}`).join('\n\n')
+    : '（未加载 AGENTS.md）';
+  const skillsList = Array.isArray(staticSections.skills) ? staticSections.skills : [];
+  const skillsText = skillsList.length > 0
+    ? skillsList.map((s) => `- ${s.name} [${s.scope}] (${s.path})\n  ${s.description}`).join('\n')
+    : '（未发现可用 Skill）';
   const ckptHtml = checkpoints.length > 0
     ? checkpoints.map((c) => {
         const previewText = String(c.compressed?.result || c.compressed?.summary || c.summary || '').replace(/\s+/g, ' ').trim();
@@ -1069,6 +1079,8 @@ async function renderDebugPane(agent, taskId) {
     <div class="debug-section-title">固定提示词与工具（默认折叠）</div>
     <details class="debug-fold"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
     <details class="debug-fold"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
+    <details class="debug-fold"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
+    <details class="debug-fold"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
     <details class="debug-fold"><summary>工具列表（${(staticSections.tools || []).length}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
     <div class="debug-section-title">Checkpoints（${checkpoints.length}）${budget ? ` · 共 ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</div>
     ${ckptHtml}

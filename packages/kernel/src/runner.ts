@@ -13,6 +13,11 @@ import { JsonlStore } from './jsonl-store.js';
 import { anthropicCodecOp } from './operators/anthropic-codec.js';
 import { commitCheckpoint } from './operators/checkpoint-op.js';
 import { ackAgentMessage, readAgentInbox, sendAgentMessage } from './operators/comm-ops.js';
+import {
+  ensureDefaultAgentsAndSkills,
+  formatLoadedContextForPrompt,
+  loadWorkspaceContextFiles,
+} from './operators/context-loader.js';
 import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { analyzeTaskBlocker, buildTaskContract } from './operators/pm-op.js';
 import { responsesCodecOp } from './operators/responses-codec.js';
@@ -162,6 +167,7 @@ export class TaskRunner {
 
   constructor(private readonly options: TaskRunnerOptions) {
     this.store = new JsonlStore(options.dataRoot);
+    ensureDefaultAgentsAndSkills(options.dataRoot);
     this.workspaces = new WorkspaceStore(options.dataRoot, options.workspaceRoot, this.store);
     this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
@@ -515,6 +521,8 @@ export class TaskRunner {
       readonly systemPrompt: string;
       readonly rolePrompt: string;
       readonly tools: readonly { readonly name: string; readonly description: string }[];
+      readonly agentsMd: readonly { readonly scope: string; readonly path: string; readonly content: string; readonly tokens: number }[];
+      readonly skills: readonly { readonly name: string; readonly description: string; readonly path: string; readonly scope: string }[];
     };
     readonly checkpoints: readonly {
       readonly checkpointId: string;
@@ -537,6 +545,8 @@ export class TaskRunner {
       readonly usedPercent: number;
       readonly systemPromptTokens: number;
       readonly rolePromptTokens: number;
+      readonly agentsMdTokens: number;
+      readonly skillsTokens: number;
       readonly toolsTokens: number;
       readonly checkpointsTotalTokens: number;
       readonly liveTurnTokens: number;
@@ -575,6 +585,17 @@ export class TaskRunner {
       content: m.content || JSON.stringify(m.toolCalls ?? []),
     })) : [];
     const estTokens = (s: string): number => (s ? Math.max(1, Math.ceil(Buffer.from(s, 'utf8').length / 3.5)) : 0);
+    const wsRoot = snap?.workspaceCwd ?? found?.project.cwd ?? this.options.workspaceRoot;
+    const loadedCtx = loadWorkspaceContextFiles(this.options.dataRoot, wsRoot);
+    const agentsMd = loadedCtx.agentsDocs.map((doc) => ({
+      scope: doc.scope,
+      path: doc.path,
+      content: doc.content,
+      tokens: estTokens(doc.content),
+    }));
+    const agentsMdTokens = agentsMd.reduce((sum, d) => sum + d.tokens, 0);
+    const skillsText = loadedCtx.skills.map((s) => `- ${s.name} (${s.path}): ${s.description}`).join('\n');
+    const skillsTokens = estTokens(skillsText);
     const systemPromptTokens = estTokens(SHARED_AGENT_BASE_PROMPT);
     const rolePromptTokens = estTokens(sysPrompt);
     const toolsTokens = estTokens(JSON.stringify(tools));
@@ -598,7 +619,7 @@ export class TaskRunner {
     const checkpointsTotalTokens = mappedCheckpoints.reduce((sum, c) => sum + c.tokens, 0);
     const liveTurnTokens = liveMsgs.reduce((sum, m) => sum + estTokens(`${m.role}:${m.content}`), 0);
     const windowTokens = 200_000;
-    const usedTokens = systemPromptTokens + rolePromptTokens + toolsTokens + checkpointsTotalTokens + liveTurnTokens;
+    const usedTokens = systemPromptTokens + rolePromptTokens + agentsMdTokens + skillsTokens + toolsTokens + checkpointsTotalTokens + liveTurnTokens;
     const usedPercent = Number(((usedTokens / windowTokens) * 100).toFixed(1));
     return {
       persistent: {
@@ -619,6 +640,8 @@ export class TaskRunner {
         systemPrompt: SHARED_AGENT_BASE_PROMPT,
         rolePrompt: sysPrompt,
         tools,
+        agentsMd,
+        skills: loadedCtx.skills,
       },
       checkpoints: mappedCheckpoints,
       failedAttempts: (snap?.failedAttempts ?? []).map((f) => ({
@@ -634,6 +657,8 @@ export class TaskRunner {
         usedPercent,
         systemPromptTokens,
         rolePromptTokens,
+        agentsMdTokens,
+        skillsTokens,
         toolsTokens,
         checkpointsTotalTokens,
         liveTurnTokens,
@@ -2698,7 +2723,10 @@ export class TaskRunner {
     const execRole = ownerKey ? (this.workspaces.findAgent(ownerKey)?.agent.role ?? 'implicit') : 'implicit';
     const isExplicitContext = execRole === 'explicit' || execRole === 'ceo';
     const sessionCtx = isExplicitContext ? this.buildSessionCheckpointSummary(ownerKey, taskId) : undefined;
+    const wsRoot = snap.workspaceCwd ?? this.options.workspaceRoot;
+    const loadedCtxText = formatLoadedContextForPrompt(loadWorkspaceContextFiles(this.options.dataRoot, wsRoot));
     const extraParts = [
+      ...(loadedCtxText ? [loadedCtxText] : []),
       ...(sessionCtx ? [sessionCtx] : []),
       ...(checkpointLines.length > 0 ? [checkpointLines.join('\n')] : []),
     ];

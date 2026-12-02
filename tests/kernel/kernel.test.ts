@@ -18,7 +18,9 @@ import {
   buildTaskContract,
   composeAgentSystemPrompt,
   createKernelHttpServer,
+  ensureDefaultAgentsAndSkills,
   JsonlStore,
+  loadWorkspaceContextFiles,
   resolveKernelConfig,
   resolveToolSemantic,
   responsesCodecOp,
@@ -1551,6 +1553,87 @@ test('Unbounded tool loop (60+ rounds), spoken chat conclusion on turn.end, and 
     const assistantConclusion = ceoHistory.find((m) => m.data?.role === 'assistant' && m.data?.taskId === taskId);
     assert.ok(assistantConclusion, 'CEO chat session must contain an explicit assistant conclusion message');
     assert.equal(assistantConclusion!.data.content, fullMarkdownConclusion);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Global/Local AGENTS.md, standard SKILL.md discovery (skill-creator + internal-tools), and Ontology tool schemas load into context and debug budget', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-ctx-root-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-ctx-ws-'));
+  try {
+    ensureDefaultAgentsAndSkills(root);
+    assert.equal(existsSync(join(root, 'AGENTS.md')), true);
+    assert.equal(existsSync(join(root, 'skills', 'skill-creator', 'SKILL.md')), true);
+    assert.equal(existsSync(join(root, 'skills', 'internal-tools', 'SKILL.md')), true);
+
+    writeFileSync(join(wsDir, 'AGENTS.md'), '# Local Workspace Manual\n- Never break local invariant X.\n', 'utf8');
+    mkdirSync(join(wsDir, '.agents', 'skills', 'custom-deploy'), { recursive: true });
+    writeFileSync(
+      join(wsDir, '.agents', 'skills', 'custom-deploy', 'SKILL.md'),
+      '---\nname: custom-deploy\ndescription: Custom local deployment playbook.\n---\n# Custom Deploy\n',
+      'utf8',
+    );
+
+    const loaded = loadWorkspaceContextFiles(root, wsDir);
+    assert.ok(loaded.agentsDocs.some((d) => d.scope === 'global' && d.content.includes('Operating Manual') || d.content.includes('operating manual')));
+    assert.ok(loaded.agentsDocs.some((d) => d.scope === 'local' && d.content.includes('Never break local invariant X')));
+    assert.ok(loaded.skills.some((s) => s.name === 'skill-creator' && s.scope === 'global'));
+    assert.ok(loaded.skills.some((s) => s.name === 'internal-tools' && s.scope === 'global'));
+    assert.ok(loaded.skills.some((s) => s.name === 'custom-deploy' && s.scope === 'local'));
+
+    // Verify Ontology-aligned tool schema clarity (every parameter has a description)
+    for (const tool of CORE_TOOL_DEFINITIONS) {
+      assert.ok(tool.description.length > 20, `tool ${tool.name} must have a clear description`);
+      const props = (tool.parameters.properties ?? {}) as Record<string, { description?: string }>;
+      for (const [paramName, paramSchema] of Object.entries(props)) {
+        assert.ok(
+          typeof paramSchema.description === 'string' && paramSchema.description.length > 5,
+          `tool ${tool.name}.${paramName} must document its parameter clearly`,
+        );
+      }
+    }
+
+    // Verify runner injects AGENTS.md + Skills into model system prompt and Debug contextBudget
+    let seenSystemPrompt = '';
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://fake', model: 'fake-model', timeoutMs: 5000 } },
+      modelStreamer: async function* (req) {
+        if (req.messages[0]?.role === 'system') seenSystemPrompt = req.messages[0].content;
+        if (req.messages[0]?.content.includes('JSON ONLY')) {
+          const text = JSON.stringify({ kind: 'dispatch', title: '核验上下文', directive: '核验 AGENTS.md 与 Skills' });
+          yield { type: 'completed', text, toolCalls: [] };
+          return;
+        }
+        const call = {
+          callId: 'end-ctx',
+          name: 'turn.end',
+          arguments: { outcome: 'succeeded', summary: '已核验', userSummary: '已完成核验' },
+        };
+        yield { type: 'tool_call', call };
+        yield { type: 'completed', text: '', toolCalls: [call] };
+      },
+    });
+    const res = await runner.receiveExplicitInput('帮我核验上下文', { agentKey: 'gp-mvp:ceo' });
+    const taskId = res.task!.taskId;
+    for (let i = 0; i < 60; i += 1) {
+      if (runner.getTask(taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(seenSystemPrompt.includes('Self-Evolution Rule'));
+    assert.ok(seenSystemPrompt.includes('Never break local invariant X'));
+    assert.ok(seenSystemPrompt.includes('skill-creator'));
+    assert.ok(seenSystemPrompt.includes('internal-tools'));
+    assert.ok(seenSystemPrompt.includes('custom-deploy'));
+
+    const debugView = runner.getDebugContextView('gp-mvp:ceo', taskId);
+    assert.ok(debugView.staticSections.agentsMd.length >= 2);
+    assert.ok(debugView.staticSections.skills.length >= 3);
+    assert.ok(debugView.contextBudget.agentsMdTokens > 0);
+    assert.ok(debugView.contextBudget.skillsTokens > 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });

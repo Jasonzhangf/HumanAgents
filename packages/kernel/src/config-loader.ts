@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest, SandboxConfig, SandboxMode } from './types.js';
+import { ensureDefaultAgentsAndSkills } from './operators/context-loader.js';
 
 export interface KernelRuntimeConfig {
   readonly dataRoot: string;
@@ -43,6 +44,7 @@ function ensureDefaultControlLayout(dataRoot: string, sessionRoot: string, logsR
     ].join('\n');
     writeFileSync(internalPath, content, 'utf8');
   }
+  ensureDefaultAgentsAndSkills(dataRoot);
 }
 
 /** Lightweight TOML key-value & [section] parser for ~/.humanagent/config.toml. */
