@@ -140,6 +140,9 @@ try {
         && (document.querySelector('.task-conclusion')?.textContent?.includes('目标') ?? false)
         && (document.querySelector('.task-conclusion')?.textContent?.includes('做了什么') ?? false)
         && (document.querySelector('.task-conclusion')?.textContent?.includes('结果') ?? false),
+      hasEditedFilesCard: document.querySelectorAll('.edited-files-card').length >= 1
+        && (document.querySelector('.edited-files-card')?.textContent?.includes('demo.txt') ?? false),
+      hasWorkedToggle: document.querySelectorAll('.worked-toggle').length >= 1,
       hasFormattedMdList: document.querySelectorAll('.ckpt-detail-box .md-body ol li, .ckpt-detail-box .md-body ul li').length >= 2,
       hasPurposeProcessResult: bodyText.includes('目的') && bodyText.includes('过程') && bodyText.includes('结果'),
       hasNoExecCmdLabel: !bodyText.includes('执行命令'),
@@ -157,6 +160,8 @@ try {
   assert.ok(domReport.ckptCount >= 1);
   assert.ok(domReport.failedBranchCount >= 1);
   assert.equal(domReport.hasConclusionBlock, true, 'completed task must render .task-conclusion with 目标/做了什么/结果');
+  assert.equal(domReport.hasEditedFilesCard, true, 'completed task must render Codex-style .edited-files-card');
+  assert.equal(domReport.hasWorkedToggle, true, 'completed task must render .worked-toggle');
   assert.equal(domReport.hasFormattedMdList, true, 'markdown lists must render as HTML <li> elements');
   assert.equal(domReport.hasPurposeProcessResult, true, 'checkpoint must display 目的/过程/结果');
   assert.equal(domReport.hasNoExecCmdLabel, true, 'must not render 执行命令');

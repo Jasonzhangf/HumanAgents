@@ -251,6 +251,32 @@ function renderFailedBranch(taskId, f) {
   `;
 }
 
+function renderEditedFilesCard(checkpoints) {
+  const map = new Map();
+  for (const c of checkpoints) {
+    for (const fc of (c.compressed?.fileChanges || [])) {
+      const cur = map.get(fc.path) || { added: 0, removed: 0 };
+      cur.added += Number(fc.added || 0);
+      cur.removed += Number(fc.removed || 0);
+      map.set(fc.path, cur);
+    }
+  }
+  if (map.size === 0) return '';
+  let totalAdd = 0;
+  let totalDel = 0;
+  const rows = [...map.entries()].map(([path, s]) => {
+    totalAdd += s.added;
+    totalDel += s.removed;
+    return `<div class="edited-files-row"><span>${esc(path)}</span><span><span class="stat-add">+${s.added}</span><span class="stat-del">-${s.removed}</span></span></div>`;
+  }).join('');
+  return `
+    <div class="edited-files-card">
+      <div class="edited-files-head"><span>修改了 ${map.size} 个文件</span><span><span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span></div>
+      ${rows}
+    </div>
+  `;
+}
+
 function renderCheckpointTree(t) {
   const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
   const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
@@ -279,7 +305,10 @@ function renderCheckpointTree(t) {
     .filter((f) => !renderedFailIds.has(f.checkpointId))
     .map((f) => renderFailedBranch(t.taskId, f))
     .join('');
-  return `<div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div>`;
+  const elapsedMs = Math.max(0, Date.parse(t.updatedAt || t.createdAt) - Date.parse(t.createdAt));
+  const elapsedText = `${(elapsedMs / 1000).toFixed(1)}s`;
+  const openAttr = failedAttempts.length > 0 ? ' open' : '';
+  return `<details class="worked-toggle"${openAttr}><summary>已用时 ${esc(elapsedText)} · ${checkpoints.length} 个检查点${failedAttempts.length > 0 ? ` · ${failedAttempts.length} 个失败分支` : ''} ›</summary><div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div></details>`;
 }
 
 function renderTaskConclusion(t, checkpoints, steps) {
@@ -327,6 +356,7 @@ function renderTasks() {
       ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
       : '';
     const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
+    const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
     const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
     const waitingHtml = t.status === 'waiting'
       ? `<div class="task-waiting">
@@ -349,6 +379,7 @@ function renderTasks() {
         </div>
         ${retryHtml}
         ${conclusionHtml}
+        ${editedFilesHtml}
         ${stepsHtml}
         ${ckptTreeHtml}
         ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}

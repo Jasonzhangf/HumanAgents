@@ -821,6 +821,18 @@ export class TaskRunner {
             });
             const detailRef = { detailId, traceSeq: detailEntry.seq };
             ctx.trace('tool.turn_end', { callId: call.callId, outcome: args.outcome, shouldRollback, detailRef, semantic });
+            const fileChangeMap = new Map<string, { added: number; removed: number }>();
+            for (const st of turnSteps) {
+              if (st.category === 'write' && st.status === 'done' && st.targetPath && st.diff) {
+                const cur = fileChangeMap.get(st.targetPath) ?? { added: 0, removed: 0 };
+                for (const line of st.diff.split('\n')) {
+                  if (line.startsWith('+ ') || (line.startsWith('+') && !line.startsWith('+++'))) cur.added += 1;
+                  else if (line.startsWith('- ') || (line.startsWith('-') && !line.startsWith('---'))) cur.removed += 1;
+                }
+                fileChangeMap.set(st.targetPath, cur);
+              }
+            }
+            const fileChanges = [...fileChangeMap.entries()].map(([path, c]) => ({ path, added: c.added, removed: c.removed }));
             const compressed = {
               summary,
               ...(purpose ? { purpose } : {}),
@@ -828,6 +840,7 @@ export class TaskRunner {
               ...(turnResult ? { result: turnResult } : {}),
               keyFacts,
               artifacts,
+              ...(fileChanges.length > 0 ? { fileChanges } : {}),
             };
 
             if (shouldRollback) {
