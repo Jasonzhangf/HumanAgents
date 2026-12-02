@@ -187,11 +187,7 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (agentDebugCtxMatch && method === 'GET') {
         const key = decodeURIComponent(agentDebugCtxMatch[1]!);
         const taskId = url.searchParams.get('taskId') || undefined;
-        const siblingImplicit = key.endsWith(':explicit') ? key.replace(/:explicit$/, ':implicit') : undefined;
-        const allRequests = [
-          ...runner.getAgentDebugRequests(key, 30),
-          ...(siblingImplicit ? runner.getAgentDebugRequests(siblingImplicit, 30) : []),
-        ].sort((a, b) => a.ts.localeCompare(b.ts));
+        const allRequests = runner.getAgentDebugRequests(key, 30).sort((a, b) => a.ts.localeCompare(b.ts));
         const requests = taskId
           ? allRequests.filter((r) => (r.data as { taskId?: string } | undefined)?.taskId === taskId)
           : allRequests;

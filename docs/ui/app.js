@@ -780,13 +780,16 @@ function renderView() {
   }
   debugBarEl.classList.toggle('hidden', !state.debug);
   debugPaneEl?.classList.toggle('hidden', !state.debug || state.viewMode !== 'agent');
-  const focusTask = state.tasks.find((t) => t.taskId === state.selectedTaskId)
-    || state.tasks.find((t) => ['running', 'queued', 'waiting'].includes(t.status))
-    || state.tasks[0];
+  const ownTasks = agent
+    ? state.tasks.filter((t) => t.agentKey === agent.key || t.currentOwner === agent.key)
+    : state.tasks;
+  const focusTask = (state.selectedTaskId ? state.tasks.find((t) => t.taskId === state.selectedTaskId) : null)
+    || ownTasks.find((t) => ['running', 'queued', 'waiting'].includes(t.status))
+    || ownTasks[0];
   const latestTaskId = focusTask?.taskId;
   debugSummaryEl.textContent = latestTaskId
     ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
-    : 'Debug · 上下文分层就绪';
+    : `Debug · ${agent?.name || '当前会话'} 上下文分层就绪`;
   renderChat(agent);
   renderTaskPills();
   const hasRunning = state.tasks.some((t) => t.status === 'running');
@@ -861,8 +864,10 @@ async function renderDebugPane(agent, taskId) {
     });
   }
   const prevDebugScroll = debugPaneEl.scrollTop;
+  const taskObj = taskId ? state.tasks.find((t) => t.taskId === taskId) : null;
+  const ctxAgentKey = (taskObj?.agentKey && taskObj.agentKey !== 'user') ? taskObj.agentKey : agent.key;
   const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
-  const data = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
+  const data = await fetch(`/api/agents/${encodeURIComponent(ctxAgentKey)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
   if (!data?.view) return;
   const { staticSections, checkpoints, failedAttempts, liveTurn } = data.view;
   const latestReq = Array.isArray(data.requests) ? data.requests.at(-1)?.data : null;
@@ -887,8 +892,7 @@ async function renderDebugPane(agent, taskId) {
   const liveText = liveTurn.length > 0
     ? liveTurn.map((m) => `[${m.role}] ${m.content}`).join('\n')
     : '当前轮次尚未产生中间消息';
-  const taskObj = taskId ? state.tasks.find((t) => t.taskId === taskId) : null;
-  const focusLabel = taskObj ? `${taskObj.title.slice(0, 18)}${taskObj.title.length > 18 ? '…' : ''} (${taskId})` : (taskId || agent.name);
+  const focusLabel = taskObj ? `${taskObj.title.slice(0, 18)}${taskObj.title.length > 18 ? '…' : ''} (${taskId})` : agent.name;
   debugPaneEl.innerHTML = `
     <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(taskId || '')}">${esc(focusLabel)}</span></div>
     <div class="debug-section-title">固定提示词与工具（默认折叠）</div>

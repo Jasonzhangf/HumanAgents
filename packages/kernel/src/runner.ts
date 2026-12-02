@@ -354,9 +354,8 @@ export class TaskRunner {
   } {
     const found = this.workspaces.findAgent(agentKey);
     const role = found?.agent.role ?? 'explicit';
-    const siblingImplicit = agentKey.endsWith(':explicit') ? agentKey.replace(/:explicit$/, ':implicit') : undefined;
     const candidateTasks = this.listTasks(found?.project.id).filter(
-      (t) => t.agentKey === agentKey || t.creatorId === agentKey || (siblingImplicit && t.agentKey === siblingImplicit),
+      (t) => t.agentKey === agentKey || t.currentOwner === agentKey,
     );
     const snap = (taskId ? this.tasks.get(taskId) : undefined) ?? candidateTasks[0];
     const sysPrompt = composeAgentSystemPrompt(role, 'execution', this.buildSessionCheckpointSummary(agentKey, snap?.taskId));
