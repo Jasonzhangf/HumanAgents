@@ -34,6 +34,7 @@ const state = {
   pillStickToBottom: true,
   sessionStickToBottom: true,
   debugStickToBottom: true,
+  waitingDrafts: new Map(),
   debug: true,
   activePanel: null,
   selectedTaskId: null,
@@ -235,6 +236,40 @@ function renderMessageHtml(m) {
   return `<div class="msg ${esc(role)}"><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
+function captureWaitingInputFocus(container) {
+  if (!container) return null;
+  const active = document.activeElement;
+  if (!active || active.tagName !== 'INPUT' || !container.contains(active)) return null;
+  const form = active.closest('form[data-waiting-task]');
+  if (!form) return null;
+  const taskId = form.getAttribute('data-waiting-task');
+  if (!taskId) return null;
+  state.waitingDrafts.set(taskId, active.value);
+  return {
+    taskId,
+    selectionStart: active.selectionStart,
+    selectionEnd: active.selectionEnd,
+  };
+}
+
+function restoreWaitingInputFocus(container, focusInfo) {
+  if (!container) return;
+  for (const form of container.querySelectorAll('form[data-waiting-task]')) {
+    const tid = form.getAttribute('data-waiting-task');
+    const inp = form.querySelector('input');
+    if (tid && inp && state.waitingDrafts.has(tid)) {
+      inp.value = state.waitingDrafts.get(tid);
+    }
+  }
+  if (!focusInfo) return;
+  const target = container.querySelector(`form[data-waiting-task="${CSS.escape(focusInfo.taskId)}"] input`);
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  if (typeof focusInfo.selectionStart === 'number' && typeof focusInfo.selectionEnd === 'number') {
+    try { target.setSelectionRange(focusInfo.selectionStart, focusInfo.selectionEnd); } catch {}
+  }
+}
+
 function renderChat(agent) {
   const scrollEl = document.getElementById('session-scroll');
   if (scrollEl && !scrollEl.dataset.scrollBound) {
@@ -301,9 +336,11 @@ function renderChat(agent) {
     ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
+  const chatFocus = captureWaitingInputFocus(chatFeedEl);
   chatFeedEl.innerHTML = itemsHtml + pendingHtml;
+  restoreWaitingInputFocus(chatFeedEl, chatFocus);
   if (activeTasksEl) activeTasksEl.innerHTML = '';
-  if (scrollEl && (nearBottom || state.pendingIntakeStartedAt)) {
+  if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
     scrollEl.scrollTop = scrollEl.scrollHeight;
   }
 }
@@ -797,10 +834,12 @@ function renderTaskPills() {
         <button type="button" class="send-btn" data-open-drawer-task="${esc(openTask.taskId)}">查看执行详情与会话 ›</button>
       </div>`
     : '';
+  const pillFocus = captureWaitingInputFocus(taskPillBarEl);
   taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
+  restoreWaitingInputFocus(taskPillBarEl, pillFocus);
   const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
   if (newPopover) {
-    if (isSameOpen && !state.pillStickToBottom) {
+    if ((isSameOpen && !state.pillStickToBottom) || pillFocus) {
       newPopover.scrollTop = prevScrollTop;
     } else {
       newPopover.scrollTop = newPopover.scrollHeight;
@@ -1239,6 +1278,15 @@ chatForm.addEventListener('submit', async (e) => {
   }
 });
 
+document.addEventListener('input', (e) => {
+  const form = e.target.closest?.('form[data-waiting-task]');
+  if (!form) return;
+  const tid = form.getAttribute('data-waiting-task');
+  if (tid && e.target instanceof HTMLInputElement) {
+    state.waitingDrafts.set(tid, e.target.value);
+  }
+});
+
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('form[data-waiting-task]');
   if (!form) return;
@@ -1246,6 +1294,7 @@ document.addEventListener('submit', async (e) => {
   const taskId = form.getAttribute('data-waiting-task');
   const input = form.querySelector('input')?.value?.trim();
   if (!taskId || !input) return;
+  state.waitingDrafts.delete(taskId);
   const { agent } = findCurrentSelection();
   await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input, taskId, ...(agent ? { agentKey: agent.key } : {}) }) });
   await refreshAll();

@@ -1180,6 +1180,9 @@ test('Standard Explicit-Implicit wiring handles ask.user, Explicit comprehension
     const explicitKey = `${proj.id}:explicit`;
     const implicitKey = `${proj.id}:implicit`;
 
+    assert.equal(AGENT_TEMPLATE_TABLE.implicit.allowedTools.includes('ask.user'), false);
+    assert.equal(AGENT_TEMPLATE_TABLE.explicit.allowedTools.includes('ask.user'), true);
+
     // 1. User dispatches task with [ask] through Explicit Agent
     const dispatched = await runner.receiveExplicitInput('执行需要确认的架构重构 [ask]', { agentKey: explicitKey });
     const taskId = dispatched.task!.taskId;
@@ -1210,6 +1213,7 @@ test('Standard Explicit-Implicit wiring handles ask.user, Explicit comprehension
     assert.equal(finalSnap.closedBy, explicitKey);
     assert.equal(finalSnap.creatorId, explicitKey);
     assert.ok(finalSnap.output.includes('已根据补充信息完成任务：JSON 格式'));
+    assert.equal(runner.listTasks().length, 1, 'handoff ask flow must stay on the single original taskId');
     assert.equal(implicitKey.endsWith(':implicit'), true);
   } finally {
     rmSync(root, { recursive: true, force: true });

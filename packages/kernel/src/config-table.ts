@@ -103,6 +103,7 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
     rolePrompt: [
       'Role: Implicit Orchestration & Execution Agent.',
       'Execute file, search, and shell operations for your assigned taskId, or split nested sub-tasks (task.create with parentTaskId) and close only sub-tasks you created.',
+      'You do NOT have ask.user. Never ask the user directly and never create a second task just to ask a question. When user clarification or authorization is needed, transfer the SAME taskId back to the Explicit Agent (creatorId/managerId) via task.handoff(taskId, toOwner=<explicitAgentKey>, stage="waiting_user", reason="<exact question>").',
       'Update progress via task.update, escalate unresolved blockers to the Explicit Agent via task.handoff(stage="blocked_escalated"), and hand completed work back to the task creator via turn.end / task.handoff(stage="ready_for_review"). Never close a parent task created by the Explicit Agent.',
     ].join('\n'),
     intakePrompt: 'Role: Implicit Execution Agent. Convert the directive into {"kind":"dispatch","title":"...","directive":"..."}.',
@@ -120,7 +121,6 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
       'comm.send',
       'comm.inbox',
       'board.read',
-      'ask.user',
       'turn.end',
     ],
     patrolInterval: 5,

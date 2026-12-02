@@ -1089,10 +1089,64 @@ export class TaskRunner {
     if (last) this.notifyTaskEntry(input.taskId, last);
     if ((input.stage === 'executing' || input.stage === 'dispatching') && input.toOwner !== 'user') {
       this.enqueue(input.taskId);
+    } else if (input.stage === 'waiting_user' && input.toOwner !== 'user') {
+      const q = input.reason || input.progressNote || '请补充执行所需信息';
+      queueMicrotask(() => {
+        void this.runExplicitAskRelay(input.taskId, input.toOwner, q);
+      });
     } else if (input.stage === 'ready_for_review' && this.autoCreatorReview && snap.creatorId) {
       void this.runCreatorReviewAndClose(input.taskId);
     }
     return snap;
+  }
+
+  private async runExplicitAskRelay(taskId: string, explicitKey: string, question: string): Promise<void> {
+    const snap = this.tasks.get(taskId);
+    if (!snap || snap.stage === 'closed' || snap.currentOwner === 'user') return;
+    const found = this.workspaces.findAgent(explicitKey);
+    const ep = this.options.endpoints.interaction ?? this.options.endpoints.default;
+    const scope = new ResourceScope();
+    const execOwner = snap.agentKey ?? (snap.participants ?? []).find((p) => p.role === 'executor')?.actorId ?? '';
+    const relaySysPrompt = AGENT_TEMPLATE_TABLE.explicit.rolePrompt;
+    const relayPrompt = `[任务责任移交 · 等待询问]\n隐式执行 Agent 将同一任务 (${taskId}「${snap.title}」) 移交给你，原因为：\n${question}\n\n请只针对当前 taskId 处理：\n1) 若确实需要用户确认或补充信息，请立即调用 ask.user 向用户发起询问（禁止创建新任务）；\n2) 若你已有足够上下文可直接裁决，请调用 task.handoff(taskId="${taskId}", toOwner="${execOwner}", stage="executing") 将任务交回继续执行。`;
+    try {
+      await this.runAgentTurn({
+        agentKey: explicitKey,
+        role: found?.agent.role ?? 'explicit',
+        endpoint: ep,
+        systemPrompt: relaySysPrompt,
+        initialMessages: [
+          { role: 'system', content: `${SHARED_AGENT_BASE_PROMPT}\n\n${relaySysPrompt}` },
+          { role: 'user', content: relayPrompt },
+        ],
+        allowedTools: found?.agent.allowedTools ?? AGENT_TEMPLATE_TABLE.explicit.allowedTools,
+        workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+        taskId,
+        projectId: snap.projectId ?? found?.project.id,
+        scope,
+        onAskUser: (call, pendingAsk) => {
+          const updated = this.transitionToWaitingUser(taskId, { ...pendingAsk, askedBy: explicitKey }, explicitKey);
+          this.appendChat('assistant', pendingAsk.question, { taskId, pendingAsk: updated.pendingAsk }, explicitKey);
+        },
+      });
+    } catch {
+      // Fallback below if relay turn fails
+    } finally {
+      await scope.abortAndDispose('explicit_ask_relay_done');
+    }
+    const after = this.tasks.get(taskId);
+    if (after && after.stage === 'waiting_user' && after.currentOwner !== 'user') {
+      const fallbackAsk: PendingAskQuestion = {
+        questionId: `ask-relay-${randomUUID().slice(0, 6)}`,
+        question,
+        askedBy: explicitKey,
+        allowCustomAnswer: true,
+        callId: 'ask-relay',
+        createdAt: new Date().toISOString(),
+      };
+      const updated = this.transitionToWaitingUser(taskId, fallbackAsk, explicitKey);
+      this.appendChat('assistant', question, { taskId, pendingAsk: updated.pendingAsk }, explicitKey);
+    }
   }
 
   closeTask(input: {
@@ -1371,6 +1425,14 @@ export class TaskRunner {
         if (opts.scope.aborted) break;
         opts.phaseSink?.('tool');
         if (call.name === 'ask.user') {
+          if (!opts.allowedTools.includes('ask.user')) {
+            const errMsg = 'ask.user is only available to Explicit/CEO agents. Use task.handoff(stage="waiting_user", reason="...") to transfer this task back to the Explicit Agent.';
+            messages.push({ role: 'tool', toolCallId: call.callId, content: errMsg });
+            if (opts.taskId) {
+              this.emit(opts.taskId, 'tool.result', { callId: call.callId, name: call.name, ok: false, output: errMsg });
+            }
+            continue;
+          }
           const question = String(call.arguments.question ?? '请补充执行所需信息');
           const rawOpts = Array.isArray(call.arguments.options) ? call.arguments.options : undefined;
           const askOptions: PendingAskOption[] | undefined = rawOpts
@@ -1433,6 +1495,9 @@ export class TaskRunner {
           return { finalText: lastText, rounds };
         }
         messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
+        if (call.name === 'task.handoff' && call.arguments.stage === 'waiting_user' && toolResult.ok) {
+          return { finalText: lastText, rounds };
+        }
       }
     }
     return { finalText: lastText, rounds };
@@ -1497,8 +1562,12 @@ export class TaskRunner {
     if (toolName === 'task.handoff') {
       const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
       if (!targetTaskId) throw new Error('taskId is required for task.handoff');
-      const toOwner = String(args.toOwner ?? '').trim();
+      const existingSnap = this.tasks.get(targetTaskId);
       const stage = (typeof args.stage === 'string' ? args.stage : 'executing') as Exclude<TaskStage, 'closed'>;
+      const rawToOwner = typeof args.toOwner === 'string' ? args.toOwner.trim() : '';
+      const toOwner = rawToOwner || (stage === 'waiting_user'
+        ? (existingSnap?.managerId ?? existingSnap?.creatorId ?? existingSnap?.proxyAgent ?? '')
+        : '');
       const handed = this.handoffTask({
         taskId: targetTaskId,
         fromActorId: callerAgentKey,

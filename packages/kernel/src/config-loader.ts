@@ -327,18 +327,28 @@ export function createFakeModelStreamer(): (req: ModelRequest) => AsyncGenerator
     }
 
     if (lastUser.includes("[ask]") && !lastTool) {
-      const call = {
-        callId: "ask-1",
-        name: "ask.user",
-        arguments: {
-          question: "请确认目标输出格式？",
-          options: [
-            { id: "JSON 格式", label: "JSON 格式" },
-            { id: "Markdown 格式", label: "Markdown 格式" },
-          ],
-          allowCustomAnswer: true,
-        },
-      };
+      const hasAskUser = (req.tools ?? []).some((t) => t.name === "ask.user");
+      const call = hasAskUser
+        ? {
+            callId: "ask-1",
+            name: "ask.user",
+            arguments: {
+              question: "请确认目标输出格式？",
+              options: [
+                { id: "JSON 格式", label: "JSON 格式" },
+                { id: "Markdown 格式", label: "Markdown 格式" },
+              ],
+              allowCustomAnswer: true,
+            },
+          }
+        : {
+            callId: "handoff-ask-1",
+            name: "task.handoff",
+            arguments: {
+              stage: "waiting_user",
+              reason: "请确认目标输出格式？",
+            },
+          };
       yield { type: "tool_call", call };
       yield { type: "completed", text: "", toolCalls: [call] };
       return;
