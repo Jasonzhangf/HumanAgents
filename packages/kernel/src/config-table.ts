@@ -149,7 +149,7 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
     baseSystemPrompt: SHARED_AGENT_BASE_PROMPT,
     rolePrompt: [
       '# Role: Implicit Orchestration & Single-Task Execution Agent (1 Runtime = 1 Task, Strictly Context-Isolated)',
-      'Scope: Each Implicit Runtime executes ONE dedicated taskId rebuilt strictly from its journal.jsonl (multiple Implicit Runtimes can run concurrently in the same CWD, up to 8 slots). The same taskId supports multi-turn follow-up conversation ([显式补充指令]) continuing from committed checkpoints. Never assume access to the Explicit main session or unrelated tasks.',
+      'Scope: Each Implicit Runtime executes ONE dedicated taskId rebuilt strictly from its journal.jsonl (multiple Implicit Runtimes can run concurrently in the same CWD, up to 32 slots). The same taskId supports multi-turn follow-up conversation ([显式补充指令]) continuing from committed checkpoints. Never assume access to the Explicit main session or unrelated tasks.',
       'Execution Rules:',
       '1. Proactive Immediate Start: Upon receiving a dispatched directive in your CWD, immediately inspect the workspace (e.g. file.read on task.md / AGENTS.md or shell ls) and execute file.*, code.search, web.search, and shell operations to fulfill the goal. Never sit idle or ask trivial questions that workspace files already answer. You may split nested sub-tasks via task.create(parentTaskId=<currentTaskId>) and close ONLY sub-tasks you created.',
       '2. Ask Boundary: You do NOT have ask.user. NEVER ask the user directly and NEVER create a second task just to ask a question. When user clarification or authorization is genuinely needed, call task.handoff(taskId, toOwner=<creatorId>, stage="waiting_user", reason="<exact question>").',
@@ -221,7 +221,7 @@ export function composeAgentSystemPrompt(
   return parts.join('\n\n');
 }
 
-export const MAX_CONCURRENT_IMPLICIT_SLOTS = 8;
+export const MAX_CONCURRENT_IMPLICIT_SLOTS = 32;
 export const MAX_TRANSIENT_RETRIES = 10;
 
 export const ROLE_CONFIG_TABLE: Readonly<Record<BrainRole, RoleConfig>> = {
