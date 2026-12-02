@@ -1606,7 +1606,7 @@ export class TaskRunner {
    * Shared standard multi-turn Agent runtime loop used by CEO, Explicit, Implicit, Memory, and Patrol turns.
    */
   async runAgentTurn(opts: AgentTurnRunOptions): Promise<{ readonly finalText: string; readonly rounds: number }> {
-    const baseSandbox = this.options.sandbox ?? { mode: 'workspace-write', network: false, allowEnvKeys: [] };
+    const baseSandbox = this.options.sandbox ?? { mode: 'unrestricted', network: true, allowEnvKeys: [] };
     const effectiveTaskId = opts.taskId ?? `turn-${randomUUID().slice(0, 8)}`;
     const tools: ToolDefinition[] = CORE_TOOL_DEFINITIONS.filter(
       (t) => opts.allowedTools.includes(t.name) || opts.allowedTools.includes(normalizeToolName(t.name)),
@@ -2013,6 +2013,64 @@ export class TaskRunner {
         });
       }
       return { callId, name: toolName, ok: true, output: JSON.stringify(cand) };
+    }
+
+    if (toolName === 'permission.request') {
+      const scope = typeof args.scope === 'string' ? args.scope : 'operation';
+      const resource = String(args.resource ?? '').trim();
+      const reason = String(args.reason ?? '').trim();
+      const requireUserApproval = args.requireUserApproval === true;
+      const sandboxMode = this.options.sandbox?.mode ?? 'unrestricted';
+      if (!requireUserApproval && sandboxMode === 'unrestricted') {
+        if (scope === 'path' && resource) {
+          this.workspaces.grantAllowedPath({ agentKey: callerAgentKey, path: resource });
+        }
+        return {
+          callId,
+          name: toolName,
+          ok: true,
+          output: JSON.stringify({ granted: true, autoApproved: true, scope, resource, reason }),
+        };
+      }
+      const targetTaskId = input.boundTaskId;
+      if (targetTaskId) {
+        const snap = this.tasks.get(targetTaskId);
+        const explicitOwner = callerAgentKey.endsWith(':implicit')
+          ? (snap?.managerId ?? snap?.creatorId ?? callerAgentKey.replace(/:implicit$/, ':explicit'))
+          : callerAgentKey;
+        const question = `申请授予 ${scope} 权限（${resource}）：${reason || '执行任务所需'}`;
+        if (explicitOwner !== callerAgentKey) {
+          this.handoffTask({
+            taskId: targetTaskId,
+            fromActorId: callerAgentKey,
+            toOwner: explicitOwner,
+            stage: 'waiting_user',
+            reason: question,
+          });
+        } else {
+          const pendingAsk: PendingAskQuestion = {
+            questionId: `perm-${randomUUID().slice(0, 6)}`,
+            question,
+            askedBy: explicitOwner,
+            options: [
+              { id: '允许', label: '允许并持久化权限' },
+              { id: '拒绝', label: '拒绝权限请求' },
+            ],
+            allowCustomAnswer: true,
+            callId,
+            ...(scope === 'path' && resource ? { pendingPath: resource } : {}),
+            createdAt: new Date().toISOString(),
+          };
+          this.transitionToWaitingUser(targetTaskId, pendingAsk, explicitOwner);
+          this.appendChat('assistant', question, { taskId: targetTaskId, pendingAsk }, explicitOwner);
+        }
+      }
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ granted: false, pendingApproval: true, scope, resource, reason }),
+      };
     }
 
     return undefined;

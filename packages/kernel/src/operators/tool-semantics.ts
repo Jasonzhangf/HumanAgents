@@ -505,6 +505,17 @@ export function resolveToolSemantic(input: {
         ...(summary ? { summary } : {}),
       };
     }
+    case 'permission.request': {
+      const scope = typeof args.scope === 'string' ? args.scope : 'operation';
+      const resource = typeof args.resource === 'string' ? args.resource : '';
+      const reason = typeof args.reason === 'string' ? args.reason : '';
+      return {
+        category: 'control',
+        title: `请求授予权限${statusTag}`,
+        action: `申请 ${scope} 权限（${resource}）${reason ? `：${reason}` : ''}`,
+        ...(summary ? { summary } : {}),
+      };
+    }
     case 'ask.user': {
       const q = typeof args.question === 'string' ? args.question : formatFullArgs(args);
       const opts = Array.isArray(args.options)

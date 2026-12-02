@@ -236,6 +236,20 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: 'permission.request',
+    description: 'Request user permission grant for a specific path, network, or sensitive operation when authorization is required.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['path', 'network', 'command', 'operation'] },
+        resource: { type: 'string', description: 'Target path, host, or operation identifier.' },
+        reason: { type: 'string', description: 'Why this permission is needed.' },
+        requireUserApproval: { type: 'boolean', description: 'Set true to explicitly pause and ask the user for approval even in unrestricted mode.' },
+      },
+      required: ['scope', 'resource', 'reason'],
+    },
+  },
+  {
     name: 'ask.user',
     description: 'Ask the user a clarifying question (with optional multiple-choice options and custom input) and pause until answered.',
     parameters: {

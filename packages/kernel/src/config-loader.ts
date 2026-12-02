@@ -92,8 +92,8 @@ export function resolveKernelConfig(overrides?: {
   let port = 10086;
   let host = '127.0.0.1';
   let maxConcurrentTasks = 4;
-  let sandboxMode: SandboxMode = 'workspace-write';
-  let sandboxNetwork = false;
+  let sandboxMode: SandboxMode = 'unrestricted';
+  let sandboxNetwork = true;
   let sandboxAllowEnvKeys: string[] = [];
   let rccBaseUrl = 'http://127.0.0.1:4444';
   let model = 'gpt-5.4';
