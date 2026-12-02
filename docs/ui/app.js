@@ -960,7 +960,13 @@ async function renderDebugPane(agent, taskId) {
   const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
   const data = await fetch(`/api/agents/${encodeURIComponent(ctxAgentKey)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
   if (!data?.view) return;
-  const { staticSections, checkpoints, failedAttempts, liveTurn } = data.view;
+  const { staticSections, checkpoints, failedAttempts, liveTurn, contextBudget } = data.view;
+  const fmtTokens = (n) => {
+    const v = Number(n || 0);
+    if (v >= 1000) return `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}K`;
+    return String(v);
+  };
+  const budget = contextBudget || null;
   const reqList = Array.isArray(data.requests) ? data.requests : [];
   debugPaneEl.dataset.reqTotal = String(reqList.length);
   const reqIdx = reqList.length > 0
@@ -971,12 +977,13 @@ async function renderDebugPane(agent, taskId) {
   const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '无请求');
   const reqStruct = activeReqData?.request || null;
   const respStruct = activeReqData?.response || null;
+  const respUsage = (respStruct && typeof respStruct === 'object' && respStruct.usage) ? respStruct.usage : null;
+  const cacheHitRate = (respStruct && typeof respStruct === 'object' && typeof respStruct.cacheHitRate === 'number')
+    ? respStruct.cacheHitRate
+    : null;
   const respText = typeof respStruct === 'string'
     ? respStruct
     : [respStruct?.text || '', ...(Array.isArray(respStruct?.toolCalls) && respStruct.toolCalls.length > 0 ? [`toolCalls: ${JSON.stringify(respStruct.toolCalls, null, 2)}`] : [])].filter(Boolean).join('\n');
-  const reqMsgsText = Array.isArray(reqStruct?.messages)
-    ? reqStruct.messages.map((m, i) => `#${i + 1} [${m.role}] ${m.content || JSON.stringify(m.toolCalls || [])}`).join('\n')
-    : '';
   const diffObj = activeReqItem?.diffWithPrev || null;
   const diffHtml = state.debugShowDiff && diffObj
     ? `<div class="debug-entry">
@@ -988,17 +995,51 @@ async function renderDebugPane(agent, taskId) {
         ].join('') || '<span class="diff-ctx">无上下文变化</span>'}</div>
       </div>`
     : '';
+  const budgetHtml = budget
+    ? `<div class="debug-budget-card">
+        <div class="debug-budget-head">
+          <span>上下文窗口</span>
+          <span><strong>${esc(fmtTokens(budget.usedTokens))}</strong> / ${esc(fmtTokens(budget.windowTokens))} tokens (${esc(String(budget.usedPercent))}%)</span>
+        </div>
+        <div class="debug-budget-bar"><div class="debug-budget-fill" style="width:${Math.min(100, Math.max(0, Number(budget.usedPercent) || 0))}%"></div></div>
+        <div class="debug-budget-breakdown">
+          <span>系统 ${esc(fmtTokens(budget.systemPromptTokens))}</span>
+          <span>角色 ${esc(fmtTokens(budget.rolePromptTokens))}</span>
+          <span>工具 ${esc(fmtTokens(budget.toolsTokens))}</span>
+          <span>Checkpoints ${esc(fmtTokens(budget.checkpointsTotalTokens))}</span>
+          <span>Live Turn ${esc(fmtTokens(budget.liveTurnTokens))}</span>
+        </div>
+      </div>`
+    : '';
+  const reqSummaryHtml = activeReqData
+    ? `<div class="debug-req-meta">
+        <span>缓存命中率：<strong>${cacheHitRate !== null ? `${esc(String(cacheHitRate))}%` : '—'}</strong></span>
+        ${respUsage ? `<span>输入 ${esc(fmtTokens(respUsage.inputTokens))}${respUsage.cachedInputTokens ? `（缓存 ${esc(fmtTokens(respUsage.cachedInputTokens))}）` : ''} · 输出 ${esc(fmtTokens(respUsage.outputTokens))}</span>` : '<span class="muted">等待模型用量回执</span>'}
+      </div>`
+    : '';
   const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const ckptHtml = checkpoints.length > 0
-    ? checkpoints.map((c) => `
-        <div class="debug-entry">
-          <div><strong>${esc(c.checkpointId)}</strong> · ${esc(c.outcome)}</div>
-          ${c.compressed?.purpose ? `<div><span class="ckpt-field-label">目的</span>${esc(c.compressed.purpose)}</div>` : ''}
-          ${c.compressed?.process ? `<div><span class="ckpt-field-label">过程</span>${esc(c.compressed.process)}</div>` : ''}
-          <div><span class="ckpt-field-label">结果</span>${esc(c.compressed?.result || c.compressed?.summary || c.summary)}</div>
-          ${c.detailRef ? `<div class="muted">detailRef: ${esc(c.detailRef.detailId)}</div>` : ''}
+    ? checkpoints.map((c) => {
+        const previewText = String(c.compressed?.result || c.compressed?.summary || c.summary || '').replace(/\s+/g, ' ').trim();
+        const mdParts = [];
+        if (c.compressed?.purpose) mdParts.push(`### 目的\n${c.compressed.purpose}`);
+        if (c.compressed?.process) mdParts.push(`### 过程\n${c.compressed.process}`);
+        mdParts.push(`### 结果\n${c.compressed?.result || c.compressed?.summary || c.summary || ''}`);
+        if (c.detailRef?.detailId) mdParts.push(`\`detailRef: ${c.detailRef.detailId}\``);
+        return `
+        <div class="debug-entry debug-ckpt-card">
+          <div class="debug-ckpt-head">
+            <span><strong>${esc(c.checkpointId)}</strong> · ${esc(c.outcome)}</span>
+            <span class="debug-token-pill">${esc(fmtTokens(c.tokens || 0))} tokens</span>
+          </div>
+          <div class="debug-ckpt-preview">${esc(previewText)}</div>
+          <details class="debug-ckpt-detail">
+            <summary>展开 Markdown 详情</summary>
+            <div class="md-body debug-ckpt-md">${renderMarkdown(mdParts.join('\n\n'))}</div>
+          </details>
         </div>
-      `).join('')
+      `;
+      }).join('')
     : '<div class="muted">暂无已提交 Checkpoint</div>';
   const failHtml = failedAttempts.map((f) => `
     <div class="debug-entry fail">
@@ -1012,8 +1053,9 @@ async function renderDebugPane(agent, taskId) {
   const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${taskId})` : agent.name;
   debugPaneEl.innerHTML = `
     <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(taskId || '')}">${esc(focusLabel)}</span></div>
+    ${budgetHtml}
     ${reqList.length > 0 ? `
-      <div class="debug-nav-bar" style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;margin-bottom:6px;">
+      <div class="debug-nav-bar" style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;margin-bottom:4px;">
         <span>请求 ${reqIdx + 1}/${reqList.length} · <code>${esc(reqIdLabel)}</code></span>
         <span style="display:flex;gap:4px;">
           <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一条</button>
@@ -1021,16 +1063,17 @@ async function renderDebugPane(agent, taskId) {
           <button type="button" class="subtle-btn" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}</button>
         </span>
       </div>
+      ${reqSummaryHtml}
     ` : ''}
     ${diffHtml}
     <div class="debug-section-title">固定提示词与工具（默认折叠）</div>
-    <details class="debug-fold"><summary>系统提示词</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
-    <details class="debug-fold"><summary>角色提示词</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
-    <details class="debug-fold"><summary>工具列表（${(staticSections.tools || []).length}）</summary><pre>${esc(toolsText)}</pre></details>
-    <div class="debug-section-title">Checkpoints（${checkpoints.length}）</div>
+    <details class="debug-fold"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
+    <details class="debug-fold"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
+    <details class="debug-fold"><summary>工具列表（${(staticSections.tools || []).length}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
+    <div class="debug-section-title">Checkpoints（${checkpoints.length}）${budget ? ` · 共 ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</div>
     ${ckptHtml}
     ${failHtml}
-    <div class="debug-section-title">Lifetime / Live Turn</div>
+    <div class="debug-section-title">Lifetime / Live Turn${budget ? `（${esc(fmtTokens(budget.liveTurnTokens))} tokens）` : ''}</div>
     <div class="debug-entry live">
       <div><strong>当前活动轮次（${liveTurn.length} 条）</strong></div>
       <pre style="margin:4px 0 0 0;white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:200px;overflow-y:auto;">${esc(liveText)}</pre>

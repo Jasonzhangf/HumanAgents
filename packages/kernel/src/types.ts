@@ -255,10 +255,17 @@ export interface ToolDefinition {
   readonly parameters: Record<string, unknown>;
 }
 
+export interface ModelUsage {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly totalTokens?: number;
+}
+
 export type ModelEvent =
   | { readonly type: 'text_delta'; readonly delta: string }
   | { readonly type: 'tool_call'; readonly call: ToolCall }
-  | { readonly type: 'completed'; readonly text: string; readonly toolCalls: readonly ToolCall[] }
+  | { readonly type: 'completed'; readonly text: string; readonly toolCalls: readonly ToolCall[]; readonly usage?: ModelUsage }
   | { readonly type: 'error'; readonly code: string; readonly message: string; readonly retryable: boolean };
 
 export interface RoleConfig {

@@ -42,6 +42,7 @@ import type {
   ModelEvent,
   ModelMessage,
   ModelRequest,
+  ModelUsage,
   OperatorContext,
   PendingAskOption,
   PendingAskQuestion,
@@ -519,6 +520,7 @@ export class TaskRunner {
       readonly checkpointId: string;
       readonly outcome: string;
       readonly summary: string;
+      readonly tokens: number;
       readonly compressed?: { readonly purpose?: string; readonly process?: string; readonly result?: string; readonly summary?: string };
       readonly detailRef?: { readonly detailId: string };
     }[];
@@ -529,6 +531,16 @@ export class TaskRunner {
       readonly detailRef?: { readonly detailId: string };
     }[];
     readonly liveTurn: readonly { readonly role: string; readonly content: string }[];
+    readonly contextBudget: {
+      readonly windowTokens: number;
+      readonly usedTokens: number;
+      readonly usedPercent: number;
+      readonly systemPromptTokens: number;
+      readonly rolePromptTokens: number;
+      readonly toolsTokens: number;
+      readonly checkpointsTotalTokens: number;
+      readonly liveTurnTokens: number;
+    };
   } {
     const found = this.workspaces.findAgent(agentKey);
     const role = found?.agent.role ?? 'explicit';
@@ -562,6 +574,32 @@ export class TaskRunner {
       role: m.role,
       content: m.content || JSON.stringify(m.toolCalls ?? []),
     })) : [];
+    const estTokens = (s: string): number => (s ? Math.max(1, Math.ceil(Buffer.from(s, 'utf8').length / 3.5)) : 0);
+    const systemPromptTokens = estTokens(SHARED_AGENT_BASE_PROMPT);
+    const rolePromptTokens = estTokens(sysPrompt);
+    const toolsTokens = estTokens(JSON.stringify(tools));
+    const mappedCheckpoints = (snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : [])).map((c) => {
+      const ckptText = [
+        c.checkpointId,
+        c.outcome,
+        c.compressed?.purpose ?? '',
+        c.compressed?.process ?? '',
+        c.compressed?.result ?? c.compressed?.summary ?? c.summary,
+      ].join('\n');
+      return {
+        checkpointId: c.checkpointId,
+        outcome: c.outcome,
+        summary: c.compressed?.summary ?? c.summary,
+        tokens: estTokens(ckptText),
+        ...(c.compressed ? { compressed: c.compressed } : {}),
+        ...(c.detailRef ? { detailRef: c.detailRef } : {}),
+      };
+    });
+    const checkpointsTotalTokens = mappedCheckpoints.reduce((sum, c) => sum + c.tokens, 0);
+    const liveTurnTokens = liveMsgs.reduce((sum, m) => sum + estTokens(`${m.role}:${m.content}`), 0);
+    const windowTokens = 200_000;
+    const usedTokens = systemPromptTokens + rolePromptTokens + toolsTokens + checkpointsTotalTokens + liveTurnTokens;
+    const usedPercent = Number(((usedTokens / windowTokens) * 100).toFixed(1));
     return {
       persistent: {
         systemPrompt: sysPrompt,
@@ -582,13 +620,7 @@ export class TaskRunner {
         rolePrompt: sysPrompt,
         tools,
       },
-      checkpoints: (snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : [])).map((c) => ({
-        checkpointId: c.checkpointId,
-        outcome: c.outcome,
-        summary: c.compressed?.summary ?? c.summary,
-        ...(c.compressed ? { compressed: c.compressed } : {}),
-        ...(c.detailRef ? { detailRef: c.detailRef } : {}),
-      })),
+      checkpoints: mappedCheckpoints,
       failedAttempts: (snap?.failedAttempts ?? []).map((f) => ({
         checkpointId: f.checkpointId,
         reason: f.reason,
@@ -596,6 +628,16 @@ export class TaskRunner {
         ...(f.detailRef ? { detailRef: f.detailRef } : {}),
       })),
       liveTurn: liveMsgs,
+      contextBudget: {
+        windowTokens,
+        usedTokens,
+        usedPercent,
+        systemPromptTokens,
+        rolePromptTokens,
+        toolsTokens,
+        checkpointsTotalTokens,
+        liveTurnTokens,
+      },
     };
   }
 
@@ -2743,6 +2785,7 @@ export class TaskRunner {
     for (const listener of this.globalListeners) listener({ taskId: ctx.taskId, entry: transientEntry, semanticStage });
     let text = '';
     const toolCalls: ToolCall[] = [];
+    let usage: ModelUsage | undefined;
     try {
       for await (const evt of stream) {
         if (evt.type === 'text_delta') {
@@ -2756,6 +2799,7 @@ export class TaskRunner {
         } else if (evt.type === 'completed') {
           if (!text && evt.text) text = evt.text;
           if (toolCalls.length === 0 && evt.toolCalls.length > 0) toolCalls.push(...evt.toolCalls);
+          if (evt.usage) usage = evt.usage;
         }
       }
     } catch (error) {
@@ -2807,6 +2851,11 @@ export class TaskRunner {
         text: text || '',
         toolCalls,
         summary: respSummary || '（空响应）',
+        ...(usage ? { usage } : {}),
+        cacheHitRate:
+          usage?.inputTokens && usage.inputTokens > 0 && typeof usage.cachedInputTokens === 'number'
+            ? Number(((usage.cachedInputTokens / usage.inputTokens) * 100).toFixed(1))
+            : null,
       },
     });
     return { text, toolCalls };

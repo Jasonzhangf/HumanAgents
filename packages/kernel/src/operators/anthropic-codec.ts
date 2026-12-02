@@ -1,4 +1,4 @@
-import type { ModelEvent, ModelRequest, ToolCall } from '../types.js';
+import type { ModelEvent, ModelRequest, ModelUsage, ToolCall } from '../types.js';
 
 interface AnthropicContentBlock {
   readonly type: string;
@@ -131,6 +131,7 @@ export async function* anthropicCodecOp(req: ModelRequest): AsyncGenerator<Model
   let fullText = '';
   const calls: ToolCall[] = [];
   const activeToolBlocks = new Map<number, { id: string; name: string; jsonBuf: string }>();
+  let usage: ModelUsage | undefined;
 
   while (true) {
     const { value, done } = await reader.read();
@@ -150,7 +151,27 @@ export async function* anthropicCodecOp(req: ModelRequest): AsyncGenerator<Model
         continue;
       }
       const type = parsed.type;
-      if (type === 'content_block_start') {
+      if (type === 'message_start') {
+        const msg = parsed.message as { usage?: Record<string, unknown> } | undefined;
+        const u = msg?.usage;
+        if (u && typeof u === 'object') {
+          usage = {
+            ...(typeof u.input_tokens === 'number' ? { inputTokens: u.input_tokens } : {}),
+            ...(typeof u.output_tokens === 'number' ? { outputTokens: u.output_tokens } : {}),
+            ...(typeof u.cache_read_input_tokens === 'number' ? { cachedInputTokens: u.cache_read_input_tokens } : {}),
+          };
+        }
+      } else if (type === 'message_delta') {
+        const u = parsed.usage as Record<string, unknown> | undefined;
+        if (u && typeof u === 'object') {
+          usage = {
+            ...(usage ?? {}),
+            ...(typeof u.input_tokens === 'number' ? { inputTokens: u.input_tokens } : {}),
+            ...(typeof u.output_tokens === 'number' ? { outputTokens: u.output_tokens } : {}),
+            ...(typeof u.cache_read_input_tokens === 'number' ? { cachedInputTokens: u.cache_read_input_tokens } : {}),
+          };
+        }
+      } else if (type === 'content_block_start') {
         const idx = Number(parsed.index ?? 0);
         const block = parsed.content_block as Record<string, unknown> | undefined;
         if (block?.type === 'tool_use') {
@@ -190,5 +211,5 @@ export async function* anthropicCodecOp(req: ModelRequest): AsyncGenerator<Model
       }
     }
   }
-  yield { type: 'completed', text: fullText, toolCalls: calls };
+  yield { type: 'completed', text: fullText, toolCalls: calls, ...(usage ? { usage } : {}) };
 }

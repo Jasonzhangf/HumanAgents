@@ -1,4 +1,4 @@
-import type { ModelEvent, ModelRequest, ToolCall } from '../types.js';
+import type { ModelEvent, ModelRequest, ModelUsage, ToolCall } from '../types.js';
 
 function safeJsonParse(raw: string): Record<string, unknown> {
   try {
@@ -93,6 +93,7 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let usage: ModelUsage | undefined;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -153,7 +154,17 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
           }
         }
       } else if (kind === 'response.completed') {
-        const resp = evt.response as { output?: Record<string, unknown>[] } | undefined;
+        const resp = evt.response as { output?: Record<string, unknown>[]; usage?: Record<string, unknown> } | undefined;
+        if (resp?.usage && typeof resp.usage === 'object') {
+          const u = resp.usage;
+          const details = u.input_tokens_details as Record<string, unknown> | undefined;
+          usage = {
+            ...(typeof u.input_tokens === 'number' ? { inputTokens: u.input_tokens } : {}),
+            ...(typeof u.output_tokens === 'number' ? { outputTokens: u.output_tokens } : {}),
+            ...(typeof u.total_tokens === 'number' ? { totalTokens: u.total_tokens } : {}),
+            ...(typeof details?.cached_tokens === 'number' ? { cachedInputTokens: details.cached_tokens } : {}),
+          };
+        }
         if (Array.isArray(resp?.output) && !fullText && toolCalls.length === 0) {
           for (const item of resp.output) {
             if (item.type === 'message' && Array.isArray(item.content)) {
@@ -186,5 +197,5 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
     }
   }
 
-  yield { type: 'completed', text: fullText, toolCalls };
+  yield { type: 'completed', text: fullText, toolCalls, ...(usage ? { usage } : {}) };
 }

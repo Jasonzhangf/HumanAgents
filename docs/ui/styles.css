@@ -437,3 +437,20 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .reg-key { color: #7dd3fc; flex-shrink: 0; }
 .reg-sep { color: var(--muted); flex-shrink: 0; }
 .reg-val { color: var(--text); white-space: pre-wrap; }
+
+.debug-budget-card { background: var(--surface-2); border: 1px solid var(--divider); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; }
+.debug-budget-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; color: var(--text); }
+.debug-budget-bar { height: 5px; width: 100%; background: var(--bg, #111318); border-radius: 999px; overflow: hidden; }
+.debug-budget-fill { height: 100%; background: #38bdf8; border-radius: 999px; transition: width 0.2s ease; }
+.debug-budget-breakdown { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 10.5px; }
+.debug-req-meta { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); padding: 4px 8px; margin-bottom: 6px; background: var(--surface-2); border-radius: 6px; }
+.debug-req-meta strong { color: #38bdf8; }
+.debug-ckpt-card { display: flex; flex-direction: column; gap: 5px; }
+.debug-ckpt-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.debug-token-pill { font-size: 10.5px; color: #7dd3fc; background: rgba(56, 189, 248, 0.12); padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }
+.debug-ckpt-preview { font-size: 11.5px; color: var(--muted); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-height: 3.1em; word-break: break-word; }
+.debug-ckpt-detail { border-top: 1px dashed var(--divider); padding-top: 4px; margin-top: 2px; }
+.debug-ckpt-detail > summary { font-size: 11px; color: #7dd3fc; cursor: pointer; }
+.debug-ckpt-md { margin-top: 6px; max-height: 260px; overflow-y: auto; font-size: 12px; line-height: 1.5; color: var(--text); }
+.debug-ckpt-md h3 { font-size: 11.5px; margin: 6px 0 3px; color: #93c5fd; }
+.debug-ckpt-md p { margin: 2px 0 4px; }
