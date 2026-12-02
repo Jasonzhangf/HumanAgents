@@ -174,34 +174,61 @@ function renderExpandableMd(raw, maxLen = 180) {
   return `<div class="md-body"><p>${formatInlineMd(esc(preview))}</p></div><details><summary>展开完整内容</summary><div class="md-body">${renderMarkdown(text)}</div></details>`;
 }
 
+function renderMessageHtml(m) {
+  const role = m.data?.role || 'system';
+  const content = m.data?.content || '';
+  const seq = m.seq;
+  const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
+  const actionsHtml = canAct
+    ? `<div class="msg-actions">
+        <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
+        <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
+        ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
+        <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
+      </div>`
+    : '';
+  return `<div class="msg ${esc(role)}"><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+}
+
 function renderChat(agent) {
-  if (state.messages.length === 0 && !state.pendingIntakeStartedAt) {
+  const scrollEl = document.getElementById('session-scroll');
+  const nearBottom = !scrollEl || (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 120;
+  if (state.messages.length === 0 && state.tasks.length === 0 && !state.pendingIntakeStartedAt) {
     const emptyMsg = agent && !agent.live
       ? `${agent.name} 当前处于按需休眠状态。点击右上角「激活 Runtime」或发送消息即可拉起。`
       : '已就绪：可直接提问，或下达复杂任务自动建档执行。';
     chatFeedEl.innerHTML = `<div class="msg system">${esc(emptyMsg)}</div>`;
+    if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
   }
-  const itemsHtml = state.messages.map((m) => {
-    const role = m.data?.role || 'system';
-    const content = m.data?.content || '';
-    const seq = m.seq;
-    const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
-    const actionsHtml = canAct
-      ? `<div class="msg-actions">
-          <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
-          <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
-          ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
-          <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
-        </div>`
-      : '';
-    return `<div class="msg ${esc(role)}"><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
-  }).join('');
+  const timeline = [
+    ...state.messages.map((m, idx) => ({
+      kind: 'message',
+      sortMs: Date.parse(m.ts || '') || 0,
+      order: idx,
+      html: renderMessageHtml(m),
+    })),
+    ...state.tasks.slice(0, 12).map((t, idx) => ({
+      kind: 'task',
+      sortMs: Date.parse(t.createdAt || '') || 0,
+      order: idx,
+      html: renderTaskCardHtml(t),
+    })),
+  ].sort((a, b) => {
+    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+    if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
+    return a.order - b.order;
+  });
+  const itemsHtml = timeline.map((item) => item.html).join('');
   const pendingHtml = state.pendingIntakeStartedAt
     ? `${state.pendingText ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
   chatFeedEl.innerHTML = itemsHtml + pendingHtml;
+  if (activeTasksEl) activeTasksEl.innerHTML = '';
+  if (scrollEl && (nearBottom || state.pendingIntakeStartedAt)) {
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
 }
 
 function formatElapsed(iso) {
@@ -335,65 +362,67 @@ function renderTaskConclusion(t, checkpoints, steps) {
   `;
 }
 
+function renderTaskCardHtml(t) {
+  const isRunning = ['created', 'queued', 'running'].includes(t.status);
+  const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isRunning ? 'active-run' : '');
+  const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
+  const rawReason = t.error?.message
+    || t.blockerDiagnosis?.diagnosis
+    || t.checkpoint?.recoveryState?.lastError
+    || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
+  const normalizedReason = normalizeText(rawReason);
+  const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
+  const errHtml = (normalizedReason || t.status === 'blocked' || t.status === 'failed')
+    ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
+    : '';
+  const steps = Array.isArray(t.steps) ? t.steps : [];
+  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
+  const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting' || checkpoints.length === 0);
+  const stepsHtml = showLiveSteps
+    ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
+    : '';
+  const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
+  const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
+  const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
+  const waitingHtml = t.status === 'waiting'
+    ? `<div class="task-waiting">
+        <div>需要补充信息：${esc(t.waitingQuestion || '请补充信息')}</div>
+        <form class="waiting-form" data-waiting-task="${esc(t.taskId)}">
+          <input type="text" placeholder="输入回答继续执行..." required />
+          <button type="submit" class="send-btn">提交</button>
+        </form>
+      </div>`
+    : '';
+  const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
+  const canResume = ['stopped', 'blocked', 'failed'].includes(t.status);
+  const stageDot = isRunning ? '<span class="pulse-dot"></span>' : '';
+  const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+  return `
+    <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
+      <div class="task-head">
+        <span class="task-title">${esc(t.title)}</span>
+        <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}</span>
+      </div>
+      ${retryHtml}
+      ${conclusionHtml}
+      ${editedFilesHtml}
+      ${stepsHtml}
+      ${ckptTreeHtml}
+      ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}
+      ${errHtml}
+      ${waitingHtml}
+      <div class="task-actions">
+        <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+        <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+        ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
+        ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
+      </div>
+    </article>
+  `;
+}
+
 function renderTasks() {
-  activeTasksEl.innerHTML = state.tasks.slice(0, 8).map((t) => {
-    const isRunning = ['created', 'queued', 'running'].includes(t.status);
-    const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isRunning ? 'active-run' : '');
-    const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
-    const rawReason = t.error?.message
-      || t.blockerDiagnosis?.diagnosis
-      || t.checkpoint?.recoveryState?.lastError
-      || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
-    const normalizedReason = normalizeText(rawReason);
-    const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
-    const errHtml = (normalizedReason || t.status === 'blocked' || t.status === 'failed')
-      ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
-      : '';
-    const steps = Array.isArray(t.steps) ? t.steps : [];
-    const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
-    const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting' || checkpoints.length === 0);
-    const stepsHtml = showLiveSteps
-      ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
-      : '';
-    const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
-    const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
-    const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
-    const waitingHtml = t.status === 'waiting'
-      ? `<div class="task-waiting">
-          <div>需要补充信息：${esc(t.waitingQuestion || '请补充信息')}</div>
-          <form class="waiting-form" data-waiting-task="${esc(t.taskId)}">
-            <input type="text" placeholder="输入回答继续执行..." required />
-            <button type="submit" class="send-btn">提交</button>
-          </form>
-        </div>`
-      : '';
-    const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
-    const canResume = ['stopped', 'blocked', 'failed'].includes(t.status);
-    const stageDot = isRunning ? '<span class="pulse-dot"></span>' : '';
-    const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
-    return `
-      <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
-        <div class="task-head">
-          <span class="task-title">${esc(t.title)}</span>
-          <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}</span>
-        </div>
-        ${retryHtml}
-        ${conclusionHtml}
-        ${editedFilesHtml}
-        ${stepsHtml}
-        ${ckptTreeHtml}
-        ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}
-        ${errHtml}
-        ${waitingHtml}
-        <div class="task-actions">
-          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
-          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
-          ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
-          ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
-        </div>
-      </article>
-    `;
-  }).join('');
+  renderChat(findCurrentSelection().agent);
 }
 
 setInterval(() => {
@@ -477,7 +506,6 @@ function renderView() {
     ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
     : 'Debug · 上下文分层就绪';
   renderChat(agent);
-  renderTasks();
   const hasRunning = state.tasks.some((t) => t.status === 'running');
   document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
 }

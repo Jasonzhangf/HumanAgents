@@ -178,7 +178,20 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelectorAll('.ckpt-node').length >= 1 && document.querySelectorAll('.failed-branch').length >= 1, { timeout: 10000 });
 
-  console.log(JSON.stringify({ ok: true, baseUrl, domReport }, null, 2));
+  // Send a follow-up message and verify strict chronological order: Task 1 card precedes Message 2
+  await page.fill('#chat-input', '第二轮追问：什么是 HumanAgent？');
+  await page.click('#send-btn');
+  await page.waitForFunction(() => document.querySelectorAll('#chat-feed .msg.user').length >= 2, { timeout: 10000 });
+  const isChronological = await page.evaluate(() => {
+    const taskCard = document.querySelector('#chat-feed .task-card');
+    const userMsgs = document.querySelectorAll('#chat-feed .msg.user');
+    const secondUserMsg = userMsgs[1];
+    if (!taskCard || !secondUserMsg) return false;
+    return Boolean(taskCard.compareDocumentPosition(secondUserMsg) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  assert.equal(isChronological, true, 'follow-up user message must appear AFTER earlier task card');
+
+  console.log(JSON.stringify({ ok: true, baseUrl, domReport, isChronological }, null, 2));
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));
