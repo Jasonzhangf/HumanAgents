@@ -889,6 +889,12 @@ export class TaskRunner {
         currentOwner: t.currentOwner,
         summary: t.checkpoint?.summary,
       }));
+    const availableTargets = this.workspaces.list().workspaces.flatMap((ws) =>
+      ws.projects.flatMap((p) => {
+        const imp = p.agents.find((a) => a.role === 'implicit');
+        return imp ? [{ projectName: p.name, cwd: p.cwd, implicitKey: imp.key }] : [];
+      }),
+    );
     const historyMessages = priorHistory.flatMap((e) => {
       if ((e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string') {
         return [{ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }];
@@ -908,6 +914,7 @@ export class TaskRunner {
             systemPrompt: intakePrompt,
             historyMessages,
             managedTasks,
+            availableTargets,
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
           });
@@ -977,6 +984,8 @@ export class TaskRunner {
       const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
       const creatorId = agentKey ?? 'gp-mvp:ceo';
       let execAgentKey = agentKey;
+      let execWorkspaceCwd = workspaceCwd;
+      let execProjectId = projectId ?? 'gp-mvp';
       if (agentKey && agentKey.endsWith(':explicit')) {
         const implicitKey = agentKey.replace(/:explicit$/, ':implicit');
         const implicitFound = this.workspaces.findAgent(implicitKey);
@@ -984,16 +993,36 @@ export class TaskRunner {
           if (!implicitFound.agent.live) this.workspaces.setAgentRuntime(implicitKey, 'activate');
           execAgentKey = implicitKey;
         }
+      } else if (agentKey && agentKey.endsWith(':ceo')) {
+        const candidateKey = decision.targetAgentKey;
+        let matchedTarget = candidateKey ? availableTargets.find((tg) => tg.implicitKey === candidateKey) : undefined;
+        if (!matchedTarget) {
+          const hay = `${text}\n${decision.directive}`.toLowerCase();
+          matchedTarget = availableTargets.find((tg) => {
+            const base = tg.cwd.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+            const pname = tg.projectName.toLowerCase();
+            return (base && hay.includes(base)) || (pname && hay.includes(pname)) || hay.includes(tg.cwd.toLowerCase());
+          });
+        }
+        if (matchedTarget) {
+          const implicitFound = this.workspaces.findAgent(matchedTarget.implicitKey);
+          if (implicitFound) {
+            if (!implicitFound.agent.live) this.workspaces.setAgentRuntime(matchedTarget.implicitKey, 'activate');
+            execAgentKey = matchedTarget.implicitKey;
+            execWorkspaceCwd = matchedTarget.cwd;
+            execProjectId = implicitFound.project.id;
+          }
+        }
       }
       const created = this.createTask({
         title: decision.title,
         directive: decision.directive,
-        projectId: projectId ?? 'gp-mvp',
+        projectId: execProjectId,
         creatorId,
         managerId,
         initialOwner: execAgentKey ?? creatorId,
         agentKey: execAgentKey,
-        workspaceCwd,
+        workspaceCwd: execWorkspaceCwd,
         requiresCreatorClose: Boolean(execAgentKey && execAgentKey !== creatorId),
         autoDispatch: false,
       });
@@ -1754,7 +1783,11 @@ export class TaskRunner {
     if (toolName === 'task.create') {
       const title = String(args.title ?? '').trim() || '子任务';
       const directive = String(args.directive ?? '').trim();
-      const targetOwner = typeof args.toAgentKey === 'string' && args.toAgentKey.trim() ? args.toAgentKey.trim() : callerAgentKey;
+      let targetOwner = typeof args.toAgentKey === 'string' && args.toAgentKey.trim() ? args.toAgentKey.trim() : callerAgentKey;
+      if (targetOwner === callerAgentKey && callerAgentKey.endsWith(':explicit')) {
+        const implicitKey = callerAgentKey.replace(/:explicit$/, ':implicit');
+        if (this.workspaces.findAgent(implicitKey)) targetOwner = implicitKey;
+      }
       const parentTaskId = typeof args.parentTaskId === 'string' && args.parentTaskId.trim() ? args.parentTaskId.trim() : input.boundTaskId;
       const created = this.createTask({
         title,

@@ -36,6 +36,7 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
     ].join('\n'),
     intakePrompt: [
       'Role: CEO of HumanAgent.',
+      'You and project Implicit Agents possess full shell/file/code.search/web.search execution tools. NEVER answer that you lack shell or file tools.',
       'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
       '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do coding/research work -> {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
       '- If the input is purely a general knowledge, math, greeting, or explanation question -> {"kind":"answer","answer":"<plain text answer>"}',
@@ -80,6 +81,7 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
     ].join('\n'),
     intakePrompt: [
       'Role: Explicit Brain of HumanAgent.',
+      'You and your project Implicit Agent possess full shell/file/code.search/web.search execution tools. NEVER answer that you lack shell or file tools.',
       'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
       '- If the input is a follow-up or modification to an existing managed task -> MUST be: {"kind":"route_task","taskId":"<taskId>","action":"append"|"steer","directive":"clear continuation directive"}',
       '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',

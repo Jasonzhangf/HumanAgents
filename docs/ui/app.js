@@ -857,6 +857,26 @@ function renderTaskPills() {
   }
 }
 
+function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
+  if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
+    return `<div class="reg-row"><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="reg-val">${esc(String(value))}</span></div>`;
+  }
+  if (typeof value === 'string') {
+    if (value.length <= 120 && !value.includes('\n')) {
+      return `<div class="reg-row"><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="reg-val">${esc(value)}</span></div>`;
+    }
+    const preview = `${value.slice(0, 80).replace(/\s+/g, ' ')}… (${value.length} 字符)`;
+    return `<details class="reg-node"${openByDefault ? ' open' : ''}><summary><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="muted">${esc(preview)}</span></summary><div class="reg-children"><div class="reg-val">${esc(value)}</div></div></details>`;
+  }
+  if (Array.isArray(value)) {
+    const items = value.map((item, idx) => renderRegistryTree(`[${idx}]`, item, false, depth + 1)).join('');
+    return `<details class="reg-node"${openByDefault ? ' open' : ''}><summary><span class="reg-key">${esc(key)}</span><span class="muted">(${value.length} 项)</span></summary><div class="reg-children">${items || '<div class="muted">(空)</div>'}</div></details>`;
+  }
+  const entries = Object.entries(value);
+  const children = entries.map(([k, v]) => renderRegistryTree(k, v, false, depth + 1)).join('');
+  return `<details class="reg-node"${openByDefault ? ' open' : ''}><summary><span class="reg-key">${esc(key)}</span><span class="muted">(${entries.length} 键)</span></summary><div class="reg-children">${children || '<div class="muted">(空)</div>'}</div></details>`;
+}
+
 async function renderDebugPane(agent, taskId) {
   if (!debugPaneEl || !state.debug) return;
   if (!debugPaneEl.dataset.scrollBound) {
@@ -958,8 +978,10 @@ async function renderDebugPane(agent, taskId) {
       <div><strong>当前活动轮次（${liveTurn.length} 条）</strong></div>
       <pre style="margin:4px 0 0 0;white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:200px;overflow-y:auto;">${esc(liveText)}</pre>
       ${activeReqData ? `
-        <details class="debug-fold" style="margin-top:6px;"><summary>Request 结构（${esc(activeReqData.phase || 'execution')} · ${esc(reqIdLabel)}）</summary><pre>${esc(reqMsgsText || JSON.stringify(activeReqData.layers || [], null, 2))}</pre></details>
-        <details class="debug-fold" style="margin-top:4px;"><summary>Response 结构（${esc(reqIdLabel)}）</summary><pre>${esc(respText || '（空响应）')}</pre></details>
+        <div class="reg-tree" style="margin-top:6px;">
+          ${renderRegistryTree(`Request (${activeReqData.phase || 'execution'} · ${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false)}
+          ${renderRegistryTree(`Response (${reqIdLabel})`, respStruct || { text: respText || '（空响应）' }, false)}
+        </div>
       ` : ''}
     </div>
   `;

@@ -418,3 +418,15 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .mem-cand-row { background: var(--bg, #111318); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
 .mem-actions { display: flex; gap: 6px; margin-top: 2px; }
 .mem-btn { font-size: 11px; padding: 3px 8px; }
+
+.reg-tree { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; display: flex; flex-direction: column; gap: 2px; }
+.reg-node { margin: 1px 0; }
+.reg-node > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; color: var(--text); user-select: none; }
+.reg-node > summary::-webkit-details-marker { display: none; }
+.reg-node > summary::before { content: '+'; display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; border: 1px solid var(--muted); border-radius: 2px; font-size: 10px; line-height: 1; color: var(--muted); flex-shrink: 0; }
+.reg-node[open] > summary::before { content: '-'; color: var(--text); border-color: var(--text); }
+.reg-children { padding-left: 16px; border-left: 1px dashed var(--divider); margin-left: 6px; display: flex; flex-direction: column; gap: 2px; }
+.reg-row { display: flex; align-items: flex-start; gap: 6px; padding: 1px 0; word-break: break-word; }
+.reg-key { color: #7dd3fc; flex-shrink: 0; }
+.reg-sep { color: var(--muted); flex-shrink: 0; }
+.reg-val { color: var(--text); white-space: pre-wrap; }

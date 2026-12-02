@@ -4,7 +4,7 @@ import { responsesCodecOp } from './responses-codec.js';
 
 export type ExplicitIntakeDecision =
   | { readonly kind: 'answer'; readonly answer: string }
-  | { readonly kind: 'dispatch'; readonly title: string; readonly directive: string }
+  | { readonly kind: 'dispatch'; readonly title: string; readonly directive: string; readonly targetAgentKey?: string }
   | {
       readonly kind: 'route_task';
       readonly taskId: string;
@@ -28,6 +28,7 @@ export interface ManagedTaskSummary {
 
 const INTAKE_SYSTEM_PROMPT = [
   'You are the Explicit Agent of HumanAgent running on the shared Skeleton+Operators runtime.',
+  'You and the project Implicit Agent possess the full toolset (shell, file.read, file.write, file.edit, code.search, web.search, task.*, comm.*, board.read). NEVER answer that you lack shell/git/file tools.',
   'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
   '- If the input is a follow-up, modification, or steering instruction for an existing managed task -> MUST be: {"kind":"route_task","taskId":"<existing taskId>","action":"append"|"steer","directive":"clear continuation directive"}',
   '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do new coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
@@ -41,14 +42,22 @@ export async function intakeOp(input: {
   readonly systemPrompt?: string;
   readonly historyMessages?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
   readonly managedTasks?: readonly ManagedTaskSummary[];
+  readonly availableTargets?: readonly { readonly projectName: string; readonly cwd: string; readonly implicitKey: string }[];
   readonly signal?: AbortSignal;
   readonly modelStreamer?: (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 }): Promise<ExplicitIntakeDecision> {
   const managedLines = (input.managedTasks ?? []).slice(0, 12).map(
     (t) => `- ${t.taskId} [${t.status}${t.stage ? `/${t.stage}` : ''}] owner=${t.currentOwner ?? 'none'}: ${t.title}${t.summary ? ` (${t.summary.slice(0, 80)})` : ''}`,
   );
-  const sysContent = managedLines.length > 0
-    ? `${input.systemPrompt ?? INTAKE_SYSTEM_PROMPT}\n\nManaged Tasks Catalog:\n${managedLines.join('\n')}`
+  const targetLines = (input.availableTargets ?? []).map(
+    (tg) => `- ${tg.implicitKey} (project=${tg.projectName}, cwd=${tg.cwd})`,
+  );
+  const extraSections = [
+    managedLines.length > 0 ? `Managed Tasks Catalog:\n${managedLines.join('\n')}` : '',
+    targetLines.length > 0 ? `Available Implicit Executors:\n${targetLines.join('\n')}` : '',
+  ].filter(Boolean);
+  const sysContent = extraSections.length > 0
+    ? `${input.systemPrompt ?? INTAKE_SYSTEM_PROMPT}\n\n${extraSections.join('\n\n')}`
     : (input.systemPrompt ?? INTAKE_SYSTEM_PROMPT);
   const req: ModelRequest = {
     endpoint: input.endpoint,
@@ -104,6 +113,9 @@ export async function intakeOp(input: {
         kind: 'dispatch',
         title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : input.text.slice(0, 60),
         directive: parsed.directive,
+        ...(typeof parsed.targetAgentKey === 'string' && parsed.targetAgentKey.trim()
+          ? { targetAgentKey: parsed.targetAgentKey.trim() }
+          : {}),
       };
     }
   }

@@ -84,13 +84,13 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'task.create',
-    description: 'Create a task or nested sub-task with persistent CAS owner binding.',
+    description: 'Create a task or nested sub-task with persistent CAS owner binding. Explicit/CEO agents MUST specify toAgentKey=<projectId>:implicit to dispatch execution instead of assigning to themselves.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string' },
         directive: { type: 'string' },
-        toAgentKey: { type: 'string' },
+        toAgentKey: { type: 'string', description: 'Target implicit agent key (e.g. <projectId>:implicit) to execute the task.' },
         parentTaskId: { type: 'string' },
       },
       required: ['title', 'directive'],
