@@ -103,58 +103,87 @@ function renderMarkdown(raw) {
     codeBlocks.push(`<pre><code>${esc(code.trimEnd())}</code></pre>`);
     return `\n@@CODEBLOCK_${idx}@@\n`;
   });
-  const lines = withTokens.split('\n');
+  const normalized = withTokens.replace(/([；;。])\s*(\d+[.)]\s+)/g, '$1\n$2');
+  const lines = normalized.split('\n');
   const out = [];
   let listType = null;
+  let tableRows = [];
   const closeList = () => {
     if (listType) {
       out.push(`</${listType}>`);
       listType = null;
     }
   };
+  const flushTable = () => {
+    if (tableRows.length === 0) return;
+    const parseCells = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    const headerCells = parseCells(tableRows[0]);
+    const isSep = tableRows.length > 1 && /^[\s|:-]+$/.test(tableRows[1].replace(/\|/g, ''));
+    const bodyRows = (isSep ? tableRows.slice(2) : tableRows.slice(1)).map(parseCells);
+    out.push(`<table class="md-table"><thead><tr>${headerCells.map((c) => `<th>${formatInlineMd(esc(c))}</th>`).join('')}</tr></thead><tbody>${bodyRows.map((cells) => `<tr>${cells.map((c) => `<td>${formatInlineMd(esc(c))}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+    tableRows = [];
+  };
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
-    const tokenMatch = /^@@CODEBLOCK_(\d+)@@$/.exec(line.trim());
+    const trimmed = line.trim();
+    const tokenMatch = /^@@CODEBLOCK_(\d+)@@$/.exec(trimmed);
     if (tokenMatch) {
       closeList();
+      flushTable();
       out.push(codeBlocks[Number(tokenMatch[1])]);
       continue;
     }
-    if (!line.trim()) {
+    if (trimmed.startsWith('|') && trimmed.includes('|', 1)) {
+      closeList();
+      tableRows.push(trimmed);
+      continue;
+    }
+    flushTable();
+    if (!trimmed) {
       closeList();
       continue;
     }
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    const quoteMatch = /^>\s?(.*)$/.exec(trimmed);
+    if (quoteMatch) {
+      closeList();
+      out.push(`<blockquote>${formatInlineMd(esc(quoteMatch[1]))}</blockquote>`);
+      continue;
+    }
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       closeList();
       const level = Math.min(4, headingMatch[1].length + 1);
       out.push(`<h${level}>${formatInlineMd(esc(headingMatch[2]))}</h${level}>`);
       continue;
     }
-    const ulMatch = /^[-*]\s+(.+)$/.exec(line.trim());
+    const indent = line.length - line.trimStart().length;
+    const ulMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
     if (ulMatch) {
       if (listType !== 'ul') {
         closeList();
         listType = 'ul';
         out.push('<ul>');
       }
-      out.push(`<li>${formatInlineMd(esc(ulMatch[1]))}</li>`);
+      const padStyle = indent >= 2 ? ` style="margin-left:${Math.min(24, indent * 6)}px"` : '';
+      out.push(`<li${padStyle}>${formatInlineMd(esc(ulMatch[1]))}</li>`);
       continue;
     }
-    const olMatch = /^(?:\d+[.)])\s+(.+)$/.exec(line.trim());
+    const olMatch = /^(?:\d+[.)])\s+(.+)$/.exec(trimmed);
     if (olMatch) {
       if (listType !== 'ol') {
         closeList();
         listType = 'ol';
         out.push('<ol>');
       }
-      out.push(`<li>${formatInlineMd(esc(olMatch[1]))}</li>`);
+      const padStyle = indent >= 2 ? ` style="margin-left:${Math.min(24, indent * 6)}px"` : '';
+      out.push(`<li${padStyle}>${formatInlineMd(esc(olMatch[1]))}</li>`);
       continue;
     }
     closeList();
-    out.push(`<p>${formatInlineMd(esc(line.trim()))}</p>`);
+    out.push(`<p>${formatInlineMd(esc(trimmed))}</p>`);
   }
   closeList();
+  flushTable();
   return out.join('');
 }
 
@@ -164,10 +193,10 @@ function normalizeText(text) {
   return s;
 }
 
-function renderExpandableMd(raw, maxLen = 180) {
+function renderExpandableMd(raw, maxLen = 280) {
   const text = normalizeText(raw);
   if (!text) return '';
-  if (text.length <= maxLen && !text.includes('\n')) {
+  if (text.length <= maxLen) {
     return `<div class="md-body">${renderMarkdown(text)}</div>`;
   }
   const firstLine = text.split('\n').map((l) => l.trim()).find(Boolean) || text;
@@ -328,7 +357,7 @@ function renderEditedFilesCard(checkpoints) {
 }
 
 function renderCheckpointTree(t) {
-  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
+  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
   const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
   if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
   const renderedFailIds = new Set();
@@ -337,12 +366,13 @@ function renderCheckpointTree(t) {
     const detailBtn = c.detailRef?.detailId
       ? `<button type="button" class="subtle-btn" data-detail-task="${esc(t.taskId)}" data-detail-id="${esc(c.detailRef.detailId)}">查看详情</button>`
       : '';
+    const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(t.taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
     const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
     for (const b of branches) renderedFailIds.add(b.checkpointId);
     const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
     return `
       <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}">
-        <div class="ckpt-node-head"><span>检查点 · ${esc(c.outcome === 'succeeded' ? '已完成' : c.outcome)}</span>${detailBtn}</div>
+        <div class="ckpt-node-head"><span>检查点 · ${esc(c.outcome === 'succeeded' ? '已完成' : c.outcome)}</span><span style="display:flex;gap:4px;">${detailBtn}${removeCkptBtn}</span></div>
         ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${renderExpandableMd(comp.purpose, 140)}</div>` : ''}
         ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${renderExpandableMd(comp.process, 140)}</div>` : ''}
         <div class="ckpt-field"><span class="ckpt-field-label">结果</span>${renderExpandableMd(comp.result || comp.summary || c.summary, 180)}</div>
@@ -379,7 +409,7 @@ function renderTaskConclusion(t, checkpoints, steps) {
   return `
     <div class="task-conclusion">
       <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><span>${esc(goal)}</span></div>
-      <div class="task-conclusion-row"><span class="task-conclusion-label">做了什么</span><span>${esc(doneText)}</span></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">做了什么</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(doneText)}</div></div>
       <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;">${renderExpandableMd(rawResult, 180)}</div></div>
     </div>
   `;
@@ -437,7 +467,7 @@ function renderTaskCardHtml(t) {
     ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
     : '';
   const steps = Array.isArray(t.steps) ? t.steps : [];
-  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
+  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
   const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting' || checkpoints.length === 0);
   const stepsHtml = showLiveSteps
     ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
@@ -464,7 +494,9 @@ function renderTaskCardHtml(t) {
     : '';
   const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
   const canResume = ['stopped', 'blocked', 'failed'].includes(t.status);
-  const stageDot = isRunning ? '<span class="pulse-dot"></span>' : '';
+  const stageDot = isRunning
+    ? '<span class="pulse-dot"></span>'
+    : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   return `
     <article class="task-card ${borderClass}" data-task-id="${esc(t.taskId)}">
@@ -487,6 +519,7 @@ function renderTaskCardHtml(t) {
         ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
         ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
         ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
+        <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
       </div>
     </article>
   `;
@@ -1048,6 +1081,25 @@ document.addEventListener('click', async (e) => {
     const card = toggleChangesBtn.closest('.edited-files-card');
     const diffsEl = card?.querySelector('.edited-files-diffs');
     if (diffsEl) diffsEl.hidden = !diffsEl.hidden;
+    return;
+  }
+  const removeCkptBtn = e.target.closest('button[data-remove-ckpt-id]');
+  if (removeCkptBtn) {
+    const taskId = removeCkptBtn.getAttribute('data-remove-ckpt-task');
+    const ckptId = removeCkptBtn.getAttribute('data-remove-ckpt-id');
+    if (taskId && ckptId) {
+      await fetch(`/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/remove`, { method: 'POST' });
+      await refreshAll();
+    }
+    return;
+  }
+  const removeTaskBtn = e.target.closest('button[data-remove-task]');
+  if (removeTaskBtn) {
+    const taskId = removeTaskBtn.getAttribute('data-remove-task');
+    if (taskId) {
+      await fetch(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' });
+      await refreshAll();
+    }
     return;
   }
   const detailBtn = e.target.closest('button[data-detail-task]');

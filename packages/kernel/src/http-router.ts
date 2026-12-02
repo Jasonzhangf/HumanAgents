@@ -363,6 +363,28 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         await runner.releaseTaskResources(decodeURIComponent(releaseMatch[1]!));
         return json(res, 200, { ok: true });
       }
+      const ckptRemoveMatch = /^\/api\/tasks\/([^/]+)\/checkpoints\/([^/]+)\/remove$/.exec(path);
+      if (ckptRemoveMatch && method === 'POST') {
+        const taskId = decodeURIComponent(ckptRemoveMatch[1]!);
+        const checkpointId = decodeURIComponent(ckptRemoveMatch[2]!);
+        const task = runner.removeTaskCheckpoint(taskId, checkpointId);
+        if (!task) return json(res, 404, { error: 'task not found' });
+        return json(res, 200, { ok: true, task });
+      }
+      const entryRemoveMatch = /^\/api\/tasks\/([^/]+)\/entries\/([^/]+)\/remove$/.exec(path);
+      if (entryRemoveMatch && method === 'POST') {
+        const taskId = decodeURIComponent(entryRemoveMatch[1]!);
+        const seq = Number(decodeURIComponent(entryRemoveMatch[2]!));
+        const task = runner.removeTaskEntry(taskId, seq);
+        if (!task) return json(res, 404, { error: 'task not found' });
+        return json(res, 200, { ok: true, task });
+      }
+      const taskRemoveMatch = /^\/api\/tasks\/([^/]+)\/remove$/.exec(path);
+      if (taskRemoveMatch && method === 'POST') {
+        const taskId = decodeURIComponent(taskRemoveMatch[1]!);
+        const removed = runner.removeTask(taskId);
+        return json(res, 200, { ok: true, removed });
+      }
       const ckptMatch = /^\/api\/tasks\/([^/]+)\/checkpoint$/.exec(path);
       if (ckptMatch && method === 'GET') {
         const taskId = decodeURIComponent(ckptMatch[1]!);

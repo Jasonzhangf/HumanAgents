@@ -76,9 +76,9 @@ const runner = new TaskRunner({
         arguments: {
           outcome: 'succeeded',
           purpose: '更新并验证 demo.txt',
-          process: '将 beta 替换为 beta-updated 并读取文件内容核验',
-          result: 'demo.txt 已更新为 beta-updated',
-          summary: '完成 demo.txt 修改与读取验证。\n\n- 已将 `beta` 替换为 `beta-updated`\n- 已读取 `demo.txt` 确认内容完整\n- 所有检查项通过',
+          process: '1) 将 beta 替换为 beta-updated; 2) 读取文件内容核验',
+          result: '完成 demo.txt 修改与读取验证。\n\n| 目标 | 实测结果 |\n| --- | --- |\n| 替换 `beta` | 已更新为 `beta-updated` |',
+          summary: '完成 demo.txt 修改与读取验证',
           detail: '最终轮详细流水：\n\n1. 成功局部替换 `beta` -> `beta-updated`\n2. 读取 `demo.txt` 核验通过',
           keyFacts: ['demo.txt updated'],
           artifacts: ['demo.txt'],
@@ -158,6 +158,8 @@ try {
       hasDebugCheckpointsAndLifetime: (document.querySelector('#debug-pane')?.textContent?.includes('Checkpoints') ?? false)
         && (document.querySelector('#debug-pane')?.textContent?.includes('Lifetime / Live Turn') ?? false),
       hasFormattedMdList: document.querySelectorAll('.ckpt-detail-box .md-body ol li, .ckpt-detail-box .md-body ul li').length >= 2,
+      hasFormattedTable: document.querySelectorAll('.task-conclusion .md-table td').length >= 2 || document.querySelectorAll('.ckpt-node .md-table td').length >= 2,
+      hasNoGreenOuterCardBorder: getComputedStyle(document.querySelector('.task-card.succeeded')).borderTopColor === 'rgba(0, 0, 0, 0)',
       hasPurposeProcessResult: bodyText.includes('目的') && bodyText.includes('过程') && bodyText.includes('结果'),
       hasNoExecCmdLabel: !bodyText.includes('执行命令'),
       hasNoLineCountStats: !/已读取 \d+ 行|已写入（\d+ 行|输出 \d+ 行/.test(bodyText),
@@ -181,6 +183,8 @@ try {
   assert.equal(domReport.hasDebugFoldedStatic, true, 'static prompts/tools in debug pane must be folded');
   assert.equal(domReport.hasDebugCheckpointsAndLifetime, true, 'debug pane must show Checkpoints and Lifetime');
   assert.equal(domReport.hasFormattedMdList, true, 'markdown lists must render as HTML <li> elements');
+  assert.equal(domReport.hasFormattedTable, true, 'markdown table must render as HTML <table>');
+  assert.equal(domReport.hasNoGreenOuterCardBorder, true, 'succeeded task card must not have green outer border');
   assert.equal(domReport.hasPurposeProcessResult, true, 'checkpoint must display 目的/过程/结果');
   assert.equal(domReport.hasNoExecCmdLabel, true, 'must not render 执行命令');
   assert.equal(domReport.hasNoLineCountStats, true, 'must not render line/byte count stats');
@@ -209,6 +213,14 @@ try {
     return Boolean(taskCard.compareDocumentPosition(secondUserMsg) & Node.DOCUMENT_POSITION_FOLLOWING);
   });
   assert.equal(isChronological, true, 'follow-up user message must appear AFTER earlier task card');
+
+  // Remove checkpoint from UI and verify dynamic sync in both timeline and #debug-pane
+  const removeCkptBtn = page.locator('button[data-remove-ckpt-id]').first();
+  if ((await removeCkptBtn.count()) > 0) {
+    await removeCkptBtn.click();
+    await page.waitForFunction(() => document.querySelectorAll('.ckpt-node').length === 0, { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('#debug-pane')?.textContent?.includes('Checkpoints（0）'), { timeout: 5000 });
+  }
 
   console.log(JSON.stringify({ ok: true, baseUrl, domReport, isChronological }, null, 2));
 } finally {

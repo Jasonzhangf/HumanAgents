@@ -1367,3 +1367,49 @@ test("anthropicCodecOp merges consecutive tool messages into a single user turn 
     globalThis.fetch = origFetch;
   }
 });
+
+test('removeTaskCheckpoint and removeTaskEntry dynamically sync subsequent context and debug view', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-dyn-remove-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'ha-dyn-remove-ws-'));
+  try {
+    let step = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: workspace,
+      endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
+      async *modelStreamer() {
+        step += 1;
+        if (step === 1) {
+          yield {
+            type: 'tool_call',
+            call: {
+              callId: 'c-end',
+              name: 'turn.end',
+              arguments: { outcome: 'succeeded', purpose: '测试动态移除', process: '1) 第一步; 2) 第二步', result: '完成' },
+            },
+          };
+          yield { type: 'completed', text: '', toolCalls: [] };
+          return;
+        }
+        yield { type: 'text_delta', delta: 'ok' };
+        yield { type: 'completed', text: 'ok', toolCalls: [] };
+      },
+    });
+    const task = runner.createTask({ title: '动态移除测试', directive: '测试动态移除', agentKey: 'gp-mvp:ceo' });
+    for (let i = 0; i < 50; i += 1) {
+      if (runner.getTask(task.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const ckptId = runner.getLatestCheckpoint(task.taskId)?.checkpointId;
+    assert.ok(ckptId);
+    assert.equal(runner.getDebugContextView('gp-mvp:ceo', task.taskId).checkpoints.length, 1);
+
+    const updated = runner.removeTaskCheckpoint(task.taskId, ckptId!);
+    assert.equal(updated?.checkpoints?.length ?? 0, 0);
+    assert.equal(runner.getLatestCheckpoint(task.taskId), undefined);
+    assert.equal(runner.getDebugContextView('gp-mvp:ceo', task.taskId).checkpoints.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});

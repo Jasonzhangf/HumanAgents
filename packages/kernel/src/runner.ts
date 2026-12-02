@@ -454,6 +454,43 @@ export class TaskRunner {
     return kept;
   }
 
+  removeTaskCheckpoint(taskId: string, checkpointId: string): TaskSnapshot | undefined {
+    const journalPath = this.store.journalPath(taskId);
+    const entries = this.store.replay(journalPath);
+    if (entries.length === 0) return undefined;
+    const kept = entries.filter((e) => {
+      if (e.kind === 'checkpoint' && (e.data as { checkpointId?: string }).checkpointId === checkpointId) return false;
+      if (e.kind === 'checkpoint.failed_attempt') {
+        const d = e.data as { checkpointId?: string; parentCheckpointId?: string };
+        if (d.checkpointId === checkpointId || d.parentCheckpointId === checkpointId) return false;
+      }
+      return true;
+    });
+    this.store.replace(journalPath, kept);
+    const rebuilt = this.store.rebuildTaskSnapshot(taskId);
+    if (rebuilt) this.tasks.set(taskId, rebuilt);
+    return rebuilt;
+  }
+
+  removeTaskEntry(taskId: string, seq: number): TaskSnapshot | undefined {
+    const journalPath = this.store.journalPath(taskId);
+    const entries = this.store.replay(journalPath);
+    if (entries.length === 0) return undefined;
+    const kept = entries.filter((e) => e.seq !== seq);
+    this.store.replace(journalPath, kept);
+    const rebuilt = this.store.rebuildTaskSnapshot(taskId);
+    if (rebuilt) this.tasks.set(taskId, rebuilt);
+    return rebuilt;
+  }
+
+  removeTask(taskId: string): boolean {
+    const existed = this.tasks.delete(taskId);
+    if (existed) {
+      this.store.replace(this.store.journalPath(taskId), []);
+    }
+    return existed;
+  }
+
   forkSessionAt(agentKey: string, seq: number): { readonly forkId: string; readonly agentKey: string; readonly messages: JournalEntry[] } {
     const path = this.sessionFilePath(agentKey);
     const sliced = this.store.replay(path).filter((e) => e.seq <= seq);
@@ -1705,8 +1742,10 @@ export class TaskRunner {
   ): Promise<void> {
     const args = call.arguments;
     const rawSummary = String(args.summary ?? text ?? 'turn completed').trim();
-    const conciseText = (raw: string, max = 220): string => {
-      const firstPara = raw.split(/\n{2,}/)[0]?.trim() || raw.trim();
+    const conciseText = (raw: string, max = 280): string => {
+      const trimmed = raw.trim();
+      if (trimmed.length <= max) return trimmed;
+      const firstPara = trimmed.split(/\n{2,}/)[0]?.trim() || trimmed;
       return firstPara.length > max ? `${firstPara.slice(0, max - 1)}…` : firstPara;
     };
     const turnSteps = this.getTaskSteps(taskId);

@@ -397,9 +397,9 @@ export class JsonlStore {
         failedAttempts.push(d as unknown as FailedAttemptMemory);
       } else if (entry.kind === 'checkpoint') {
         const ckpt = d as unknown as CheckpointData;
-        checkpoint = ckpt;
         activeLease = undefined;
         if (ckpt.outcome === 'rollback') {
+          checkpoint = checkpoints.at(-1);
           const targetId = ckpt.rollback?.targetCheckpointId;
           const targetNodeId = ckpt.rollback?.targetNodeId;
           if (targetId) {
@@ -415,11 +415,12 @@ export class JsonlStore {
               checkpoint = checkpoints[idx]!;
             }
           }
-          activeNodeId = targetNodeId ?? checkpoint.nodeId ?? targetId;
+          activeNodeId = targetNodeId ?? checkpoint?.nodeId ?? targetId;
           resumeCheckpointId = checkpoint?.checkpointId;
           status = 'queued';
           stage = 'executing';
         } else {
+          checkpoint = ckpt;
           checkpoints.push(ckpt);
           activeNodeId = ckpt.nodeId ?? activeNodeId;
           resumeCheckpointId = ckpt.checkpointId;
