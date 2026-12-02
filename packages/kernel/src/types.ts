@@ -29,6 +29,8 @@ export type TaskAuthorityRole =
   | 'executor'
   | 'observer';
 
+export type SubagentRole = 'planner' | 'reviewer' | 'worker';
+
 export interface TaskParticipant {
   readonly actorId: string;
   readonly role: TaskAuthorityRole;
@@ -193,6 +195,9 @@ export interface TaskSnapshot {
   readonly closedBy?: string;
   readonly closedAt?: string;
   readonly requiresCreatorClose?: boolean;
+  readonly subagentRole?: SubagentRole;
+  readonly providerId?: string;
+  readonly modelOverride?: string;
   readonly agentKey?: string;
   readonly workspaceCwd?: string;
   readonly autoRecoveryCount?: number;

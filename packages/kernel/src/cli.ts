@@ -32,6 +32,8 @@ function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; ui
     maxConcurrent: cfg.maxConcurrentTasks,
     sandbox: cfg.sandbox,
     endpoints: { default: cfg.defaultEndpoint, ...cfg.endpoints },
+    providers: cfg.providers,
+    subagentDefaults: cfg.subagentDefaults,
     modelStreamer: cfg.providerMode === 'fake' ? createFakeModelStreamer() : undefined,
   });
   const sandboxSummary = `mode=${cfg.sandbox.mode} network=${cfg.sandbox.network}`;

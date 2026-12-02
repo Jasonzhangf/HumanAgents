@@ -4,9 +4,11 @@ import {
   AGENT_TEMPLATE_TABLE,
   composeAgentSystemPrompt,
   MAX_CONCURRENT_IMPLICIT_SLOTS,
+  READ_ONLY_SUBAGENT_TOOLS,
   ROLE_CONFIG_TABLE,
   resolveErrorDisposition,
   SHARED_AGENT_BASE_PROMPT,
+  SUBAGENT_ROLE_PROMPTS,
   type ConsoleAgentRole,
 } from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
@@ -71,6 +73,8 @@ export interface TaskRunnerOptions {
   readonly dataRoot: string;
   readonly workspaceRoot: string;
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>> & { readonly default: ModelEndpointConfig };
+  readonly providers?: Readonly<Record<string, ModelEndpointConfig>>;
+  readonly subagentDefaults?: Readonly<Partial<Record<TaskSnapshot['subagentRole'] & string, { readonly provider?: string; readonly model?: string }>>>;
   readonly maxConcurrent?: number;
   readonly retryBaseDelayMs?: number;
   readonly idleThresholdMs?: number;
@@ -1565,6 +1569,9 @@ export class TaskRunner {
     readonly agentKey?: string;
     readonly workspaceCwd?: string;
     readonly requiresCreatorClose?: boolean;
+    readonly subagentRole?: TaskSnapshot['subagentRole'];
+    readonly providerId?: string;
+    readonly modelOverride?: string;
     readonly autoDispatch?: boolean;
   }): TaskSnapshot {
     const agentInfo = input.agentKey ? this.workspaces.findAgent(input.agentKey) : undefined;
@@ -1581,6 +1588,9 @@ export class TaskRunner {
       agentKey: input.agentKey ?? input.initialOwner,
       workspaceCwd: input.workspaceCwd ?? agentInfo?.project.cwd,
       requiresCreatorClose: input.requiresCreatorClose,
+      subagentRole: input.subagentRole,
+      providerId: input.providerId,
+      modelOverride: input.modelOverride,
     });
     this.tasks.set(snap.taskId, snap);
     const createdEntry = this.store.replay(this.store.journalPath(snap.taskId)).at(-1);
@@ -2069,6 +2079,12 @@ export class TaskRunner {
         if (this.workspaces.findAgent(implicitKey)) targetOwner = implicitKey;
       }
       const parentTaskId = typeof args.parentTaskId === 'string' && args.parentTaskId.trim() ? args.parentTaskId.trim() : input.boundTaskId;
+      const subagentRole =
+        args.subagentRole === 'planner' || args.subagentRole === 'reviewer' || args.subagentRole === 'worker'
+          ? args.subagentRole
+          : undefined;
+      const providerId = typeof args.provider === 'string' && args.provider.trim() ? args.provider.trim() : undefined;
+      const modelOverride = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
       const created = this.createTask({
         title,
         directive,
@@ -2080,13 +2096,24 @@ export class TaskRunner {
         agentKey: targetOwner,
         workspaceCwd: input.workspaceRoot,
         requiresCreatorClose: targetOwner !== callerAgentKey,
+        subagentRole,
+        providerId,
+        modelOverride,
         autoDispatch: true,
       });
       return {
         callId,
         name: toolName,
         ok: true,
-        output: JSON.stringify({ taskId: created.taskId, currentOwner: created.currentOwner, ownerEpoch: created.ownerEpoch, stage: created.stage }),
+        output: JSON.stringify({
+          taskId: created.taskId,
+          currentOwner: created.currentOwner,
+          ownerEpoch: created.ownerEpoch,
+          stage: created.stage,
+          ...(created.subagentRole ? { subagentRole: created.subagentRole } : {}),
+          ...(created.providerId ? { provider: created.providerId } : {}),
+          ...(created.modelOverride ? { model: created.modelOverride } : {}),
+        }),
       };
     }
 
@@ -2395,8 +2422,9 @@ export class TaskRunner {
     const found = ownerKey ? this.workspaces.findAgent(ownerKey) : undefined;
     const role: ConsoleAgentRole = found?.agent.role ?? 'implicit';
     const roleCfg = ROLE_CONFIG_TABLE.execution;
-    const allowedTools = found ? found.agent.allowedTools : roleCfg.allowedTools;
-    const endpoint = this.options.endpoints.execution ?? this.options.endpoints.default;
+    const isReadOnlySubagent = snap.subagentRole === 'planner' || snap.subagentRole === 'reviewer';
+    const allowedTools = isReadOnlySubagent ? READ_ONLY_SUBAGENT_TOOLS : (found ? found.agent.allowedTools : roleCfg.allowedTools);
+    const endpoint = this.resolveEndpointForTask(snap);
     const messages = this.buildModelContext(taskId, snap);
     const siblingExplicit = ownerKey.endsWith(':implicit') ? ownerKey.replace(/:implicit$/, ':explicit') : snap.creatorId;
 
@@ -2905,6 +2933,18 @@ export class TaskRunner {
     return removed;
   }
 
+  resolveEndpointForTask(snap: TaskSnapshot): ModelEndpointConfig {
+    const roleDefault = snap.subagentRole ? this.options.subagentDefaults?.[snap.subagentRole] : undefined;
+    const requestedProvider = snap.providerId ?? roleDefault?.provider;
+    const requestedModel = snap.modelOverride ?? roleDefault?.model;
+    const base: ModelEndpointConfig =
+      (requestedProvider ? this.options.providers?.[requestedProvider] : undefined) ??
+      (snap.subagentRole === 'reviewer' ? (this.options.endpoints.review ?? this.options.endpoints.default) : undefined) ??
+      this.options.endpoints.execution ??
+      this.options.endpoints.default;
+    return requestedModel ? { ...base, model: requestedModel } : base;
+  }
+
   private buildModelContext(taskId: string, snap: TaskSnapshot): ModelMessage[] {
     const checkpointLines: string[] = [];
     if (snap.contract) {
@@ -2939,7 +2979,12 @@ export class TaskRunner {
     const sessionCtx = isExplicitContext ? this.buildSessionCheckpointSummary(ownerKey, taskId) : undefined;
     const wsRoot = snap.workspaceCwd ?? this.options.workspaceRoot;
     const loadedCtxText = formatLoadedContextForPrompt(loadWorkspaceContextFiles(this.options.dataRoot, wsRoot));
+    const subagentPrompt =
+      snap.subagentRole === 'planner' || snap.subagentRole === 'reviewer'
+        ? SUBAGENT_ROLE_PROMPTS[snap.subagentRole]
+        : undefined;
     const extraParts = [
+      ...(subagentPrompt ? [subagentPrompt] : []),
       ...(loadedCtxText ? [loadedCtxText] : []),
       ...(sessionCtx ? [sessionCtx] : []),
       ...(checkpointLines.length > 0 ? [checkpointLines.join('\n')] : []),

@@ -235,6 +235,9 @@ export class JsonlStore {
     let error: TaskSnapshot['error'];
     let blockerDiagnosis: TaskSnapshot['blockerDiagnosis'];
     let waitingQuestion: string | undefined;
+    let subagentRole: TaskSnapshot['subagentRole'];
+    let providerId: string | undefined;
+    let modelOverride: string | undefined;
 
     const addParticipant = (actorId: string | undefined, role: TaskAuthorityRole, ts: string): void => {
       if (!actorId) return;
@@ -265,6 +268,9 @@ export class JsonlStore {
         if (typeof d.currentOwner === 'string') currentOwner = d.currentOwner;
         else if (agentKey) currentOwner = agentKey;
         if (typeof d.requiresCreatorClose === 'boolean') requiresCreatorClose = d.requiresCreatorClose;
+        if (d.subagentRole === 'planner' || d.subagentRole === 'reviewer' || d.subagentRole === 'worker') subagentRole = d.subagentRole;
+        if (typeof d.providerId === 'string' && d.providerId.trim()) providerId = d.providerId.trim();
+        if (typeof d.modelOverride === 'string' && d.modelOverride.trim()) modelOverride = d.modelOverride.trim();
         if (ownerEpoch === 0) ownerEpoch = 1;
         stage = (typeof d.stage === 'string' ? (d.stage as TaskStage) : undefined) ?? 'dispatching';
         status = 'created';
@@ -476,6 +482,9 @@ export class JsonlStore {
       ...(closedBy ? { closedBy } : {}),
       ...(closedAt ? { closedAt } : {}),
       ...(requiresCreatorClose ? { requiresCreatorClose } : {}),
+      ...(subagentRole ? { subagentRole } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
       ...(agentKey ? { agentKey } : {}),
       ...(workspaceCwd ? { workspaceCwd } : {}),
       ...(autoRecoveryCount > 0 ? { autoRecoveryCount } : {}),

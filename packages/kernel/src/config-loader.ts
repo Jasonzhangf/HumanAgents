@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest, SandboxConfig, SandboxMode } from './types.js';
+import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest, SandboxConfig, SandboxMode, SubagentRole } from './types.js';
 import { ensureDefaultAgentsAndSkills } from './operators/context-loader.js';
 
 export interface KernelRuntimeConfig {
@@ -17,6 +17,8 @@ export interface KernelRuntimeConfig {
   readonly providerMode: 'rcc' | 'fake';
   readonly defaultEndpoint: ModelEndpointConfig;
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>>;
+  readonly providers: Readonly<Record<string, ModelEndpointConfig>>;
+  readonly subagentDefaults: Readonly<Partial<Record<SubagentRole, { readonly provider?: string; readonly model?: string }>>>;
 }
 
 function expandHomePath(rawPath: string, home: string): string {
@@ -102,6 +104,8 @@ export function resolveKernelConfig(overrides?: {
   let protocol: 'responses' | 'anthropic' = 'responses';
   let timeoutMs = 120_000;
   let providerMode: 'rcc' | 'fake' = 'rcc';
+  const namedProviders: Record<string, ModelEndpointConfig> = {};
+  const subagentDefaults: Partial<Record<SubagentRole, { readonly provider?: string; readonly model?: string }>> = {};
 
   const internalPath = join(dataRoot, 'internal.toml');
   if (existsSync(internalPath)) {
@@ -143,6 +147,30 @@ export function resolveKernelConfig(overrides?: {
       if (typeof providerSec?.model === 'string' && providerSec.model.trim()) model = providerSec.model.trim();
       if (providerSec?.protocol === 'responses' || providerSec?.protocol === 'anthropic') protocol = providerSec.protocol;
       if (typeof providerSec?.timeoutMs === 'number' && providerSec.timeoutMs > 0) timeoutMs = providerSec.timeoutMs;
+
+      // Parse named [providers.<id>] sections & [subagents.<role>] defaults
+      for (const [secName, secVal] of Object.entries(toml)) {
+        if (typeof secVal !== 'object' || secVal === null) continue;
+        const sec = secVal as Record<string, unknown>;
+        if (secName.startsWith('providers.')) {
+          const pid = secName.slice('providers.'.length).trim();
+          if (!pid) continue;
+          const pProto = sec.protocol === 'anthropic' || sec.protocol === 'responses' ? sec.protocol : protocol;
+          const pUrl = typeof sec.baseUrl === 'string' && sec.baseUrl.trim() ? sec.baseUrl.trim() : rccBaseUrl;
+          const pModel = typeof sec.model === 'string' && sec.model.trim() ? sec.model.trim() : model;
+          const pKey = typeof sec.apiKey === 'string' && sec.apiKey.trim() ? sec.apiKey.trim() : undefined;
+          const pTimeout = typeof sec.timeoutMs === 'number' && sec.timeoutMs > 0 ? sec.timeoutMs : timeoutMs;
+          namedProviders[pid] = { protocol: pProto, baseUrl: pUrl, model: pModel, ...(pKey ? { apiKey: pKey } : {}), timeoutMs: pTimeout };
+        } else if (secName.startsWith('subagents.')) {
+          const sRole = secName.slice('subagents.'.length).trim();
+          if (sRole === 'planner' || sRole === 'reviewer' || sRole === 'worker') {
+            subagentDefaults[sRole] = {
+              ...(typeof sec.provider === 'string' && sec.provider.trim() ? { provider: sec.provider.trim() } : {}),
+              ...(typeof sec.model === 'string' && sec.model.trim() ? { model: sec.model.trim() } : {}),
+            };
+          }
+        }
+      }
     } catch {
       // Tolerate malformed user TOML and fall back to defaults.
     }
@@ -183,6 +211,12 @@ export function resolveKernelConfig(overrides?: {
     model,
     timeoutMs,
   };
+  const providers: Record<string, ModelEndpointConfig> = {
+    default: defaultEndpoint,
+    rcc: defaultEndpoint,
+    anthropic: { ...defaultEndpoint, protocol: 'anthropic' },
+    ...namedProviders,
+  };
 
   return {
     dataRoot,
@@ -204,9 +238,11 @@ export function resolveKernelConfig(overrides?: {
       interaction: defaultEndpoint,
       orchestration: defaultEndpoint,
       execution: defaultEndpoint,
-      review: { ...defaultEndpoint, protocol: 'anthropic' },
+      review: providers[subagentDefaults.reviewer?.provider ?? 'anthropic'] ?? { ...defaultEndpoint, protocol: 'anthropic' },
       memory: { ...defaultEndpoint, protocol: 'anthropic' },
     },
+    providers,
+    subagentDefaults,
   };
 }
 

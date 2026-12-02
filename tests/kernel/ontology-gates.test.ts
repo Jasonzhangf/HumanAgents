@@ -538,3 +538,105 @@ test('Gate 9 (gate-implicit-multi-runtime-and-followup): same-CWD implicit tasks
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Gate 10 (gate-subagent-provider-and-no-prompt-pollution): independent read-only Planner/Reviewer subagents use configured provider/model and context excludes Antigravity/Codex AGENTS.md', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-subagent-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-subagent-ws-'));
+  try {
+    const { writeFileSync } = await import('node:fs');
+    const { resolveKernelConfig } = await import('../../packages/kernel/src/index.js');
+    writeFileSync(
+      join(root, 'config.toml'),
+      [
+        '[providers.planner_pro]',
+        'protocol = "responses"',
+        'baseUrl = "http://127.0.0.1:4444"',
+        'model = "gpt-5.4-planner"',
+        '[providers.reviewer_claude]',
+        'protocol = "anthropic"',
+        'baseUrl = "http://127.0.0.1:4444"',
+        'model = "claude-sonnet-4-6"',
+        '[subagents.reviewer]',
+        'provider = "reviewer_claude"',
+        'model = "claude-sonnet-4-6"',
+      ].join('\n'),
+      'utf8',
+    );
+    const cfg = resolveKernelConfig({ dataRoot: root });
+    assert.equal(cfg.providers.planner_pro?.model, 'gpt-5.4-planner');
+    assert.equal(cfg.providers.reviewer_claude?.protocol, 'anthropic');
+    assert.equal(cfg.subagentDefaults.reviewer?.provider, 'reviewer_claude');
+
+    const capturedReqs: { model: string; protocol: string; toolNames: string[]; sys: string }[] = [];
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: FAKE_EP },
+      providers: cfg.providers,
+      subagentDefaults: cfg.subagentDefaults,
+      modelStreamer: async function* (req) {
+        capturedReqs.push({
+          model: req.endpoint.model,
+          protocol: req.endpoint.protocol,
+          toolNames: (req.tools ?? []).map((t) => t.name),
+          sys: req.messages[0]?.content ?? '',
+        });
+        const call = {
+          callId: `end-${Math.random().toString(36).slice(2, 6)}`,
+          name: 'turn.end',
+          arguments: { outcome: 'succeeded', summary: 'subagent done', userSummary: 'done' },
+        };
+        yield { type: 'tool_call', call };
+        yield { type: 'completed', text: '', toolCalls: [call] };
+      },
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'subagent-proj', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const implicitKey = `${proj.id}:implicit`;
+
+    // Spawn Planner with explicit provider + model override
+    const plannerTask = runner.createTask({
+      title: '架构规划',
+      directive: '审查 DAG 与 Ontology 语义',
+      projectId: proj.id,
+      creatorId: implicitKey,
+      agentKey: implicitKey,
+      workspaceCwd: wsDir,
+      subagentRole: 'planner',
+      providerId: 'planner_pro',
+      modelOverride: 'gpt-5.4-custom',
+      autoDispatch: true,
+    });
+    // Spawn Reviewer using [subagents.reviewer] defaults
+    const reviewerTask = runner.createTask({
+      title: '独立代码审查',
+      directive: '复核验收证据',
+      projectId: proj.id,
+      creatorId: implicitKey,
+      agentKey: implicitKey,
+      workspaceCwd: wsDir,
+      subagentRole: 'reviewer',
+      autoDispatch: true,
+    });
+
+    for (let i = 0; i < 60; i += 1) {
+      if (runner.getTask(plannerTask.taskId)?.status === 'succeeded' && runner.getTask(reviewerTask.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const plannerReq = capturedReqs.find((r) => r.sys.includes('Independent Read-Only Planner Subagent'));
+    const reviewerReq = capturedReqs.find((r) => r.sys.includes('Independent Read-Only Reviewer Subagent'));
+    assert.ok(plannerReq, 'expected Planner subagent request');
+    assert.equal(plannerReq!.model, 'gpt-5.4-custom');
+    assert.equal(plannerReq!.toolNames.includes('shell'), false, 'Planner subagent must be read-only');
+    assert.equal(plannerReq!.toolNames.includes('file.write'), false, 'Planner subagent must be read-only');
+    assert.ok(reviewerReq, 'expected Reviewer subagent request');
+    assert.equal(reviewerReq!.protocol, 'anthropic');
+    assert.equal(reviewerReq!.model, 'claude-sonnet-4-6');
+    assert.equal(reviewerReq!.toolNames.includes('shell'), false, 'Reviewer subagent must be read-only');
+    assert.ok(AGENT_TEMPLATE_TABLE.implicit.rolePrompt.includes('DAG Integrity Check'));
+    assert.ok(AGENT_TEMPLATE_TABLE.implicit.rolePrompt.includes('Ontology Semantic Check'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

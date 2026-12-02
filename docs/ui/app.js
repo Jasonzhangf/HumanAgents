@@ -105,10 +105,16 @@ function renderProjectCard(scopeType, p) {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const rtLive = ['running', 'queued'].includes(rt.status);
                 const dotCls = rtLive ? 'rt-dot live' : (rt.status === 'succeeded' ? 'rt-dot ok' : (rt.status === 'blocked' || rt.status === 'failed' ? 'rt-dot err' : 'rt-dot'));
-                return `<button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} (${esc(rt.taskId)})">
-                  <span class="${dotCls}"></span>
-                  <span class="implicit-rt-title">${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''}</span>
-                  <span class="muted">${esc(rt.status === 'running' ? '执行中' : (rt.status === 'queued' ? '排队' : (rt.status === 'succeeded' ? '完成' : rt.status)))}</span>
+                const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
+                const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
+                const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
+                return `<button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} — ${esc(briefRaw)}">
+                  <div class="implicit-rt-main">
+                    <span class="${dotCls}"></span>
+                    <span class="implicit-rt-title">${esc(roleTag)}${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''}</span>
+                    <span class="muted">${esc(rt.status === 'running' ? '执行中' : (rt.status === 'queued' ? '排队' : (rt.status === 'succeeded' ? '完成' : rt.status)))}</span>
+                  </div>
+                  ${briefText ? `<div class="implicit-rt-brief">${esc(briefText)}</div>` : ''}
                 </button>`;
               }).join('')}</div>`
             : '';
@@ -1272,8 +1278,68 @@ async function openPanel(kind, taskId) {
   const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
   if (kind === 'board') {
     panelTitleEl.textContent = `Board · ${agent.name}`;
+    const projId = state.projId;
+    const scopedTasks = (state.allTasks || []).filter(
+      (t) =>
+        !projId ||
+        projId === 'gp-mvp' ||
+        t.projectId === projId ||
+        t.agentKey?.startsWith(`${projId}:`) ||
+        t.creatorId?.startsWith(`${projId}:`),
+    );
+    const rootTasks = scopedTasks.filter((t) => !t.parentTaskId);
+    const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status));
+    const pendingTasks = rootTasks.filter((t) => ['queued', 'created', 'ready_for_review'].includes(t.status));
+    const implicitRuntimes = scopedTasks
+      .filter((t) => t.agentKey && t.agentKey.endsWith(':implicit'))
+      .slice(0, 10);
+    const renderBoardTaskChain = (t) => {
+      const children = scopedTasks.filter((c) => c.parentTaskId === t.taskId);
+      const brief = String(t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
+      const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : '');
+      const chainChildrenHtml = children.length > 0
+        ? `<div class="board-chain-children">${children.map((c) => {
+            const roleBadge = c.subagentRole ? `[${c.subagentRole}]` : '[subtask]';
+            const modelBadge = c.providerId || c.modelOverride ? ` · ${c.providerId || 'default'}${c.modelOverride ? `/${c.modelOverride}` : ''}` : '';
+            return `<button type="button" class="board-chain-node" data-jump-implicit-runtime="${esc(c.taskId)}" data-agent-key="${esc(c.agentKey || targetImplicitKey)}" data-proj-id="${esc(c.projectId || projId || '')}">
+              <span>↳ ${esc(roleBadge)} ${esc(c.title)}${esc(modelBadge)}</span>
+              <span class="muted">${esc(c.semanticStage || c.status)}</span>
+            </button>`;
+          }).join('')}</div>`
+        : '';
+      return `<div class="sub-card board-chain-card">
+        <div class="board-chain-head">
+          <strong>${esc(t.title)}</strong>
+          <span class="muted">${esc(t.semanticStage || t.status)}</span>
+        </div>
+        ${brief ? `<div class="muted" style="font-size:11.5px;">${esc(brief.slice(0, 90))}${brief.length > 90 ? '…' : ''}</div>` : ''}
+        <div class="board-chain-flow">
+          <span>显式 (${esc(formatOwnerLabel(t.creatorId))})</span>
+          <span>→</span>
+          <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入隐式 Runtime (${esc(t.taskId)}) →</button>
+        </div>
+        ${chainChildrenHtml}
+      </div>`;
+    };
     panelContentEl.innerHTML = [
       sessionHeader,
+      `<div class="debug-section-title">进行中的任务链（${inProgressTasks.length}）</div>`,
+      ...(inProgressTasks.length > 0 ? inProgressTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无进行中的任务</div>']),
+      `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
+      ...(pendingTasks.length > 0 ? pendingTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无待进行任务</div>']),
+      `<div class="debug-section-title">隐式 Runtime 列表（${implicitRuntimes.length}）</div>`,
+      ...(implicitRuntimes.length > 0
+        ? implicitRuntimes.map((rt) => {
+            const brief = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
+            const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
+            const modelTag = rt.providerId || rt.modelOverride ? ` (${rt.providerId || 'default'}${rt.modelOverride ? `/${rt.modelOverride}` : ''})` : '';
+            return `<button type="button" class="sub-card board-rt-item" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(rt.agentKey)}" data-proj-id="${esc(rt.projectId || projId || '')}">
+              <div class="board-chain-head"><strong>${esc(roleTag)}${esc(rt.title)}${esc(modelTag)}</strong><span class="muted">${esc(rt.semanticStage || rt.status)}</span></div>
+              ${brief ? `<span class="muted">${esc(brief.slice(0, 72))}${brief.length > 72 ? '…' : ''}</span>` : ''}
+            </button>`;
+          })
+        : ['<div class="muted">暂无隐式 Runtime</div>']),
+      `<div class="debug-section-title">Board 待办清单</div>`,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
       ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
     ].join('');
@@ -1754,6 +1820,7 @@ document.addEventListener('click', async (e) => {
     state.selectedTaskId = targetTaskId;
     state.debugReqIndex = null;
     sidebarEl.classList.remove('open');
+    closePanel();
     void refreshAll();
     return;
   }

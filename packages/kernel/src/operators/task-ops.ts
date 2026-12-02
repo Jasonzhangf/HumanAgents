@@ -47,6 +47,9 @@ export interface TaskCreateInput {
   readonly workspaceCwd?: string;
   readonly participants?: readonly TaskParticipant[];
   readonly requiresCreatorClose?: boolean;
+  readonly subagentRole?: TaskSnapshot['subagentRole'];
+  readonly providerId?: string;
+  readonly modelOverride?: string;
 }
 
 export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSnapshot {
@@ -82,6 +85,9 @@ export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSna
     currentOwner,
     stage: 'dispatching' as TaskStage,
     requiresCreatorClose,
+    ...(input.subagentRole ? { subagentRole: input.subagentRole } : {}),
+    ...(input.providerId ? { providerId: input.providerId } : {}),
+    ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
     participants: [...participantMap.values()],
     ...(input.agentKey ?? currentOwner ? { agentKey: input.agentKey ?? currentOwner } : {}),
     ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),

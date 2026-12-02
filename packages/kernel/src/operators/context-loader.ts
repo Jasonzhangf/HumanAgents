@@ -217,6 +217,8 @@ function scanSkillsDir(dirPath: string, scope: DiscoveredSkill['scope']): Discov
   return found.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+const FOREIGN_HOST_SKILLS = new Set(['agy', 'agy-customizations', 'antigravity-guide', 'dsh-create']);
+
 export function loadWorkspaceContextFiles(dataRoot: string, workspaceRoot?: string): LoadedWorkspaceContext {
   const resolvedDataRoot = resolve(dataRoot);
   const resolvedWorkspace = workspaceRoot ? resolve(workspaceRoot) : undefined;
@@ -234,18 +236,18 @@ export function loadWorkspaceContextFiles(dataRoot: string, workspaceRoot?: stri
     agentsDocs.push({ scope, path: abs, content });
   };
 
+  // Load ONLY HumanAgent's own global operating manual (<dataRoot>/AGENTS.md) and local workspace AGENTS.md.
+  // Never load foreign host ~/.agents/AGENTS.md (Codex/Antigravity) to prevent identity/prompt pollution.
   tryLoadAgents(join(resolvedDataRoot, 'AGENTS.md'), 'global');
-  if (includeCompatibleGlobal) {
-    tryLoadAgents(join(homedir(), '.agents', 'AGENTS.md'), 'compatible-global');
-  }
   if (resolvedWorkspace && resolvedWorkspace !== resolvedDataRoot) {
     tryLoadAgents(join(resolvedWorkspace, 'AGENTS.md'), 'local');
   }
 
-  // Priority: local > global (~/.humanagent/skills) > compatible global (~/.agents/skills)
+  // Priority: local > global (~/.humanagent/skills) > compatible global (~/.agents/skills, excluding foreign host skills)
   const skillMap = new Map<string, DiscoveredSkill>();
-  const registerSkills = (items: readonly DiscoveredSkill[]) => {
+  const registerSkills = (items: readonly DiscoveredSkill[], filterForeign = false) => {
     for (const item of items) {
+      if (filterForeign && FOREIGN_HOST_SKILLS.has(item.name.toLowerCase())) continue;
       if (!skillMap.has(item.name)) {
         skillMap.set(item.name, item);
       }
@@ -258,7 +260,7 @@ export function loadWorkspaceContextFiles(dataRoot: string, workspaceRoot?: stri
   }
   registerSkills(scanSkillsDir(join(resolvedDataRoot, 'skills'), 'global'));
   if (includeCompatibleGlobal) {
-    registerSkills(scanSkillsDir(join(homedir(), '.agents', 'skills'), 'compatible-global'));
+    registerSkills(scanSkillsDir(join(homedir(), '.agents', 'skills'), 'compatible-global'), true);
   }
 
   const skills = [...skillMap.values()].sort((a, b) => a.name.localeCompare(b.name));

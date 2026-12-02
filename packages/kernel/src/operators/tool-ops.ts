@@ -174,14 +174,17 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'task.create',
-    description: '[Ontology Trigger 1: dispatch / nested split] Create a managed task with persistent CAS ownerEpoch=1. Explicit/CEO agents MUST set toAgentKey="<projectId>:implicit" to bind execution to an Implicit Agent — NEVER assign routine implementation to yourself and NEVER create a duplicate task for a follow-up on an existing taskId. Implicit agents may set parentTaskId to split nested sub-tasks.',
+    description: '[Ontology Trigger 1: dispatch / nested subagent split] Create a managed task or independent subagent (planner / reviewer / worker) with persistent CAS ownerEpoch=1. Explicit/CEO agents MUST set toAgentKey="<projectId>:implicit" — NEVER self-assign routine implementation. Implicit agents may spawn independent read-only Planner (subagentRole="planner"), independent read-only Reviewer (subagentRole="reviewer"), or parallel Worker (subagentRole="worker") subagents with optional provider and model overrides.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Short, user-readable task title (no internal IDs).' },
         directive: { type: 'string', description: 'Complete, actionable execution directive including target files, acceptance criteria, and verification requirements.' },
         toAgentKey: { type: 'string', description: 'Target executor agentKey (e.g. "<projectId>:implicit"). Required for Explicit/CEO dispatch so execution is owned by the Implicit Agent.' },
-        parentTaskId: { type: 'string', description: 'Optional parent taskId when splitting a nested sub-task.' },
+        parentTaskId: { type: 'string', description: 'Optional parent taskId when splitting a nested sub-task or spawning a Planner/Reviewer/Worker subagent.' },
+        subagentRole: { type: 'string', enum: ['planner', 'reviewer', 'worker'], description: 'Optional independent subagent role: "planner" (read-only architecture/plan), "reviewer" (read-only independent review), or "worker" (implementation executor).' },
+        provider: { type: 'string', description: 'Optional named provider ID from system config [providers.<id>] (e.g. "codex", "anthropic", "rcc", "reviewer").' },
+        model: { type: 'string', description: 'Optional model override for this subagent (e.g. "gpt-5.4", "claude-sonnet-4-6").' },
       },
       required: ['title', 'directive'],
     },
