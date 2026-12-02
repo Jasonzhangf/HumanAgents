@@ -608,6 +608,7 @@ test('Shared AgentTemplate prompt composition and session/board/ticket local per
     const runner1 = new TaskRunner({
       dataRoot: root,
       workspaceRoot: root,
+      sandbox: { mode: 'workspace-write', network: true, allowEnvKeys: [] },
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
       modelStreamer: async function* (): AsyncGenerator<ModelEvent> {
         yield { type: 'completed', text: JSON.stringify({ kind: 'answer', answer: 'persisted-ok' }), toolCalls: [] };
@@ -626,6 +627,7 @@ test('Shared AgentTemplate prompt composition and session/board/ticket local per
     const runner2 = new TaskRunner({
       dataRoot: root,
       workspaceRoot: root,
+      sandbox: { mode: 'workspace-write', network: true, allowEnvKeys: [] },
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
     });
     const history = runner2.readChatHistory(50, explicitKey);
@@ -699,6 +701,7 @@ test('Sandbox config and tool-ops enforce symlink containment, control protectio
     const runner = new TaskRunner({
       dataRoot: root,
       workspaceRoot: root,
+      sandbox: { mode: 'workspace-write', network: true, allowEnvKeys: [] },
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
       modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
         step += 1;
@@ -740,6 +743,7 @@ test('Sandbox config and tool-ops enforce symlink containment, control protectio
     const runnerReloaded = new TaskRunner({
       dataRoot: root,
       workspaceRoot: root,
+      sandbox: { mode: 'workspace-write', network: true, allowEnvKeys: [] },
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
     });
     assert.ok(runnerReloaded.workspaces.getAllowedPathsForAgent(impKey).some((p) => p.includes('approved.txt')));
@@ -763,6 +767,7 @@ test('Session history + checkpoint context continuity, resume/start after stop, 
     const runner = new TaskRunner({
       dataRoot: root,
       workspaceRoot: root,
+      sandbox: { mode: 'workspace-write', network: true, allowEnvKeys: [] },
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
       modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
         const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
@@ -847,6 +852,7 @@ test('CEO independence, session remove/fork/rerun from first input, and debug re
     const runner = new TaskRunner({
       dataRoot: root,
       workspaceRoot: root,
+      sandbox: { mode: 'workspace-write', network: true, allowEnvKeys: [] },
       endpoints: { default: { protocol: 'responses', baseUrl: 'http://127.0.0.1:4444', model: 'test' } },
       modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
         const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
@@ -1637,5 +1643,61 @@ test('Global/Local AGENTS.md, standard SKILL.md discovery (skill-creator + inter
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Large failing heredoc shell error returns clean stderr without echoing 12KB command, and unrestricted mode allows external file.write/read', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-heredoc-ws-'));
+  const extDir = mkdtempSync(join(tmpdir(), 'ha-heredoc-ext-'));
+  try {
+    const padding = '# '.concat('x'.repeat(200), '\n').repeat(60); // ~12KB heredoc body
+    const scriptPath = join(extDir, 'fail_heredoc.py');
+    const cmd = `cat > ${JSON.stringify(scriptPath)} <<'PYEOF'\n${padding}print("%d" % "not_a_number")\nPYEOF\npython3 ${JSON.stringify(scriptPath)}`;
+    const ctxUnrestricted = {
+      taskId: 't-hd',
+      workspaceRoot: wsDir,
+      sandbox: { mode: 'unrestricted' as const, network: true, allowEnvKeys: [] },
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      trace: () => undefined,
+      registerCleanup: () => undefined,
+    };
+
+    const res = await runToolOperator(ctxUnrestricted, {
+      callId: 'c-hd',
+      name: 'shell',
+      arguments: { command: cmd },
+    });
+    assert.equal(res.ok, false);
+    assert.ok(res.output.includes('Command failed (exit code 1):'), `expected exit code header, got: ${res.output.slice(0, 120)}`);
+    assert.ok(res.output.includes('TypeError'), `expected real Python stderr TypeError, got: ${res.output.slice(0, 200)}`);
+    assert.equal(res.output.includes('PYEOF'), false, 'error output must NOT echo the giant heredoc command');
+
+    // Unrestricted mode allows file.write/file.read outside workspaceRoot (e.g. /tmp/...)
+    const extFile = join(extDir, 'outside.txt');
+    const wUnres = await runToolOperator(ctxUnrestricted, {
+      callId: 'c-w1',
+      name: 'file.write',
+      arguments: { path: extFile, content: 'hello-external' },
+    });
+    assert.equal(wUnres.ok, true);
+    const rUnres = await runToolOperator(ctxUnrestricted, {
+      callId: 'c-r1',
+      name: 'file.read',
+      arguments: { path: extFile },
+    });
+    assert.equal(rUnres.ok, true);
+    assert.equal(rUnres.output, 'hello-external');
+
+    // workspace-write mode still blocks external paths
+    const wStrict = await runToolOperator(
+      { ...ctxUnrestricted, sandbox: { mode: 'workspace-write' as const, network: true, allowEnvKeys: [] } },
+      { callId: 'c-w2', name: 'file.write', arguments: { path: extFile, content: 'blocked' } },
+    );
+    assert.equal(wStrict.ok, false);
+    assert.ok(wStrict.output.includes('SANDBOX_PATH_APPROVAL_REQUIRED'));
+  } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(extDir, { recursive: true, force: true });
   }
 });

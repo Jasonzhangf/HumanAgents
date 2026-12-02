@@ -15,8 +15,19 @@ function runExecFile(
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
     execFile(file, args, options, (err, stdout, stderr) => {
-      if (err) reject(err);
-      else resolvePromise({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+      if (err) {
+        const outStr = String(stdout ?? '').trim();
+        const errStr = String(stderr ?? '').trim();
+        const code = (err as { code?: unknown }).code;
+        const signal = (err as { signal?: string }).signal;
+        const exitInfo = typeof code === 'number' ? `exit code ${code}` : signal ? `killed by ${signal}` : 'command failed';
+        const combined = [errStr, outStr].filter(Boolean).join('\n');
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const fallbackLine = (rawMsg.split('\n')[0] ?? '').slice(0, 200);
+        reject(new Error(combined ? `Command failed (${exitInfo}):\n${combined}` : `Command failed (${exitInfo}): ${fallbackLine}`));
+      } else {
+        resolvePromise({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+      }
     });
   });
 }
@@ -375,12 +386,13 @@ function resolveWorkspacePath(
   rawPath: string,
   forWrite = false,
   extraAllowedPaths: readonly string[] = [],
+  unrestricted = false,
 ): { realRoot: string; target: string } {
   const realRoot = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot);
   const full = resolve(realRoot, rawPath);
   const realTarget = resolveNearestReal(full);
   const allowedRoots = [realRoot, ...extraAllowedPaths.map((p) => (existsSync(p) ? realpathSync(p) : resolve(p)))];
-  if (!allowedRoots.some((root) => isWithinRoot(root, realTarget))) {
+  if (!unrestricted && !allowedRoots.some((root) => isWithinRoot(root, realTarget))) {
     throw new Error(`SANDBOX_PATH_APPROVAL_REQUIRED: ${realTarget}`);
   }
   const rel = relative(realRoot, realTarget);
@@ -448,22 +460,23 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
     let output: string;
     let diff: string | undefined;
     const filePathArg = String(args.path ?? args.file_path ?? '');
+    const isUnrestricted = ctx.sandbox?.mode === 'unrestricted';
     if (toolName === 'file.read') {
-      const { target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, false, ctx.sandbox?.extraAllowedPaths);
+      const { target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, false, ctx.sandbox?.extraAllowedPaths, isUnrestricted);
       output = await readFile(target, 'utf8');
     } else if (toolName === 'file.write') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.write');
-      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, true, ctx.sandbox?.extraAllowedPaths);
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, true, ctx.sandbox?.extraAllowedPaths, isUnrestricted);
       await mkdir(dirname(target), { recursive: true });
       const previousContent = existsSync(target) ? await readFile(target, 'utf8').catch(() => '') : '';
       const nextContent = String(args.content ?? '');
       await writeFile(target, nextContent, 'utf8');
-      const relPath = relative(realRoot, target);
+      const relPath = isWithinRoot(realRoot, target) ? relative(realRoot, target) : target;
       diff = buildLineDiff(previousContent, nextContent, relPath);
       output = `wrote ${relPath}`;
     } else if (toolName === 'file.edit') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids file.edit');
-      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, true, ctx.sandbox?.extraAllowedPaths);
+      const { realRoot, target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, true, ctx.sandbox?.extraAllowedPaths, isUnrestricted);
       const current = await readFile(target, 'utf8');
       const needle = String(args.target ?? args.old_string ?? '');
       if (!current.includes(needle)) {
@@ -473,7 +486,7 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       }
       const nextContent = current.replace(needle, String(args.replacement ?? args.new_string ?? ''));
       await writeFile(target, nextContent, 'utf8');
-      const relPath = relative(realRoot, target);
+      const relPath = isWithinRoot(realRoot, target) ? relative(realRoot, target) : target;
       diff = buildLineDiff(current, nextContent, relPath);
       output = `edited ${relPath}`;
     } else if (toolName === 'bash.exec') {
