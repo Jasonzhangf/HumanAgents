@@ -1011,13 +1011,29 @@ export class TaskRunner {
       return [];
     });
 
+    const currentFound = agentKey ? this.workspaces.findAgent(agentKey) : undefined;
+    const currentWsRoot = workspaceCwd ?? currentFound?.project.cwd ?? this.options.workspaceRoot;
+    const localAgentsDoc = loadWorkspaceContextFiles(this.options.dataRoot, currentWsRoot).agentsDocs.find(
+      (d) => d.scope === 'local',
+    );
+    const currentContext = {
+      agentKey: agentKey ?? 'gp-mvp:ceo',
+      role: agentRole,
+      projectId: projectId ?? currentFound?.project.id ?? 'gp-mvp',
+      projectName: currentFound?.project.name ?? '全局控制台',
+      cwd: currentWsRoot,
+      ...(localAgentsDoc ? { localAgentsMd: localAgentsDoc.content } : {}),
+    };
+
     const decision = await runWithRetry(
       async () => {
         try {
+          let intakeMeta: { readonly systemPrompt: string; readonly usage?: ModelUsage; readonly cacheHitRate: number | null } | undefined;
           const d = await intakeOp({
             text,
             endpoint,
             systemPrompt: intakePrompt,
+            currentContext,
             historyMessages,
             managedTasks,
             historicalTasks,
@@ -1025,10 +1041,14 @@ export class TaskRunner {
             availableTargets,
             signal: AbortSignal.timeout(120_000),
             modelStreamer: this.options.modelStreamer,
+            onMeta: (m) => {
+              intakeMeta = m;
+            },
           });
+          const actualSysPrompt = intakeMeta?.systemPrompt ?? intakePrompt;
           const reqMeta = this.nextDebugRequestId(agentKey);
           const layers = [
-            { order: 1, layer: '系统与会话检查点提示词', role: 'system', content: intakePrompt },
+            { order: 1, layer: '系统与会话检查点提示词', role: 'system', content: actualSysPrompt },
             { order: 2, layer: '近期会话历史', role: 'history', content: historyMessages.map((m) => `${m.role}: ${m.content}`).join('\n') || '（无历史）' },
             { order: 3, layer: '当前用户输入', role: 'user', content: text },
           ];
@@ -1041,8 +1061,8 @@ export class TaskRunner {
             protocol: endpoint.protocol,
             layers,
             request: {
-              systemPrompt: intakePrompt,
-              rolePrompt: intakePrompt,
+              systemPrompt: actualSysPrompt,
+              rolePrompt: actualSysPrompt,
               tools: [],
               checkpoints: [],
               messages: [...historyMessages, { role: 'user', content: text }],
@@ -1050,6 +1070,8 @@ export class TaskRunner {
             response: {
               text: JSON.stringify(d, null, 2),
               toolCalls: [],
+              ...(intakeMeta?.usage ? { usage: intakeMeta.usage } : {}),
+              cacheHitRate: intakeMeta?.cacheHitRate ?? null,
             },
           });
           return d;
@@ -1110,26 +1132,35 @@ export class TaskRunner {
       };
     };
 
-    if (decision.kind === 'route_project' && hopDepth < 2) {
+    let effectiveDecision: ExplicitIntakeDecision = decision;
+
+    if (effectiveDecision.kind === 'route_project' && hopDepth < 2) {
+      const routeProjDecision = effectiveDecision;
       const targetProj = availableProjects.find(
         (p) =>
-          p.projectId === decision.projectId ||
-          p.explicitKey === decision.projectId ||
-          p.projectName.toLowerCase() === decision.projectId.toLowerCase(),
+          p.projectId === routeProjDecision.projectId ||
+          p.explicitKey === routeProjDecision.projectId ||
+          p.projectName.toLowerCase() === routeProjDecision.projectId.toLowerCase(),
       );
       if (targetProj) {
-        return forwardToProjectExplicit(targetProj, decision.directive, decision.reason);
+        return forwardToProjectExplicit(targetProj, routeProjDecision.directive, routeProjDecision.reason);
       }
+      // Target project not found: never dead-end; fall back to dispatching in current context.
+      effectiveDecision = {
+        kind: 'dispatch',
+        title: text.trim().slice(0, 60) || '执行任务',
+        directive: routeProjDecision.directive || text.trim(),
+      };
     }
 
-    if (decision.kind === 'route_task') {
-      const target = this.tasks.get(decision.taskId);
+    if (effectiveDecision.kind === 'route_task') {
+      const target = this.tasks.get(effectiveDecision.taskId);
       if (target) {
-        const isRevive = decision.action === 'revive' || isTerminalStatus(target.status, target.stage);
-        if (decision.action === 'steer' && this.active.has(target.taskId)) {
+        const isRevive = effectiveDecision.action === 'revive' || isTerminalStatus(target.status, target.stage);
+        if (effectiveDecision.action === 'steer' && this.active.has(target.taskId)) {
           await this.stop(target.taskId, 'steered');
         }
-        const updated = this.appendInput(target.taskId, decision.directive, {
+        const updated = this.appendInput(target.taskId, effectiveDecision.directive, {
           rawUserText: text,
           comprehendedBy: agentKey,
           reviveHistorical: isRevive,
@@ -1149,14 +1180,20 @@ export class TaskRunner {
           task: this.projectTask(updated),
         };
       }
+      // Hallucinated or missing taskId: never dead-end with "未找到目标任务"; dispatch cleanly to this project's Implicit Agent!
+      effectiveDecision = {
+        kind: 'dispatch',
+        title: text.trim().slice(0, 60) || '执行任务',
+        directive: effectiveDecision.directive || text.trim(),
+      };
     }
 
-    if (decision.kind === 'dispatch') {
+    if (effectiveDecision.kind === 'dispatch') {
       // Tier 1 safeguard: when CEO dispatches a request matching an existing project/CWD, route to that project's Explicit Agent first!
       if (agentKey && agentKey.endsWith(':ceo') && hopDepth === 0 && availableProjects.length > 0) {
-        const hay = `${text}\n${decision.directive}`.toLowerCase();
+        const hay = `${text}\n${effectiveDecision.directive}`.toLowerCase();
         const matchedProject = availableProjects.find((p) => {
-          if (decision.targetAgentKey && (decision.targetAgentKey === p.explicitKey || decision.targetAgentKey === `${p.projectId}:implicit`)) {
+          if (effectiveDecision.targetAgentKey && (effectiveDecision.targetAgentKey === p.explicitKey || effectiveDecision.targetAgentKey === `${p.projectId}:implicit`)) {
             return true;
           }
           const base = p.cwd.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
@@ -1164,10 +1201,10 @@ export class TaskRunner {
           return (base && hay.includes(base)) || (pname && hay.includes(pname)) || hay.includes(p.cwd.toLowerCase());
         });
         if (matchedProject) {
-          return forwardToProjectExplicit(matchedProject, decision.directive, 'ceo_project_cwd_match');
+          return forwardToProjectExplicit(matchedProject, effectiveDecision.directive, 'ceo_project_cwd_match');
         }
       }
-      const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
+      const contract = buildTaskContract({ title: effectiveDecision.title, directive: effectiveDecision.directive });
       const creatorId = agentKey ?? 'gp-mvp:ceo';
       let execAgentKey = agentKey;
       let execWorkspaceCwd = workspaceCwd;
@@ -1180,10 +1217,10 @@ export class TaskRunner {
           execAgentKey = implicitKey;
         }
       } else if (agentKey && agentKey.endsWith(':ceo')) {
-        const candidateKey = decision.targetAgentKey;
+        const candidateKey = effectiveDecision.targetAgentKey;
         let matchedTarget = candidateKey ? availableTargets.find((tg) => tg.implicitKey === candidateKey) : undefined;
         if (!matchedTarget) {
-          const hay = `${text}\n${decision.directive}`.toLowerCase();
+          const hay = `${text}\n${effectiveDecision.directive}`.toLowerCase();
           matchedTarget = availableTargets.find((tg) => {
             const base = tg.cwd.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
             const pname = tg.projectName.toLowerCase();
@@ -1201,8 +1238,8 @@ export class TaskRunner {
         }
       }
       const created = this.createTask({
-        title: decision.title,
-        directive: decision.directive,
+        title: effectiveDecision.title,
+        directive: effectiveDecision.directive,
         projectId: execProjectId,
         creatorId,
         managerId,
@@ -1221,7 +1258,7 @@ export class TaskRunner {
           taskId: created.taskId,
           kind: 'directive',
           subject: `派发任务合同 ${contract.contractId}`,
-          body: decision.directive,
+          body: effectiveDecision.directive,
         });
       }
       this.emit(created.taskId, 'task.contract', contract as unknown as Record<string, unknown>);
@@ -1235,10 +1272,10 @@ export class TaskRunner {
         { taskId: task.taskId, contractId: contract.contractId },
         agentKey,
       );
-      return { interactionId, decision, task };
+      return { interactionId, decision: effectiveDecision, task };
     }
 
-    if (decision.kind === 'relay') {
+    if (effectiveDecision.kind === 'relay') {
       const creatorId = agentKey ?? 'gp-mvp:ceo';
       const created = this.createTask({
         title: text.slice(0, 60),
@@ -1253,24 +1290,19 @@ export class TaskRunner {
       });
       const pendingAsk: PendingAskQuestion = {
         questionId: `ask-${randomUUID().slice(0, 8)}`,
-        question: decision.question,
+        question: effectiveDecision.question,
         askedBy: creatorId,
-        ...(decision.options ? { options: decision.options } : {}),
+        ...(effectiveDecision.options ? { options: effectiveDecision.options } : {}),
         allowCustomAnswer: true,
         createdAt: new Date().toISOString(),
       };
       this.transitionToWaitingUser(created.taskId, pendingAsk, creatorId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('assistant', decision.question, { taskId: task.taskId, pendingAsk }, agentKey);
-      return { interactionId, decision, task };
+      this.appendChat('assistant', effectiveDecision.question, { taskId: task.taskId, pendingAsk }, agentKey);
+      return { interactionId, decision: effectiveDecision, task };
     }
 
-    const replyText =
-      decision.kind === 'answer'
-        ? decision.answer
-        : decision.kind === 'route_project'
-          ? `未找到目标项目 ${decision.projectId}`
-          : `未找到目标任务 ${decision.taskId}`;
+    const replyText = effectiveDecision.kind === 'answer' ? effectiveDecision.answer : '';
     this.setExplicitState(agentKey, 'REPORTING');
     this.appendChat('assistant', replyText, undefined, agentKey);
     this.setExplicitState(agentKey, 'IDLE_LISTENING');
@@ -2828,8 +2860,9 @@ export class TaskRunner {
     if (snap.contract) {
       checkpointLines.push(`Contract(${snap.contract.contractId}): ${snap.contract.title}`);
     }
+    const bindingWsRoot = snap.workspaceCwd ?? this.options.workspaceRoot;
     checkpointLines.push(
-      `TaskBinding: taskId=${taskId} creator=${snap.creatorId ?? 'user'} currentOwner=${snap.currentOwner ?? snap.agentKey ?? 'implicit'} ownerEpoch=${snap.ownerEpoch ?? 1}`,
+      `TaskBinding: taskId=${taskId} projectId=${snap.projectId ?? 'gp-mvp'} workspaceCwd=${bindingWsRoot} creator=${snap.creatorId ?? 'user'} currentOwner=${snap.currentOwner ?? snap.agentKey ?? 'implicit'} ownerEpoch=${snap.ownerEpoch ?? 1}`,
     );
     if (snap.checkpoints && snap.checkpoints.length > 0) {
       checkpointLines.push('Committed Checkpoints:');
@@ -2875,11 +2908,12 @@ export class TaskRunner {
     let startIdx = 0;
     for (let i = journal.length - 1; i >= 0; i -= 1) {
       const e = journal[i]!;
-      if (e.kind === 'checkpoint') {
+      if (e.kind === 'checkpoint' || e.kind === 'task.closed') {
         startIdx = i + 1;
         break;
       }
     }
+    const seenCallIds = new Set<string>();
     for (const entry of journal.slice(startIdx)) {
       if (entry.kind === 'recovery.interrupted_turn') {
         const toolsDone = Array.isArray(entry.data.completedToolsBeforeCrash)
@@ -2892,6 +2926,7 @@ export class TaskRunner {
       } else if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
         messages.push({ role: 'assistant', content: entry.data.text });
       } else if (entry.kind === 'tool.call' && typeof entry.data.callId === 'string' && typeof entry.data.name === 'string') {
+        seenCallIds.add(entry.data.callId);
         const call: ToolCall = {
           callId: entry.data.callId,
           name: entry.data.name,
@@ -2904,7 +2939,9 @@ export class TaskRunner {
           messages.push({ role: 'assistant', content: '', toolCalls: [call] });
         }
       } else if (entry.kind === 'tool.result' && typeof entry.data.callId === 'string') {
-        messages.push({ role: 'tool', toolCallId: entry.data.callId, content: String(entry.data.output ?? '') });
+        if (seenCallIds.has(entry.data.callId)) {
+          messages.push({ role: 'tool', toolCallId: entry.data.callId, content: String(entry.data.output ?? '') });
+        }
       } else if (entry.kind === 'task.waiting' && typeof entry.data.question === 'string') {
         if (isExplicitContext) {
           const callId = typeof entry.data.callId === 'string' ? entry.data.callId : 'ask-1';

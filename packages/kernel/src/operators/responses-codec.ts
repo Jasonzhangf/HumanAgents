@@ -67,7 +67,15 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   const toolCalls: ToolCall[] = [];
 
   if (response.headers.get('content-type')?.includes('application/json')) {
-    const body = (await response.json()) as { output?: Record<string, unknown>[] };
+    const body = (await response.json()) as {
+      output?: Record<string, unknown>[];
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        total_tokens?: number;
+        input_tokens_details?: { cached_tokens?: number };
+      };
+    };
     for (const item of body.output ?? []) {
       if (item.type === 'message' && Array.isArray(item.content)) {
         for (const part of item.content as Record<string, unknown>[]) {
@@ -86,7 +94,19 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
         yield { type: 'tool_call', call };
       }
     }
-    yield { type: 'completed', text: fullText, toolCalls };
+    const u = body.usage;
+    const jsonUsage: ModelUsage | undefined =
+      u && (typeof u.input_tokens === 'number' || typeof u.output_tokens === 'number')
+        ? {
+            inputTokens: Number(u.input_tokens ?? 0),
+            outputTokens: Number(u.output_tokens ?? 0),
+            ...(typeof u.input_tokens_details?.cached_tokens === 'number'
+              ? { cachedInputTokens: u.input_tokens_details.cached_tokens }
+              : {}),
+            ...(typeof u.total_tokens === 'number' ? { totalTokens: u.total_tokens } : {}),
+          }
+        : undefined;
+    yield { type: 'completed', text: fullText, toolCalls, ...(jsonUsage ? { usage: jsonUsage } : {}) };
     return;
   }
 

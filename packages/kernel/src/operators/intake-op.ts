@@ -1,4 +1,4 @@
-import type { ModelEndpointConfig, ModelEvent, ModelRequest } from '../types.js';
+import type { ModelEndpointConfig, ModelEvent, ModelRequest, ModelUsage } from '../types.js';
 import { anthropicCodecOp } from './anthropic-codec.js';
 import { responsesCodecOp } from './responses-codec.js';
 
@@ -55,6 +55,14 @@ export async function intakeOp(input: {
   readonly text: string;
   readonly endpoint: ModelEndpointConfig;
   readonly systemPrompt?: string;
+  readonly currentContext?: {
+    readonly agentKey?: string;
+    readonly role?: string;
+    readonly projectId?: string;
+    readonly projectName?: string;
+    readonly cwd?: string;
+    readonly localAgentsMd?: string;
+  };
   readonly historyMessages?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
   readonly managedTasks?: readonly ManagedTaskSummary[];
   readonly historicalTasks?: readonly ManagedTaskSummary[];
@@ -62,7 +70,19 @@ export async function intakeOp(input: {
   readonly availableTargets?: readonly { readonly projectName: string; readonly cwd: string; readonly implicitKey: string }[];
   readonly signal?: AbortSignal;
   readonly modelStreamer?: (req: ModelRequest) => AsyncGenerator<ModelEvent>;
+  readonly onMeta?: (meta: { readonly systemPrompt: string; readonly usage?: ModelUsage; readonly cacheHitRate: number | null }) => void;
 }): Promise<ExplicitIntakeDecision> {
+  const curCtxBlock = input.currentContext
+    ? [
+        'Current Agent & Project Context (YOUR active identity — NEVER confuse yourself with another project):',
+        `- agentKey: ${input.currentContext.agentKey ?? 'unknown'} (role=${input.currentContext.role ?? 'explicit'})`,
+        `- currentProject: ${input.currentContext.projectName ?? '全局控制台'} (projectId=${input.currentContext.projectId ?? 'gp-mvp'})`,
+        `- currentCwd: ${input.currentContext.cwd ?? '(none)'}`,
+        ...(input.currentContext.localAgentsMd
+          ? [`- local AGENTS.md (${input.currentContext.cwd}/AGENTS.md):\n${input.currentContext.localAgentsMd.slice(0, 2000)}`]
+          : []),
+      ].join('\n')
+    : '';
   const projectLines = (input.availableProjects ?? []).map(
     (p) => `- projectId=${p.projectId} name=${p.projectName} cwd=${p.cwd} explicitOwner=${p.explicitKey}`,
   );
@@ -76,10 +96,14 @@ export async function intakeOp(input: {
     (tg) => `- ${tg.implicitKey} (project=${tg.projectName}, cwd=${tg.cwd})`,
   );
   const extraSections = [
-    projectLines.length > 0 ? `Available Projects (CWD Routing Table — check first):\n${projectLines.join('\n')}` : '',
-    managedLines.length > 0 ? `Live Tasks in Current CWD (check before historical):\n${managedLines.join('\n')}` : '',
-    historicalLines.length > 0 ? `Recent Historical Sessions in Current CWD (revive if relevant):\n${historicalLines.join('\n')}` : '',
+    curCtxBlock,
+    projectLines.length > 0
+      ? `Other Registered Projects (ONLY return route_project if the user explicitly refers to one of these OTHER projects — do NOT confuse them with your Current Project):\n${projectLines.join('\n')}`
+      : '',
+    `Live Tasks in Current CWD (check before historical):\n${managedLines.length > 0 ? managedLines.join('\n') : '(none)'}`,
+    `Recent Historical Sessions in Current CWD (revive if relevant):\n${historicalLines.length > 0 ? historicalLines.join('\n') : '(none)'}`,
     targetLines.length > 0 ? `Available Implicit Executors:\n${targetLines.join('\n')}` : '',
+    'STRICT ROUTING GUARD: NEVER invent, guess, or recall a taskId or projectId from memory. You may ONLY return kind="route_task" with a taskId listed verbatim above, or kind="route_project" with a projectId listed verbatim above. If no listed task matches and the user asks to perform work in the current project/CWD (including reading local task.md/workspace files), return kind="dispatch".',
   ].filter(Boolean);
   const sysContent = extraSections.length > 0
     ? `${input.systemPrompt ?? INTAKE_SYSTEM_PROMPT}\n\n${extraSections.join('\n\n')}`
@@ -101,11 +125,19 @@ export async function intakeOp(input: {
       : responsesCodecOp(req);
 
   let raw = '';
+  let usage: ModelUsage | undefined;
   for await (const evt of stream) {
     if (evt.type === 'text_delta') raw += evt.delta;
-    else if (evt.type === 'completed' && !raw && evt.text) raw = evt.text;
-    else if (evt.type === 'error') throw new Error(evt.message);
+    else if (evt.type === 'completed') {
+      if (!raw && evt.text) raw = evt.text;
+      if (evt.usage) usage = evt.usage;
+    } else if (evt.type === 'error') throw new Error(evt.message);
   }
+  const cacheHitRate =
+    usage && typeof usage.inputTokens === 'number' && usage.inputTokens > 0 && typeof usage.cachedInputTokens === 'number'
+      ? Number(((usage.cachedInputTokens / usage.inputTokens) * 100).toFixed(1))
+      : null;
+  input.onMeta?.({ systemPrompt: sysContent, usage, cacheHitRate });
 
   const trimmed = raw.trim();
   const parsed = extractFirstJsonObject(trimmed);

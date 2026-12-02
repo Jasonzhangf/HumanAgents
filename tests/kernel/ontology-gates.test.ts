@@ -409,3 +409,62 @@ test('Gate 7 (gate-two-tier-project-session-routing): CEO routes by CWD to proje
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Gate 8 (gate-intake-hallucinated-task-fallback): nonexistent route_task UUID never dead-ends and falls back to Implicit dispatch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-fallback-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-fallback-ws-'));
+  try {
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: async function* (req) {
+        const sys = req.messages[0]?.content ?? '';
+        if (sys.includes('JSON ONLY')) {
+          assert.ok(sys.includes('STRICT ROUTING GUARD'), 'intake prompt must include strict routing guard');
+          yield {
+            type: 'completed',
+            text: JSON.stringify({
+              kind: 'route_task',
+              taskId: '0a7658a0-581b-4f14-96de-a9d0c98d7e57',
+              action: 'append',
+              directive: '在项目内独立完成任务',
+            }),
+            toolCalls: [],
+            usage: { inputTokens: 1000, outputTokens: 50, cachedInputTokens: 600, totalTokens: 1050 },
+          };
+          return;
+        }
+        const call = {
+          callId: 'end-fb',
+          name: 'turn.end',
+          arguments: { outcome: 'succeeded', summary: '已兜底派发并完成', userSummary: '已由项目隐式 Agent 独立完成。' },
+        };
+        yield { type: 'tool_call', call };
+        yield { type: 'completed', text: '', toolCalls: [call] };
+      },
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'cat-fire-hoops', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const explicitKey = `${proj.id}:explicit`;
+
+    const res = await runner.receiveExplicitInput('不用外部agent的情况下，你来在我们项目内完成这个任务', { agentKey: explicitKey });
+    assert.equal(res.decision.kind, 'dispatch', 'hallucinated taskId must fall back to dispatch instead of dead-ending');
+    assert.ok(res.task?.taskId, 'fallback dispatch must create a real task');
+    assert.equal(res.task?.agentKey, `${proj.id}:implicit`, 'fallback dispatch must bind to project Implicit Agent');
+
+    for (let i = 0; i < 60; i += 1) {
+      if (runner.getTask(res.task!.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(runner.getTask(res.task!.taskId)?.status, 'succeeded');
+
+    const reqs = runner.getAgentDebugRequests(explicitKey, 10);
+    const intakeReq = reqs.find((r) => (r.data as Record<string, unknown>).phase === 'intake');
+    const resp = (intakeReq?.data as Record<string, unknown>)?.response as Record<string, unknown> | undefined;
+    assert.equal(resp?.cacheHitRate, 60, 'intake debug.exchange must record cacheHitRate from usage');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

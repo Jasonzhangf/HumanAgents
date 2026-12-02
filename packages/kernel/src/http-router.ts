@@ -476,7 +476,10 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           try {
             const content = readFileSync(candidate, 'utf8');
             const mime = MIME[extname(candidate)] ?? 'application/octet-stream';
-            res.writeHead(200, { 'content-type': mime });
+            res.writeHead(200, {
+              'content-type': mime,
+              'cache-control': 'no-store, no-cache, must-revalidate',
+            });
             res.end(content);
             return;
           } catch {
