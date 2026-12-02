@@ -2554,21 +2554,25 @@ export class TaskRunner {
       let candidate: MemoryCandidate | undefined;
       const needsApproval =
         snap.directive.includes('[memory-approve]') ||
-        fileChanges.length > 0 ||
-        (snap.failedAttempts && snap.failedAttempts.length > 0) ||
-        /(架构|重构|规范|合同|规则|权限)/.test(`${snap.title} ${snap.directive}`);
+        /(gate|状态机|ontology|架构|重构|规范|合同|规则|skill|目标|流程)/i.test(`${snap.title} ${snap.directive}`);
 
       if (needsApproval) {
         const existingForTask = this.workspaces
           .listPendingMemoryApprovals(projId)
           .find((c) => c.sourceTaskId === taskId);
+        const structuredMd = [
+          `### 核心语义与结论`,
+          summaryText || snap.directive,
+          ...(fileChanges.length > 0 ? [`\n### 涉及的关键文件`, ...fileChanges.map((f) => `- \`${f.path}\` (+${f.added} / -${f.removed})`)] : []),
+          ...(snap.failedAttempts && snap.failedAttempts.length > 0 ? [`\n### 风险与避坑记录`, ...snap.failedAttempts.map((fa) => `- ${fa.reason}: ${fa.summary}`)] : []),
+        ].join('\n');
         candidate =
           existingForTask ??
           this.workspaces.proposeMemoryApproval({
             projectId: projId,
             category: snap.failedAttempts && snap.failedAttempts.length > 0 ? 'risk' : 'architecture',
-            title: `沉淀「${snap.title}」关键经验与规则`,
-            content: summaryText || snap.directive,
+            title: `${snap.title}（项目语义沉淀）`,
+            content: structuredMd,
             sourceTaskId: taskId,
             createdBy,
           });

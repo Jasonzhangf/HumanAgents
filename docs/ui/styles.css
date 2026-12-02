@@ -356,6 +356,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   overflow-y: hidden;
 }
 .send-btn { background: var(--text); color: var(--bg); font-weight: 600; padding: 7px 14px; }
+.send-btn:hover { background: var(--text); color: var(--bg); opacity: 0.86; }
 
 .overview-wrap { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
@@ -413,11 +414,17 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 
 .ask-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .ask-opt-chip { font-size: 12px; padding: 4px 10px; }
-.mem-proj-group { gap: 8px; border-left: 2px solid var(--accent, #4da3ff); }
-.mem-cat-block { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
-.mem-cand-row { background: var(--bg, #111318); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
-.mem-actions { display: flex; gap: 6px; margin-top: 2px; }
-.mem-btn { font-size: 11px; padding: 3px 8px; }
+.mem-proj-group { gap: 10px; border-left: 2px solid var(--accent, #4da3ff); padding: 12px 14px; }
+.mem-cat-block { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
+.mem-cand-row { background: var(--bg, #111318); border: 1px solid var(--divider); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.mem-cand-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mem-cand-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.mem-cand-preview { font-size: 13px; color: var(--text); line-height: 1.55; }
+.mem-detail-fold { border-top: 1px dashed var(--divider); padding-top: 6px; }
+.mem-detail-fold > summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+.mem-detail-fold > summary:hover { color: var(--text); }
+.mem-actions { display: flex; gap: 8px; margin-top: 4px; }
+.mem-btn { font-size: 12px; padding: 5px 12px; }
 
 .reg-tree { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; display: flex; flex-direction: column; gap: 2px; }
 .reg-node { margin: 1px 0; }

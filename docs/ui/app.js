@@ -30,6 +30,7 @@ const state = {
   projId: null,
   agentKey: null,
   historyScope: null,
+  memoryApprovalProjId: null,
   expandedProjIds: new Set(),
   pillStickToBottom: true,
   sessionStickToBottom: true,
@@ -66,9 +67,13 @@ function renderProjectCard(scopeType, p) {
   const isGlobal = scopeType === 'global';
   const isExpanded = isGlobal || state.expandedProjIds.has(p.id);
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
+  const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
   const historyBtn = isGlobal
     ? `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="ceo" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">总控汇报</span></button>`
     : `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="project" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">已完成</span></button>`;
+  const memApprovalBtn = isGlobal
+    ? `<button type="button" class="history-row ${isMemSel ? 'active' : ''}" data-open-memory-approvals="global"><span>记忆审批</span><span class="muted">待审入库</span></button>`
+    : `<button type="button" class="history-row ${isMemSel ? 'active' : ''}" data-open-memory-approvals="${esc(p.id)}"><span>记忆审批</span><span class="muted">项目语义</span></button>`;
   return `
     <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}">
@@ -85,6 +90,7 @@ function renderProjectCard(scopeType, p) {
           </button>`;
         }).join('')}
         ${historyBtn}
+        ${memApprovalBtn}
       </div>` : ''}
     </div>
   `;
@@ -527,16 +533,27 @@ function renderPendingMemoryGroupsHtml(groups) {
       ${(g.categories || []).map((cat) => `
         <div class="mem-cat-block">
           <div class="task-meta">分类：${esc(cat.categoryLabel || cat.category)}</div>
-          ${(cat.items || []).map((item) => `
+          ${(cat.items || []).map((item) => {
+            const raw = String(item.content || '').trim();
+            const firstLines = raw.split('\n').slice(0, 4).join('\n');
+            const isLong = raw.length > 220 || raw.split('\n').length > 4;
+            const previewMd = isLong ? `${firstLines.slice(0, 220)}…` : raw;
+            const sourceMeta = [item.sourceTaskId ? `来源任务 ${item.sourceTaskId}` : '', item.createdAt ? new Date(item.createdAt).toLocaleString() : ''].filter(Boolean).join(' · ');
+            return `
             <div class="mem-cand-row" data-mem-id="${esc(item.candidateId)}">
-              <div><strong>${esc(item.title)}</strong></div>
-              <div class="task-meta">${esc(item.content)}</div>
+              <div class="mem-cand-head">
+                <span class="mem-cand-title">${esc(item.title)}</span>
+                <span class="task-meta">${esc(sourceMeta)}</span>
+              </div>
+              <div class="mem-cand-preview md-body">${renderMarkdown(previewMd)}</div>
+              ${isLong ? `<details class="mem-detail-fold"><summary>展开完整详情</summary><div class="md-body" style="margin-top:6px;">${renderMarkdown(raw)}</div></details>` : ''}
               <div class="mem-actions">
                 <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(item.candidateId)}">审批入库</button>
                 <button type="button" class="subtle-btn mem-btn" data-remove-mem="${esc(item.candidateId)}">移除</button>
               </div>
             </div>
-          `).join('')}
+          `;
+          }).join('')}
         </div>
       `).join('')}
     </div>
@@ -678,7 +695,7 @@ async function renderProjectOverview(proj) {
       <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
       <div class="overview-card"><h3>Bug 列表</h3>${(proj.bugs || []).map((b) => `<div class="list-row">${esc(b)}</div>`).join('')}</div>
       <div class="overview-card"><h3>Tickets</h3>${(proj.tickets || []).map((t) => `<div class="list-row">${esc(t)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>待办事项与待审批记忆</h3>${renderPendingMemoryGroupsHtml(ov.pendingMemories || [])}${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
+      <div class="overview-card"><h3>待办事项</h3>${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
       <div class="overview-card"><h3>任务跟踪（实时负责人）</h3>${((ov.tasks || []).length === 0 ? '<div class="list-row">暂无任务</div>' : (ov.tasks || []).slice(0, 8).map((tk) => `<div class="list-row"><strong>${esc(tk.title)}</strong> · ${esc(tk.semanticStage || tk.status)} · 负责人：${esc(formatOwnerLabel(tk.currentOwner))}</div>`).join(''))}</div>
     </div>
   `;
@@ -716,12 +733,48 @@ async function renderTaskHistoryView(scope) {
   projectOverviewEl.innerHTML = headerHtml + listHtml;
 }
 
+async function renderMemoryApprovalsView(projectId) {
+  projectOverviewEl.innerHTML = '<div class="msg system">加载待审批记忆...</div>';
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  const data = await fetch(`/api/memory/pending${qs}`).then((r) => r.json()).catch(() => ({ items: [], grouped: [] }));
+  const groups = Array.isArray(data.grouped) ? data.grouped : [];
+  const total = Array.isArray(data.items) ? data.items.length : 0;
+  const headerHtml = `
+    <div class="history-head">
+      <div>
+        <h3 style="margin:0;font-size:16px;">记忆审批中心${projectId ? ` · ${esc(projectId)}` : '（全局）'}</h3>
+        <div class="task-meta">共 ${total} 条待审批项目语义记忆（与 Board / 收件箱独立，仅沉淀 GATE、状态机、目标、流程与核心项目事实）</div>
+      </div>
+      <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
+    </div>
+  `;
+  const bodyHtml = groups.length === 0
+    ? '<div class="msg system">当前暂无待审批记忆</div>'
+    : `<div class="history-list">${renderPendingMemoryGroupsHtml(groups)}</div>`;
+  projectOverviewEl.innerHTML = headerHtml + bodyHtml;
+}
+
 function renderView() {
   const { ws, proj, agent } = findCurrentSelection();
   if (proj && !state.projId) state.projId = proj.id;
   if (agent && !state.agentKey) state.agentKey = agent.key;
 
   const cwd = ws ? ws.cwd : (proj?.cwd || '');
+
+  if (state.viewMode === 'memory-approvals') {
+    headerTitleEl.textContent = state.memoryApprovalProjId ? `${proj?.name || state.memoryApprovalProjId} / 记忆审批` : '全局 / 记忆审批中心';
+    livenessBadgeEl.textContent = '独立记忆审批入口';
+    headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
+    toggleRuntimeBtn.classList.add('hidden');
+    for (const b of document.querySelectorAll('.tool-tab')) b.classList.add('hidden');
+    debugBarEl.classList.add('hidden');
+    debugPaneEl?.classList.add('hidden');
+    agentSessionEl.classList.add('hidden');
+    projectOverviewEl.classList.remove('hidden');
+    renderTaskPills();
+    void renderMemoryApprovalsView(state.memoryApprovalProjId);
+    return;
+  }
 
   if (state.viewMode === 'history') {
     const isCeo = state.historyScope?.kind === 'ceo';
@@ -1112,7 +1165,6 @@ async function openPanel(kind, taskId) {
     panelContentEl.innerHTML = [
       sessionHeader,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
-      renderPendingMemoryGroupsHtml(agentState.pendingMemories || []),
       ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
     ].join('');
     document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {
@@ -1154,8 +1206,7 @@ async function openPanel(kind, taskId) {
         <button type="submit" class="send-btn">投递</button>
         <div id="comm-feedback" class="task-meta"></div>
       </form>`,
-      renderPendingMemoryGroupsHtml(agentState.pendingMemories || []),
-      ...(items.filter((m) => m.kind !== 'memory.pending_approval').length === 0 && (agentState.pendingMemories || []).length === 0
+      ...(items.filter((m) => m.kind !== 'memory.pending_approval').length === 0
         ? ['<div class="msg system">收件箱为空</div>']
         : items.filter((m) => m.kind !== 'memory.pending_approval').map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || (m.kind === 'patrol.tick' ? '周期巡检回执' : '消息'))}</strong><span>${esc(m.data?.body || m.data?.prompt || '')}</span></div>`)),
     ].join('');
@@ -1453,6 +1504,46 @@ document.addEventListener('click', async (e) => {
     state.openPillTaskId = null;
     renderTaskPills();
     await openPanel('trace', tid);
+    return;
+  }
+  const approveMemBtn = e.target.closest('button[data-approve-mem]');
+  if (approveMemBtn) {
+    const cid = approveMemBtn.getAttribute('data-approve-mem');
+    if (cid) {
+      approveMemBtn.disabled = true;
+      approveMemBtn.textContent = '入库中...';
+      await fetch(`/api/memory/${encodeURIComponent(cid)}/approve`, { method: 'POST' });
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(state.memoryApprovalProjId);
+      } else {
+        await refreshAll();
+      }
+    }
+    return;
+  }
+  const removeMemBtn = e.target.closest('button[data-remove-mem]');
+  if (removeMemBtn) {
+    const cid = removeMemBtn.getAttribute('data-remove-mem');
+    if (cid) {
+      removeMemBtn.disabled = true;
+      await fetch(`/api/memory/${encodeURIComponent(cid)}/remove`, { method: 'POST' });
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(state.memoryApprovalProjId);
+      } else {
+        await refreshAll();
+      }
+    }
+    return;
+  }
+  const openMemBtn = e.target.closest('[data-open-memory-approvals]');
+  if (openMemBtn) {
+    const scope = openMemBtn.getAttribute('data-open-memory-approvals');
+    state.viewMode = 'memory-approvals';
+    state.memoryApprovalProjId = scope === 'global' ? null : scope;
+    if (scope && scope !== 'global') state.projId = scope;
+    sidebarEl.classList.remove('open');
+    renderSidebar();
+    renderView();
     return;
   }
   const openHistoryBtn = e.target.closest('[data-open-history]');
