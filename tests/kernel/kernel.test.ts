@@ -946,7 +946,13 @@ test('tool semantics classify read/write/search/command and produce real diffs f
     assert.equal(readRes.semantic?.targetPath, 'hello.txt');
     assert.ok(readRes.semantic?.preview?.includes('line1-edited'));
 
-    assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'cat hello.txt' }, output: 'line1-edited', ok: true }).category, 'read');
+    const bashRead = resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'cat hello.txt' }, output: 'line1-edited\nline2', ok: true });
+    assert.equal(bashRead.category, 'read');
+    assert.equal(bashRead.title.includes('执行命令'), false);
+    assert.equal(bashRead.title, '查看 hello.txt');
+    assert.equal(bashRead.summary?.includes('输出 2 行'), false);
+    assert.equal(readRes.semantic?.summary?.includes('行'), false);
+    assert.equal(writeNew.semantic?.summary?.includes('B）'), false);
     assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'echo ok > out.txt' }, output: '', ok: true }).category, 'write');
     assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'rg line1 .' }, output: 'hello.txt:1:line1', ok: true }).category, 'search');
     assert.equal(resolveToolSemantic({ name: 'bash.exec', arguments: { command: 'pnpm test' }, output: 'ok', ok: true }).category, 'command');

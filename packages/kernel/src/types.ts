@@ -31,6 +31,11 @@ export interface ToolSemantic {
   readonly preview?: string;
 }
 
+export interface TurnDetailRef {
+  readonly detailId: string;
+  readonly traceSeq: number;
+}
+
 export interface RollbackDirective {
   readonly shouldRollback: boolean;
   readonly targetCheckpointId?: string;
@@ -40,9 +45,14 @@ export interface RollbackDirective {
 
 export interface FailedAttemptMemory {
   readonly checkpointId: string;
+  readonly parentCheckpointId?: string;
   readonly nodeId?: string;
   readonly reason: string;
   readonly summary: string;
+  readonly purpose?: string;
+  readonly process?: string;
+  readonly result?: string;
+  readonly detailRef?: TurnDetailRef;
   readonly ts: string;
 }
 
@@ -63,9 +73,13 @@ export interface CheckpointData {
   readonly turnCount: number;
   readonly compressed?: {
     readonly summary: string;
+    readonly purpose?: string;
+    readonly process?: string;
+    readonly result?: string;
     readonly keyFacts: readonly string[];
     readonly artifacts: readonly string[];
   };
+  readonly detailRef?: TurnDetailRef;
   readonly rollback?: RollbackDirective;
   readonly recoveryState: {
     readonly lastSeq: number;

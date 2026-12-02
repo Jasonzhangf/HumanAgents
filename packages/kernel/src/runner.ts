@@ -395,6 +395,14 @@ export class TaskRunner {
     return this.store.tail(this.store.tracePath(taskId), limit);
   }
 
+  getTurnDetail(taskId: string, detailId: string): Record<string, unknown> | undefined {
+    const entries = this.store.replay(this.store.tracePath(taskId));
+    const found = entries.find(
+      (e) => e.kind === 'turn.detail' && (e.data as { detailId?: string }).detailId === detailId,
+    );
+    return found ? (found.data as Record<string, unknown>) : undefined;
+  }
+
   getTaskSteps(taskId: string): Array<{
     readonly seq: number;
     readonly ts: string;
@@ -410,7 +418,18 @@ export class TaskRunner {
     readonly durationMs?: number;
   }> {
     const snap = this.tasks.get(taskId);
-    const entries = this.readTrace(taskId, 60);
+    const allEntries = this.readTrace(taskId, 120);
+    let lastTurnEndIdx = -1;
+    for (let i = allEntries.length - 1; i >= 0; i -= 1) {
+      if (allEntries[i]!.kind === 'tool.turn_end') {
+        lastTurnEndIdx = i;
+        break;
+      }
+    }
+    const entries = lastTurnEndIdx >= 0 ? allEntries.slice(lastTurnEndIdx + 1) : allEntries;
+    if (lastTurnEndIdx >= 0 && entries.length === 0 && (snap?.checkpoints?.length ?? 0) > 0) {
+      return [];
+    }
     const journal = this.readJournal(taskId);
     const steps: Array<{
       seq: number;
@@ -768,32 +787,64 @@ export class TaskRunner {
           if (call.name === 'turn.end') {
             const args = call.arguments;
             const summary = String(args.summary ?? result.text.slice(0, 240) ?? 'turn completed');
+            const purpose = typeof args.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : undefined;
+            const process = typeof args.process === 'string' && args.process.trim() ? args.process.trim() : undefined;
+            const turnResult = typeof args.result === 'string' && args.result.trim() ? args.result.trim() : undefined;
+            const detailText = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
             const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
             const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
             const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
             const rbRaw = args.rollback as Record<string, unknown> | undefined;
             const shouldRollback = rbRaw?.shouldRollback === true;
             const semantic = resolveToolSemantic({ name: call.name, arguments: args });
-            ctx.trace('tool.turn_end', { callId: call.callId, outcome: args.outcome, shouldRollback, semantic });
+            const turnSteps = this.getTaskSteps(taskId);
+            const detailId = `detail-${randomUUID().slice(0, 8)}`;
+            const detailEntry = this.store.append(this.store.tracePath(taskId), 'turn.detail', {
+              detailId,
+              ...(purpose ? { purpose } : {}),
+              ...(process ? { process } : {}),
+              ...(turnResult ? { result: turnResult } : {}),
+              detail: detailText ?? ([purpose, process, turnResult].filter(Boolean).join('\n') || summary),
+              shouldRollback,
+              steps: turnSteps,
+              ts: new Date().toISOString(),
+            });
+            const detailRef = { detailId, traceSeq: detailEntry.seq };
+            ctx.trace('tool.turn_end', { callId: call.callId, outcome: args.outcome, shouldRollback, detailRef, semantic });
+            const compressed = {
+              summary,
+              ...(purpose ? { purpose } : {}),
+              ...(process ? { process } : {}),
+              ...(turnResult ? { result: turnResult } : {}),
+              keyFacts,
+              artifacts,
+            };
 
             if (shouldRollback) {
               const targetCheckpointId = typeof rbRaw?.targetCheckpointId === 'string' ? rbRaw.targetCheckpointId : undefined;
               const targetNodeId = typeof rbRaw?.targetNodeId === 'string' ? rbRaw.targetNodeId : undefined;
+              const parentCheckpointId = targetCheckpointId ?? this.getLatestCheckpoint(taskId)?.checkpointId;
               const reason = typeof rbRaw?.reason === 'string' ? rbRaw.reason : 'execution requested rollback';
               const ckpt = this.checkpoint(taskId, {
                 outcome: 'rollback',
                 nodeId,
                 summary,
                 turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
-                compressed: { summary, keyFacts, artifacts },
+                compressed,
+                detailRef,
                 rollback: { shouldRollback: true, targetCheckpointId, targetNodeId, reason },
                 recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
               });
               this.emit(taskId, 'checkpoint.failed_attempt', {
                 checkpointId: ckpt.checkpointId,
+                ...(parentCheckpointId ? { parentCheckpointId } : {}),
                 nodeId: targetNodeId ?? nodeId,
                 reason,
                 summary,
+                ...(purpose ? { purpose } : {}),
+                ...(process ? { process } : {}),
+                ...(turnResult ? { result: turnResult } : {}),
+                detailRef,
                 ts: new Date().toISOString(),
               });
               if (!this.queue.includes(taskId)) this.queue.push(taskId);
@@ -807,7 +858,8 @@ export class TaskRunner {
               nodeId,
               summary,
               turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
-              compressed: { summary, keyFacts, artifacts },
+              compressed,
+              detailRef,
               recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
             });
             return;
@@ -871,13 +923,18 @@ export class TaskRunner {
       checkpointLines.push('Committed Checkpoints:');
       for (const c of snap.checkpoints) {
         const comp = c.compressed?.summary ?? c.summary;
-        checkpointLines.push(`- [${c.checkpointId}${c.nodeId ? `@${c.nodeId}` : ''}] (${c.outcome}): ${comp}`);
+        const purpose = c.compressed?.purpose ? ` purpose=${c.compressed.purpose}` : '';
+        const res = c.compressed?.result ? ` result=${c.compressed.result}` : '';
+        const ptr = c.detailRef ? ` [detail:${c.detailRef.detailId}]` : '';
+        checkpointLines.push(`- [${c.checkpointId}${c.nodeId ? `@${c.nodeId}` : ''}] (${c.outcome}): ${comp}${purpose}${res}${ptr}`);
       }
     }
     if (snap.failedAttempts && snap.failedAttempts.length > 0) {
       checkpointLines.push('Failed Attempt Memories (do NOT repeat these failed paths):');
       for (const f of snap.failedAttempts) {
-        checkpointLines.push(`- [${f.checkpointId}${f.nodeId ? `@${f.nodeId}` : ''}] reason=${f.reason}: ${f.summary}`);
+        const parent = f.parentCheckpointId ? ` from=${f.parentCheckpointId}` : '';
+        const ptr = f.detailRef ? ` [detail:${f.detailRef.detailId}]` : '';
+        checkpointLines.push(`- [${f.checkpointId}${f.nodeId ? `@${f.nodeId}` : ''}${parent}] reason=${f.reason}: ${f.summary}${ptr}`);
       }
     }
 

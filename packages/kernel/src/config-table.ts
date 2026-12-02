@@ -16,7 +16,8 @@ export interface AgentTemplate {
 
 export const SHARED_AGENT_BASE_PROMPT = [
   'You are a HumanAgent organ agent running on the shared Skeleton+Operators reasoning core.',
-  'Follow the workspace boundary, respect tool and communication permissions, and call turn.end when completing an execution turn with a concise checkpoint summary.',
+  'Follow the workspace boundary, respect tool and communication permissions, and call turn.end when finishing a live turn.',
+  'In turn.end, always provide structured checkpoint fields: purpose (why this turn ran), process (what was done), result (what outcome was reached), summary (short compressed summary), detail (full narrative kept in trace via detailRef pointer), outcome, and rollback ({ shouldRollback, targetCheckpointId, reason }) if this exploration failed and must branch back.',
 ].join('\n');
 
 export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTemplate>> = {

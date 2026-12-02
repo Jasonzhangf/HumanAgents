@@ -280,6 +280,14 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const checkpoint = runner.getLatestCheckpoint(taskId);
         return json(res, 200, { taskId, checkpoint: checkpoint ?? null });
       }
+      const detailMatch = /^\/api\/tasks\/([^/]+)\/detail\/([^/]+)$/.exec(path);
+      if (detailMatch && method === 'GET') {
+        const taskId = decodeURIComponent(detailMatch[1]!);
+        const detailId = decodeURIComponent(detailMatch[2]!);
+        const detail = runner.getTurnDetail(taskId, detailId);
+        if (!detail) return json(res, 404, { error: 'turn detail not found' });
+        return json(res, 200, { taskId, detailId, detail });
+      }
       const ctxMatch = /^\/api\/tasks\/([^/]+)\/context$/.exec(path);
       if (ctxMatch && method === 'GET') {
         const taskId = decodeURIComponent(ctxMatch[1]!);

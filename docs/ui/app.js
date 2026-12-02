@@ -122,6 +122,79 @@ function formatElapsed(iso) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function renderStepItem(s) {
+  const icon = s.status === 'running' ? '<span class="pulse-dot"></span>' : (s.status === 'failed' ? '<span>✕</span>' : '<span>✓</span>');
+  const stepCls = s.status === 'failed'
+    ? 'failed'
+    : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
+  const timeHtml = s.status === 'running'
+    ? `<span class="live-timer" data-started-at="${esc(s.ts)}">${formatElapsed(s.ts)}</span>`
+    : (typeof s.durationMs === 'number' ? `<span>${s.durationMs}ms</span>` : '');
+  const labelText = s.action && s.action !== s.title ? `${s.title} · ${s.action}` : s.title;
+  const pathHtml = s.targetPath ? `<span class="task-step-path">${esc(s.targetPath)}</span>` : '';
+  const sumHtml = s.summary
+    ? `<div class="task-step-summary">${pathHtml ? `${pathHtml} · ` : ''}${esc(s.summary)}</div>`
+    : (pathHtml ? `<div class="task-step-summary">${pathHtml}</div>` : '');
+  const diffHtml = s.diff
+    ? `<details open><summary>文件变更 DIFF</summary><div class="diff-block">${String(s.diff).split('\n').map((line) => {
+        const cls = line.startsWith('+') && !line.startsWith('+++')
+          ? 'diff-add'
+          : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del' : 'diff-ctx');
+        return `<span class="${cls}">${esc(line)}</span>`;
+      }).join('')}</div></details>`
+    : '';
+  const previewText = s.preview || s.output;
+  const outHtml = !s.diff && previewText
+    ? `<details><summary>${s.category === 'read' ? '查看读取内容' : '查看输出'}</summary><pre>${esc(previewText)}</pre></details>`
+    : '';
+  return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${icon}<span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
+}
+
+function renderFailedBranch(taskId, f) {
+  const detailBtn = f.detailRef?.detailId
+    ? `<button type="button" class="subtle-btn" data-detail-task="${esc(taskId)}" data-detail-id="${esc(f.detailRef.detailId)}">查看详情</button>`
+    : '';
+  return `
+    <div class="failed-branch" data-failed-ckpt="${esc(f.checkpointId)}">
+      <div class="ckpt-node-head"><span>↳ 失败分支 · ${esc(f.reason || '探索回退')}</span>${detailBtn}</div>
+      ${f.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${esc(f.purpose)}</div>` : ''}
+      ${f.summary ? `<div class="ckpt-field"><span class="ckpt-field-label">结果</span>${esc(f.summary)}</div>` : ''}
+      ${f.detailRef?.detailId ? `<div class="ckpt-detail-box" data-detail-box="${esc(f.detailRef.detailId)}" hidden></div>` : ''}
+    </div>
+  `;
+}
+
+function renderCheckpointTree(t) {
+  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
+  const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
+  if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
+  const renderedFailIds = new Set();
+  const nodesHtml = checkpoints.map((c) => {
+    const comp = c.compressed || {};
+    const detailBtn = c.detailRef?.detailId
+      ? `<button type="button" class="subtle-btn" data-detail-task="${esc(t.taskId)}" data-detail-id="${esc(c.detailRef.detailId)}">查看详情</button>`
+      : '';
+    const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
+    for (const b of branches) renderedFailIds.add(b.checkpointId);
+    const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
+    return `
+      <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}">
+        <div class="ckpt-node-head"><span>检查点 · ${esc(c.outcome === 'succeeded' ? '已完成' : c.outcome)}</span>${detailBtn}</div>
+        ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${esc(comp.purpose)}</div>` : ''}
+        ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${esc(comp.process)}</div>` : ''}
+        <div class="ckpt-field"><span class="ckpt-field-label">结果</span>${esc(comp.result || comp.summary || c.summary)}</div>
+        ${c.detailRef?.detailId ? `<div class="ckpt-detail-box" data-detail-box="${esc(c.detailRef.detailId)}" hidden></div>` : ''}
+      </div>
+      ${branchesHtml}
+    `;
+  }).join('');
+  const orphanBranches = failedAttempts
+    .filter((f) => !renderedFailIds.has(f.checkpointId))
+    .map((f) => renderFailedBranch(t.taskId, f))
+    .join('');
+  return `<div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div>`;
+}
+
 function renderTasks() {
   activeTasksEl.innerHTML = state.tasks.slice(0, 8).map((t) => {
     const isRunning = ['created', 'queued', 'running'].includes(t.status);
@@ -139,34 +212,12 @@ function renderTasks() {
       ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
       : '';
     const steps = Array.isArray(t.steps) ? t.steps : [];
-    const stepsHtml = steps.length > 0
-      ? `<div class="task-steps">${steps.map((s) => {
-          const icon = s.status === 'running' ? '<span class="pulse-dot"></span>' : (s.status === 'failed' ? '<span>✕</span>' : '<span>✓</span>');
-          const stepCls = s.status === 'failed'
-            ? 'failed'
-            : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
-          const timeHtml = s.status === 'running'
-            ? `<span class="live-timer" data-started-at="${esc(s.ts)}">${formatElapsed(s.ts)}</span>`
-            : (typeof s.durationMs === 'number' ? `<span>${s.durationMs}ms</span>` : '');
-          const pathHtml = s.targetPath ? `<span class="task-step-path">${esc(s.targetPath)}</span>` : '';
-          const sumHtml = s.summary
-            ? `<div class="task-step-summary">${pathHtml ? `${pathHtml} · ` : ''}${esc(s.summary)}</div>`
-            : (pathHtml ? `<div class="task-step-summary">${pathHtml}</div>` : '');
-          const diffHtml = s.diff
-            ? `<details open><summary>文件变更 DIFF</summary><div class="diff-block">${String(s.diff).split('\n').map((line) => {
-                const cls = line.startsWith('+') && !line.startsWith('+++')
-                  ? 'diff-add'
-                  : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del' : 'diff-ctx');
-                return `<span class="${cls}">${esc(line)}</span>`;
-              }).join('')}</div></details>`
-            : '';
-          const previewText = s.preview || s.output;
-          const outHtml = !s.diff && previewText
-            ? `<details><summary>${s.category === 'read' ? '查看读取内容' : '查看输出'}</summary><pre>${esc(previewText)}</pre></details>`
-            : '';
-          return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${icon}<span>${esc(s.title)} · ${esc(s.action)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
-        }).join('')}</div>`
+    const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint ? [t.checkpoint] : []);
+    const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting' || checkpoints.length === 0);
+    const stepsHtml = showLiveSteps
+      ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
       : '';
+    const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
     const waitingHtml = t.status === 'waiting'
       ? `<div class="task-waiting">
           <div>需要补充信息：${esc(t.waitingQuestion || '请补充信息')}</div>
@@ -188,6 +239,7 @@ function renderTasks() {
         </div>
         ${retryHtml}
         ${stepsHtml}
+        ${ckptTreeHtml}
         ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}
         ${errHtml}
         ${waitingHtml}
@@ -691,6 +743,29 @@ document.addEventListener('click', async (e) => {
   const ckptBtn = e.target.closest('button[data-ckpt-task]');
   if (ckptBtn) {
     await openPanel('checkpoints', ckptBtn.getAttribute('data-ckpt-task'));
+    return;
+  }
+  const detailBtn = e.target.closest('button[data-detail-task]');
+  if (detailBtn) {
+    const taskId = detailBtn.getAttribute('data-detail-task');
+    const detailId = detailBtn.getAttribute('data-detail-id');
+    const box = document.querySelector(`[data-detail-box="${CSS.escape(detailId)}"]`);
+    if (!box) return;
+    if (!box.hidden) {
+      box.hidden = true;
+      return;
+    }
+    const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).then((r) => r.json()).catch(() => null);
+    const d = res?.detail;
+    if (!d) {
+      box.innerHTML = '<div>未找到该轮详细流水</div>';
+    } else {
+      const stepsList = Array.isArray(d.steps) && d.steps.length > 0
+        ? `<div class="task-steps">${d.steps.map((s) => renderStepItem(s)).join('')}</div>`
+        : '';
+      box.innerHTML = `${d.detail ? `<div>${esc(d.detail)}</div>` : ''}${stepsList}`;
+    }
+    box.hidden = false;
     return;
   }
   const copyBtn = e.target.closest('button[data-copy-seq]');

@@ -24,31 +24,65 @@ const runner = new TaskRunner({
     }
     turn += 1;
     if (turn === 1) {
-      yield { type: 'tool_call', call: { callId: 'c-write', name: 'file.write', arguments: { path: 'demo.txt', content: 'alpha\nbeta' } } };
+      yield { type: 'tool_call', call: { callId: 'c-write-init', name: 'file.write', arguments: { path: 'demo.txt', content: 'alpha\nbeta' } } };
       yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
       return;
     }
     if (turn === 2) {
-      yield { type: 'tool_call', call: { callId: 'c-edit-ok', name: 'file.edit', arguments: { path: 'demo.txt', target: 'beta', replacement: 'beta-updated' } } };
+      yield { type: 'tool_call', call: { callId: 'c-edit-fail', name: 'file.edit', arguments: { path: 'demo.txt', target: 'nonexistent-line', replacement: 'x' } } };
       yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
       return;
     }
     if (turn === 3) {
-      yield { type: 'tool_call', call: { callId: 'c-read', name: 'file.read', arguments: { path: 'demo.txt' } } };
+      yield {
+        type: 'tool_call',
+        call: {
+          callId: 'c-rollback',
+          name: 'turn.end',
+          arguments: {
+            outcome: 'rollback',
+            purpose: '尝试替换不存在的目标行',
+            process: '执行 file.edit 匹配 nonexistent-line 失败',
+            result: '需要回退并重试正确目标行',
+            summary: '替换 nonexistent-line 失败并回退',
+            detail: '失败分支详细流水：nonexistent-line 未命中，回退后改用 beta。',
+            rollback: { shouldRollback: true, reason: '目标行不存在' },
+          },
+        },
+      };
       yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
       return;
     }
     if (turn === 4) {
-      yield { type: 'tool_call', call: { callId: 'c-edit-fail', name: 'file.edit', arguments: { path: 'demo.txt', target: 'nonexistent-line', replacement: 'x' } } };
+      yield { type: 'tool_call', call: { callId: 'c-edit-ok', name: 'file.edit', arguments: { path: 'demo.txt', target: 'beta', replacement: 'beta-updated' } } };
+      yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
+      return;
+    }
+    if (turn === 5) {
+      yield { type: 'tool_call', call: { callId: 'c-read', name: 'file.read', arguments: { path: 'demo.txt' } } };
+      yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
+      return;
+    }
+    if (turn === 6) {
+      yield { type: 'tool_call', call: { callId: 'c-bash', name: 'bash.exec', arguments: { command: 'cat demo.txt' } } };
       yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
       return;
     }
     yield {
       type: 'tool_call',
       call: {
-        callId: 'c-end',
+        callId: 'c-end-2',
         name: 'turn.end',
-        arguments: { outcome: 'succeeded', summary: '已完成文件读写与修改验证', keyFacts: ['demo.txt updated'], artifacts: ['demo.txt'] },
+        arguments: {
+          outcome: 'succeeded',
+          purpose: '更新并验证 demo.txt',
+          process: '将 beta 替换为 beta-updated 并读取文件内容核验',
+          result: 'demo.txt 已更新为 beta-updated',
+          summary: '完成 demo.txt 修改与读取验证',
+          detail: '最终轮详细流水：成功局部替换 beta -> beta-updated，并读取核验通过。',
+          keyFacts: ['demo.txt updated'],
+          artifacts: ['demo.txt'],
+        },
       },
     };
     yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
@@ -70,60 +104,67 @@ try {
   await page.fill('#chat-input', '修改 demo.txt 并读取验证');
   await page.click('#send-btn');
 
+  // After turn.end completes, live .task-steps on the task card is replaced by .checkpoint-tree
   await page.waitForFunction(() => {
     const text = document.body.innerText;
     return text.includes('已完成')
-      && document.querySelectorAll('.task-step.write-ok').length >= 2
-      && document.querySelectorAll('.task-step.failed').length >= 1
-      && document.querySelectorAll('.task-step').length >= 4;
-  }, { timeout: 15000 }).catch(async (err) => {
-    const tasksSnap = await fetch(`${baseUrl}/api/tasks`).then((r) => r.json()).catch(() => ({}));
-    const bodyText = await page.evaluate(() => document.body.innerText).catch(() => '');
-    throw new Error(`${err.message}\ntasks=${JSON.stringify(tasksSnap)}\nbody=${bodyText.slice(0, 600)}`);
-  });
+      && document.querySelectorAll('.ckpt-node').length >= 1
+      && document.querySelectorAll('.failed-branch').length >= 1
+      && document.querySelectorAll('.task-card > .task-steps').length === 0;
+  }, { timeout: 15000 });
+
+  // Expand checkpoint detail & failed branch detail via detailRef pointer
+  const detailButtons = await page.locator('button[data-detail-task]').all();
+  assert.ok(detailButtons.length >= 2, `expected >= 2 detail buttons, got ${detailButtons.length}`);
+  for (const btn of detailButtons) {
+    await btn.click();
+  }
+
+  await page.waitForFunction(() => {
+    return document.querySelectorAll('.ckpt-detail-box:not([hidden]) .task-step').length >= 3;
+  }, { timeout: 10000 });
 
   const domReport = await page.evaluate(() => {
-    const writeOk = [...document.querySelectorAll('.task-step.write-ok')];
-    const failed = [...document.querySelectorAll('.task-step.failed')];
-    const paths = [...document.querySelectorAll('.task-step-path')].map((el) => el.textContent?.trim());
-    const diffAdds = [...document.querySelectorAll('.diff-add')].map((el) => el.textContent?.trim());
-    const diffDels = [...document.querySelectorAll('.diff-del')].map((el) => el.textContent?.trim());
-    const readSummaries = [...document.querySelectorAll('.task-step details summary')].map((el) => el.textContent?.trim());
-    const readPres = [...document.querySelectorAll('.task-step details pre')].map((el) => el.textContent ?? '');
-    const writeBorderColor = writeOk[0] ? getComputedStyle(writeOk[0]).borderTopColor : null;
-    const failBorderColor = failed[0] ? getComputedStyle(failed[0]).borderTopColor : null;
+    const ckptNodes = [...document.querySelectorAll('.ckpt-node')].map((el) => el.textContent?.trim());
+    const failedBranches = [...document.querySelectorAll('.failed-branch')].map((el) => el.textContent?.trim());
+    const writeOk = [...document.querySelectorAll('.ckpt-detail-box .task-step.write-ok')];
+    const failed = [...document.querySelectorAll('.ckpt-detail-box .task-step.failed')];
+    const diffAdds = [...document.querySelectorAll('.ckpt-detail-box .diff-add')].map((el) => el.textContent?.trim());
+    const diffDels = [...document.querySelectorAll('.ckpt-detail-box .diff-del')].map((el) => el.textContent?.trim());
+    const readPres = [...document.querySelectorAll('.ckpt-detail-box details pre')].map((el) => el.textContent ?? '');
+    const bodyText = document.body.innerText;
     return {
+      ckptCount: ckptNodes.length,
+      failedBranchCount: failedBranches.length,
+      hasPurposeProcessResult: bodyText.includes('目的') && bodyText.includes('过程') && bodyText.includes('结果'),
+      hasNoExecCmdLabel: !bodyText.includes('执行命令'),
+      hasNoLineCountStats: !/已读取 \d+ 行|已写入（\d+ 行|输出 \d+ 行/.test(bodyText),
       writeOkCount: writeOk.length,
       failedCount: failed.length,
-      writeBorderColor,
-      failBorderColor,
-      paths,
+      writeBorderColor: writeOk[0] ? getComputedStyle(writeOk[0]).borderTopColor : null,
+      failBorderColor: failed[0] ? getComputedStyle(failed[0]).borderTopColor : null,
       diffAdds,
       diffDels,
-      readSummaries,
       readPres,
     };
   });
 
-  assert.ok(domReport.writeOkCount >= 2, `expected >= 2 .task-step.write-ok, got ${domReport.writeOkCount}`);
-  assert.ok(domReport.failedCount >= 1, `expected >= 1 .task-step.failed, got ${domReport.failedCount}`);
-  assert.ok(domReport.writeBorderColor && domReport.writeBorderColor !== 'rgba(0, 0, 0, 0)', 'write-ok must have visible green border');
-  assert.ok(domReport.failBorderColor && domReport.failBorderColor !== 'rgba(0, 0, 0, 0)', 'failed must have visible red border');
-  assert.notEqual(domReport.writeBorderColor, domReport.failBorderColor, 'write-ok and failed border colors must differ');
-  assert.ok(domReport.paths.includes('demo.txt'), 'targetPath demo.txt must render');
-  assert.ok(domReport.diffDels.some((l) => l.includes('- beta')), `missing - beta in diffDels: ${JSON.stringify(domReport.diffDels)}`);
-  assert.ok(domReport.diffAdds.some((l) => l.includes('+ beta-updated')), `missing + beta-updated in diffAdds: ${JSON.stringify(domReport.diffAdds)}`);
-  assert.ok(domReport.readSummaries.includes('查看读取内容'), 'read step must render 查看读取内容');
-  assert.ok(domReport.readPres.some((p) => p.includes('beta-updated')), 'read preview must contain beta-updated');
+  assert.ok(domReport.ckptCount >= 1);
+  assert.ok(domReport.failedBranchCount >= 1);
+  assert.equal(domReport.hasPurposeProcessResult, true, 'checkpoint must display 目的/过程/结果');
+  assert.equal(domReport.hasNoExecCmdLabel, true, 'must not render 执行命令');
+  assert.equal(domReport.hasNoLineCountStats, true, 'must not render line/byte count stats');
+  assert.ok(domReport.writeOkCount >= 1, 'expanded detail must render .task-step.write-ok');
+  assert.ok(domReport.failedCount >= 1, 'expanded failed branch detail must render .task-step.failed');
+  assert.equal(domReport.writeBorderColor, 'rgb(22, 163, 74)');
+  assert.equal(domReport.failBorderColor, 'rgb(220, 38, 38)');
+  assert.ok(domReport.diffDels.some((l) => l.includes('- beta')));
+  assert.ok(domReport.diffAdds.some((l) => l.includes('+ beta-updated')));
+  assert.ok(domReport.readPres.some((p) => p.includes('beta-updated')));
 
-  const chatHistory = await fetch(`${baseUrl}/api/chat/history`).then((r) => r.json());
-  const steps = chatHistory.tasks?.[0]?.steps ?? [];
-  assert.ok(steps.some((s) => s.category === 'write' && s.targetPath === 'demo.txt' && typeof s.diff === 'string'), `missing write step in ${JSON.stringify(steps)}`);
-  assert.ok(steps.some((s) => s.category === 'read' && s.targetPath === 'demo.txt' && typeof s.preview === 'string'), `missing read step in ${JSON.stringify(steps)}`);
-
-  // Reload page to verify persisted trace/steps re-render identically
+  // Reload page to verify checkpoint tree + failed branch persist
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => document.querySelectorAll('.task-step.write-ok').length >= 2 && document.querySelectorAll('.task-step.failed').length >= 1, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelectorAll('.ckpt-node').length >= 1 && document.querySelectorAll('.failed-branch').length >= 1, { timeout: 10000 });
 
   console.log(JSON.stringify({ ok: true, baseUrl, domReport }, null, 2));
 } finally {

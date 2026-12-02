@@ -89,11 +89,15 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'turn.end',
-    description: 'Finish the current live turn with a compressed checkpoint and optional rollback directive.',
+    description: 'Finish the current live turn with a structured compressed checkpoint (purpose, process, result, summary, detail) and optional rollback directive.',
     parameters: {
       type: 'object',
       properties: {
         summary: { type: 'string' },
+        purpose: { type: 'string' },
+        process: { type: 'string' },
+        result: { type: 'string' },
+        detail: { type: 'string' },
         outcome: { type: 'string', enum: ['succeeded', 'blocked', 'rollback'] },
         keyFacts: { type: 'array', items: { type: 'string' } },
         artifacts: { type: 'array', items: { type: 'string' } },

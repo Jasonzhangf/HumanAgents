@@ -31,6 +31,25 @@ function classifyBashCommand(cmd: string): { category: ToolCategory; targetPath?
   return { category: 'command' };
 }
 
+function describeBashCommand(cmd: string, statusTag: string): string {
+  const trimmed = cmd.trim();
+  if (!trimmed) return `终端操作${statusTag}`;
+  const readMatch = /^(?:cat|head|tail|sed\s+-n|less)\s+(?:-[^\s]+\s+)*([^\s;&|]+)/.exec(trimmed);
+  if (readMatch?.[1]) return `查看 ${readMatch[1]}${statusTag}`;
+  const lsMatch = /^(?:ls|find)\s*(.*)$/.exec(trimmed);
+  if (lsMatch) return `列出目录${lsMatch[1] ? ` ${lsMatch[1].slice(0, 40)}` : ''}${statusTag}`;
+  const searchMatch = /(?:^|\s)(?:rg|grep|ag)\s+(?:-[^\s]+\s+)*([^\s;&|]+)/.exec(trimmed);
+  if (searchMatch?.[1]) return `搜索 ${searchMatch[1].slice(0, 40)}${statusTag}`;
+  if (/^git\s+status\b/.test(trimmed)) return `检查 Git 状态${statusTag}`;
+  if (/^git\s+diff\b/.test(trimmed)) return `查看 Git 变更${statusTag}`;
+  if (/^git\s+log\b/.test(trimmed)) return `查看提交历史${statusTag}`;
+  if (/\b(?:pnpm|npm|yarn|vitest|jest|node\s+--test)\b.*\btest\b/.test(trimmed)) return `运行测试：${trimmed.slice(0, 48)}${statusTag}`;
+  if (/\b(?:pnpm|npm|yarn)\s+(?:run\s+)?build\b/.test(trimmed)) return `构建项目：${trimmed.slice(0, 48)}${statusTag}`;
+  const redirMatch = /(?:>>?|\btee\s+(?:-a\s+)?)\s*([^\s;&|]+)/.exec(trimmed);
+  if (redirMatch?.[1]) return `写入 ${redirMatch[1]}${statusTag}`;
+  return `${trimmed.slice(0, 72)}${statusTag}`;
+}
+
 function formatErrorSummary(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.startsWith('SANDBOX_PATH_APPROVAL_REQUIRED: ')) {
@@ -46,7 +65,7 @@ function formatErrorSummary(raw: string): string {
 
 function summarizeToolOutput(
   name: string,
-  args: Record<string, unknown>,
+  _args: Record<string, unknown>,
   output: string | undefined,
   ok: boolean | undefined,
 ): string | undefined {
@@ -54,29 +73,24 @@ function summarizeToolOutput(
   if (ok === false) return formatErrorSummary(output);
   const trimmed = output.trim();
   if (name === 'file.read') {
-    const lines = output ? output.split('\n').length : 0;
-    const bytes = Buffer.from(output, 'utf8').length;
-    return `已读取 ${lines} 行（${bytes} B）`;
+    const firstLine = trimmed.split('\n').map((l) => l.trim()).find(Boolean);
+    return firstLine ? firstLine.slice(0, 90) : undefined;
   }
   if (name === 'file.write') {
-    const content = typeof args.content === 'string' ? args.content : '';
-    const lines = content ? content.split('\n').length : 0;
-    return `已写入（${lines} 行，${Buffer.from(content, 'utf8').length} B）`;
+    return '已写入文件';
   }
   if (name === 'file.edit') {
-    return '已完成局部替换';
+    return '已局部更新';
   }
   if (name === 'bash.exec') {
-    if (!trimmed || trimmed === '(no output)') return '执行完成（无标准输出）';
-    const nonEmpty = trimmed.split('\n').map((l) => l.trim()).filter(Boolean);
-    const preview = (nonEmpty[0] ?? '').slice(0, 90);
-    return nonEmpty.length > 1 ? `输出 ${nonEmpty.length} 行 · ${preview}` : preview;
+    if (!trimmed || trimmed === '(no output)') return '无输出';
+    const firstLine = trimmed.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+    return firstLine.slice(0, 100);
   }
   if (name === 'code.search') {
-    if (!trimmed || trimmed === '(no matches)') return '未命中任何匹配';
-    const lines = trimmed.split('\n').filter(Boolean);
-    const files = new Set(lines.map((l) => l.split(':')[0]).filter(Boolean));
-    return `命中 ${lines.length} 处匹配（涉及 ${files.size} 个文件）`;
+    if (!trimmed || trimmed === '(no matches)') return '未命中匹配';
+    const files = [...new Set(trimmed.split('\n').map((l) => l.split(':')[0]).filter(Boolean))];
+    return files.length > 0 ? `涉及 ${files.slice(0, 3).join(', ')}` : trimmed.slice(0, 100);
   }
   if (name === 'web.search') {
     return trimmed ? trimmed.slice(0, 120) : '检索完成';
@@ -149,8 +163,8 @@ export function resolveToolSemantic(input: {
       const preview = input.ok !== false && input.output && input.output !== '(no output)' ? input.output.slice(0, 400) : undefined;
       return {
         category: cls.category,
-        title: `执行命令${statusTag}`,
-        action: cmd ? `运行 ${cmd.slice(0, 60)}` : '运行终端命令',
+        title: describeBashCommand(cmd, statusTag),
+        action: '',
         ...(cls.targetPath ? { targetPath: cls.targetPath } : {}),
         ...(summary ? { summary } : {}),
         ...(preview ? { preview } : {}),
