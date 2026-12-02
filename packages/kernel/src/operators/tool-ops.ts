@@ -238,10 +238,14 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'turn.end',
-    description: 'Finish the current live turn with a structured compressed checkpoint (purpose, process, result, summary, detail) and optional rollback directive.',
+    description: 'Finish the current live turn with a user-facing Markdown conclusion (userSummary) spoken directly into the chat conversation, plus structured checkpoint fields (purpose, process, result, summary, detail) and optional rollback directive.',
     parameters: {
       type: 'object',
       properties: {
+        userSummary: {
+          type: 'string',
+          description: 'Complete, human-readable Markdown conclusion spoken directly to the user in the chat conversation (state core conclusion, key findings/metrics/changes, and artifact paths).',
+        },
         summary: { type: 'string' },
         purpose: { type: 'string' },
         process: { type: 'string' },

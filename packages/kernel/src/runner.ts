@@ -92,7 +92,6 @@ export interface AgentTurnRunOptions {
   readonly workspaceRoot: string;
   readonly taskId?: string;
   readonly projectId?: string;
-  readonly maxToolRounds?: number;
   readonly scope: ResourceScope;
   readonly phaseSink?: (phase: 'model' | 'tool') => void;
   readonly onAskUser?: (call: ToolCall, ask: PendingAskQuestion) => Promise<void> | void;
@@ -594,7 +593,6 @@ export class TaskRunner {
         workspaceRoot: input.snap.workspaceCwd ?? this.options.workspaceRoot,
         taskId: input.snap.taskId,
         projectId: input.snap.projectId,
-        maxToolRounds: 1,
         scope,
         onFinalTextWithoutTools: (txt) => {
           translated = txt.trim();
@@ -855,7 +853,7 @@ export class TaskRunner {
     readonly durationMs?: number;
   }> {
     const snap = this.tasks.get(taskId);
-    const allEntries = this.readTrace(taskId, 120);
+    const allEntries = this.store.replay(this.store.tracePath(taskId));
     let lastTurnEndIdx = -1;
     for (let i = allEntries.length - 1; i >= 0; i -= 1) {
       if (allEntries[i]!.kind === 'tool.turn_end') {
@@ -979,7 +977,7 @@ export class TaskRunner {
         if (s.status === 'running') s.status = snap.status === 'failed' || snap.status === 'blocked' ? 'failed' : 'done';
       }
     }
-    return steps.slice(-12);
+    return steps;
   }
 
   readJournal(taskId: string): JournalEntry[] {
@@ -1271,7 +1269,6 @@ export class TaskRunner {
       (t) => opts.allowedTools.includes(t.name) || opts.allowedTools.includes(normalizeToolName(t.name)),
     );
     const messages: ModelMessage[] = [...opts.initialMessages];
-    const maxRounds = opts.maxToolRounds ?? 40;
 
     const ctx: OperatorContext = {
       taskId: effectiveTaskId,
@@ -1309,9 +1306,6 @@ export class TaskRunner {
     let rounds = 0;
     let lastText = '';
     while (!opts.scope.aborted) {
-      if (rounds >= maxRounds) {
-        throw new Error(`max tool rounds (${maxRounds}) exceeded`);
-      }
       rounds += 1;
       opts.phaseSink?.('model');
       const result = await runWithRetry(
@@ -1685,15 +1679,15 @@ export class TaskRunner {
           }
         },
         onFinalTextWithoutTools: async (finalText) => {
-          const summary = finalText.slice(0, 240) || 'completed';
+          const summary = finalText.slice(0, 280) || 'completed';
           this.checkpoint(taskId, {
             outcome: 'succeeded',
             summary,
             turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
-            compressed: { summary, keyFacts: [], artifacts: [] },
+            compressed: { summary, result: finalText.trim() || summary, keyFacts: [], artifacts: [] },
             recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
           });
-          await this.finalizePostExecution(taskId, summary);
+          await this.finalizePostExecution(taskId, finalText.trim() || summary);
         },
         onTurnEnd: async (call, text) => {
           await this.handleStructuredTurnEnd(taskId, snap, call, text);
@@ -1754,11 +1748,19 @@ export class TaskRunner {
       .map((s) => s.title)
       .slice(0, 4)
       .join('、');
-    const summary = conciseText(rawSummary, 220);
+    const userSummaryArg = typeof args.userSummary === 'string' && args.userSummary.trim() ? args.userSummary.trim() : undefined;
+    const rawResultArg = typeof args.result === 'string' && args.result.trim() ? args.result.trim() : undefined;
+    const detailText = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
+    const summary = conciseText(rawSummary, 280);
     const purpose = (typeof args.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : snap.title) || undefined;
     const process = (typeof args.process === 'string' && args.process.trim() ? args.process.trim() : (actionSummary || '执行推理与工具调用')) || undefined;
-    const turnResult = (typeof args.result === 'string' && args.result.trim() ? conciseText(args.result.trim(), 220) : summary) || undefined;
-    const detailText = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
+    const turnResult = (rawResultArg ? conciseText(rawResultArg, 360) : summary) || undefined;
+    const fullUserConclusion =
+      userSummaryArg ??
+      (text && text.trim() ? text.trim() : undefined) ??
+      rawResultArg ??
+      detailText ??
+      rawSummary;
     const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
     const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
     const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
@@ -1855,7 +1857,10 @@ export class TaskRunner {
       recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
     });
     if (outcome === 'succeeded') {
-      await this.finalizePostExecution(taskId, summary);
+      if (!this.tasks.get(taskId)?.output.trim() && fullUserConclusion) {
+        this.emit(taskId, 'model.text', { text: fullUserConclusion });
+      }
+      await this.finalizePostExecution(taskId, fullUserConclusion);
     } else {
       void this.triggerProjectMemoryScan(taskId);
     }
@@ -1868,12 +1873,28 @@ export class TaskRunner {
    *    and runs creator verification & `task.close` (when `autoCreatorReview` is enabled).
    * 3. If executor IS creatorId (e.g., CEO or direct test runner), commits `task.close` cleanly under creator authority.
    */
-  private async finalizePostExecution(taskId: string, summary: string): Promise<void> {
+  private postTaskConclusionToSession(taskId: string, chatAgentKey: string | undefined, conclusionMd: string): void {
+    const clean = conclusionMd.trim();
+    if (!clean || !chatAgentKey) return;
+    const found = this.workspaces.findAgent(chatAgentKey);
+    if (!found || (found.agent.role !== 'ceo' && found.agent.role !== 'explicit')) return;
+    const existing = this.readChatHistory(200, chatAgentKey);
+    const alreadyPosted = existing.some(
+      (e) => e.data?.role === 'assistant' && e.data?.taskId === taskId && e.data?.isTaskConclusion === true,
+    );
+    if (alreadyPosted) return;
+    // Only append to chat sessions that have user/system conversation context for this agent/task
+    const hasSessionActivity = existing.length > 0;
+    if (!hasSessionActivity) return;
+    this.appendChat('assistant', clean, { taskId, isTaskConclusion: true }, chatAgentKey);
+  }
+
+  private async finalizePostExecution(taskId: string, fullConclusion: string): Promise<void> {
     void this.triggerProjectMemoryScan(taskId);
     const current = this.tasks.get(taskId);
-    if (!current || current.stage === 'closed') return;
+    if (!current) return;
 
-    if (current.requiresCreatorClose && current.creatorId) {
+    if (current.requiresCreatorClose && current.creatorId && !current.closedBy) {
       taskHandoffOp(this.store, {
         taskId,
         fromActorId: current.agentKey ?? 'implicit',
@@ -1881,42 +1902,58 @@ export class TaskRunner {
         expectedEpoch: current.ownerEpoch,
         stage: 'ready_for_review',
         reason: 'execution_completed_pending_creator_close',
-        progressNote: summary,
+        progressNote: fullConclusion.slice(0, 240),
       });
       this.refresh(taskId);
       if (this.autoCreatorReview) {
-        await this.runCreatorReviewAndClose(taskId, summary);
+        await this.runCreatorReviewAndClose(taskId, fullConclusion);
       }
       return;
     }
 
     const closer = current.creatorId ?? current.currentOwner ?? 'admin';
-    if (this.canCloseTask(taskId, closer)) {
+    if (!current.closedBy && this.canCloseTask(taskId, closer)) {
       this.closeTask({
         taskId,
         callerId: closer,
         expectedEpoch: this.tasks.get(taskId)?.ownerEpoch,
         outcome: 'succeeded',
-        summary,
+        summary: fullConclusion,
       });
     }
+    const chatOwner = current.creatorId ?? current.agentKey;
+    const finalSnap = this.tasks.get(taskId);
+    const spoken =
+      fullConclusion.trim() ||
+      finalSnap?.output.trim() ||
+      finalSnap?.checkpoint?.compressed?.result ||
+      finalSnap?.checkpoint?.summary ||
+      `已完成任务：${current.title}`;
+    this.postTaskConclusionToSession(taskId, chatOwner, spoken);
   }
 
-  async runCreatorReviewAndClose(taskId: string, fallbackSummary?: string): Promise<TaskSnapshot | undefined> {
+  async runCreatorReviewAndClose(taskId: string, fallbackConclusion?: string): Promise<TaskSnapshot | undefined> {
     const snap = this.tasks.get(taskId);
     if (!snap || snap.stage === 'closed' || !snap.creatorId) return snap;
     const creatorKey = snap.creatorId;
     const found = this.workspaces.findAgent(creatorKey);
     const role: ConsoleAgentRole = found?.agent.role ?? 'explicit';
     const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
-    const reviewSummary = fallbackSummary ?? snap.checkpoint?.compressed?.summary ?? snap.checkpoint?.summary ?? snap.output.slice(0, 200);
+    const execConclusion =
+      fallbackConclusion?.trim() ||
+      snap.output.trim() ||
+      snap.checkpoint?.compressed?.result ||
+      snap.checkpoint?.compressed?.summary ||
+      snap.checkpoint?.summary ||
+      snap.title;
 
+    let reviewerSpokenSummary = '';
     try {
       const scope = new ResourceScope();
       const sysPrompt = composeAgentSystemPrompt(
         role,
         'execution',
-        '[EXPLICIT_CREATOR_REVIEW]\n你是该任务的创建者，隐式编排 Agent 已完成执行并移交待验收（ready_for_review）。请核验结果并调用 task.close 关闭该任务，随后调用 turn.end 结束本轮。',
+        '[EXPLICIT_CREATOR_REVIEW]\n你是该任务的创建者，隐式编排 Agent 已完成执行并移交待验收（ready_for_review）。请核验结果并调用 task.close 关闭该任务，随后在 turn.end 的 userSummary（或最终回复正文）中用清晰的中文 Markdown 直接向用户总结核心结论、关键改动/数据与产物路径。',
       );
       await this.runAgentTurn({
         agentKey: creatorKey,
@@ -1925,13 +1962,19 @@ export class TaskRunner {
         systemPrompt: sysPrompt,
         initialMessages: [
           { role: 'system', content: sysPrompt },
-          { role: 'user', content: `请验收并关闭任务 taskId=${taskId}\n任务标题：${snap.title}\n执行结果摘要：${reviewSummary}` },
+          { role: 'user', content: `请验收并关闭任务 taskId=${taskId}\n任务标题：${snap.title}\n执行结论与产出：\n${execConclusion}` },
         ],
         allowedTools: ['task.close', 'task.handoff', 'board.read', 'turn.end'],
         workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
         projectId: snap.projectId,
-        maxToolRounds: 4,
         scope,
+        onTurnEnd: (call, txt) => {
+          const uSum = typeof call.arguments.userSummary === 'string' ? call.arguments.userSummary.trim() : '';
+          reviewerSpokenSummary = uSum || txt.trim();
+        },
+        onFinalTextWithoutTools: (txt) => {
+          reviewerSpokenSummary = txt.trim();
+        },
       });
       await scope.dispose();
     } catch {
@@ -1945,17 +1988,17 @@ export class TaskRunner {
         callerId: creatorKey,
         expectedEpoch: latest.ownerEpoch,
         outcome: 'succeeded',
-        summary: reviewSummary,
+        summary: reviewerSpokenSummary || execConclusion,
       });
     }
     const closedSnap = this.tasks.get(taskId);
-    if (closedSnap && closedSnap.stage === 'closed' && found && (found.agent.role === 'explicit' || found.agent.role === 'ceo')) {
-      this.appendChat(
-        'assistant',
-        closedSnap.output.trim() || reviewSummary || `已完成并验收关闭任务：${closedSnap.title}`,
-        { taskId },
-        creatorKey,
-      );
+    if (closedSnap && closedSnap.stage === 'closed') {
+      const spoken =
+        (reviewerSpokenSummary && reviewerSpokenSummary !== '验收通过' ? reviewerSpokenSummary : '') ||
+        execConclusion ||
+        closedSnap.output.trim() ||
+        `已完成并验收关闭任务：${closedSnap.title}`;
+      this.postTaskConclusionToSession(taskId, creatorKey, spoken);
     }
     return closedSnap;
   }
@@ -2011,7 +2054,6 @@ export class TaskRunner {
           allowedTools: AGENT_TEMPLATE_TABLE.memory.allowedTools,
           workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
           projectId: projId,
-          maxToolRounds: 4,
           scope,
         }).catch(() => undefined);
         await scope.dispose();
@@ -2317,7 +2359,6 @@ export class TaskRunner {
           allowedTools: ['board.read', 'comm.inbox', 'turn.end'],
           workspaceRoot: project.cwd,
           projectId: project.id,
-          maxToolRounds: 2,
           scope,
         })
           .catch(() => undefined)

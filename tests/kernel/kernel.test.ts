@@ -1413,3 +1413,137 @@ test('removeTaskCheckpoint and removeTaskEntry dynamically sync subsequent conte
     rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test('Unbounded tool loop (60+ rounds), spoken chat conclusion on turn.end, and full two-tier tool semantics', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-unbounded-sum-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-unbounded-ws-'));
+  try {
+    // 1. Verify two-tier tool semantics: file extraction vs verbatim full command vs internal tool explanation
+    const simpleRead = resolveToolSemantic({
+      name: 'bash.exec',
+      arguments: { command: 'cd /tmp && cat docs/report.md' },
+      output: 'hello',
+      ok: true,
+    });
+    assert.equal(simpleRead.category, 'read');
+    assert.equal(simpleRead.title, '查看 docs/report.md');
+    assert.equal(simpleRead.targetPath, 'docs/report.md');
+
+    const longCompoundCmd =
+      'ls -la workspace/ontology-refactor-audit-20261201.md && python3 -c "import json, sys; print(len(sys.argv))" --verify-all-52-entries';
+    const compoundSem = resolveToolSemantic({
+      name: 'bash.exec',
+      arguments: { command: longCompoundCmd },
+      output: '1',
+      ok: true,
+    });
+    assert.equal(compoundSem.title, '执行命令');
+    assert.equal(
+      compoundSem.action,
+      longCompoundCmd,
+      'Unparsed compound command must display full command parameter without 72-char truncation',
+    );
+
+    const handoffSem = resolveToolSemantic({
+      name: 'task.handoff',
+      arguments: { taskId: 'task-99', toOwner: 'proj-1:explicit', stage: 'ready_for_review', reason: '已完成核验' },
+      output: JSON.stringify({ taskId: 'task-99', currentOwner: 'proj-1:explicit', ownerEpoch: 3, stage: 'ready_for_review' }),
+      ok: true,
+    });
+    assert.equal(handoffSem.title, '原子移交任务负责人');
+    assert.ok(handoffSem.action.includes('显式 Agent') && handoffSem.action.includes('待创建者验收'));
+    assert.ok(handoffSem.summary?.includes('显式 Agent') && handoffSem.summary?.includes('#3'));
+
+    const memPropSem = resolveToolSemantic({
+      name: 'memory.propose_approval',
+      arguments: { category: 'architecture', title: '持久化原子锁规则', content: '通过 journal CAS 恢复断点' },
+      output: JSON.stringify({ candidateId: 'mcand-01' }),
+      ok: true,
+    });
+    assert.equal(memPropSem.title, '提交待审批记忆条目');
+    assert.ok(memPropSem.action.includes('架构演进') && memPropSem.action.includes('持久化原子锁规则'));
+    assert.ok(memPropSem.summary?.includes('mcand-01'));
+
+    // 2. Verify unbounded 60-round tool loop + >12 file writes all retained + CEO turn.end speaks full userSummary into chat!
+    let turnCall = 0;
+    const fullMarkdownConclusion = [
+      '### 核查结论总结',
+      '- **核心结论**：已完成全部 60 轮工具核验，无任何人工轮次上限截断。',
+      '- **关键文件变更**：共生成并校验 first-step.txt 与 final-step.txt。',
+      '- **产物路径**：docs/verification/final-audit.md',
+    ].join('\n');
+
+    const ep = { protocol: 'responses' as const, baseUrl: 'http://fake', model: 'fake' };
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: ep },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
+        if (sys.includes('Decide how to handle the user input')) {
+          yield {
+            type: 'completed',
+            text: JSON.stringify({ kind: 'dispatch', title: '继续核查', directive: '执行 60 轮工具调用并输出完整结论' }),
+            toolCalls: [],
+          };
+          return;
+        }
+        turnCall += 1;
+        if (turnCall === 1) {
+          const c = { callId: 'w-first', name: 'file.write', arguments: { path: 'first-step.txt', content: 'step-1' } };
+          yield { type: 'tool_call', call: c };
+          yield { type: 'completed', text: '', toolCalls: [c] };
+          return;
+        }
+        if (turnCall <= 59) {
+          const c = { callId: `r-${turnCall}`, name: 'file.read', arguments: { path: 'first-step.txt' } };
+          yield { type: 'tool_call', call: c };
+          yield { type: 'completed', text: '', toolCalls: [c] };
+          return;
+        }
+        if (turnCall === 60) {
+          const c = { callId: 'w-last', name: 'file.write', arguments: { path: 'final-step.txt', content: 'step-60' } };
+          yield { type: 'tool_call', call: c };
+          yield { type: 'completed', text: '', toolCalls: [c] };
+          return;
+        }
+        // Round 61: finish via turn.end with empty assistant text (exact reproduction of live gpt-5.4 screenshot!)
+        const endCall = {
+          callId: 'end-61',
+          name: 'turn.end',
+          arguments: {
+            outcome: 'succeeded',
+            purpose: '完成全量 60 步核验',
+            process: '1) 写入首步文件; 2) 连续核验 58 轮; 3) 写入末步文件',
+            summary: '60 轮核验完成',
+            userSummary: fullMarkdownConclusion,
+          },
+        };
+        yield { type: 'tool_call', call: endCall };
+        yield { type: 'completed', text: '', toolCalls: [endCall] };
+      },
+    });
+
+    const dispatched = await runner.receiveExplicitInput('继续', { agentKey: 'gp-mvp:ceo' });
+    const taskId = dispatched.task!.taskId;
+    for (let i = 0; i < 100; i += 1) {
+      if (runner.getTask(taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const finished = runner.getTask(taskId)!;
+    assert.equal(finished.status, 'succeeded');
+    const fileChanges = finished.checkpoint?.compressed?.fileChanges ?? [];
+    assert.equal(fileChanges.length, 2, 'Early file changes before step 12 must NOT be dropped on 60-step turns');
+    assert.ok(fileChanges.some((f) => f.path === 'first-step.txt'));
+    assert.ok(fileChanges.some((f) => f.path === 'final-step.txt'));
+
+    const ceoHistory = runner.readChatHistory(50, 'gp-mvp:ceo');
+    const assistantConclusion = ceoHistory.find((m) => m.data?.role === 'assistant' && m.data?.taskId === taskId);
+    assert.ok(assistantConclusion, 'CEO chat session must contain an explicit assistant conclusion message');
+    assert.equal(assistantConclusion!.data.content, fullMarkdownConclusion);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

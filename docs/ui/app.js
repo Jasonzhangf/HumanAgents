@@ -231,18 +231,37 @@ function renderChat(agent) {
     if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
   }
+  const taskById = new Map(state.tasks.map((t) => [t.taskId, t]));
+  const tasksWithSpokenConclusion = new Set(
+    state.messages
+      .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
+      .map((m) => m.data.taskId),
+  );
   const timeline = [
-    ...state.messages.map((m, idx) => ({
-      kind: 'message',
-      sortMs: Date.parse(m.ts || '') || 0,
-      order: idx,
-      html: renderMessageHtml(m),
-    })),
+    ...state.messages.map((m, idx) => {
+      let sortMs = Date.parse(m.ts || '') || 0;
+      const linkedTask = m.data?.taskId ? taskById.get(m.data.taskId) : null;
+      if (linkedTask) {
+        const createdMs = Date.parse(linkedTask.createdAt || '') || 0;
+        const updatedMs = Date.parse(linkedTask.updatedAt || linkedTask.createdAt || '') || createdMs;
+        if (m.data?.role === 'system' && String(m.data?.content || '').startsWith('已建档任务合同')) {
+          sortMs = Math.min(sortMs, createdMs - 1);
+        } else if (m.data?.role === 'assistant' && m.data?.isTaskConclusion) {
+          sortMs = Math.max(sortMs, updatedMs + 1);
+        }
+      }
+      return {
+        kind: 'message',
+        sortMs,
+        order: idx,
+        html: renderMessageHtml(m),
+      };
+    }),
     ...state.tasks.slice(0, 12).map((t, idx) => ({
       kind: 'task',
       sortMs: Date.parse(t.createdAt || '') || 0,
       order: idx,
-      html: renderTaskCardHtml(t),
+      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId)),
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
@@ -453,7 +472,7 @@ function renderPendingMemoryGroupsHtml(groups) {
   `).join('');
 }
 
-function renderTaskCardHtml(t) {
+function renderTaskCardHtml(t, hasSpokenConclusion = false) {
   const isRunning = ['created', 'queued', 'running'].includes(t.status);
   const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isRunning ? 'active-run' : '');
   const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
@@ -510,7 +529,7 @@ function renderTaskCardHtml(t) {
       ${editedFilesHtml}
       ${stepsHtml}
       ${ckptTreeHtml}
-      ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}
+      ${t.output && !hasSpokenConclusion ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
       ${errHtml}
       ${waitingHtml}
       <div class="task-actions">
@@ -670,13 +689,27 @@ async function renderDebugPane(agent, taskId) {
 
 function parseTraceSemantic(entry) {
   const d = entry?.data || {};
-  if (d.semantic && d.semantic.title) return d.semantic;
-  if (entry.kind === 'model.request') return { title: '发出模型请求', action: `调用模型 ${d.model || '默认'}（上下文 ${d.messageCount ?? 0} 条）` };
-  if (entry.kind === 'model.delta') return { title: '接收流式响应', action: `接收片段 ${d.bytes ?? 0} 字节` };
-  if (entry.kind === 'tool.ask_user') return { title: '向用户询问', action: d.question || '等待补充信息' };
-  if (entry.kind === 'tool.turn_end') return { title: '汇总本轮检查点', action: d.shouldRollback ? '触发回退重算' : '提交压缩检查点' };
-  if (d.name) return { title: d.ok === false ? '工具执行失败' : '执行工具', action: `操作：${d.name}`, summary: d.output };
-  return { title: '执行步骤', action: entry.kind || '步骤记录' };
+  if (d.semantic && d.semantic.title) {
+    return {
+      title: d.semantic.title,
+      action: d.semantic.action || '',
+      summary: d.semantic.summary || (typeof d.output === 'string' && d.ok === false ? d.output : undefined),
+    };
+  }
+  if (entry.kind === 'model.request') return { title: '发出模型请求', action: `调用模型 ${d.model || '默认'}（上下文 ${d.messageCount ?? 0} 条消息）` };
+  if (entry.kind === 'model.delta') return { title: '接收模型流式输出', action: `增量片段 ${d.bytes ?? 0} 字节` };
+  if (entry.kind === 'tool.ask_user') return { title: '向用户发起确认询问', action: d.question || '等待补充信息' };
+  if (entry.kind === 'tool.turn_end') return { title: d.shouldRollback ? '记录失败探索并回退重算' : '汇总本轮结论并收口检查点', action: d.outcome ? `结果状态：${d.outcome}` : '提交检查点' };
+  if (entry.kind === 'turn.detail') return { title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' };
+  if (d.name) {
+    const argsStr = d.arguments ? JSON.stringify(d.arguments) : '';
+    return {
+      title: `${d.ok === false ? '调用失败：' : '调用工具：'}${d.name}`,
+      action: argsStr || String(d.name),
+      summary: typeof d.output === 'string' ? d.output.slice(0, 160) : undefined,
+    };
+  }
+  return { title: '运行记录', action: JSON.stringify(d) };
 }
 
 async function openPanel(kind, taskId) {
