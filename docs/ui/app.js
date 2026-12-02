@@ -385,6 +385,44 @@ function renderTaskConclusion(t, checkpoints, steps) {
   `;
 }
 
+
+function formatOwnerLabel(owner) {
+  if (!owner) return '默认执行器';
+  if (owner === 'user') return '用户（待回复）';
+  if (owner.endsWith(':explicit')) return '显式 Agent';
+  if (owner.endsWith(':implicit')) return '隐式编排 Agent';
+  if (owner.endsWith(':memory')) return '记忆 Agent';
+  if (owner.endsWith(':ceo')) return 'CEO';
+  return owner;
+}
+
+function renderPendingMemoryGroupsHtml(groups) {
+  if (!Array.isArray(groups) || groups.length === 0) return '';
+  return groups.map((g) => `
+    <div class="sub-card mem-proj-group">
+      <div class="ctx-head">
+        <strong>待审批记忆 · ${esc(g.projectName)}</strong>
+        <span class="task-meta">${g.totalPending || 0} 条待审</span>
+      </div>
+      ${(g.categories || []).map((cat) => `
+        <div class="mem-cat-block">
+          <div class="task-meta">分类：${esc(cat.categoryLabel || cat.category)}</div>
+          ${(cat.items || []).map((item) => `
+            <div class="mem-cand-row" data-mem-id="${esc(item.candidateId)}">
+              <div><strong>${esc(item.title)}</strong></div>
+              <div class="task-meta">${esc(item.content)}</div>
+              <div class="mem-actions">
+                <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(item.candidateId)}">审批入库</button>
+                <button type="button" class="subtle-btn mem-btn" data-remove-mem="${esc(item.candidateId)}">移除</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `).join('')}
+    </div>
+  `).join('');
+}
+
 function renderTaskCardHtml(t) {
   const isRunning = ['created', 'queued', 'running'].includes(t.status);
   const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isRunning ? 'active-run' : '');
@@ -407,11 +445,19 @@ function renderTaskCardHtml(t) {
   const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
   const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
   const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
+  const ownerMetaHtml = t.currentOwner
+    ? `<div class="task-meta">当前负责人：${esc(formatOwnerLabel(t.currentOwner))}${t.ownerEpoch ? ` · 锁版本 #${t.ownerEpoch}` : ''}${t.progressNote ? ` · ${esc(t.progressNote.slice(0, 60))}` : ''}</div>`
+    : '';
+  const askOpts = Array.isArray(t.pendingAsk?.options) ? t.pendingAsk.options : [];
+  const askOptsHtml = askOpts.length > 0
+    ? `<div class="ask-options">${askOpts.map((o) => `<button type="button" class="subtle-btn ask-opt-chip" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`
+    : '';
   const waitingHtml = t.status === 'waiting'
     ? `<div class="task-waiting">
-        <div>需要补充信息：${esc(t.waitingQuestion || '请补充信息')}</div>
+        <div>需要补充信息：${esc(t.waitingQuestion || t.pendingAsk?.question || '请补充信息')}</div>
+        ${askOptsHtml}
         <form class="waiting-form" data-waiting-task="${esc(t.taskId)}">
-          <input type="text" placeholder="输入回答继续执行..." required />
+          <input type="text" placeholder="选择上方选项或直接输入回答继续执行..." required />
           <button type="submit" class="send-btn">提交</button>
         </form>
       </div>`
@@ -426,6 +472,7 @@ function renderTaskCardHtml(t) {
         <span class="task-title">${esc(t.title)}</span>
         <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}</span>
       </div>
+      ${ownerMetaHtml}
       ${retryHtml}
       ${conclusionHtml}
       ${editedFilesHtml}
@@ -437,6 +484,7 @@ function renderTaskCardHtml(t) {
       <div class="task-actions">
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+        ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
         ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
         ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
       </div>
@@ -470,7 +518,8 @@ async function renderProjectOverview(proj) {
       <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
       <div class="overview-card"><h3>Bug 列表</h3>${(proj.bugs || []).map((b) => `<div class="list-row">${esc(b)}</div>`).join('')}</div>
       <div class="overview-card"><h3>Tickets</h3>${(proj.tickets || []).map((t) => `<div class="list-row">${esc(t)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>待办事项</h3>${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
+      <div class="overview-card"><h3>待办事项与待审批记忆</h3>${renderPendingMemoryGroupsHtml(ov.pendingMemories || [])}${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
+      <div class="overview-card"><h3>任务跟踪（实时负责人）</h3>${((ov.tasks || []).length === 0 ? '<div class="list-row">暂无任务</div>' : (ov.tasks || []).slice(0, 8).map((tk) => `<div class="list-row"><strong>${esc(tk.title)}</strong> · ${esc(tk.semanticStage || tk.status)} · 负责人：${esc(formatOwnerLabel(tk.currentOwner))}</div>`).join(''))}</div>
     </div>
   `;
 }
@@ -693,6 +742,7 @@ async function openPanel(kind, taskId) {
     panelContentEl.innerHTML = [
       sessionHeader,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
+      renderPendingMemoryGroupsHtml(agentState.pendingMemories || []),
       ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
     ].join('');
     document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {
@@ -734,9 +784,10 @@ async function openPanel(kind, taskId) {
         <button type="submit" class="send-btn">投递</button>
         <div id="comm-feedback" class="task-meta"></div>
       </form>`,
-      ...(items.length === 0
+      renderPendingMemoryGroupsHtml(agentState.pendingMemories || []),
+      ...(items.filter((m) => m.kind !== 'memory.pending_approval').length === 0 && (agentState.pendingMemories || []).length === 0
         ? ['<div class="msg system">收件箱为空</div>']
-        : items.map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || '消息')}</strong><span>${esc(m.data?.body || '')}</span></div>`)),
+        : items.filter((m) => m.kind !== 'memory.pending_approval').map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || (m.kind === 'patrol.tick' ? '周期巡检回执' : '消息'))}</strong><span>${esc(m.data?.body || m.data?.prompt || '')}</span></div>`)),
     ].join('');
     document.getElementById('panel-comm-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
@@ -930,7 +981,8 @@ document.addEventListener('submit', async (e) => {
   const taskId = form.getAttribute('data-waiting-task');
   const input = form.querySelector('input')?.value?.trim();
   if (!taskId || !input) return;
-  await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input, taskId }) });
+  const { agent } = findCurrentSelection();
+  await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input, taskId, ...(agent ? { agentKey: agent.key } : {}) }) });
   await refreshAll();
 });
 

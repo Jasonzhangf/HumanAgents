@@ -208,55 +208,151 @@ export function resolveKernelConfig(overrides?: {
   };
 }
 
-/** Deterministic fake provider streamer for `--provider fake` & E2E gates. */
+/** Deterministic fake provider streamer for `--provider fake` & E2E gates across all shared Agent roles. */
 export function createFakeModelStreamer(): (req: ModelRequest) => AsyncGenerator<ModelEvent> {
   const retryAttempts = new Map<string, number>();
   return async function* fakeStreamer(req: ModelRequest): AsyncGenerator<ModelEvent> {
-    const sys = req.messages.find((m) => m.role === 'system')?.content ?? '';
-    const lastUser = [...req.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-    const lastTool = [...req.messages].reverse().find((m) => m.role === 'tool');
+    const sys = req.messages.find((m) => m.role === "system")?.content ?? "";
+    const lastUser = [...req.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    const lastTool = [...req.messages].reverse().find((m) => m.role === "tool");
 
-    if (sys.includes('Explicit Brain') || sys.includes('Decide how to handle the user input')) {
-      const isSimpleQa = lastUser.trim().endsWith('?') || lastUser.trim().endsWith('？') || /^(hi|hello|你好|what is|什么是)/i.test(lastUser.trim());
-      const payload = isSimpleQa
-        ? JSON.stringify({ kind: 'answer', answer: `已直接回答：${lastUser.trim()}` })
-        : JSON.stringify({ kind: 'dispatch', title: lastUser.trim().slice(0, 40) || '新任务', directive: lastUser.trim() });
-      yield { type: 'completed', text: payload, toolCalls: [] };
+    if (sys.includes("[EXPLICIT_REPLY_COMPREHENSION]")) {
+      const m = /用户原始回答：([\s\S]+)$/.exec(lastUser);
+      const extracted = m?.[1]?.trim() || lastUser.trim();
+      yield { type: "completed", text: extracted, toolCalls: [] };
       return;
     }
 
-    if (lastUser.includes('[hang]')) {
+    if (sys.includes("[EXPLICIT_CREATOR_REVIEW]")) {
+      const m = /taskId=([^\s\n]+)/.exec(lastUser);
+      const taskId = m?.[1] ?? "";
+      if (!lastTool) {
+        const call = {
+          callId: "close-1",
+          name: "task.close",
+          arguments: { taskId, outcome: "succeeded", summary: "显式 Agent 已完成交付核验并关闭任务" },
+        };
+        yield { type: "tool_call", call };
+        yield { type: "completed", text: "", toolCalls: [call] };
+        return;
+      }
+      const endCall = {
+        callId: "end-review-1",
+        name: "turn.end",
+        arguments: { summary: "已完成任务验收并关闭", outcome: "succeeded" },
+      };
+      yield { type: "tool_call", call: endCall };
+      yield { type: "completed", text: "验收通过", toolCalls: [endCall] };
+      return;
+    }
+
+    if (sys.includes("Role: Project-Attached Memory Agent")) {
+      if (!lastTool) {
+        const taskMatch = /sourceTaskId=([^\s\n]+)/.exec(lastUser);
+        const titleMatch = /任务标题：([^\n]+)/.exec(lastUser);
+        const sourceTaskId = taskMatch?.[1];
+        const taskTitle = titleMatch?.[1]?.trim() || "项目任务执行";
+        const calls = [
+          {
+            callId: "mem-def-1",
+            name: "memory.commit_default",
+            arguments: {
+              category: "progress",
+              title: `${taskTitle} 执行总结`,
+              content: `已完成任务「${taskTitle}」并记录执行检查点摘要。`,
+              ...(sourceTaskId ? { sourceTaskId } : {}),
+            },
+          },
+        ];
+        if (lastUser.includes("[memory-approve]") || /(重构|架构|规范|合同|规则)/.test(lastUser)) {
+          calls.push({
+            callId: "mem-cand-1",
+            name: "memory.propose_approval",
+            arguments: {
+              category: lastUser.includes("规范") ? "convention" : "architecture",
+              title: `沉淀「${taskTitle}」关键架构决策`,
+              content: `来自任务 ${sourceTaskId ?? ""} 的关键架构与配置调整建议，确认后写入项目记忆库。`,
+              ...(sourceTaskId ? { sourceTaskId } : {}),
+            },
+          });
+        }
+        for (const c of calls) yield { type: "tool_call", call: c };
+        yield { type: "completed", text: "", toolCalls: calls };
+        return;
+      }
+      const endCall = {
+        callId: "mem-end-1",
+        name: "turn.end",
+        arguments: { summary: "已完成项目执行记忆扫描与归档", outcome: "succeeded" },
+      };
+      yield { type: "tool_call", call: endCall };
+      yield { type: "completed", text: "", toolCalls: [endCall] };
+      return;
+    }
+
+    if (sys.includes("[PATROL_TURN]")) {
+      const endCall = {
+        callId: "patrol-end-1",
+        name: "turn.end",
+        arguments: { summary: "周期巡检完成", outcome: "succeeded" },
+      };
+      yield { type: "tool_call", call: endCall };
+      yield { type: "completed", text: "周期巡检正常", toolCalls: [endCall] };
+      return;
+    }
+
+    if (sys.includes("Explicit Agent") && sys.includes("Decide how to handle the user input") || sys.includes("Explicit Brain") || sys.includes("Decide how to handle the user input")) {
+      const isSimpleQa = lastUser.trim().endsWith("?") || lastUser.trim().endsWith("？") || /^(hi|hello|你好|what is|什么是)/i.test(lastUser.trim());
+      const payload = isSimpleQa
+        ? JSON.stringify({ kind: "answer", answer: `已直接回答：${lastUser.trim()}` })
+        : JSON.stringify({ kind: "dispatch", title: lastUser.trim().slice(0, 40) || "新任务", directive: lastUser.trim() });
+      yield { type: "completed", text: payload, toolCalls: [] };
+      return;
+    }
+
+    if (lastUser.includes("[hang]")) {
       await new Promise((_, reject) => {
-        req.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        req.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       });
       return;
     }
 
-    if (lastUser.includes('[retry]') && !lastTool) {
+    if (lastUser.includes("[retry]") && !lastTool) {
       const count = (retryAttempts.get(lastUser) ?? 0) + 1;
       retryAttempts.set(lastUser, count);
       if (count <= 2) {
-        yield { type: 'error', code: 'provider.503', message: 'simulated transient 503', retryable: true };
+        yield { type: "error", code: "provider.503", message: "simulated transient 503", retryable: true };
         return;
       }
     }
 
-    if (lastUser.includes('[ask]') && !lastTool) {
-      const call = { callId: 'ask-1', name: 'ask.user', arguments: { question: '请确认目标输出格式？' } };
-      yield { type: 'tool_call', call };
-      yield { type: 'completed', text: '', toolCalls: [call] };
+    if (lastUser.includes("[ask]") && !lastTool) {
+      const call = {
+        callId: "ask-1",
+        name: "ask.user",
+        arguments: {
+          question: "请确认目标输出格式？",
+          options: [
+            { id: "JSON 格式", label: "JSON 格式" },
+            { id: "Markdown 格式", label: "Markdown 格式" },
+          ],
+          allowCustomAnswer: true,
+        },
+      };
+      yield { type: "tool_call", call };
+      yield { type: "completed", text: "", toolCalls: [call] };
       return;
     }
 
     if (lastTool) {
       const text = `已根据补充信息完成任务：${lastTool.content}`;
-      yield { type: 'text_delta', delta: text };
-      yield { type: 'completed', text, toolCalls: [] };
+      yield { type: "text_delta", delta: text };
+      yield { type: "completed", text, toolCalls: [] };
       return;
     }
 
     const text = `已完成指令：${lastUser}`;
-    yield { type: 'text_delta', delta: text };
-    yield { type: 'completed', text, toolCalls: [] };
+    yield { type: "text_delta", delta: text };
+    yield { type: "completed", text, toolCalls: [] };
   };
 }

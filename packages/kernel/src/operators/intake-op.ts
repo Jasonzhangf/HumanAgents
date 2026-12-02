@@ -5,14 +5,18 @@ import { responsesCodecOp } from './responses-codec.js';
 export type ExplicitIntakeDecision =
   | { readonly kind: 'answer'; readonly answer: string }
   | { readonly kind: 'dispatch'; readonly title: string; readonly directive: string }
-  | { readonly kind: 'relay'; readonly question: string };
+  | {
+      readonly kind: 'relay';
+      readonly question: string;
+      readonly options?: readonly { readonly id: string; readonly label: string; readonly description?: string }[];
+    };
 
 const INTAKE_SYSTEM_PROMPT = [
-  'You are the Explicit Brain of HumanAgent.',
+  'You are the Explicit Agent of HumanAgent running on the shared Skeleton+Operators runtime.',
   'Decide how to handle the user input and reply with JSON ONLY (no markdown fences):',
   '- If the input asks to create/write/read/edit/delete files, run commands, use tools, or do coding/research work -> MUST be: {"kind":"dispatch","title":"short title","directive":"clear execution directive"}',
   '- If the input is purely a general knowledge, math, greeting, or explanation question with NO workspace/tool action -> MUST be: {"kind":"answer","answer":"<plain text answer>"}',
-  '- If required info is missing before execution -> {"kind":"relay","question":"..."}',
+  '- If required info is missing before execution -> {"kind":"relay","question":"...","options":[{"id":"opt1","label":"..."}]}',
 ].join('\n');
 
 export async function intakeOp(input: {
@@ -53,7 +57,16 @@ export async function intakeOp(input: {
       return { kind: 'answer', answer: parsed.answer };
     }
     if (parsed.kind === 'relay' && typeof parsed.question === 'string') {
-      return { kind: 'relay', question: parsed.question };
+      const options = Array.isArray(parsed.options)
+        ? parsed.options
+            .filter((o): o is Record<string, unknown> => typeof o === 'object' && o !== null && typeof (o as { label?: unknown }).label === 'string')
+            .map((o, idx) => ({
+              id: typeof o.id === 'string' && o.id ? o.id : `opt-${idx + 1}`,
+              label: String(o.label),
+              ...(typeof o.description === 'string' ? { description: o.description } : {}),
+            }))
+        : undefined;
+      return { kind: 'relay', question: parsed.question, ...(options && options.length > 0 ? { options } : {}) };
     }
     if (parsed.kind === 'dispatch' && typeof parsed.directive === 'string') {
       return {
@@ -69,7 +82,7 @@ export async function intakeOp(input: {
   return { kind: 'dispatch', title: input.text.trim().slice(0, 60) || 'Task', directive: input.text.trim() };
 }
 
-function extractFirstJsonObject(text: string): Record<string, unknown> | undefined {
+export function extractFirstJsonObject(text: string): Record<string, unknown> | undefined {
   let start = text.indexOf('{');
   while (start >= 0) {
     let depth = 0;

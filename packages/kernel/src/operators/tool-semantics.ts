@@ -55,6 +55,8 @@ function formatErrorSummary(raw: string): string {
   if (trimmed.startsWith('SANDBOX_PATH_APPROVAL_REQUIRED: ')) {
     return `需用户授权新路径：${trimmed.slice('SANDBOX_PATH_APPROVAL_REQUIRED: '.length).trim()}`;
   }
+  if (trimmed.startsWith('TASK_CLOSE_FORBIDDEN:')) return '权限拦截：仅任务创建者或项目管理者可关闭任务';
+  if (trimmed.startsWith('TASK_CAS_CONFLICT:')) return '并发冲突：任务负责人版本号已变更';
   if (trimmed.includes('sandbox: read-only')) return '只读沙箱拦截了写入或命令执行';
   if (trimmed.includes('sandbox protects control file')) return '沙箱保护控制面文件，禁止修改';
   if (trimmed.includes('ENOENT')) return '目标文件或目录不存在';
@@ -76,12 +78,8 @@ function summarizeToolOutput(
     const firstLine = trimmed.split('\n').map((l) => l.trim()).find(Boolean);
     return firstLine ? firstLine.slice(0, 90) : undefined;
   }
-  if (name === 'file.write') {
-    return '已写入文件';
-  }
-  if (name === 'file.edit') {
-    return '已局部更新';
-  }
+  if (name === 'file.write') return '已写入文件';
+  if (name === 'file.edit') return '已局部更新';
   if (name === 'bash.exec') {
     if (!trimmed || trimmed === '(no output)') return '无输出';
     const firstLine = trimmed.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
@@ -92,17 +90,10 @@ function summarizeToolOutput(
     const files = [...new Set(trimmed.split('\n').map((l) => l.split(':')[0]).filter(Boolean))];
     return files.length > 0 ? `涉及 ${files.slice(0, 3).join(', ')}` : trimmed.slice(0, 100);
   }
-  if (name === 'web.search') {
-    return trimmed ? trimmed.slice(0, 120) : '检索完成';
-  }
+  if (name === 'web.search') return trimmed ? trimmed.slice(0, 120) : '检索完成';
   return trimmed ? trimmed.slice(0, 120) : undefined;
 }
 
-/**
- * Resolve human-readable semantic fields for a tool invocation/result.
- * If an explicit `semantic` field is already present, return it directly;
- * otherwise parse from tool name, arguments, and output.
- */
 export function resolveToolSemantic(input: {
   readonly name: string;
   readonly arguments?: Record<string, unknown>;
@@ -193,6 +184,76 @@ export function resolveToolSemantic(input: {
         category: 'search',
         title: `网络检索${statusTag}`,
         action: query ? `查询 "${query.slice(0, 50)}"` : '执行网络检索',
+        ...(summary ? { summary } : {}),
+      };
+    case 'task.create':
+      return {
+        category: 'control',
+        title: `创建任务${statusTag}`,
+        action: typeof args.title === 'string' ? `建单：${args.title.slice(0, 60)}` : '创建新任务并绑定负责人',
+        ...(summary ? { summary } : {}),
+      };
+    case 'task.update':
+      return {
+        category: 'control',
+        title: `更新任务进度${statusTag}`,
+        action: typeof args.progressNote === 'string' ? args.progressNote.slice(0, 70) : '同步任务执行进度',
+        ...(summary ? { summary } : {}),
+      };
+    case 'task.handoff':
+      return {
+        category: 'control',
+        title: `原子移交负责人${statusTag}`,
+        action: typeof args.toOwner === 'string' ? `移交至 ${args.toOwner}` : '更新当前任务负责人',
+        ...(summary ? { summary } : {}),
+      };
+    case 'task.close':
+      return {
+        category: 'control',
+        title: `验收关闭任务${statusTag}`,
+        action: typeof args.summary === 'string' ? args.summary.slice(0, 70) : '完成核验并关闭任务',
+        ...(summary ? { summary } : {}),
+      };
+    case 'comm.send':
+      return {
+        category: 'control',
+        title: `发送协作消息${statusTag}`,
+        action: typeof args.toAgentKey === 'string' ? `投递至 ${args.toAgentKey}` : '发送内部消息',
+        ...(summary ? { summary } : {}),
+      };
+    case 'comm.inbox':
+      return {
+        category: 'read',
+        title: `读取收件箱${statusTag}`,
+        action: '检查待处理协作消息',
+        ...(summary ? { summary } : {}),
+      };
+    case 'board.read':
+      return {
+        category: 'read',
+        title: `查看项目看板${statusTag}`,
+        action: '读取任务状态与当前负责人',
+        ...(summary ? { summary } : {}),
+      };
+    case 'patrol.status':
+      return {
+        category: 'read',
+        title: `查看巡检状态${statusTag}`,
+        action: '检查各周期巡检运行记录',
+        ...(summary ? { summary } : {}),
+      };
+    case 'memory.commit_default':
+      return {
+        category: 'write',
+        title: `写入项目记忆${statusTag}`,
+        action: typeof args.title === 'string' ? args.title.slice(0, 60) : '沉淀项目默认总结',
+        ...(summary ? { summary } : {}),
+      };
+    case 'memory.propose_approval':
+      return {
+        category: 'control',
+        title: `提交待审记忆${statusTag}`,
+        action: typeof args.title === 'string' ? `待审批：${args.title.slice(0, 56)}` : '推送至用户收件箱与待办审批',
         ...(summary ? { summary } : {}),
       };
     case 'ask.user':

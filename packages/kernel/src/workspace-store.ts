@@ -4,6 +4,17 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, join, resolve } from 'node:path';
 import { AGENT_TEMPLATE_TABLE, type ConsoleAgentRole } from './config-table.js';
 import type { JsonlStore } from './jsonl-store.js';
+import {
+  approveMemoryCandidateOp,
+  commitProjectDefaultMemoryOp,
+  groupPendingMemoriesByProjectAndCategory,
+  listMemoryCandidatesOp,
+  listProjectMemoriesOp,
+  proposeMemoryCandidateOp,
+  removeMemoryCandidateOp,
+  type GroupedPendingMemoryView,
+} from './operators/memory-ops.js';
+import type { MemoryCandidate, ProjectMemoryRecord, TaskAuthorityRole } from './types.js';
 
 export type { ConsoleAgentRole };
 
@@ -49,6 +60,8 @@ export interface ProjectNode {
   readonly id: string;
   readonly name: string;
   readonly cwd: string;
+  readonly creatorId?: string;
+  readonly managerId?: string;
   readonly bugs: string[];
   readonly tickets: string[];
   readonly todos: string[];
@@ -112,6 +125,8 @@ export class WorkspaceStore {
             id: 'gp-mvp',
             name: '全局 MVP 总控',
             cwd: defaultCwd,
+            creatorId: 'user',
+            managerId: 'gp-mvp:ceo',
             bugs: ['暂无阻塞 Bug'],
             tickets: ['T-001 全局工作区协调与验收'],
             todos: ['跟踪各工作区主线推进'],
@@ -121,13 +136,32 @@ export class WorkspaceStore {
         workspaces: [],
       };
     }
+    const syncedTools = this.syncTemplateAllowedTools(reg);
     const pruned = this.pruneCeoFromWorkspaces(reg);
     const repaired = this.dedupeProjectIds(reg);
     const merged = this.mergeSessionWorkspaces(reg, defaultCwd);
-    if (pruned || repaired || merged || !existsSync(this.registryPath)) {
+    if (syncedTools || pruned || repaired || merged || !existsSync(this.registryPath)) {
       this.save(reg);
     }
     return reg;
+  }
+
+  private syncTemplateAllowedTools(reg: WorkspaceRegistry): boolean {
+    let changed = false;
+    const allProjects = [...reg.globalProjects, ...reg.workspaces.flatMap((w) => w.projects)];
+    for (const proj of allProjects) {
+      for (let i = 0; i < proj.agents.length; i += 1) {
+        const a = proj.agents[i]!;
+        const tpl = AGENT_TEMPLATE_TABLE[a.role];
+        if (!tpl) continue;
+        const missing = tpl.allowedTools.some((t) => !a.allowedTools.includes(t));
+        if (missing || a.allowedTools.length !== tpl.allowedTools.length) {
+          proj.agents[i] = { ...a, allowedTools: [...tpl.allowedTools] };
+          changed = true;
+        }
+      }
+    }
+    return changed;
   }
 
   private isCeoControlPath(cwd: string): boolean {
@@ -158,6 +192,7 @@ export class WorkspaceStore {
         ws.projects[i] = {
           ...proj,
           id: nextId,
+          managerId: `${nextId}:explicit`,
           agents: proj.agents.map((a) => ({ ...a, key: `${nextId}:${a.role}` })),
         };
         seen.add(nextId);
@@ -198,6 +233,8 @@ export class WorkspaceStore {
               id: projId,
               name: `${name} 项目`,
               cwd,
+              creatorId: 'user',
+              managerId: `${projId}:explicit`,
               bugs: ['暂无'],
               tickets: ['已从历史会话目录恢复'],
               todos: ['继续推进'],
@@ -218,7 +255,7 @@ export class WorkspaceStore {
     return changed;
   }
 
-  private save(next: WorkspaceRegistry = this.registry): void {
+  save(next: WorkspaceRegistry = this.registry): void {
     this.registry = next;
     writeFileSync(this.registryPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
   }
@@ -239,6 +276,8 @@ export class WorkspaceStore {
           id: projId,
           name: `${input.name.trim() || '默认'} 项目`,
           cwd: input.cwd.trim(),
+          creatorId: 'user',
+          managerId: `${projId}:explicit`,
           bugs: ['暂无'],
           tickets: ['初始化工单'],
           todos: ['拆解首轮目标'],
@@ -264,6 +303,8 @@ export class WorkspaceStore {
         id: projId,
         name: name.trim() || `CEO 项目 ${this.registry.globalProjects.length + 1}`,
         cwd: ceoCwd,
+        creatorId: 'user',
+        managerId: `${projId}:ceo`,
         bugs: ['暂无'],
         tickets: ['待建档'],
         todos: ['待拆解'],
@@ -279,6 +320,8 @@ export class WorkspaceStore {
       id: projId,
       name: name.trim() || `项目 ${ws.projects.length + 1}`,
       cwd: ws.cwd,
+      creatorId: 'user',
+      managerId: `${projId}:explicit`,
       bugs: ['暂无'],
       tickets: ['待建档'],
       todos: ['待拆解'],
@@ -313,6 +356,31 @@ export class WorkspaceStore {
     return undefined;
   }
 
+  getAuthorityRolesForActor(actorId: string, projectId?: string): TaskAuthorityRole[] {
+    if (!actorId) return [];
+    if (actorId === 'user' || actorId === 'project_creator') return ['project_creator'];
+    if (actorId === 'admin' || actorId.endsWith(':ceo')) return ['admin', 'manager'];
+    const found = this.findAgent(actorId);
+    if (!found) return [];
+    if (found.agent.role === 'ceo') return ['admin', 'manager'];
+    if ((!projectId || found.project.id === projectId) && found.agent.role === 'explicit') {
+      return ['manager'];
+    }
+    return ['executor'];
+  }
+
+  filterTasksForProject<T extends { readonly projectId?: string; readonly agentKey?: string }>(
+    projId: string,
+    tasks: readonly T[],
+  ): T[] {
+    const isDefaultGlobal = this.registry.globalProjects[0]?.id === projId;
+    return tasks.filter((t) => {
+      if (t.projectId) return t.projectId === projId;
+      if (t.agentKey) return t.agentKey.startsWith(`${projId}:`);
+      return isDefaultGlobal;
+    });
+  }
+
   setAgentRuntime(agentKey: string, action: 'activate' | 'sleep'): AgentInstanceState {
     const found = this.findAgent(agentKey);
     if (!found) throw new Error(`unknown agent: ${agentKey}`);
@@ -331,13 +399,91 @@ export class WorkspaceStore {
     return found.agent;
   }
 
-  getProjectOverview(projId: string, tasks: readonly { status: string }[]): {
+  projectMemoryPath(projId: string): string {
+    const project = this.findProject(projId);
+    const isGlobal = this.registry.globalProjects.some((p) => p.id === projId);
+    const projKey = isGlobal || !project ? `global-${projId}` : `${toProjectKey(project.cwd)}-${projId}`;
+    return join(this.dataRoot, 'sessions', projKey, 'memory', 'project-memories.jsonl');
+  }
+
+  commitProjectDefaultMemory(input: {
+    readonly projectId: string;
+    readonly category?: string;
+    readonly title: string;
+    readonly content: string;
+    readonly sourceTaskId?: string;
+  }): ProjectMemoryRecord {
+    return commitProjectDefaultMemoryOp(this.store, this.projectMemoryPath(input.projectId), input);
+  }
+
+  listProjectMemories(projId: string, limit = 100): ProjectMemoryRecord[] {
+    return listProjectMemoriesOp(this.store, this.projectMemoryPath(projId), limit);
+  }
+
+  proposeMemoryApproval(input: {
+    readonly projectId: string;
+    readonly category?: string;
+    readonly title: string;
+    readonly content: string;
+    readonly sourceTaskId?: string;
+    readonly createdBy: string;
+  }): MemoryCandidate {
+    const proj = this.findProject(input.projectId);
+    return proposeMemoryCandidateOp(this.store, {
+      ...input,
+      projectName: proj?.name ?? input.projectId,
+    });
+  }
+
+  listPendingMemoryApprovals(projectId?: string): MemoryCandidate[] {
+    return listMemoryCandidatesOp(this.store, { projectId, status: 'pending' });
+  }
+
+  listGroupedPendingMemories(projectId?: string): GroupedPendingMemoryView[] {
+    return groupPendingMemoriesByProjectAndCategory(this.listPendingMemoryApprovals(projectId));
+  }
+
+  approveMemoryCandidate(candidateId: string): { readonly candidate: MemoryCandidate; readonly record: ProjectMemoryRecord } {
+    return approveMemoryCandidateOp(this.store, (projId) => this.projectMemoryPath(projId), candidateId);
+  }
+
+  removeMemoryCandidate(candidateId: string): MemoryCandidate {
+    return removeMemoryCandidateOp(this.store, candidateId);
+  }
+
+  getProjectOverview(
+    projId: string,
+    allTasks: readonly {
+      readonly taskId: string;
+      readonly title: string;
+      readonly status: string;
+      readonly projectId?: string;
+      readonly agentKey?: string;
+      readonly currentOwner?: string;
+      readonly stage?: string;
+      readonly semanticStage?: string;
+    }[],
+  ): {
     readonly project: ProjectNode;
     readonly worktrees: readonly string[];
-    readonly stats: { readonly total: number; readonly succeeded: number; readonly failed: number; readonly activeAgents: number };
+    readonly tasks: typeof allTasks;
+    readonly memories: readonly ProjectMemoryRecord[];
+    readonly pendingMemories: readonly GroupedPendingMemoryView[];
+    readonly stats: {
+      readonly total: number;
+      readonly running: number;
+      readonly waitingOrReview: number;
+      readonly succeeded: number;
+      readonly failed: number;
+      readonly activeAgents: number;
+      readonly pendingApprovals: number;
+    };
   } {
     const project = this.findProject(projId);
     if (!project) throw new Error(`unknown project: ${projId}`);
+    const projectTasks = this.filterTasksForProject(projId, allTasks);
+    const pendingList = this.listPendingMemoryApprovals(projId);
+    const pendingGrouped = groupPendingMemoriesByProjectAndCategory(pendingList);
     let worktrees: string[] = ['main'];
     if (existsSync(join(project.cwd, '.git'))) {
       try {
@@ -350,11 +496,17 @@ export class WorkspaceStore {
     return {
       project,
       worktrees,
+      tasks: projectTasks,
+      memories: this.listProjectMemories(projId, 50),
+      pendingMemories: pendingGrouped,
       stats: {
-        total: tasks.length,
-        succeeded: tasks.filter((t) => t.status === 'succeeded').length,
-        failed: tasks.filter((t) => t.status === 'failed' || t.status === 'blocked').length,
+        total: projectTasks.length,
+        running: projectTasks.filter((t) => t.status === 'running' || t.status === 'queued').length,
+        waitingOrReview: projectTasks.filter((t) => t.status === 'waiting' || t.status === 'ready_for_review').length,
+        succeeded: projectTasks.filter((t) => t.status === 'succeeded').length,
+        failed: projectTasks.filter((t) => t.status === 'failed' || t.status === 'blocked').length,
         activeAgents: project.agents.filter((a) => a.live).length,
+        pendingApprovals: pendingList.length,
       },
     };
   }
@@ -459,6 +611,29 @@ export class WorkspaceStore {
   }
 
   readInbox(agentKey: string, limit = 50): unknown[] {
-    return this.store.tail(this.inboxPath(agentKey), limit);
+    const entries = this.store.tail(this.inboxPath(agentKey), limit);
+    const found = this.findAgent(agentKey);
+    // Surface unapproved pending memories continuously in user-facing CEO / Explicit inboxes.
+    if (found && (found.agent.role === 'ceo' || found.agent.role === 'explicit')) {
+      const scopeProjId = found.agent.role === 'ceo' ? undefined : found.project.id;
+      const pending = this.listPendingMemoryApprovals(scopeProjId);
+      const syntheticPending = pending.map((m) => ({
+        seq: 0,
+        ts: m.createdAt,
+        kind: 'memory.pending_approval',
+        data: {
+          candidateId: m.candidateId,
+          projectId: m.projectId,
+          projectName: m.projectName,
+          category: m.category,
+          title: m.title,
+          content: m.content,
+          sourceTaskId: m.sourceTaskId,
+          status: m.status,
+        },
+      }));
+      return [...syntheticPending, ...entries];
+    }
+    return entries;
   }
 }

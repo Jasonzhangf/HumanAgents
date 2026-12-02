@@ -1,13 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { composeAgentSystemPrompt, MAX_CONCURRENT_IMPLICIT_SLOTS, ROLE_CONFIG_TABLE, resolveErrorDisposition, SHARED_AGENT_BASE_PROMPT } from './config-table.js';
+import {
+  AGENT_TEMPLATE_TABLE,
+  composeAgentSystemPrompt,
+  MAX_CONCURRENT_IMPLICIT_SLOTS,
+  ROLE_CONFIG_TABLE,
+  resolveErrorDisposition,
+  SHARED_AGENT_BASE_PROMPT,
+  type ConsoleAgentRole,
+} from './config-table.js';
 import { JsonlStore } from './jsonl-store.js';
-import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { anthropicCodecOp } from './operators/anthropic-codec.js';
 import { commitCheckpoint } from './operators/checkpoint-op.js';
+import { ackAgentMessage, readAgentInbox, sendAgentMessage } from './operators/comm-ops.js';
+import { intakeOp, type ExplicitIntakeDecision } from './operators/intake-op.js';
 import { analyzeTaskBlocker, buildTaskContract } from './operators/pm-op.js';
 import { responsesCodecOp } from './operators/responses-codec.js';
 import { runWithRetry } from './operators/retry-op.js';
+import {
+  canActorCloseTask,
+  taskAcquireLeaseOp,
+  taskCloseOp,
+  taskCreateOp,
+  taskHandoffOp,
+  taskUpdateOp,
+} from './operators/task-ops.js';
 import { CORE_TOOL_DEFINITIONS, normalizeToolName, runToolOperator } from './operators/tool-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
 import { ResourceScope } from './resource-scope.js';
@@ -15,20 +32,28 @@ import { WorkspaceStore } from './workspace-store.js';
 import type {
   BrainRole,
   CheckpointData,
-  FailedAttemptMemory,
   JournalEntry,
+  MemoryCandidate,
   ModelEndpointConfig,
   ModelEvent,
   ModelMessage,
   ModelRequest,
   OperatorContext,
+  PendingAskOption,
+  PendingAskQuestion,
+  ProjectMemoryRecord,
   SandboxConfig,
+  TaskAuthorityRole,
   TaskSnapshot,
+  TaskStage,
   TaskStatus,
   ToolCall,
   ToolCategory,
+  ToolDefinition,
+  ToolResult,
   ToolSemantic,
 } from './types.js';
+import type { GroupedPendingMemoryView } from './operators/memory-ops.js';
 
 export type ModelStreamer = (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 
@@ -40,18 +65,40 @@ export interface TaskRunnerOptions {
   readonly retryBaseDelayMs?: number;
   readonly sandbox?: SandboxConfig;
   readonly modelStreamer?: ModelStreamer;
+  readonly autoCreatorReview?: boolean;
 }
 
 export type TaskListener = (entry: JournalEntry) => void;
 export type GlobalEventListener = (evt: { readonly taskId?: string; readonly entry: JournalEntry; readonly semanticStage?: string }) => void;
 
-export function toSemanticStage(status: TaskStatus, phase?: 'model' | 'tool'): string {
+export function toSemanticStage(status: TaskStatus, phase?: 'model' | 'tool', stage?: TaskStage): string {
+  if (status === 'ready_for_review' || stage === 'ready_for_review') return '待创建者验收';
   if (status === 'created' || status === 'queued') return '已入队等待执行';
   if (status === 'running') return phase === 'tool' ? '执行工具等待结果' : '发出请求等待响应';
-  if (status === 'waiting') return '等待补充信息';
+  if (status === 'waiting' || stage === 'waiting_user') return '等待补充信息';
+  if (status === 'blocked' || stage === 'blocked_escalated') return '受阻待显式协调';
   if (status === 'stopped') return '已收拢停止';
   if (status === 'succeeded') return '已完成';
-  return '执行受阻';
+  return '执行失败';
+}
+
+export interface AgentTurnRunOptions {
+  readonly agentKey?: string;
+  readonly role: ConsoleAgentRole;
+  readonly endpoint: ModelEndpointConfig;
+  readonly systemPrompt: string;
+  readonly initialMessages: readonly ModelMessage[];
+  readonly allowedTools: readonly string[];
+  readonly workspaceRoot: string;
+  readonly taskId?: string;
+  readonly projectId?: string;
+  readonly maxToolRounds?: number;
+  readonly scope: ResourceScope;
+  readonly phaseSink?: (phase: 'model' | 'tool') => void;
+  readonly onAskUser?: (call: ToolCall, ask: PendingAskQuestion) => Promise<void> | void;
+  readonly onTurnEnd?: (call: ToolCall, finalText: string) => Promise<void> | void;
+  readonly onFinalTextWithoutTools?: (finalText: string) => Promise<void> | void;
+  readonly onSandboxApprovalRequired?: (call: ToolCall, pendingPath: string) => Promise<void> | void;
 }
 
 export class TaskRunner {
@@ -64,7 +111,10 @@ export class TaskRunner {
   private readonly globalListeners = new Set<GlobalEventListener>();
   private readonly queue: string[] = [];
   private readonly active = new Set<string>();
+  private readonly patrolRunning = new Set<string>();
+  private readonly memoryRunning = new Set<string>();
   private readonly maxConcurrent: number;
+  private readonly autoCreatorReview: boolean;
   private readonly startedAt = Date.now();
   private readonly chatFilePath: string;
 
@@ -73,34 +123,103 @@ export class TaskRunner {
     this.workspaces = new WorkspaceStore(options.dataRoot, options.workspaceRoot, this.store);
     this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
+    this.autoCreatorReview = options.autoCreatorReview !== false;
+    this.recoverInterruptedTasks();
+  }
+
+  /**
+   * Deterministic startup recovery from persistent CAS lock + resumeCheckpointId:
+   * - Tasks interrupted mid-execution (`activeLease` present or `running`/`queued` while non-closed)
+   *   reclaim their lease (`ownerEpoch + 1`) under the persisted `currentOwner` and resume from `resumeCheckpointId`.
+   * - Tasks in `waiting_user` preserve `currentOwner = 'user'` + `pendingAsk` without invoking any model.
+   * - Tasks in `ready_for_review` wake their `creatorId` to complete verification and closure.
+   */
+  private recoverInterruptedTasks(): void {
+    const pendingReviews: string[] = [];
     for (const taskId of this.store.listTaskIds()) {
-      const snap = this.store.rebuildTaskSnapshot(taskId);
-      if (snap) {
-        this.tasks.set(taskId, snap);
-        if (snap.status === 'queued' || snap.status === 'running') {
-          this.queue.push(taskId);
+      let snap = this.store.rebuildTaskSnapshot(taskId);
+      if (!snap) continue;
+      const needsExecutionRecovery =
+        snap.stage !== 'closed' &&
+        snap.status !== 'waiting' &&
+        snap.status !== 'ready_for_review' &&
+        snap.status !== 'stopped' &&
+        snap.status !== 'succeeded' &&
+        snap.status !== 'failed' &&
+        (snap.activeLease !== undefined || snap.status === 'running' || snap.status === 'queued');
+
+      if (needsExecutionRecovery) {
+        const crashedSideEffects = this.collectUncleanTurnTools(taskId, snap.resumeCheckpointId);
+        if (crashedSideEffects.length > 0) {
+          this.store.append(this.store.journalPath(taskId), 'recovery.interrupted_turn', {
+            fromCheckpointId: snap.resumeCheckpointId ?? null,
+            previousOwner: snap.currentOwner ?? snap.agentKey ?? null,
+            completedToolsBeforeCrash: crashedSideEffects,
+          });
         }
+        const holder = snap.currentOwner && snap.currentOwner !== 'user'
+          ? snap.currentOwner
+          : (snap.agentKey ?? 'gp-mvp:ceo');
+        const recovered = taskAcquireLeaseOp(this.store, {
+          taskId,
+          holder,
+          expectedEpoch: snap.ownerEpoch,
+          recovered: true,
+        });
+        snap = recovered.snapshot;
+        this.tasks.set(taskId, snap);
+        if (!this.queue.includes(taskId)) this.queue.push(taskId);
+        continue;
+      }
+
+      this.tasks.set(taskId, snap);
+      if (snap.status === 'ready_for_review' && this.autoCreatorReview && snap.creatorId) {
+        pendingReviews.push(taskId);
       }
     }
     if (this.queue.length > 0) {
       queueMicrotask(() => this.drainQueue());
     }
+    for (const reviewTaskId of pendingReviews) {
+      queueMicrotask(() => {
+        void this.runCreatorReviewAndClose(reviewTaskId);
+      });
+    }
+  }
+
+  private collectUncleanTurnTools(taskId: string, resumeCheckpointId?: string): string[] {
+    const journal = this.store.replay(this.store.journalPath(taskId));
+    let startIdx = 0;
+    if (resumeCheckpointId) {
+      const idx = journal.findIndex(
+        (e) => e.kind === 'checkpoint' && (e.data as { checkpointId?: string }).checkpointId === resumeCheckpointId,
+      );
+      if (idx >= 0) startIdx = idx + 1;
+    }
+    const tools: string[] = [];
+    for (const entry of journal.slice(startIdx)) {
+      if (entry.kind === 'tool.result' && entry.data.ok === true && typeof entry.data.name === 'string') {
+        tools.push(entry.data.name);
+      }
+    }
+    return tools;
   }
 
   getSemanticStage(taskId: string): string {
     const snap = this.tasks.get(taskId);
-    return snap ? toSemanticStage(snap.status, this.phases.get(taskId)) : '未知状态';
+    return snap ? toSemanticStage(snap.status, this.phases.get(taskId), snap.stage) : '未知状态';
   }
 
-  listTasks(): Array<TaskSnapshot & { readonly semanticStage: string }> {
-    return [...this.tasks.values()]
+  listTasks(projectId?: string): Array<TaskSnapshot & { readonly semanticStage: string }> {
+    const all = [...this.tasks.values()]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((t) => ({ ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId)) }));
+      .map((t) => ({ ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId), t.stage) }));
+    return projectId ? this.workspaces.filterTasksForProject(projectId, all) : all;
   }
 
   getTask(taskId: string): (TaskSnapshot & { readonly semanticStage: string }) | undefined {
     const t = this.tasks.get(taskId);
-    return t ? { ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId)) } : undefined;
+    return t ? { ...t, semanticStage: toSemanticStage(t.status, this.phases.get(t.taskId), t.stage) } : undefined;
   }
 
   getLatestCheckpoint(taskId: string): CheckpointData | undefined {
@@ -113,132 +232,179 @@ export class TaskRunner {
     readonly role: string;
     readonly bytes: number;
     readonly summary: string;
-    readonly content: string;
   }> {
     const snap = this.tasks.get(taskId);
     if (!snap) return [];
-    const msgs = this.buildModelContext(taskId, snap);
-    const sysContent = msgs[0]?.content ?? '';
-    const ckptSummary = (snap.checkpoints ?? []).map((c) => `[${c.checkpointId}] (${c.outcome}): ${c.compressed?.summary ?? c.summary}`).join('\n');
-    const failSummary = (snap.failedAttempts ?? []).map((f) => `[${f.checkpointId}] ${f.reason}: ${f.summary}`).join('\n');
-    const liveMsgs = msgs.slice(2);
-    const liveContent = liveMsgs.map((m) => `${m.role}: ${m.content || JSON.stringify(m.toolCalls ?? [])}`).join('\n');
+    const ckptCount = snap.checkpoints?.length ?? (snap.checkpoint ? 1 : 0);
+    const failedCount = snap.failedAttempts?.length ?? 0;
+    const journal = this.readJournal(taskId);
+    const liveEntries = journal.filter((e) => e.kind === 'tool.call' || e.kind === 'tool.result' || e.kind === 'model.text');
+    const ownerInfo = `owner=${snap.currentOwner ?? snap.agentKey ?? 'none'} epoch=${snap.ownerEpoch ?? 0} stage=${snap.stage ?? snap.status}`;
     const layers = [
       {
         order: 1,
-        layer: '系统与任务合同层',
+        layer: '系统与角色提示词层 (Shared Agent Base)',
         role: 'system',
-        summary: snap.contract ? `合同 ${snap.contract.contractId} · ${snap.contract.title}` : `任务指令 · ${snap.title}`,
-        content: sysContent,
+        text: SHARED_AGENT_BASE_PROMPT,
+        summary: `共享推理骨架 + 角色定制 (${snap.agentKey ?? 'execution'})`,
       },
       {
         order: 2,
-        layer: '已提交 Checkpoints 压缩层',
-        role: 'checkpoint',
-        summary: `${snap.checkpoints?.length ?? 0} 个检查点`,
-        content: ckptSummary || '（暂无已提交检查点）',
+        layer: '任务合同与持久化责任锁层 (CAS Ledger)',
+        role: 'system',
+        text: `${JSON.stringify(snap.contract ?? { directive: snap.directive })}\n${ownerInfo}`,
+        summary: `${snap.contract ? `${snap.contract.contractId}: ${snap.contract.title}` : snap.title} [${ownerInfo}]`,
       },
       {
         order: 3,
-        layer: '失败尝试记忆层',
-        role: 'failed_attempt',
-        summary: `${snap.failedAttempts?.length ?? 0} 条失败尝试记忆`,
-        content: failSummary || '（暂无失败回退记忆）',
+        layer: '已提交检查点摘要层 (Committed Checkpoints)',
+        role: 'system',
+        text: JSON.stringify(snap.checkpoints ?? []),
+        summary: `共 ${ckptCount} 个已提交检查点 (断点=${snap.resumeCheckpointId ?? '初始'})`,
       },
       {
         order: 4,
-        layer: 'Live Turn 全工具历史层',
-        role: 'live_turn',
-        summary: `${liveMsgs.length} 条活动消息/工具调用`,
-        content: liveContent || '（当前轮次尚未产生工具调用）',
+        layer: '失败分支回退记忆层 (Failed Attempts)',
+        role: 'system',
+        text: JSON.stringify(snap.failedAttempts ?? []),
+        summary: `共 ${failedCount} 条失败分支避坑记忆`,
       },
       {
         order: 5,
-        layer: '当前会话请求层',
-        role: 'request',
-        summary: `当前指令：${snap.directive.slice(0, 60)}`,
-        content: snap.directive,
+        layer: '当前未完成轮完整流层 (Live Turn Stream)',
+        role: 'user',
+        text: JSON.stringify(liveEntries),
+        summary: `指令 + ${liveEntries.length} 条当轮工具/输出事件`,
       },
     ];
-    return layers.map((l) => ({ ...l, bytes: Buffer.from(l.content, 'utf8').length }));
+    return layers.map((l) => ({
+      order: l.order,
+      layer: l.layer,
+      role: l.role,
+      bytes: Buffer.from(l.text, 'utf8').length,
+      summary: l.summary,
+    }));
   }
 
   getDebugContextView(agentKey: string, taskId?: string): {
-    readonly staticSections: {
+    readonly persistent: {
       readonly systemPrompt: string;
-      readonly rolePrompt: string;
-      readonly tools: readonly { readonly name: string; readonly description: string }[];
+      readonly contractSummary: string;
+      readonly checkpoints: readonly {
+        readonly checkpointId: string;
+        readonly outcome: string;
+        readonly summary: string;
+        readonly purpose?: string;
+        readonly process?: string;
+        readonly result?: string;
+        readonly detailId?: string;
+      }[];
+      readonly failedAttempts: readonly {
+        readonly checkpointId: string;
+        readonly reason: string;
+        readonly summary: string;
+        readonly detailId?: string;
+      }[];
     };
-    readonly checkpoints: readonly CheckpointData[];
-    readonly failedAttempts: readonly FailedAttemptMemory[];
-    readonly liveTurn: readonly { readonly role: string; readonly content: string }[];
+    readonly dynamic: {
+      readonly activeTaskId: string | null;
+      readonly directive: string;
+      readonly semanticStage: string;
+      readonly currentOwner: string | null;
+      readonly ownerEpoch: number;
+      readonly liveStepCount: number;
+    };
   } {
-    const boundAgent = this.workspaces.findAgent(agentKey)?.agent;
-    const role = boundAgent?.role ?? 'implicit';
-    const roleCfg = ROLE_CONFIG_TABLE.execution;
-    const allowedTools = boundAgent ? boundAgent.allowedTools : roleCfg.allowedTools;
-    const tools = CORE_TOOL_DEFINITIONS
-      .filter((t) => allowedTools.includes(t.name) || allowedTools.includes(normalizeToolName(t.name)))
-      .map((t) => ({ name: t.name, description: t.description }));
-    const rolePrompt = composeAgentSystemPrompt(role, 'execution');
-    const snap = taskId ? this.tasks.get(taskId) : undefined;
-    const liveMsgs = snap ? this.buildModelContext(snap.taskId, snap).slice(2).map((m) => ({
-      role: m.role,
-      content: m.content || JSON.stringify(m.toolCalls ?? []),
-    })) : [];
+    const found = this.workspaces.findAgent(agentKey);
+    const role = found?.agent.role ?? 'explicit';
+    const siblingImplicit = agentKey.endsWith(':explicit') ? agentKey.replace(/:explicit$/, ':implicit') : undefined;
+    const candidateTasks = this.listTasks(found?.project.id).filter(
+      (t) => t.agentKey === agentKey || t.creatorId === agentKey || (siblingImplicit && t.agentKey === siblingImplicit),
+    );
+    const snap = (taskId ? this.tasks.get(taskId) : undefined) ?? candidateTasks[0];
+    const sysPrompt = composeAgentSystemPrompt(role, 'execution', this.buildSessionCheckpointSummary(agentKey, snap?.taskId));
+    const ckpts = (snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : [])).map((c) => ({
+      checkpointId: c.checkpointId,
+      outcome: c.outcome,
+      summary: c.compressed?.summary ?? c.summary,
+      ...(c.compressed?.purpose ? { purpose: c.compressed.purpose } : {}),
+      ...(c.compressed?.process ? { process: c.compressed.process } : {}),
+      ...(c.compressed?.result ? { result: c.compressed.result } : {}),
+      ...(c.detailRef?.detailId ? { detailId: c.detailRef.detailId } : {}),
+    }));
+    const failed = (snap?.failedAttempts ?? []).map((f) => ({
+      checkpointId: f.checkpointId,
+      reason: f.reason,
+      summary: f.summary,
+      ...(f.detailRef?.detailId ? { detailId: f.detailRef.detailId } : {}),
+    }));
+    const steps = snap ? this.getTaskSteps(snap.taskId) : [];
     return {
-      staticSections: {
-        systemPrompt: SHARED_AGENT_BASE_PROMPT,
-        rolePrompt,
-        tools,
+      persistent: {
+        systemPrompt: sysPrompt,
+        contractSummary: snap?.contract ? `${snap.contract.contractId} · ${snap.contract.title}` : (snap?.title ?? '（当前无挂载任务合同）'),
+        checkpoints: ckpts,
+        failedAttempts: failed,
       },
-      checkpoints: snap?.checkpoints ?? (snap?.checkpoint ? [snap.checkpoint] : []),
-      failedAttempts: snap?.failedAttempts ?? [],
-      liveTurn: liveMsgs,
+      dynamic: {
+        activeTaskId: snap?.taskId ?? null,
+        directive: snap?.directive ?? '',
+        semanticStage: snap ? this.getSemanticStage(snap.taskId) : '空闲待命',
+        currentOwner: snap?.currentOwner ?? null,
+        ownerEpoch: snap?.ownerEpoch ?? 0,
+        liveStepCount: steps.length,
+      },
     };
   }
 
   async releaseTaskResources(taskId: string): Promise<void> {
     const scope = this.scopes.get(taskId);
     if (scope) {
-      await scope.abortAndDispose('pm-release');
       this.scopes.delete(taskId);
+      await scope.abortAndDispose('released');
     }
-    this.emit(taskId, 'pm.resource_released', { ts: new Date().toISOString() });
+    this.active.delete(taskId);
+    this.phases.delete(taskId);
   }
 
   status(): {
     readonly ok: true;
+    readonly uptimeMs: number;
     readonly activeCount: number;
     readonly queuedCount: number;
     readonly maxConcurrent: number;
-    readonly uptimeMs: number;
-    readonly tasks: readonly (TaskSnapshot & { readonly semanticStage: string })[];
+    readonly patrolActiveCount: number;
+    readonly pendingMemoryApprovals: number;
+    readonly tasks: Array<TaskSnapshot & { readonly semanticStage: string }>;
+    readonly totalTasks: number;
   } {
     return {
       ok: true,
+      uptimeMs: Date.now() - this.startedAt,
       activeCount: this.active.size,
       queuedCount: this.queue.length,
       maxConcurrent: this.maxConcurrent,
-      uptimeMs: Date.now() - this.startedAt,
+      patrolActiveCount: this.patrolRunning.size,
+      pendingMemoryApprovals: this.workspaces.listPendingMemoryApprovals().length,
       tasks: this.listTasks(),
+      totalTasks: this.tasks.size,
     };
   }
 
   private sessionFilePath(agentKey?: string): string {
-    if (!agentKey) return this.chatFilePath;
-    return this.workspaces.sessionPath(agentKey);
+    return agentKey ? this.workspaces.sessionPath(agentKey) : this.chatFilePath;
   }
 
   private agentDebugTracePath(agentKey?: string): string {
-    return join(dirname(this.sessionFilePath(agentKey)), 'debug-requests.jsonl');
+    const safe = (agentKey ?? 'main').replace(/[^a-zA-Z0-9._-]/g, '_');
+    return join(this.options.dataRoot, 'debug', `${safe}.trace.jsonl`);
   }
 
   removeSessionMessage(agentKey: string | undefined, seq: number): JournalEntry[] {
-    const path = this.sessionFilePath(agentKey);
-    const next = this.store.replay(path).filter((e) => e.seq !== seq);
-    this.store.replace(path, next);
-    return next;
+    const file = this.sessionFilePath(agentKey);
+    const kept = this.store.replay(file).filter((e) => e.seq !== seq);
+    this.store.replace(file, kept);
+    return kept;
   }
 
   forkSessionAt(agentKey: string, seq: number): { readonly forkId: string; readonly agentKey: string; readonly messages: JournalEntry[] } {
@@ -262,16 +428,14 @@ export class TaskRunner {
   }
 
   async rerunSessionFrom(agentKey: string | undefined, seq: number, overrideText?: string): Promise<unknown> {
-    const path = this.sessionFilePath(agentKey);
-    const all = this.store.replay(path);
-    const target = all.find((e) => e.seq === seq && e.data?.role === 'user');
-    if (!target || typeof target.data?.content !== 'string') {
-      throw new Error(`user message seq=${seq} not found`);
-    }
-    const nextText = overrideText && overrideText.trim() ? overrideText.trim() : target.data.content;
-    const kept = all.filter((e) => e.seq < seq);
-    this.store.replace(path, kept);
-    return this.receiveExplicitInput(nextText, { agentKey });
+    const file = this.sessionFilePath(agentKey);
+    const entries = this.store.replay(file);
+    const target = entries.find((e) => e.seq === seq);
+    const inputText = overrideText?.trim() || (typeof target?.data?.content === 'string' ? target.data.content : '');
+    if (!inputText) throw new Error(`no message content at seq ${seq}`);
+    const kept = entries.filter((e) => e.seq < seq);
+    this.store.replace(file, kept);
+    return this.receiveExplicitInput(inputText, { agentKey });
   }
 
   getAgentDebugRequests(agentKey?: string, limit = 30): JournalEntry[] {
@@ -288,9 +452,75 @@ export class TaskRunner {
     extra?: Record<string, unknown>,
     agentKey?: string,
   ): JournalEntry {
-    const entry = this.store.append(this.sessionFilePath(agentKey), 'chat.message', { role, content, ...extra });
+    const entry = this.store.append(this.sessionFilePath(agentKey), 'chat.message', {
+      role,
+      content,
+      ...(agentKey ? { agentKey } : {}),
+      ...extra,
+    });
     for (const listener of this.globalListeners) listener({ entry });
     return entry;
+  }
+
+  /**
+   * Standard Explicit Agent user-reply comprehension & translation before handing back to Implicit Agent.
+   */
+  private async comprehendUserReplyViaExplicit(input: {
+    readonly snap: TaskSnapshot;
+    readonly userReply: string;
+    readonly explicitKey?: string;
+  }): Promise<string> {
+    const raw = input.userReply.trim();
+    if (!raw) return raw;
+    // Match option ID if user selected a structured option ID
+    const matchedOpt = input.snap.pendingAsk?.options?.find((o) => o.id === raw || o.label === raw);
+    const normalizedUserText = matchedOpt
+      ? `${matchedOpt.label}${matchedOpt.description ? `（${matchedOpt.description}）` : ''}`
+      : raw;
+
+    const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
+    const role: ConsoleAgentRole = input.explicitKey
+      ? (this.workspaces.findAgent(input.explicitKey)?.agent.role ?? 'explicit')
+      : 'explicit';
+    const sysPrompt = composeAgentSystemPrompt(
+      role,
+      'execution',
+      '[EXPLICIT_REPLY_COMPREHENSION]\n理解用户针对等待问题的回答，提炼为清晰、无歧义的执行补充指令，直接输出提炼后的指令正文（不要多余客套）。',
+    );
+    const promptBody = [
+      `任务ID: ${input.snap.taskId}`,
+      `原定目标: ${input.snap.directive}`,
+      `待答问题: ${input.snap.waitingQuestion ?? input.snap.pendingAsk?.question ?? '请补充信息'}`,
+      `用户原始回答：${normalizedUserText}`,
+    ].join('\n');
+
+    try {
+      const scope = new ResourceScope();
+      let translated = '';
+      await this.runAgentTurn({
+        agentKey: input.explicitKey,
+        role,
+        endpoint,
+        systemPrompt: sysPrompt,
+        initialMessages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: promptBody },
+        ],
+        allowedTools: [],
+        workspaceRoot: input.snap.workspaceCwd ?? this.options.workspaceRoot,
+        taskId: input.snap.taskId,
+        projectId: input.snap.projectId,
+        maxToolRounds: 1,
+        scope,
+        onFinalTextWithoutTools: (txt) => {
+          translated = txt.trim();
+        },
+      });
+      await scope.dispose();
+      return translated || normalizedUserText;
+    } catch {
+      return normalizedUserText;
+    }
   }
 
   async receiveExplicitInput(
@@ -304,22 +534,49 @@ export class TaskRunner {
     const interactionId = `interaction-${randomUUID().slice(0, 8)}`;
     const agentKey = options?.agentKey;
     let workspaceCwd: string | undefined;
+    let projectId: string | undefined;
+    let managerId: string | undefined;
     if (agentKey) {
       const found = this.workspaces.findAgent(agentKey);
       if (found) {
         if (!found.agent.live) this.workspaces.setAgentRuntime(agentKey, 'activate');
         workspaceCwd = found.project.cwd;
+        projectId = found.project.id;
+        managerId = found.project.managerId;
       }
     }
     const priorHistory = this.readChatHistory(12, agentKey);
     this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
 
-    if (options?.taskId && this.tasks.get(options.taskId)?.status === 'waiting') {
-      const task = this.appendInput(options.taskId, text);
-      this.appendChat('system', `已将补充信息回传任务 ${options.taskId} 继续执行`, { taskId: options.taskId }, agentKey);
+    // Waiting-user task: Explicit Agent comprehends user reply first, then atomically hands back to executor!
+    const waitingTarget =
+      (options?.taskId ? this.tasks.get(options.taskId) : undefined) ??
+      (agentKey
+        ? [...this.tasks.values()].find(
+            (t) => t.status === 'waiting' && (t.proxyAgent === agentKey || t.creatorId === agentKey || t.agentKey === agentKey),
+          )
+        : undefined);
+
+    if (waitingTarget && waitingTarget.status === 'waiting') {
+      const proxyExplicit = waitingTarget.proxyAgent ?? agentKey ?? waitingTarget.creatorId ?? 'explicit';
+      const comprehended = await this.comprehendUserReplyViaExplicit({
+        snap: waitingTarget,
+        userReply: text,
+        explicitKey: agentKey ?? waitingTarget.proxyAgent,
+      });
+      const task = this.appendInput(waitingTarget.taskId, comprehended, {
+        rawUserText: text,
+        comprehendedBy: proxyExplicit,
+      });
+      this.appendChat(
+        'system',
+        `显式 Agent 已理解补充说明并移交任务 ${waitingTarget.taskId} 继续执行：${comprehended}`,
+        { taskId: waitingTarget.taskId },
+        agentKey,
+      );
       return {
         interactionId,
-        decision: { kind: 'resumed', taskId: options.taskId },
+        decision: { kind: 'resumed', taskId: waitingTarget.taskId },
         task: { ...task, semanticStage: this.getSemanticStage(task.taskId) },
       };
     }
@@ -340,20 +597,20 @@ export class TaskRunner {
     const agentRole = agentKey ? (this.workspaces.findAgent(agentKey)?.agent.role ?? 'explicit') : 'explicit';
     const sessionCkpts = this.buildSessionCheckpointSummary(agentKey);
     const intakePrompt = composeAgentSystemPrompt(agentRole, 'intake', sessionCkpts);
-    const historyMessages = priorHistory
-      .flatMap((e) => {
-        if ((e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string') {
-          return [{ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }];
-        }
-        if (e.data?.role === 'system' && typeof e.data?.inheritedContext === 'string' && e.data.inheritedContext.trim()) {
-          return [{ role: 'assistant' as const, content: `[分叉继承上下文]\n${e.data.inheritedContext}` }];
-        }
-        return [];
-      });
+    const historyMessages = priorHistory.flatMap((e) => {
+      if ((e.data?.role === 'user' || e.data?.role === 'assistant') && typeof e.data?.content === 'string') {
+        return [{ role: e.data.role as 'user' | 'assistant', content: String(e.data.content) }];
+      }
+      if (e.data?.role === 'system' && typeof e.data?.inheritedContext === 'string' && e.data.inheritedContext.trim()) {
+        return [{ role: 'assistant' as const, content: `[分叉继承上下文]\n${e.data.inheritedContext}` }];
+      }
+      return [];
+    });
+
     const decision = await runWithRetry(
       async () => {
         try {
-          const decision = await intakeOp({
+          const d = await intakeOp({
             text,
             endpoint,
             systemPrompt: intakePrompt,
@@ -370,9 +627,9 @@ export class TaskRunner {
               { order: 2, layer: '近期会话历史', role: 'history', content: historyMessages.map((m) => `${m.role}: ${m.content}`).join('\n') || '（无历史）' },
               { order: 3, layer: '当前用户输入', role: 'user', content: text },
             ],
-            response: JSON.stringify(decision, null, 2),
+            response: JSON.stringify(d, null, 2),
           });
-          return decision;
+          return d;
         } catch (err) {
           if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
             throw Object.assign(err, { retryable: true });
@@ -382,8 +639,10 @@ export class TaskRunner {
       },
       { maxRetries: 3, baseDelayMs: 500, signal: new AbortController().signal },
     );
+
     if (decision.kind === 'dispatch') {
       const contract = buildTaskContract({ title: decision.title, directive: decision.directive });
+      const creatorId = agentKey ?? 'gp-mvp:ceo';
       let execAgentKey = agentKey;
       if (agentKey && agentKey.endsWith(':explicit')) {
         const implicitKey = agentKey.replace(/:explicit$/, ':implicit');
@@ -391,33 +650,93 @@ export class TaskRunner {
         if (implicitFound) {
           if (!implicitFound.agent.live) this.workspaces.setAgentRuntime(implicitKey, 'activate');
           execAgentKey = implicitKey;
-          this.store.append(this.workspaces.inboxPath(implicitKey), 'comm.message', {
-            fromAgentKey: agentKey,
-            fromRole: 'explicit',
-            toAgentKey: implicitKey,
-            subject: `派发任务合同 ${contract.contractId}`,
-            body: decision.directive,
-          });
         }
       }
-      const created = this.createTask({ title: decision.title, directive: decision.directive, agentKey: execAgentKey, workspaceCwd, autoDispatch: false });
+      const created = this.createTask({
+        title: decision.title,
+        directive: decision.directive,
+        projectId: projectId ?? 'gp-mvp',
+        creatorId,
+        managerId,
+        initialOwner: execAgentKey ?? creatorId,
+        agentKey: execAgentKey,
+        workspaceCwd,
+        requiresCreatorClose: Boolean(execAgentKey && execAgentKey !== creatorId),
+        autoDispatch: false,
+      });
+      if (agentKey && execAgentKey && execAgentKey !== agentKey) {
+        sendAgentMessage({
+          store: this.store,
+          workspaces: this.workspaces,
+          fromAgentKey: agentKey,
+          toAgentKey: execAgentKey,
+          taskId: created.taskId,
+          kind: 'directive',
+          subject: `派发任务合同 ${contract.contractId}`,
+          body: decision.directive,
+        });
+      }
       this.emit(created.taskId, 'task.contract', contract as unknown as Record<string, unknown>);
       this.enqueue(created.taskId);
       const task = this.getTask(created.taskId)!;
-      const targetLabel = execAgentKey && execAgentKey !== agentKey ? '隐式 Agent' : '当前 Agent';
+      const targetLabel = execAgentKey && execAgentKey !== agentKey ? '隐式编排 Agent' : '当前 Agent';
       const queuedNote = activeTask ? '（当前有任务运行，已进入队列等待）' : '';
-      this.appendChat('system', `已建档任务合同 ${contract.contractId} 并派发至${targetLabel}执行：${task.title}${queuedNote}`, { taskId: task.taskId, contractId: contract.contractId }, agentKey);
+      this.appendChat(
+        'system',
+        `已建档任务合同 ${contract.contractId} 并原子绑定负责人至${targetLabel}执行：${task.title}${queuedNote}`,
+        { taskId: task.taskId, contractId: contract.contractId },
+        agentKey,
+      );
       return { interactionId, decision, task };
     }
+
     if (decision.kind === 'relay') {
-      const created = this.createTask({ title: text.slice(0, 60), directive: text, agentKey, workspaceCwd, autoDispatch: false });
-      this.emit(created.taskId, 'task.waiting', { question: decision.question });
+      const creatorId = agentKey ?? 'gp-mvp:ceo';
+      const created = this.createTask({
+        title: text.slice(0, 60),
+        directive: text,
+        projectId: projectId ?? 'gp-mvp',
+        creatorId,
+        managerId,
+        initialOwner: creatorId,
+        agentKey,
+        workspaceCwd,
+        autoDispatch: false,
+      });
+      const pendingAsk: PendingAskQuestion = {
+        questionId: `ask-${randomUUID().slice(0, 8)}`,
+        question: decision.question,
+        askedBy: creatorId,
+        ...(decision.options ? { options: decision.options } : {}),
+        allowCustomAnswer: true,
+        createdAt: new Date().toISOString(),
+      };
+      this.transitionToWaitingUser(created.taskId, pendingAsk, creatorId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('assistant', decision.question, { taskId: task.taskId }, agentKey);
+      this.appendChat('assistant', decision.question, { taskId: task.taskId, pendingAsk }, agentKey);
       return { interactionId, decision, task };
     }
+
     this.appendChat('assistant', decision.answer, undefined, agentKey);
     return { interactionId, decision };
+  }
+
+  private transitionToWaitingUser(taskId: string, pendingAsk: PendingAskQuestion, proxyAgent?: string): TaskSnapshot {
+    const current = this.tasks.get(taskId);
+    const { entry, snapshot } = this.store.casTaskTransition(taskId, current?.ownerEpoch, 'task.waiting', (snap) => ({
+      questionId: pendingAsk.questionId,
+      question: pendingAsk.question,
+      ...(pendingAsk.options ? { options: pendingAsk.options } : {}),
+      allowCustomAnswer: pendingAsk.allowCustomAnswer,
+      ...(pendingAsk.callId ? { callId: pendingAsk.callId } : {}),
+      ...(pendingAsk.pendingPath ? { pendingPath: pendingAsk.pendingPath } : {}),
+      proxyAgent: proxyAgent ?? snap?.creatorId ?? snap?.agentKey ?? 'explicit',
+      pendingAsk,
+      ...(snap?.resumeCheckpointId ? { resumeCheckpointId: snap.resumeCheckpointId } : {}),
+    }));
+    this.tasks.set(taskId, snapshot);
+    this.notifyTaskEntry(taskId, entry);
+    return snapshot;
   }
 
   subscribeAll(listener: GlobalEventListener): () => void {
@@ -433,10 +752,8 @@ export class TaskRunner {
 
   getTurnDetail(taskId: string, detailId: string): Record<string, unknown> | undefined {
     const entries = this.store.replay(this.store.tracePath(taskId));
-    const found = entries.find(
-      (e) => e.kind === 'turn.detail' && (e.data as { detailId?: string }).detailId === detailId,
-    );
-    return found ? (found.data as Record<string, unknown>) : undefined;
+    const found = entries.find((e) => e.kind === 'turn.detail' && (e.data as { detailId?: string }).detailId === detailId);
+    return found?.data as Record<string, unknown> | undefined;
   }
 
   getTaskSteps(taskId: string): Array<{
@@ -551,7 +868,6 @@ export class TaskRunner {
       }
     }
 
-    // If a tool.call in journal has no tool.completed yet, show it as actively running.
     if (snap?.status === 'running') {
       const lastCall = [...journal].reverse().find((j) => j.kind === 'tool.call');
       const hasResult = lastCall
@@ -603,21 +919,100 @@ export class TaskRunner {
     readonly taskId?: string;
     readonly title: string;
     readonly directive: string;
+    readonly projectId?: string;
+    readonly parentTaskId?: string;
+    readonly creatorId?: string;
+    readonly managerId?: string;
+    readonly initialOwner?: string;
     readonly agentKey?: string;
     readonly workspaceCwd?: string;
+    readonly requiresCreatorClose?: boolean;
     readonly autoDispatch?: boolean;
   }): TaskSnapshot {
-    const taskId = input.taskId ?? `task-${randomUUID().slice(0, 8)}`;
-    this.emit(taskId, 'task.created', {
+    const agentInfo = input.agentKey ? this.workspaces.findAgent(input.agentKey) : undefined;
+    const projectId = input.projectId ?? agentInfo?.project.id;
+    const snap = taskCreateOp(this.store, {
+      taskId: input.taskId,
       title: input.title,
       directive: input.directive,
-      ...(input.agentKey ? { agentKey: input.agentKey } : {}),
-      ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+      projectId,
+      parentTaskId: input.parentTaskId,
+      creatorId: input.creatorId,
+      managerId: input.managerId ?? agentInfo?.project.managerId,
+      initialOwner: input.initialOwner ?? input.agentKey,
+      agentKey: input.agentKey ?? input.initialOwner,
+      workspaceCwd: input.workspaceCwd ?? agentInfo?.project.cwd,
+      requiresCreatorClose: input.requiresCreatorClose,
     });
+    this.tasks.set(snap.taskId, snap);
+    const createdEntry = this.store.replay(this.store.journalPath(snap.taskId)).at(-1);
+    if (createdEntry) this.notifyTaskEntry(snap.taskId, createdEntry);
     if (input.autoDispatch !== false) {
-      this.enqueue(taskId);
+      this.enqueue(snap.taskId);
     }
-    return this.tasks.get(taskId)!;
+    return this.tasks.get(snap.taskId)!;
+  }
+
+  updateTaskProgress(input: {
+    readonly taskId: string;
+    readonly callerId: string;
+    readonly progressNote: string;
+    readonly stage?: Exclude<TaskStage, 'closed'>;
+  }): TaskSnapshot {
+    const snap = taskUpdateOp(this.store, input);
+    this.tasks.set(input.taskId, snap);
+    const last = this.store.replay(this.store.journalPath(input.taskId)).at(-1);
+    if (last) this.notifyTaskEntry(input.taskId, last);
+    return snap;
+  }
+
+  handoffTask(input: {
+    readonly taskId: string;
+    readonly fromActorId: string;
+    readonly toOwner: string;
+    readonly proxyAgent?: string;
+    readonly expectedEpoch?: number;
+    readonly stage: Exclude<TaskStage, 'closed'>;
+    readonly reason?: string;
+    readonly progressNote?: string;
+  }): TaskSnapshot {
+    const snap = taskHandoffOp(this.store, input);
+    this.tasks.set(input.taskId, snap);
+    const last = this.store.replay(this.store.journalPath(input.taskId)).at(-1);
+    if (last) this.notifyTaskEntry(input.taskId, last);
+    if ((input.stage === 'executing' || input.stage === 'dispatching') && input.toOwner !== 'user') {
+      this.enqueue(input.taskId);
+    } else if (input.stage === 'ready_for_review' && this.autoCreatorReview && snap.creatorId) {
+      void this.runCreatorReviewAndClose(input.taskId);
+    }
+    return snap;
+  }
+
+  closeTask(input: {
+    readonly taskId: string;
+    readonly callerId: string;
+    readonly callerRoles?: readonly TaskAuthorityRole[];
+    readonly expectedEpoch?: number;
+    readonly outcome?: 'succeeded' | 'stopped' | 'failed';
+    readonly summary?: string;
+  }): TaskSnapshot {
+    const existing = this.tasks.get(input.taskId) ?? this.store.rebuildTaskSnapshot(input.taskId);
+    if (!existing) throw new Error(`unknown task: ${input.taskId}`);
+    const inferredRoles = input.callerRoles ?? this.workspaces.getAuthorityRolesForActor(input.callerId, existing.projectId);
+    const snap = taskCloseOp(this.store, {
+      ...input,
+      callerRoles: inferredRoles,
+    });
+    this.tasks.set(input.taskId, snap);
+    const last = this.store.replay(this.store.journalPath(input.taskId)).at(-1);
+    if (last) this.notifyTaskEntry(input.taskId, last);
+    return snap;
+  }
+
+  canCloseTask(taskId: string, callerId: string): boolean {
+    const snap = this.tasks.get(taskId);
+    if (!snap) return false;
+    return canActorCloseTask(snap, callerId, this.workspaces.getAuthorityRolesForActor(callerId, snap.projectId));
   }
 
   enqueue(taskId: string): void {
@@ -629,15 +1024,37 @@ export class TaskRunner {
     this.drainQueue();
   }
 
-  appendInput(taskId: string, text: string): TaskSnapshot {
+  appendInput(
+    taskId: string,
+    text: string,
+    meta?: { readonly rawUserText?: string; readonly comprehendedBy?: string },
+  ): TaskSnapshot {
     const snap = this.tasks.get(taskId);
     if (!snap) throw new Error(`unknown task: ${taskId}`);
     const lastWaiting = [...this.readJournal(taskId)].reverse().find((e) => e.kind === 'task.waiting');
     const pendingPath = typeof lastWaiting?.data?.pendingPath === 'string' ? lastWaiting.data.pendingPath : undefined;
-    if (pendingPath && snap.agentKey && /^(允许|同意|yes|ok|y|approve|确认)/i.test(text.trim())) {
+    const rawCheck = meta?.rawUserText ?? text;
+    if (pendingPath && snap.agentKey && /^(允许|同意|yes|ok|y|approve|确认)/i.test(rawCheck.trim())) {
       this.workspaces.grantAllowedPath({ agentKey: snap.agentKey, path: pendingPath });
     }
-    this.emit(taskId, 'task.input', { text });
+    const targetExecOwner = snap.agentKey ?? (snap.currentOwner !== 'user' ? snap.currentOwner : undefined) ?? snap.creatorId ?? 'gp-mvp:ceo';
+    if (snap.currentOwner === 'user') {
+      taskHandoffOp(this.store, {
+        taskId,
+        fromActorId: meta?.comprehendedBy ?? snap.proxyAgent ?? 'user',
+        toOwner: targetExecOwner,
+        expectedEpoch: snap.ownerEpoch,
+        stage: 'executing',
+        reason: 'user_reply_comprehended',
+        progressNote: text,
+      });
+      this.refresh(taskId);
+    }
+    this.emit(taskId, 'task.input', {
+      text,
+      ...(meta?.rawUserText ? { rawUserText: meta.rawUserText } : {}),
+      ...(meta?.comprehendedBy ? { comprehendedBy: meta.comprehendedBy } : {}),
+    });
     if (!this.active.has(taskId)) this.enqueue(taskId);
     return this.tasks.get(taskId)!;
   }
@@ -648,7 +1065,7 @@ export class TaskRunner {
     if (guidance && guidance.trim()) {
       return this.appendInput(taskId, guidance.trim());
     }
-    this.emit(taskId, 'task.resumed', { fromCheckpointId: snap.checkpoint?.checkpointId ?? null });
+    this.emit(taskId, 'task.resumed', { fromCheckpointId: snap.resumeCheckpointId ?? snap.checkpoint?.checkpointId ?? null });
     if (!this.active.has(taskId)) this.enqueue(taskId);
     return this.tasks.get(taskId)!;
   }
@@ -659,8 +1076,13 @@ export class TaskRunner {
     return this.createTask({
       title: snap.title,
       directive: snap.directive,
+      projectId: snap.projectId,
+      creatorId: snap.creatorId,
+      managerId: snap.managerId,
+      initialOwner: snap.agentKey,
       agentKey: snap.agentKey,
       workspaceCwd: snap.workspaceCwd,
+      requiresCreatorClose: snap.requiresCreatorClose,
       autoDispatch: true,
     });
   }
@@ -679,10 +1101,18 @@ export class TaskRunner {
 
   private buildSessionCheckpointSummary(agentKey?: string, excludeTaskId?: string): string | undefined {
     if (!agentKey) return undefined;
+    const found = this.workspaces.findAgent(agentKey);
     const siblingExplicit = agentKey.endsWith(':implicit') ? agentKey.replace(/:implicit$/, ':explicit') : undefined;
     const siblingImplicit = agentKey.endsWith(':explicit') ? agentKey.replace(/:explicit$/, ':implicit') : undefined;
-    const related = this.listTasks()
-      .filter((t) => t.taskId !== excludeTaskId && (t.agentKey === agentKey || (siblingExplicit && t.agentKey === siblingExplicit) || (siblingImplicit && t.agentKey === siblingImplicit)))
+    const related = this.listTasks(found?.project.id)
+      .filter(
+        (t) =>
+          t.taskId !== excludeTaskId &&
+          (t.agentKey === agentKey ||
+            t.creatorId === agentKey ||
+            (siblingExplicit && t.agentKey === siblingExplicit) ||
+            (siblingImplicit && t.agentKey === siblingImplicit)),
+      )
       .slice(0, 5);
     const ckptLines = related
       .filter((t) => t.checkpoint)
@@ -727,10 +1157,13 @@ export class TaskRunner {
   private drainQueue(): void {
     while (this.active.size < this.maxConcurrent && this.queue.length > 0) {
       const nextIdx = this.queue.findIndex((id) => {
-        const agentKey = this.tasks.get(id)?.agentKey;
-        if (!agentKey) return true;
+        const snap = this.tasks.get(id);
+        const ownerKey = snap?.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap?.agentKey;
+        if (!ownerKey) return true;
         for (const activeId of this.active) {
-          if (this.tasks.get(activeId)?.agentKey === agentKey) return false;
+          const activeSnap = this.tasks.get(activeId);
+          const activeOwner = activeSnap?.currentOwner && activeSnap.currentOwner !== 'user' ? activeSnap.currentOwner : activeSnap?.agentKey;
+          if (activeOwner === ownerKey) return false;
         }
         return true;
       });
@@ -744,63 +1177,431 @@ export class TaskRunner {
     }
   }
 
-  private async runTask(taskId: string): Promise<void> {
-    const scope = new ResourceScope();
-    this.scopes.set(taskId, scope);
-    this.emit(taskId, 'task.started', {});
-
-    const snap = this.tasks.get(taskId)!;
+  /**
+   * Shared standard multi-turn Agent runtime loop used by CEO, Explicit, Implicit, Memory, and Patrol turns.
+   */
+  async runAgentTurn(opts: AgentTurnRunOptions): Promise<{ readonly finalText: string; readonly rounds: number }> {
     const baseSandbox = this.options.sandbox ?? { mode: 'workspace-write', network: false, allowEnvKeys: [] };
+    const effectiveTaskId = opts.taskId ?? `turn-${randomUUID().slice(0, 8)}`;
+    const tools: ToolDefinition[] = CORE_TOOL_DEFINITIONS.filter(
+      (t) => opts.allowedTools.includes(t.name) || opts.allowedTools.includes(normalizeToolName(t.name)),
+    );
+    const messages: ModelMessage[] = [...opts.initialMessages];
+    const maxRounds = opts.maxToolRounds ?? 40;
+
     const ctx: OperatorContext = {
-      taskId,
-      workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+      taskId: effectiveTaskId,
+      agentKey: opts.agentKey,
+      projectId: opts.projectId,
+      workspaceRoot: opts.workspaceRoot,
       sandbox: {
         ...baseSandbox,
-        extraAllowedPaths: this.workspaces.getAllowedPathsForAgent(snap.agentKey),
+        extraAllowedPaths: this.workspaces.getAllowedPathsForAgent(opts.agentKey),
       },
-      signal: scope.signal,
-      emit: (kind, data) => this.emit(taskId, kind, data),
+      signal: opts.scope.signal,
+      emit: (kind, data) => (opts.taskId ? this.emit(opts.taskId, kind, data) : this.store.append(this.agentDebugTracePath(opts.agentKey), kind, data)),
       trace: (kind, data) => {
-        const entry = this.store.append(this.store.tracePath(taskId), kind, data);
-        if (kind === 'model.request' || kind === 'tool.completed' || kind === 'tool.ask_user' || kind === 'tool.turn_end') {
-          const semanticStage = this.getSemanticStage(taskId);
-          for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+        const traceFile = opts.taskId ? this.store.tracePath(opts.taskId) : this.agentDebugTracePath(opts.agentKey);
+        const entry = this.store.append(traceFile, kind, data);
+        if (opts.taskId && (kind === 'model.request' || kind === 'tool.completed' || kind === 'tool.ask_user' || kind === 'tool.turn_end')) {
+          const semanticStage = this.getSemanticStage(opts.taskId);
+          for (const listener of this.globalListeners) listener({ taskId: opts.taskId, entry, semanticStage });
         }
         return entry;
       },
-      registerCleanup: (fn) => scope.register(fn),
+      registerCleanup: (fn) => opts.scope.register(fn),
+      invokeKernelTool: async (toolName, args, callId) =>
+        this.executeDomainTool({
+          toolName,
+          args,
+          callId,
+          callerAgentKey: opts.agentKey ?? opts.role,
+          projectId: opts.projectId,
+          boundTaskId: opts.taskId,
+          workspaceRoot: opts.workspaceRoot,
+        }),
     };
 
-    const roleCfg = ROLE_CONFIG_TABLE.execution;
-    const boundAgent = snap.agentKey ? this.workspaces.findAgent(snap.agentKey)?.agent : undefined;
-    const allowedTools = boundAgent ? boundAgent.allowedTools : roleCfg.allowedTools;
-    const endpoint = this.options.endpoints.execution ?? this.options.endpoints.default;
-    const tools = CORE_TOOL_DEFINITIONS.filter((t) => allowedTools.includes(t.name) || allowedTools.includes(normalizeToolName(t.name)));
-    const messages: ModelMessage[] = this.buildModelContext(taskId, snap);
-
-    try {
-      while (!scope.aborted) {
-        this.phases.set(taskId, 'model');
-        const result = await runWithRetry(
-          async () => this.invokeModel(ctx, { endpoint, messages, tools, signal: scope.signal }),
-          {
-            signal: scope.signal,
-            baseDelayMs: this.options.retryBaseDelayMs,
-            onRetry: (attempt, delayMs, err) => {
-              this.emit(taskId, 'task.retry', {
+    let rounds = 0;
+    let lastText = '';
+    while (!opts.scope.aborted) {
+      if (rounds >= maxRounds) {
+        throw new Error(`max tool rounds (${maxRounds}) exceeded`);
+      }
+      rounds += 1;
+      opts.phaseSink?.('model');
+      const result = await runWithRetry(
+        async () => this.invokeModel(ctx, { endpoint: opts.endpoint, messages, tools: tools.length > 0 ? tools : undefined, signal: opts.scope.signal }, opts.agentKey),
+        {
+          signal: opts.scope.signal,
+          baseDelayMs: this.options.retryBaseDelayMs,
+          onRetry: (attempt, delayMs, err) => {
+            if (opts.taskId) {
+              this.emit(opts.taskId, 'task.retry', {
                 attempt,
                 delayMs,
-                reason: err instanceof Error ? err.message : String(err),
+                error: err instanceof Error ? err.message : String(err),
               });
-            },
+            }
           },
-        );
-        if (result.text) {
-          this.emit(taskId, 'model.text', { text: result.text });
+        },
+      );
+      lastText = result.text;
+      if (result.text && opts.taskId) {
+        this.emit(opts.taskId, 'model.text', { text: result.text });
+      }
+      messages.push({
+        role: 'assistant',
+        content: result.text,
+        ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}),
+      });
+
+      if (result.toolCalls.length === 0) {
+        await opts.onFinalTextWithoutTools?.(result.text);
+        return { finalText: result.text, rounds };
+      }
+
+      for (const call of result.toolCalls) {
+        if (opts.scope.aborted) break;
+        opts.phaseSink?.('tool');
+        if (call.name === 'ask.user') {
+          const question = String(call.arguments.question ?? '请补充执行所需信息');
+          const rawOpts = Array.isArray(call.arguments.options) ? call.arguments.options : undefined;
+          const askOptions: PendingAskOption[] | undefined = rawOpts
+            ? rawOpts
+                .filter((o): o is Record<string, unknown> => typeof o === 'object' && o !== null && typeof (o as { label?: unknown }).label === 'string')
+                .map((o, idx) => ({
+                  id: typeof o.id === 'string' && o.id ? o.id : `opt-${idx + 1}`,
+                  label: String(o.label),
+                  ...(typeof o.description === 'string' ? { description: o.description } : {}),
+                }))
+            : undefined;
+          const pendingAsk: PendingAskQuestion = {
+            questionId: `ask-${randomUUID().slice(0, 8)}`,
+            question,
+            askedBy: opts.agentKey ?? opts.role,
+            ...(askOptions && askOptions.length > 0 ? { options: askOptions } : {}),
+            allowCustomAnswer: call.arguments.allowCustomAnswer !== false,
+            callId: call.callId,
+            createdAt: new Date().toISOString(),
+          };
+          const semantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
+          ctx.trace('tool.ask_user', { callId: call.callId, question, pendingAsk, semantic });
+          await opts.onAskUser?.(call, pendingAsk);
+          return { finalText: lastText, rounds };
         }
-        messages.push({ role: 'assistant', content: result.text, ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}) });
-        if (result.toolCalls.length === 0) {
-          const summary = result.text.slice(0, 240) || 'completed';
+
+        if (call.name === 'turn.end') {
+          await opts.onTurnEnd?.(call, result.text);
+          return { finalText: lastText, rounds };
+        }
+
+        const t0 = Date.now();
+        const callSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
+        if (opts.taskId) {
+          this.emit(opts.taskId, 'tool.call', { callId: call.callId, name: call.name, arguments: call.arguments, semantic: callSemantic });
+        }
+        const toolResult = await runToolOperator(ctx, call);
+        const resultSemantic =
+          toolResult.semantic ?? resolveToolSemantic({ name: call.name, arguments: call.arguments, output: toolResult.output, ok: toolResult.ok });
+        ctx.trace('tool.result', {
+          callId: call.callId,
+          name: call.name,
+          ok: toolResult.ok,
+          durationMs: Date.now() - t0,
+          output: toolResult.output.slice(0, 500),
+          semantic: resultSemantic,
+        });
+        if (opts.taskId) {
+          this.emit(opts.taskId, 'tool.result', {
+            callId: call.callId,
+            name: call.name,
+            ok: toolResult.ok,
+            output: toolResult.output.slice(0, 4000),
+            semantic: resultSemantic,
+          });
+        }
+        if (!toolResult.ok && toolResult.output.startsWith('SANDBOX_PATH_APPROVAL_REQUIRED: ')) {
+          const pendingPath = toolResult.output.slice('SANDBOX_PATH_APPROVAL_REQUIRED: '.length).trim();
+          await opts.onSandboxApprovalRequired?.(call, pendingPath);
+          return { finalText: lastText, rounds };
+        }
+        messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
+      }
+    }
+    return { finalText: lastText, rounds };
+  }
+
+  private async executeDomainTool(input: {
+    readonly toolName: string;
+    readonly args: Record<string, unknown>;
+    readonly callId: string;
+    readonly callerAgentKey: string;
+    readonly projectId?: string;
+    readonly boundTaskId?: string;
+    readonly workspaceRoot: string;
+  }): Promise<ToolResult | undefined> {
+    const { toolName, args, callId, callerAgentKey } = input;
+    const found = this.workspaces.findAgent(callerAgentKey);
+    const effectiveProjId = input.projectId ?? found?.project.id ?? 'gp-mvp';
+
+    if (toolName === 'task.create') {
+      const title = String(args.title ?? '').trim() || '子任务';
+      const directive = String(args.directive ?? '').trim();
+      const targetOwner = typeof args.toAgentKey === 'string' && args.toAgentKey.trim() ? args.toAgentKey.trim() : callerAgentKey;
+      const parentTaskId = typeof args.parentTaskId === 'string' && args.parentTaskId.trim() ? args.parentTaskId.trim() : input.boundTaskId;
+      const created = this.createTask({
+        title,
+        directive,
+        projectId: effectiveProjId,
+        parentTaskId,
+        creatorId: callerAgentKey,
+        managerId: found?.project.managerId,
+        initialOwner: targetOwner,
+        agentKey: targetOwner,
+        workspaceCwd: input.workspaceRoot,
+        requiresCreatorClose: targetOwner !== callerAgentKey,
+        autoDispatch: true,
+      });
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ taskId: created.taskId, currentOwner: created.currentOwner, ownerEpoch: created.ownerEpoch, stage: created.stage }),
+      };
+    }
+
+    if (toolName === 'task.update') {
+      const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
+      if (!targetTaskId) throw new Error('taskId is required for task.update');
+      const updated = this.updateTaskProgress({
+        taskId: targetTaskId,
+        callerId: callerAgentKey,
+        progressNote: String(args.progressNote ?? ''),
+        stage: typeof args.stage === 'string' ? (args.stage as Exclude<TaskStage, 'closed'>) : undefined,
+      });
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ taskId: updated.taskId, stage: updated.stage, progressNote: updated.progressNote }),
+      };
+    }
+
+    if (toolName === 'task.handoff') {
+      const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
+      if (!targetTaskId) throw new Error('taskId is required for task.handoff');
+      const toOwner = String(args.toOwner ?? '').trim();
+      const stage = (typeof args.stage === 'string' ? args.stage : 'executing') as Exclude<TaskStage, 'closed'>;
+      const handed = this.handoffTask({
+        taskId: targetTaskId,
+        fromActorId: callerAgentKey,
+        toOwner,
+        expectedEpoch: typeof args.expectedEpoch === 'number' ? args.expectedEpoch : undefined,
+        stage,
+        reason: typeof args.reason === 'string' ? args.reason : undefined,
+        progressNote: typeof args.progressNote === 'string' ? args.progressNote : undefined,
+      });
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ taskId: handed.taskId, currentOwner: handed.currentOwner, ownerEpoch: handed.ownerEpoch, stage: handed.stage }),
+      };
+    }
+
+    if (toolName === 'task.close') {
+      const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
+      if (!targetTaskId) throw new Error('taskId is required for task.close');
+      const closed = this.closeTask({
+        taskId: targetTaskId,
+        callerId: callerAgentKey,
+        expectedEpoch: typeof args.expectedEpoch === 'number' ? args.expectedEpoch : undefined,
+        outcome: (args.outcome === 'stopped' || args.outcome === 'failed' ? args.outcome : 'succeeded'),
+        summary: typeof args.summary === 'string' ? args.summary : undefined,
+      });
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ taskId: closed.taskId, status: closed.status, stage: closed.stage, closedBy: closed.closedBy, ownerEpoch: closed.ownerEpoch }),
+      };
+    }
+
+    if (toolName === 'comm.send') {
+      const res = sendAgentMessage({
+        store: this.store,
+        workspaces: this.workspaces,
+        fromAgentKey: callerAgentKey,
+        toAgentKey: String(args.toAgentKey ?? ''),
+        taskId: typeof args.taskId === 'string' ? args.taskId : input.boundTaskId,
+        subject: String(args.subject ?? '任务协作消息'),
+        body: String(args.body ?? ''),
+      });
+      return { callId, name: toolName, ok: true, output: JSON.stringify(res) };
+    }
+
+    if (toolName === 'comm.inbox') {
+      if (typeof args.ackMessageId === 'string' && args.ackMessageId.trim()) {
+        ackAgentMessage({
+          store: this.store,
+          workspaces: this.workspaces,
+          agentKey: callerAgentKey,
+          messageId: args.ackMessageId.trim(),
+        });
+      }
+      const inbox = readAgentInbox({
+        store: this.store,
+        workspaces: this.workspaces,
+        agentKey: callerAgentKey,
+        taskId: typeof args.taskId === 'string' ? args.taskId : undefined,
+        unprocessedOnly: args.unprocessedOnly === true,
+      });
+      return { callId, name: toolName, ok: true, output: JSON.stringify(inbox) };
+    }
+
+    if (toolName === 'board.read') {
+      const projId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : effectiveProjId;
+      const tasks = this.listTasks(projId).map((t) => ({
+        taskId: t.taskId,
+        title: t.title,
+        status: t.status,
+        stage: t.stage,
+        semanticStage: t.semanticStage,
+        creatorId: t.creatorId,
+        currentOwner: t.currentOwner,
+        ownerEpoch: t.ownerEpoch,
+        progressNote: t.progressNote,
+      }));
+      const proj = this.workspaces.findProject(projId);
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ projectId: projId, todos: proj?.todos ?? [], tickets: proj?.tickets ?? [], tasks }),
+      };
+    }
+
+    if (toolName === 'patrol.status') {
+      const reg = this.workspaces.list();
+      const agents = [
+        ...reg.globalProjects.flatMap((p) => p.agents),
+        ...reg.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents)),
+      ].map((a) => ({
+        key: a.key,
+        enabled: a.patrol.enabled,
+        intervalMinutes: a.patrol.intervalMinutes,
+        lastRunAt: a.patrol.lastRunAt ?? null,
+      }));
+      return { callId, name: toolName, ok: true, output: JSON.stringify({ activePatrols: this.patrolRunning.size, agents }) };
+    }
+
+    if (toolName === 'memory.commit_default') {
+      const record = this.workspaces.commitProjectDefaultMemory({
+        projectId: effectiveProjId,
+        category: typeof args.category === 'string' ? args.category : 'progress',
+        title: String(args.title ?? '项目默认总结'),
+        content: String(args.content ?? ''),
+        sourceTaskId: typeof args.sourceTaskId === 'string' ? args.sourceTaskId : input.boundTaskId,
+      });
+      return { callId, name: toolName, ok: true, output: JSON.stringify(record) };
+    }
+
+    if (toolName === 'memory.propose_approval') {
+      const cand = this.workspaces.proposeMemoryApproval({
+        projectId: effectiveProjId,
+        category: typeof args.category === 'string' ? args.category : 'general',
+        title: String(args.title ?? '待审记忆'),
+        content: String(args.content ?? ''),
+        sourceTaskId: typeof args.sourceTaskId === 'string' ? args.sourceTaskId : input.boundTaskId,
+        createdBy: callerAgentKey,
+      });
+      for (const listener of this.globalListeners) {
+        listener({
+          entry: {
+            seq: 0,
+            ts: cand.createdAt,
+            kind: 'memory.candidate_proposed',
+            data: cand as unknown as Record<string, unknown>,
+          },
+        });
+      }
+      return { callId, name: toolName, ok: true, output: JSON.stringify(cand) };
+    }
+
+    return undefined;
+  }
+
+  private async runTask(taskId: string): Promise<void> {
+    const scope = new ResourceScope();
+    this.scopes.set(taskId, scope);
+
+    const initialSnap = this.tasks.get(taskId)!;
+    const ownerKey = initialSnap.currentOwner && initialSnap.currentOwner !== 'user'
+      ? initialSnap.currentOwner
+      : (initialSnap.agentKey ?? initialSnap.creatorId ?? 'gp-mvp:ceo');
+
+    // Persist atomic lease acquisition on disk before running model turns.
+    const { snapshot: leasedSnap } = taskAcquireLeaseOp(this.store, {
+      taskId,
+      holder: ownerKey,
+      expectedEpoch: initialSnap.ownerEpoch,
+    });
+    this.tasks.set(taskId, leasedSnap);
+    this.emit(taskId, 'task.started', { holder: ownerKey, ownerEpoch: leasedSnap.ownerEpoch });
+
+    const snap = this.tasks.get(taskId)!;
+    const found = ownerKey ? this.workspaces.findAgent(ownerKey) : undefined;
+    const role: ConsoleAgentRole = found?.agent.role ?? 'implicit';
+    const roleCfg = ROLE_CONFIG_TABLE.execution;
+    const allowedTools = found ? found.agent.allowedTools : roleCfg.allowedTools;
+    const endpoint = this.options.endpoints.execution ?? this.options.endpoints.default;
+    const messages = this.buildModelContext(taskId, snap);
+    const siblingExplicit = ownerKey.endsWith(':implicit') ? ownerKey.replace(/:implicit$/, ':explicit') : snap.creatorId;
+
+    try {
+      await this.runAgentTurn({
+        agentKey: ownerKey,
+        role,
+        endpoint,
+        systemPrompt: messages[0]?.content ?? SHARED_AGENT_BASE_PROMPT,
+        initialMessages: messages,
+        allowedTools,
+        workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+        taskId,
+        projectId: snap.projectId ?? found?.project.id,
+        scope,
+        phaseSink: (phase) => this.phases.set(taskId, phase),
+        onAskUser: (call, pendingAsk) => {
+          const proxyAgent = siblingExplicit ?? ownerKey;
+          const updated = this.transitionToWaitingUser(taskId, { ...pendingAsk, askedBy: proxyAgent }, proxyAgent);
+          if (siblingExplicit && siblingExplicit !== ownerKey) {
+            this.appendChat('assistant', pendingAsk.question, { taskId, pendingAsk: updated.pendingAsk }, siblingExplicit);
+          }
+        },
+        onSandboxApprovalRequired: (call, pendingPath) => {
+          const proxyAgent = siblingExplicit ?? ownerKey;
+          const question = `需要授权访问新路径：${pendingPath}（回复“允许”或“同意”后将持久化权限）`;
+          const pendingAsk: PendingAskQuestion = {
+            questionId: `ask-path-${randomUUID().slice(0, 6)}`,
+            question,
+            askedBy: proxyAgent,
+            options: [
+              { id: '允许', label: '允许并持久化该路径权限' },
+              { id: '拒绝', label: '拒绝访问并调整方案' },
+            ],
+            allowCustomAnswer: true,
+            callId: call.callId,
+            pendingPath,
+            createdAt: new Date().toISOString(),
+          };
+          this.transitionToWaitingUser(taskId, pendingAsk, proxyAgent);
+          if (siblingExplicit) {
+            this.appendChat('assistant', question, { taskId, pendingAsk }, siblingExplicit);
+          }
+        },
+        onFinalTextWithoutTools: async (finalText) => {
+          const summary = finalText.slice(0, 240) || 'completed';
           this.checkpoint(taskId, {
             outcome: 'succeeded',
             summary,
@@ -808,143 +1609,12 @@ export class TaskRunner {
             compressed: { summary, keyFacts: [], artifacts: [] },
             recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
           });
-          return;
-        }
-        for (const call of result.toolCalls) {
-          if (scope.aborted) break;
-          this.phases.set(taskId, 'tool');
-          if (call.name === 'ask.user') {
-            const question = String(call.arguments.question ?? '请补充执行所需信息');
-            const semantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
-            ctx.trace('tool.ask_user', { callId: call.callId, question, semantic });
-            this.emit(taskId, 'task.waiting', { question, callId: call.callId, semantic });
-            return;
-          }
-          if (call.name === 'turn.end') {
-            const args = call.arguments;
-            const rawSummary = String(args.summary ?? result.text ?? 'turn completed').trim();
-            const conciseText = (text: string, max = 220): string => {
-              const firstPara = text.split(/\n{2,}/)[0]?.trim() || text.trim();
-              return firstPara.length > max ? `${firstPara.slice(0, max - 1)}…` : firstPara;
-            };
-            const turnSteps = this.getTaskSteps(taskId);
-            const actionSummary = turnSteps
-              .filter((s) => s.title !== '发出请求等待响应')
-              .map((s) => s.title)
-              .slice(0, 4)
-              .join('、');
-            const summary = conciseText(rawSummary, 220);
-            const purpose = (typeof args.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : snap.title) || undefined;
-            const process = (typeof args.process === 'string' && args.process.trim() ? args.process.trim() : (actionSummary || '执行推理与工具调用')) || undefined;
-            const turnResult = (typeof args.result === 'string' && args.result.trim() ? conciseText(args.result.trim(), 220) : summary) || undefined;
-            const detailText = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
-            const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
-            const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
-            const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
-            const rbRaw = args.rollback as Record<string, unknown> | undefined;
-            const shouldRollback = rbRaw?.shouldRollback === true;
-            const semantic = resolveToolSemantic({ name: call.name, arguments: args });
-            const detailId = `detail-${randomUUID().slice(0, 8)}`;
-            const detailEntry = this.store.append(this.store.tracePath(taskId), 'turn.detail', {
-              detailId,
-              ...(purpose ? { purpose } : {}),
-              ...(process ? { process } : {}),
-              ...(turnResult ? { result: turnResult } : {}),
-              detail: detailText ?? (rawSummary.length > summary.length ? rawSummary : ([purpose, process, rawSummary].filter(Boolean).join('\n\n') || summary)),
-              shouldRollback,
-              steps: turnSteps,
-              ts: new Date().toISOString(),
-            });
-            const detailRef = { detailId, traceSeq: detailEntry.seq };
-            ctx.trace('tool.turn_end', { callId: call.callId, outcome: args.outcome, shouldRollback, detailRef, semantic });
-            const fileChangeMap = new Map<string, { added: number; removed: number; diffs: string[] }>();
-            for (const st of turnSteps) {
-              if (st.category === 'write' && st.status === 'done' && st.targetPath && st.diff) {
-                const cur = fileChangeMap.get(st.targetPath) ?? { added: 0, removed: 0, diffs: [] };
-                for (const line of st.diff.split('\n')) {
-                  if (line.startsWith('+ ') || (line.startsWith('+') && !line.startsWith('+++'))) cur.added += 1;
-                  else if (line.startsWith('- ') || (line.startsWith('-') && !line.startsWith('---'))) cur.removed += 1;
-                }
-                cur.diffs.push(st.diff);
-                fileChangeMap.set(st.targetPath, cur);
-              }
-            }
-            const fileChanges = [...fileChangeMap.entries()].map(([path, c]) => ({
-              path,
-              added: c.added,
-              removed: c.removed,
-              diff: c.diffs.join('\n'),
-            }));
-            const compressed = {
-              summary,
-              ...(purpose ? { purpose } : {}),
-              ...(process ? { process } : {}),
-              ...(turnResult ? { result: turnResult } : {}),
-              keyFacts,
-              artifacts,
-              ...(fileChanges.length > 0 ? { fileChanges } : {}),
-            };
-
-            if (shouldRollback) {
-              const targetCheckpointId = typeof rbRaw?.targetCheckpointId === 'string' ? rbRaw.targetCheckpointId : undefined;
-              const targetNodeId = typeof rbRaw?.targetNodeId === 'string' ? rbRaw.targetNodeId : undefined;
-              const parentCheckpointId = targetCheckpointId ?? this.getLatestCheckpoint(taskId)?.checkpointId;
-              const reason = typeof rbRaw?.reason === 'string' ? rbRaw.reason : 'execution requested rollback';
-              const ckpt = this.checkpoint(taskId, {
-                outcome: 'rollback',
-                nodeId,
-                summary,
-                turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
-                compressed,
-                detailRef,
-                rollback: { shouldRollback: true, targetCheckpointId, targetNodeId, reason },
-                recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
-              });
-              this.emit(taskId, 'checkpoint.failed_attempt', {
-                checkpointId: ckpt.checkpointId,
-                ...(parentCheckpointId ? { parentCheckpointId } : {}),
-                nodeId: targetNodeId ?? nodeId,
-                reason,
-                summary,
-                ...(purpose ? { purpose } : {}),
-                ...(process ? { process } : {}),
-                ...(turnResult ? { result: turnResult } : {}),
-                detailRef,
-                ts: new Date().toISOString(),
-              });
-              if (!this.queue.includes(taskId)) this.queue.push(taskId);
-              queueMicrotask(() => this.drainQueue());
-              return;
-            }
-
-            const outcome = args.outcome === 'blocked' ? 'blocked' : 'succeeded';
-            this.checkpoint(taskId, {
-              outcome,
-              nodeId,
-              summary,
-              turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
-              compressed,
-              detailRef,
-              recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
-            });
-            return;
-          }
-          const t0 = Date.now();
-          const callSemantic = resolveToolSemantic({ name: call.name, arguments: call.arguments });
-          this.emit(taskId, 'tool.call', { callId: call.callId, name: call.name, arguments: call.arguments, semantic: callSemantic });
-          const toolResult = await runToolOperator(ctx, call);
-          const resultSemantic = toolResult.semantic ?? resolveToolSemantic({ name: call.name, arguments: call.arguments, output: toolResult.output, ok: toolResult.ok });
-          ctx.trace('tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, durationMs: Date.now() - t0, output: toolResult.output.slice(0, 500), semantic: resultSemantic });
-          this.emit(taskId, 'tool.result', { callId: call.callId, name: call.name, ok: toolResult.ok, output: toolResult.output.slice(0, 4000), semantic: resultSemantic });
-          if (!toolResult.ok && toolResult.output.startsWith('SANDBOX_PATH_APPROVAL_REQUIRED: ') && snap.agentKey) {
-            const pendingPath = toolResult.output.slice('SANDBOX_PATH_APPROVAL_REQUIRED: '.length).trim();
-            const question = `需要授权访问新路径：${pendingPath}（回复“允许”或“同意”后将持久化权限）`;
-            this.emit(taskId, 'task.waiting', { question, callId: call.callId, pendingPath });
-            return;
-          }
-          messages.push({ role: 'tool', toolCallId: call.callId, content: toolResult.output });
-        }
-      }
+          await this.finalizePostExecution(taskId, summary);
+        },
+        onTurnEnd: async (call, text) => {
+          await this.handleStructuredTurnEnd(taskId, snap, call, text);
+        },
+      });
     } catch (error) {
       if (scope.aborted) {
         if (this.tasks.get(taskId)?.status !== 'stopped') {
@@ -969,6 +1639,7 @@ export class TaskRunner {
           lastError: message,
         },
       });
+      void this.triggerProjectMemoryScan(taskId);
     } finally {
       this.phases.delete(taskId);
       await scope.dispose();
@@ -979,11 +1650,373 @@ export class TaskRunner {
     }
   }
 
+  private async handleStructuredTurnEnd(
+    taskId: string,
+    snap: TaskSnapshot,
+    call: ToolCall,
+    text: string,
+  ): Promise<void> {
+    const args = call.arguments;
+    const rawSummary = String(args.summary ?? text ?? 'turn completed').trim();
+    const conciseText = (raw: string, max = 220): string => {
+      const firstPara = raw.split(/\n{2,}/)[0]?.trim() || raw.trim();
+      return firstPara.length > max ? `${firstPara.slice(0, max - 1)}…` : firstPara;
+    };
+    const turnSteps = this.getTaskSteps(taskId);
+    const actionSummary = turnSteps
+      .filter((s) => s.title !== '发出请求等待响应')
+      .map((s) => s.title)
+      .slice(0, 4)
+      .join('、');
+    const summary = conciseText(rawSummary, 220);
+    const purpose = (typeof args.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : snap.title) || undefined;
+    const process = (typeof args.process === 'string' && args.process.trim() ? args.process.trim() : (actionSummary || '执行推理与工具调用')) || undefined;
+    const turnResult = (typeof args.result === 'string' && args.result.trim() ? conciseText(args.result.trim(), 220) : summary) || undefined;
+    const detailText = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
+    const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
+    const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
+    const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
+    const rbRaw = args.rollback as Record<string, unknown> | undefined;
+    const shouldRollback = rbRaw?.shouldRollback === true;
+    const semantic = resolveToolSemantic({ name: call.name, arguments: args });
+    const detailId = `detail-${randomUUID().slice(0, 8)}`;
+    const detailEntry = this.store.append(this.store.tracePath(taskId), 'turn.detail', {
+      detailId,
+      ...(purpose ? { purpose } : {}),
+      ...(process ? { process } : {}),
+      ...(turnResult ? { result: turnResult } : {}),
+      detail: detailText ?? (rawSummary.length > summary.length ? rawSummary : ([purpose, process, rawSummary].filter(Boolean).join('\n\n') || summary)),
+      shouldRollback,
+      steps: turnSteps,
+      ts: new Date().toISOString(),
+    });
+    const detailRef = { detailId, traceSeq: detailEntry.seq };
+    this.store.append(this.store.tracePath(taskId), 'tool.turn_end', {
+      callId: call.callId,
+      outcome: args.outcome,
+      shouldRollback,
+      detailRef,
+      semantic,
+    });
+    const fileChangeMap = new Map<string, { added: number; removed: number; diffs: string[] }>();
+    for (const st of turnSteps) {
+      if (st.category === 'write' && st.status === 'done' && st.targetPath && st.diff) {
+        const cur = fileChangeMap.get(st.targetPath) ?? { added: 0, removed: 0, diffs: [] };
+        for (const line of st.diff.split('\n')) {
+          if (line.startsWith('+ ') || (line.startsWith('+') && !line.startsWith('+++'))) cur.added += 1;
+          else if (line.startsWith('- ') || (line.startsWith('-') && !line.startsWith('---'))) cur.removed += 1;
+        }
+        cur.diffs.push(st.diff);
+        fileChangeMap.set(st.targetPath, cur);
+      }
+    }
+    const fileChanges = [...fileChangeMap.entries()].map(([path, c]) => ({
+      path,
+      added: c.added,
+      removed: c.removed,
+      diff: c.diffs.join('\n'),
+    }));
+    const compressed = {
+      summary,
+      ...(purpose ? { purpose } : {}),
+      ...(process ? { process } : {}),
+      ...(turnResult ? { result: turnResult } : {}),
+      keyFacts,
+      artifacts,
+      ...(fileChanges.length > 0 ? { fileChanges } : {}),
+    };
+
+    if (shouldRollback) {
+      const targetCheckpointId = typeof rbRaw?.targetCheckpointId === 'string' ? rbRaw.targetCheckpointId : undefined;
+      const targetNodeId = typeof rbRaw?.targetNodeId === 'string' ? rbRaw.targetNodeId : undefined;
+      const parentCheckpointId = targetCheckpointId ?? this.getLatestCheckpoint(taskId)?.checkpointId;
+      const reason = typeof rbRaw?.reason === 'string' ? rbRaw.reason : 'execution requested rollback';
+      const ckpt = this.checkpoint(taskId, {
+        outcome: 'rollback',
+        nodeId,
+        summary,
+        turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
+        compressed,
+        detailRef,
+        rollback: { shouldRollback: true, targetCheckpointId, targetNodeId, reason },
+        recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
+      });
+      this.emit(taskId, 'checkpoint.failed_attempt', {
+        checkpointId: ckpt.checkpointId,
+        ...(parentCheckpointId ? { parentCheckpointId } : {}),
+        nodeId: targetNodeId ?? nodeId,
+        reason,
+        summary,
+        ...(purpose ? { purpose } : {}),
+        ...(process ? { process } : {}),
+        ...(turnResult ? { result: turnResult } : {}),
+        detailRef,
+        ts: new Date().toISOString(),
+      });
+      if (!this.queue.includes(taskId)) this.queue.push(taskId);
+      queueMicrotask(() => this.drainQueue());
+      return;
+    }
+
+    const outcome = args.outcome === 'blocked' ? 'blocked' : 'succeeded';
+    this.checkpoint(taskId, {
+      outcome,
+      nodeId,
+      summary,
+      turnCount: this.tasks.get(taskId)?.turnCount ?? 0,
+      compressed,
+      detailRef,
+      recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
+    });
+    if (outcome === 'succeeded') {
+      await this.finalizePostExecution(taskId, summary);
+    } else {
+      void this.triggerProjectMemoryScan(taskId);
+    }
+  }
+
+  /**
+   * Post-execution settlement:
+   * 1. Triggers project-attached Memory Agent asynchronously (never blocks task delivery).
+   * 2. If `requiresCreatorClose` is true (executor != creatorId), hands off `ready_for_review` to `creatorId`
+   *    and runs creator verification & `task.close` (when `autoCreatorReview` is enabled).
+   * 3. If executor IS creatorId (e.g., CEO or direct test runner), commits `task.close` cleanly under creator authority.
+   */
+  private async finalizePostExecution(taskId: string, summary: string): Promise<void> {
+    void this.triggerProjectMemoryScan(taskId);
+    const current = this.tasks.get(taskId);
+    if (!current || current.stage === 'closed') return;
+
+    if (current.requiresCreatorClose && current.creatorId) {
+      taskHandoffOp(this.store, {
+        taskId,
+        fromActorId: current.agentKey ?? 'implicit',
+        toOwner: current.creatorId,
+        expectedEpoch: current.ownerEpoch,
+        stage: 'ready_for_review',
+        reason: 'execution_completed_pending_creator_close',
+        progressNote: summary,
+      });
+      this.refresh(taskId);
+      if (this.autoCreatorReview) {
+        await this.runCreatorReviewAndClose(taskId, summary);
+      }
+      return;
+    }
+
+    const closer = current.creatorId ?? current.currentOwner ?? 'admin';
+    if (this.canCloseTask(taskId, closer)) {
+      this.closeTask({
+        taskId,
+        callerId: closer,
+        expectedEpoch: this.tasks.get(taskId)?.ownerEpoch,
+        outcome: 'succeeded',
+        summary,
+      });
+    }
+  }
+
+  async runCreatorReviewAndClose(taskId: string, fallbackSummary?: string): Promise<TaskSnapshot | undefined> {
+    const snap = this.tasks.get(taskId);
+    if (!snap || snap.stage === 'closed' || !snap.creatorId) return snap;
+    const creatorKey = snap.creatorId;
+    const found = this.workspaces.findAgent(creatorKey);
+    const role: ConsoleAgentRole = found?.agent.role ?? 'explicit';
+    const endpoint = this.options.endpoints.interaction ?? this.options.endpoints.default;
+    const reviewSummary = fallbackSummary ?? snap.checkpoint?.compressed?.summary ?? snap.checkpoint?.summary ?? snap.output.slice(0, 200);
+
+    try {
+      const scope = new ResourceScope();
+      const sysPrompt = composeAgentSystemPrompt(
+        role,
+        'execution',
+        '[EXPLICIT_CREATOR_REVIEW]\n你是该任务的创建者，隐式编排 Agent 已完成执行并移交待验收（ready_for_review）。请核验结果并调用 task.close 关闭该任务，随后调用 turn.end 结束本轮。',
+      );
+      await this.runAgentTurn({
+        agentKey: creatorKey,
+        role,
+        endpoint,
+        systemPrompt: sysPrompt,
+        initialMessages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: `请验收并关闭任务 taskId=${taskId}\n任务标题：${snap.title}\n执行结果摘要：${reviewSummary}` },
+        ],
+        allowedTools: ['task.close', 'task.handoff', 'board.read', 'turn.end'],
+        workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+        projectId: snap.projectId,
+        maxToolRounds: 4,
+        scope,
+      });
+      await scope.dispose();
+    } catch {
+      // Fallback deterministic creator close if model streamer did not emit tool call directly.
+    }
+
+    const latest = this.tasks.get(taskId);
+    if (latest && latest.stage !== 'closed' && this.canCloseTask(taskId, creatorKey)) {
+      this.closeTask({
+        taskId,
+        callerId: creatorKey,
+        expectedEpoch: latest.ownerEpoch,
+        outcome: 'succeeded',
+        summary: reviewSummary,
+      });
+    }
+    const closedSnap = this.tasks.get(taskId);
+    if (closedSnap && closedSnap.stage === 'closed' && found && (found.agent.role === 'explicit' || found.agent.role === 'ceo')) {
+      this.appendChat(
+        'assistant',
+        closedSnap.output.trim() || reviewSummary || `已完成并验收关闭任务：${closedSnap.title}`,
+        { taskId },
+        creatorKey,
+      );
+    }
+    return closedSnap;
+  }
+
+  /**
+   * Project-attached Memory Agent post-execution scan:
+   * - Runs outside the 8-slot implicit pool; errors never block task delivery.
+   * - Commits project-default execution summary into project memory store.
+   * - Submits approval-required architectural/rule/risk items into persistent User Inbox & Todo queue.
+   */
+  async triggerProjectMemoryScan(taskId: string): Promise<{
+    readonly defaultRecord?: ProjectMemoryRecord;
+    readonly candidate?: MemoryCandidate;
+  }> {
+    if (this.memoryRunning.has(taskId)) return {};
+    const snap = this.tasks.get(taskId);
+    if (!snap) return {};
+    const projId =
+      snap.projectId ??
+      (snap.agentKey ? this.workspaces.findAgent(snap.agentKey)?.project.id : undefined) ??
+      'gp-mvp';
+    const memAgentKey = `${projId}:memory`;
+    const foundMem = this.workspaces.findAgent(memAgentKey);
+    const createdBy = foundMem ? memAgentKey : 'gp-mvp:ceo';
+
+    this.memoryRunning.add(taskId);
+    try {
+      const summaryText = snap.checkpoint?.compressed?.summary ?? snap.checkpoint?.summary ?? snap.output.slice(0, 240) ?? snap.title;
+      const fileChanges = snap.checkpoint?.compressed?.fileChanges ?? [];
+
+      if (foundMem) {
+        if (!foundMem.agent.live) this.workspaces.setAgentRuntime(memAgentKey, 'activate');
+        const scope = new ResourceScope();
+        const endpoint = this.options.endpoints.memory ?? this.options.endpoints.default;
+        const sysPrompt = composeAgentSystemPrompt('memory', 'execution');
+        const userPayload = [
+          `sourceTaskId=${taskId}`,
+          `任务标题：${snap.title}`,
+          `任务指令：${snap.directive}`,
+          `执行状态：${snap.status}`,
+          `检查点总结：${summaryText}`,
+          ...(fileChanges.length > 0 ? [`修改文件：${fileChanges.map((f) => f.path).join(', ')}`] : []),
+        ].join('\n');
+        await this.runAgentTurn({
+          agentKey: memAgentKey,
+          role: 'memory',
+          endpoint,
+          systemPrompt: sysPrompt,
+          initialMessages: [
+            { role: 'system', content: sysPrompt },
+            { role: 'user', content: userPayload },
+          ],
+          allowedTools: AGENT_TEMPLATE_TABLE.memory.allowedTools,
+          workspaceRoot: snap.workspaceCwd ?? this.options.workspaceRoot,
+          projectId: projId,
+          maxToolRounds: 4,
+          scope,
+        }).catch(() => undefined);
+        await scope.dispose();
+      }
+
+      // Guarantee baseline project-default summary is recorded even if custom/mock streamer returned plain text.
+      const defaultRecord = this.workspaces.commitProjectDefaultMemory({
+        projectId: projId,
+        category: 'progress',
+        title: `${snap.title} 执行总结`,
+        content: summaryText || `已完成任务 ${snap.title}`,
+        sourceTaskId: taskId,
+      });
+
+      let candidate: MemoryCandidate | undefined;
+      const needsApproval =
+        snap.directive.includes('[memory-approve]') ||
+        fileChanges.length > 0 ||
+        (snap.failedAttempts && snap.failedAttempts.length > 0) ||
+        /(架构|重构|规范|合同|规则|权限)/.test(`${snap.title} ${snap.directive}`);
+
+      if (needsApproval) {
+        const existingForTask = this.workspaces
+          .listPendingMemoryApprovals(projId)
+          .find((c) => c.sourceTaskId === taskId);
+        candidate =
+          existingForTask ??
+          this.workspaces.proposeMemoryApproval({
+            projectId: projId,
+            category: snap.failedAttempts && snap.failedAttempts.length > 0 ? 'risk' : 'architecture',
+            title: `沉淀「${snap.title}」关键经验与规则`,
+            content: summaryText || snap.directive,
+            sourceTaskId: taskId,
+            createdBy,
+          });
+      }
+      return { defaultRecord, ...(candidate ? { candidate } : {}) };
+    } catch {
+      return {};
+    } finally {
+      this.memoryRunning.delete(taskId);
+    }
+  }
+
+  getPendingMemoryView(projectId?: string): {
+    readonly items: readonly MemoryCandidate[];
+    readonly grouped: readonly GroupedPendingMemoryView[];
+  } {
+    const items = this.workspaces.listPendingMemoryApprovals(projectId);
+    const grouped = this.workspaces.listGroupedPendingMemories(projectId);
+    return { items, grouped };
+  }
+
+  approveMemory(candidateId: string): { readonly candidate: MemoryCandidate; readonly record: ProjectMemoryRecord } {
+    const res = this.workspaces.approveMemoryCandidate(candidateId);
+    for (const listener of this.globalListeners) {
+      listener({
+        entry: {
+          seq: 0,
+          ts: res.record.createdAt,
+          kind: 'memory.candidate_approved',
+          data: { candidateId, projectId: res.record.projectId },
+        },
+      });
+    }
+    return res;
+  }
+
+  removeMemory(candidateId: string): MemoryCandidate {
+    const removed = this.workspaces.removeMemoryCandidate(candidateId);
+    for (const listener of this.globalListeners) {
+      listener({
+        entry: {
+          seq: 0,
+          ts: removed.updatedAt,
+          kind: 'memory.candidate_removed',
+          data: { candidateId, projectId: removed.projectId },
+        },
+      });
+    }
+    return removed;
+  }
+
   private buildModelContext(taskId: string, snap: TaskSnapshot): ModelMessage[] {
     const checkpointLines: string[] = [];
     if (snap.contract) {
       checkpointLines.push(`Contract(${snap.contract.contractId}): ${snap.contract.title}`);
     }
+    checkpointLines.push(
+      `TaskBinding: taskId=${taskId} creator=${snap.creatorId ?? 'user'} currentOwner=${snap.currentOwner ?? snap.agentKey ?? 'implicit'} ownerEpoch=${snap.ownerEpoch ?? 1}`,
+    );
     if (snap.checkpoints && snap.checkpoints.length > 0) {
       checkpointLines.push('Committed Checkpoints:');
       for (const c of snap.checkpoints) {
@@ -1003,8 +2036,9 @@ export class TaskRunner {
       }
     }
 
-    const execRole = snap.agentKey ? (this.workspaces.findAgent(snap.agentKey)?.agent.role ?? 'implicit') : 'implicit';
-    const sessionCtx = this.buildSessionCheckpointSummary(snap.agentKey, taskId);
+    const ownerKey = snap.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap.agentKey;
+    const execRole = ownerKey ? (this.workspaces.findAgent(ownerKey)?.agent.role ?? 'implicit') : 'implicit';
+    const sessionCtx = this.buildSessionCheckpointSummary(ownerKey, taskId);
     const extraParts = [
       ...(sessionCtx ? [sessionCtx] : []),
       ...(checkpointLines.length > 0 ? [checkpointLines.join('\n')] : []),
@@ -1019,10 +2053,9 @@ export class TaskRunner {
       { role: 'user', content: snap.directive },
     ];
 
-    // Live turn full tool history: only replay entries after the last rollback checkpoint.
     const journal = this.readJournal(taskId);
     let startIdx = 0;
-    for (let i = journal.length - 1; i >= 0; i--) {
+    for (let i = journal.length - 1; i >= 0; i -= 1) {
       const e = journal[i]!;
       if (e.kind === 'checkpoint' && (e.data as { outcome?: string }).outcome === 'rollback') {
         startIdx = i + 1;
@@ -1030,7 +2063,15 @@ export class TaskRunner {
       }
     }
     for (const entry of journal.slice(startIdx)) {
-      if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
+      if (entry.kind === 'recovery.interrupted_turn') {
+        const toolsDone = Array.isArray(entry.data.completedToolsBeforeCrash)
+          ? (entry.data.completedToolsBeforeCrash as string[]).join(', ')
+          : '';
+        messages.push({
+          role: 'user',
+          content: `[断点恢复提示] 任务在上一轮中断重启，已由当前负责人继续接管（断点=${String(entry.data.fromCheckpointId ?? '初始')}，中断前已完成工具=${toolsDone || '无'}），请先核对当前文件状态再继续推进。`,
+        });
+      } else if (entry.kind === 'model.text' && typeof entry.data.text === 'string') {
         messages.push({ role: 'assistant', content: entry.data.text });
       } else if (entry.kind === 'tool.call' && typeof entry.data.callId === 'string' && typeof entry.data.name === 'string') {
         const call: ToolCall = {
@@ -1062,7 +2103,11 @@ export class TaskRunner {
     return messages;
   }
 
-  private async invokeModel(ctx: OperatorContext, req: ModelRequest): Promise<{ text: string; toolCalls: ToolCall[] }> {
+  private async invokeModel(
+    ctx: OperatorContext,
+    req: ModelRequest,
+    debugAgentKey?: string,
+  ): Promise<{ text: string; toolCalls: ToolCall[] }> {
     const attemptSignal = req.signal
       ? AbortSignal.any([req.signal, AbortSignal.timeout(120_000)])
       : AbortSignal.timeout(120_000);
@@ -1097,7 +2142,7 @@ export class TaskRunner {
       }
       throw error;
     }
-    const snapAgentKey = this.tasks.get(ctx.taskId)?.agentKey;
+    const snapAgentKey = debugAgentKey ?? this.tasks.get(ctx.taskId)?.agentKey;
     const reqLayers = req.messages.map((m, idx) => ({
       order: idx + 1,
       layer: m.role === 'system' ? '系统与上下文层' : m.role === 'tool' ? `工具返回 (${m.toolCallId ?? ''})` : m.role === 'assistant' ? '模型轮次/工具调用' : '用户输入',
@@ -1118,7 +2163,12 @@ export class TaskRunner {
 
   private patrolTimer: ReturnType<typeof setInterval> | undefined;
 
-  startPatrolLoop(intervalMs = 60_000): void {
+  /**
+   * Independent multi-cycle patrol scheduler:
+   * Runs strictly outside `this.active` (`MAX_CONCURRENT_IMPLICIT_SLOTS = 8`) so continuous
+   * patrols at diverse intervals never consume or block normal task execution slots.
+   */
+  startPatrolLoop(intervalMs = 15_000): void {
     if (this.patrolTimer) return;
     this.patrolTimer = setInterval(() => {
       this.runPatrolTick();
@@ -1135,25 +2185,64 @@ export class TaskRunner {
 
   runPatrolTick(now = new Date()): number {
     let triggered = 0;
-    const pendingTasks = this.listTasks().filter((t) => t.status === 'waiting' || t.status === 'blocked');
     const reg = this.workspaces.list();
-    const allAgents = [
-      ...reg.globalProjects.flatMap((p) => p.agents),
-      ...reg.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents)),
+    const entries = [
+      ...reg.globalProjects.flatMap((project) => project.agents.map((agent) => ({ project, agent }))),
+      ...reg.workspaces.flatMap((w) => w.projects.flatMap((project) => project.agents.map((agent) => ({ project, agent })))),
     ];
-    for (const agent of allAgents) {
+    for (const { project, agent } of entries) {
       if (!agent.patrol.enabled) continue;
+      if (this.patrolRunning.has(agent.key)) continue;
       const lastMs = agent.patrol.lastRunAt ? Date.parse(agent.patrol.lastRunAt) : 0;
       if (now.getTime() - lastMs < agent.patrol.intervalMinutes * 60_000) continue;
+
       agent.patrol.lastRunAt = now.toISOString();
       triggered += 1;
-      if (pendingTasks.length > 0) {
-        this.store.append(this.workspaces.inboxPath(agent.key), 'patrol.tick', {
+      const projectTasks = this.listTasks(project.id);
+      const pendingTasks = projectTasks.filter(
+        (t) => t.status === 'waiting' || t.status === 'blocked' || t.status === 'ready_for_review',
+      );
+      const pendingMemories = this.workspaces.listPendingMemoryApprovals(project.id);
+
+      this.store.append(this.workspaces.inboxPath(agent.key), 'patrol.tick', {
+        agentKey: agent.key,
+        projectId: project.id,
+        intervalMinutes: agent.patrol.intervalMinutes,
+        pendingCount: pendingTasks.length,
+        pendingMemoryCount: pendingMemories.length,
+        isolatedPool: true,
+        prompt: agent.patrol.prompt,
+      });
+
+      // Execute asynchronous isolated patrol turn outside the 8-slot pool when attention items exist.
+      if (pendingTasks.length > 0 && this.options.modelStreamer) {
+        this.patrolRunning.add(agent.key);
+        const scope = new ResourceScope();
+        const sysPrompt = composeAgentSystemPrompt(agent.role, 'execution', `[PATROL_TURN]\n${agent.patrol.prompt}`);
+        void this.runAgentTurn({
           agentKey: agent.key,
-          pendingCount: pendingTasks.length,
-          prompt: agent.patrol.prompt,
-        });
+          role: agent.role,
+          endpoint: this.options.endpoints.default,
+          systemPrompt: sysPrompt,
+          initialMessages: [
+            { role: 'system', content: sysPrompt },
+            { role: 'user', content: `执行周期巡检（项目=${project.name}，待跟进任务=${pendingTasks.length}，待审记忆=${pendingMemories.length}）` },
+          ],
+          allowedTools: ['board.read', 'comm.inbox', 'turn.end'],
+          workspaceRoot: project.cwd,
+          projectId: project.id,
+          maxToolRounds: 2,
+          scope,
+        })
+          .catch(() => undefined)
+          .finally(() => {
+            void scope.dispose();
+            this.patrolRunning.delete(agent.key);
+          });
       }
+    }
+    if (triggered > 0) {
+      this.workspaces.save();
     }
     return triggered;
   }
@@ -1161,17 +2250,41 @@ export class TaskRunner {
   private checkpoint(taskId: string, input: Parameters<typeof commitCheckpoint>[2]): CheckpointData {
     const ckpt = commitCheckpoint(this.store, taskId, input);
     this.refresh(taskId);
-    const entry: JournalEntry = { seq: input.recoveryState.lastSeq + 1, ts: new Date().toISOString(), kind: 'checkpoint', data: ckpt as unknown as Record<string, unknown> };
-    const semanticStage = this.getSemanticStage(taskId);
-    const subs = this.listeners.get(taskId);
-    if (subs) for (const listener of subs) listener(entry);
-    for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+    const entry: JournalEntry = {
+      seq: input.recoveryState.lastSeq + 1,
+      ts: new Date().toISOString(),
+      kind: 'checkpoint',
+      data: ckpt as unknown as Record<string, unknown>,
+    };
+    this.notifyTaskEntry(taskId, entry);
+
     if (ckpt.outcome === 'blocked' || ckpt.outcome === 'failed') {
       const snap = this.tasks.get(taskId);
       if (snap) {
-        const diag = analyzeTaskBlocker(snap);
+        const explicitOwner =
+          snap.creatorId && snap.creatorId !== snap.agentKey
+            ? snap.creatorId
+            : snap.agentKey?.endsWith(':implicit')
+              ? snap.agentKey.replace(/:implicit$/, ':explicit')
+              : snap.agentKey;
+
+        if (explicitOwner && explicitOwner !== snap.currentOwner && snap.stage !== 'closed') {
+          taskHandoffOp(this.store, {
+            taskId,
+            fromActorId: snap.agentKey ?? 'implicit',
+            toOwner: explicitOwner,
+            expectedEpoch: this.tasks.get(taskId)?.ownerEpoch,
+            stage: 'blocked_escalated',
+            reason: ckpt.summary,
+          });
+          this.refresh(taskId);
+        }
+
+        const diag = analyzeTaskBlocker(this.tasks.get(taskId)!);
         this.emit(taskId, 'pm.diagnosis', diag as unknown as Record<string, unknown>);
-        this.appendChat('system', `${diag.diagnosis}${diag.guidance ? ` ${diag.guidance}` : ''}`, { taskId }, snap.agentKey);
+        const chatTarget = explicitOwner ?? snap.agentKey;
+        this.appendChat('system', `${diag.diagnosis}${diag.guidance ? ` ${diag.guidance}` : ''}`, { taskId }, chatTarget);
+
         if (diag.action === 'rollback_and_retry' && (snap.autoRecoveryCount ?? 0) < 1) {
           this.emit(taskId, 'pm.auto_recovery', { reason: diag.diagnosis });
           this.emit(taskId, 'checkpoint.failed_attempt', {
@@ -1182,41 +2295,64 @@ export class TaskRunner {
             ts: new Date().toISOString(),
           });
           const prevValid = (snap.checkpoints ?? []).filter((c) => c.checkpointId !== ckpt.checkpointId).at(-1);
+          if (snap.agentKey && explicitOwner && snap.agentKey !== explicitOwner) {
+            taskHandoffOp(this.store, {
+              taskId,
+              fromActorId: explicitOwner,
+              toOwner: snap.agentKey,
+              expectedEpoch: this.tasks.get(taskId)?.ownerEpoch,
+              stage: 'executing',
+              reason: 'explicit_autonomous_rollback_retry',
+              progressNote: diag.guidance,
+            });
+          }
           commitCheckpoint(this.store, taskId, {
             outcome: 'rollback',
             summary: `自动回退重试：${diag.diagnosis}`,
             turnCount: snap.turnCount,
             rollback: {
               shouldRollback: true,
-              targetCheckpointId: prevValid?.checkpointId,
-              targetNodeId: prevValid?.nodeId ?? 'node-root',
-              reason: ckpt.summary,
+              ...(prevValid ? { targetCheckpointId: prevValid.checkpointId } : {}),
+              reason: diag.diagnosis,
             },
             recoveryState: { lastSeq: this.store.replay(this.store.journalPath(taskId)).at(-1)?.seq ?? 0 },
           });
           this.refresh(taskId);
           if (!this.queue.includes(taskId)) this.queue.push(taskId);
           queueMicrotask(() => this.drainQueue());
+        } else if (diag.action === 'escalate_to_user' && diag.question && snap.creatorId && snap.creatorId.endsWith(':explicit')) {
+          const pendingAsk: PendingAskQuestion = {
+            questionId: `ask-blk-${randomUUID().slice(0, 6)}`,
+            question: diag.question,
+            askedBy: snap.creatorId,
+            ...(diag.options ? { options: diag.options } : {}),
+            allowCustomAnswer: true,
+            createdAt: new Date().toISOString(),
+          };
+          this.transitionToWaitingUser(taskId, pendingAsk, snap.creatorId);
+          this.appendChat('assistant', diag.question, { taskId, pendingAsk }, snap.creatorId);
         }
       }
     }
     return ckpt;
   }
 
+  private notifyTaskEntry(taskId: string, entry: JournalEntry): void {
+    const semanticStage = this.getSemanticStage(taskId);
+    const subs = this.listeners.get(taskId);
+    if (subs) for (const listener of subs) listener(entry);
+    for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+  }
+
   private emit(taskId: string, kind: string, data: Record<string, unknown>): JournalEntry {
     const entry = this.store.append(this.store.journalPath(taskId), kind, data);
     this.refresh(taskId);
-    const semanticStage = this.getSemanticStage(taskId);
-    const subs = this.listeners.get(taskId);
-    if (subs) {
-      for (const listener of subs) listener(entry);
-    }
-    for (const listener of this.globalListeners) listener({ taskId, entry, semanticStage });
+    this.notifyTaskEntry(taskId, entry);
     return entry;
   }
 
   private refresh(taskId: string): void {
-    const rebuilt = this.store.rebuildTaskSnapshot(taskId);
-    if (rebuilt) this.tasks.set(taskId, rebuilt);
+    const snap = this.store.rebuildTaskSnapshot(taskId);
+    if (snap) this.tasks.set(taskId, snap);
   }
 }

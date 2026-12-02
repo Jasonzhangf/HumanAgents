@@ -8,9 +8,93 @@ export type TaskStatus =
   | 'running'
   | 'waiting'
   | 'blocked'
+  | 'ready_for_review'
   | 'stopped'
   | 'succeeded'
   | 'failed';
+
+export type TaskStage =
+  | 'dispatching'
+  | 'executing'
+  | 'waiting_user'
+  | 'blocked_escalated'
+  | 'ready_for_review'
+  | 'closed';
+
+export type TaskAuthorityRole =
+  | 'creator'
+  | 'project_creator'
+  | 'manager'
+  | 'admin'
+  | 'executor'
+  | 'observer';
+
+export interface TaskParticipant {
+  readonly actorId: string;
+  readonly role: TaskAuthorityRole;
+  readonly joinedAt: string;
+}
+
+export interface TaskLease {
+  readonly runId: string;
+  readonly holder: string;
+  readonly pid: number;
+  readonly acquiredAt: string;
+  readonly turnCountAtStart: number;
+}
+
+export interface PendingAskOption {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+}
+
+export interface PendingAskQuestion {
+  readonly questionId: string;
+  readonly question: string;
+  readonly askedBy: string;
+  readonly options?: readonly PendingAskOption[];
+  readonly allowCustomAnswer: boolean;
+  readonly callId?: string;
+  readonly pendingPath?: string;
+  readonly createdAt: string;
+}
+
+export type MemoryCategory =
+  | 'architecture'
+  | 'decision'
+  | 'convention'
+  | 'risk'
+  | 'progress'
+  | 'general';
+
+export type MemoryCandidateStatus = 'pending' | 'approved' | 'removed';
+
+export interface MemoryCandidate {
+  readonly candidateId: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly content: string;
+  readonly sourceTaskId?: string;
+  readonly createdBy: string;
+  readonly status: MemoryCandidateStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ProjectMemoryRecord {
+  readonly memoryId: string;
+  readonly projectId: string;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly content: string;
+  readonly source: 'project_default' | 'user_approved';
+  readonly sourceTaskId?: string;
+  readonly candidateId?: string;
+  readonly createdAt: string;
+}
 
 export interface JournalEntry<T = Record<string, unknown>> {
   readonly seq: number;
@@ -83,7 +167,7 @@ export interface CheckpointData {
   readonly detailRef?: TurnDetailRef;
   readonly rollback?: RollbackDirective;
   readonly recoveryState: {
-    readonly lastSeq: number;
+    readonly lastSeq: string | number extends never ? never : number;
     readonly pendingInput?: string;
     readonly lastError?: string;
   };
@@ -93,6 +177,22 @@ export interface TaskSnapshot {
   readonly taskId: string;
   readonly title: string;
   readonly directive: string;
+  readonly projectId?: string;
+  readonly parentTaskId?: string;
+  readonly creatorId?: string;
+  readonly managerId?: string;
+  readonly currentOwner?: string;
+  readonly proxyAgent?: string;
+  readonly ownerEpoch?: number;
+  readonly stage?: TaskStage;
+  readonly resumeCheckpointId?: string;
+  readonly activeLease?: TaskLease;
+  readonly participants?: readonly TaskParticipant[];
+  readonly pendingAsk?: PendingAskQuestion;
+  readonly progressNote?: string;
+  readonly closedBy?: string;
+  readonly closedAt?: string;
+  readonly requiresCreatorClose?: boolean;
   readonly agentKey?: string;
   readonly workspaceCwd?: string;
   readonly autoRecoveryCount?: number;
@@ -188,10 +288,13 @@ export interface SandboxConfig {
 
 export interface OperatorContext {
   readonly taskId: string;
+  readonly agentKey?: string;
+  readonly projectId?: string;
   readonly workspaceRoot: string;
   readonly sandbox?: SandboxConfig;
   readonly signal: AbortSignal;
   readonly emit: (kind: string, data: Record<string, unknown>) => void;
   readonly trace: (kind: string, data: Record<string, unknown>) => void;
   readonly registerCleanup: (fn: () => Promise<void> | void) => void;
+  readonly invokeKernelTool?: (name: string, args: Record<string, unknown>, callId: string) => Promise<ToolResult | undefined>;
 }

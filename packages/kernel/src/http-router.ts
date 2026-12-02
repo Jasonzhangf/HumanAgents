@@ -4,6 +4,7 @@ import { extname, join, resolve } from 'node:path';
 import { sendAgentMessage } from './operators/comm-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
 import type { TaskRunner } from './runner.js';
+import type { TaskStage } from './types.js';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -72,6 +73,20 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const overview = runner.workspaces.getProjectOverview(decodeURIComponent(projOverviewMatch[1]!), runner.listTasks());
         return json(res, 200, overview);
       }
+      if (path === '/api/memory/pending' && method === 'GET') {
+        const projectId = url.searchParams.get('projectId') || undefined;
+        return json(res, 200, runner.getPendingMemoryView(projectId));
+      }
+      const memApproveMatch = /^\/api\/memory\/([^/]+)\/approve$/.exec(path);
+      if (memApproveMatch && method === 'POST') {
+        const approved = runner.approveMemory(decodeURIComponent(memApproveMatch[1]!));
+        return json(res, 200, { ok: true, ...approved, pendingMemories: runner.getPendingMemoryView().grouped });
+      }
+      const memRemoveMatch = /^\/api\/memory\/([^/]+)\/remove$/.exec(path);
+      if (memRemoveMatch && method === 'POST') {
+        const removed = runner.removeMemory(decodeURIComponent(memRemoveMatch[1]!));
+        return json(res, 200, { ok: true, candidate: removed, pendingMemories: runner.getPendingMemoryView().grouped });
+      }
       const agentRuntimeMatch = /^\/api\/agents\/([^/]+)\/runtime$/.exec(path);
       if (agentRuntimeMatch && method === 'POST') {
         const body = await readBody(req);
@@ -84,16 +99,20 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const key = decodeURIComponent(agentStateMatch[1]!);
         const found = runner.workspaces.findAgent(key);
         if (!found) return json(res, 404, { error: 'agent not found' });
-        const tasks = runner.listTasks();
+        const scopeProjId = found.agent.role === 'ceo' ? undefined : found.project.id;
+        const tasks = scopeProjId ? runner.listTasks(scopeProjId) : runner.listTasks();
+        const pendingMemoryView = runner.getPendingMemoryView(scopeProjId);
         return json(res, 200, {
           sessionId: key,
           sessionPath: runner.workspaces.sessionPath(key),
           allowedPaths: runner.workspaces.getAllowedPathsForAgent(key),
           agent: found.agent,
           project: found.project,
-          board: { todos: found.project.todos, tasks },
+          board: { todos: found.project.todos, tasks, pendingMemories: pendingMemoryView.grouped },
           tickets: found.project.tickets,
           inbox: runner.workspaces.readInbox(key),
+          pendingMemories: pendingMemoryView.grouped,
+          projectMemories: runner.workspaces.listProjectMemories(found.project.id, 30),
           messages: runner.readChatHistory(200, key),
         });
       }
@@ -135,6 +154,8 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           workspaces: runner.workspaces,
           fromAgentKey: decodeURIComponent(agentCommMatch[1]!),
           toAgentKey: String(body.toAgentKey ?? ''),
+          taskId: typeof body.taskId === 'string' ? body.taskId : undefined,
+          messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
           subject: String(body.subject ?? '内部协作消息'),
           body: String(body.body ?? ''),
         });
@@ -233,14 +254,25 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         return json(res, 200, result);
       }
       if (path === '/api/tasks' && method === 'GET') {
-        return json(res, 200, { tasks: runner.listTasks() });
+        const projectId = url.searchParams.get('projectId') || undefined;
+        return json(res, 200, { tasks: runner.listTasks(projectId) });
       }
       if (path === '/api/tasks' && method === 'POST') {
         const body = await readBody(req);
         const directive = String(body.directive ?? body.input ?? '').trim();
         if (!directive) return json(res, 400, { error: 'directive is required' });
         const title = String(body.title ?? directive.slice(0, 60));
-        const task = runner.createTask({ title, directive, autoDispatch: body.autoDispatch !== false });
+        const task = runner.createTask({
+          title,
+          directive,
+          projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+          parentTaskId: typeof body.parentTaskId === 'string' ? body.parentTaskId : undefined,
+          creatorId: typeof body.creatorId === 'string' ? body.creatorId : undefined,
+          initialOwner: typeof body.initialOwner === 'string' ? body.initialOwner : undefined,
+          agentKey: typeof body.agentKey === 'string' ? body.agentKey : undefined,
+          requiresCreatorClose: typeof body.requiresCreatorClose === 'boolean' ? body.requiresCreatorClose : undefined,
+          autoDispatch: body.autoDispatch !== false,
+        });
         return json(res, 201, { task });
       }
       const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(path);
@@ -248,11 +280,67 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         const task = runner.getTask(decodeURIComponent(taskMatch[1]!));
         return task ? json(res, 200, { task }) : json(res, 404, { error: 'task not found' });
       }
+      const handoffMatch = /^\/api\/tasks\/([^/]+)\/handoff$/.exec(path);
+      if (handoffMatch && method === 'POST') {
+        const body = await readBody(req);
+        const taskId = decodeURIComponent(handoffMatch[1]!);
+        const toOwner = String(body.toOwner ?? '').trim();
+        if (!toOwner) return json(res, 400, { error: 'toOwner is required' });
+        const stage = (typeof body.stage === 'string' ? body.stage : 'executing') as Exclude<TaskStage, 'closed'>;
+        try {
+          const task = runner.handoffTask({
+            taskId,
+            fromActorId: String(body.fromActorId ?? 'user'),
+            toOwner,
+            expectedEpoch: typeof body.expectedEpoch === 'number' ? body.expectedEpoch : undefined,
+            stage,
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+            progressNote: typeof body.progressNote === 'string' ? body.progressNote : undefined,
+          });
+          return json(res, 200, { task: runner.getTask(task.taskId) });
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === 'TASK_CAS_CONFLICT') {
+            return json(res, 409, { error: err instanceof Error ? err.message : String(err), code });
+          }
+          throw err;
+        }
+      }
+      const closeMatch = /^\/api\/tasks\/([^/]+)\/close$/.exec(path);
+      if (closeMatch && method === 'POST') {
+        const body = await readBody(req);
+        const taskId = decodeURIComponent(closeMatch[1]!);
+        const callerId = String(body.callerId ?? 'user');
+        try {
+          const task = runner.closeTask({
+            taskId,
+            callerId,
+            expectedEpoch: typeof body.expectedEpoch === 'number' ? body.expectedEpoch : undefined,
+            outcome: body.outcome === 'stopped' || body.outcome === 'failed' ? body.outcome : 'succeeded',
+            summary: typeof body.summary === 'string' ? body.summary : undefined,
+          });
+          return json(res, 200, { task: runner.getTask(task.taskId) });
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if (code === 'TASK_CLOSE_FORBIDDEN') {
+            return json(res, 403, { error: err instanceof Error ? err.message : String(err), code });
+          }
+          if (code === 'TASK_CAS_CONFLICT') {
+            return json(res, 409, { error: err instanceof Error ? err.message : String(err), code });
+          }
+          throw err;
+        }
+      }
       const inputMatch = /^\/api\/tasks\/([^/]+)\/input$/.exec(path);
       if (inputMatch && method === 'POST') {
         const body = await readBody(req);
-        const task = runner.appendInput(decodeURIComponent(inputMatch[1]!), String(body.text ?? body.input ?? ''));
-        return json(res, 200, { task });
+        const taskId = decodeURIComponent(inputMatch[1]!);
+        const text = String(body.text ?? body.input ?? '');
+        const outcome = await runner.receiveExplicitInput(text, {
+          taskId,
+          agentKey: typeof body.agentKey === 'string' ? body.agentKey : undefined,
+        });
+        return json(res, 200, { task: outcome.task ?? runner.getTask(taskId) });
       }
       const stopMatch = /^\/api\/tasks\/([^/]+)\/stop$/.exec(path);
       if (stopMatch && method === 'POST') {

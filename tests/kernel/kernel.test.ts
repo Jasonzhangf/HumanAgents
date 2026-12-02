@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  AGENT_TEMPLATE_TABLE,
   analyzeTaskBlocker,
+  CORE_TOOL_DEFINITIONS,
+  createFakeModelStreamer,
+  normalizeToolName,
+  taskAcquireLeaseOp,
+  taskCloseOp,
+  taskCreateOp,
+  taskHandoffOp,
   anthropicCodecOp,
   buildTaskContract,
   composeAgentSystemPrompt,
@@ -965,5 +973,397 @@ test('tool semantics classify read/write/search/command and produce real diffs f
     assert.equal(bashAlias.output, 'bash-ok');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Persistent CAS ownerEpoch lock detects stale conflicts and recovers interrupted tasks from resumeCheckpointId', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-cas-recovery-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-cas-ws-'));
+  try {
+    const store = new JsonlStore(root);
+    const created = taskCreateOp(store, {
+      taskId: 't-cas-1',
+      title: 'CAS 断点恢复测试',
+      directive: '执行多阶段构建并从断点恢复',
+      projectId: 'proj-a',
+      creatorId: 'proj-a:explicit',
+      initialOwner: 'proj-a:implicit',
+      workspaceCwd: wsDir,
+      requiresCreatorClose: true,
+    });
+    assert.equal(created.ownerEpoch, 1);
+    assert.equal(created.currentOwner, 'proj-a:implicit');
+    assert.equal(created.requiresCreatorClose, true);
+
+    // Concurrent stale expectedEpoch must fail with TASK_CAS_CONFLICT
+    const handed = taskHandoffOp(store, {
+      taskId: 't-cas-1',
+      fromActorId: 'proj-a:implicit',
+      toOwner: 'proj-a:explicit',
+      expectedEpoch: 1,
+      stage: 'blocked_escalated',
+      reason: 'need review',
+    });
+    assert.equal(handed.ownerEpoch, 2);
+    assert.throws(
+      () =>
+        taskHandoffOp(store, {
+          taskId: 't-cas-1',
+          fromActorId: 'proj-a:implicit',
+          toOwner: 'proj-a:implicit',
+          expectedEpoch: 1, // stale epoch!
+          stage: 'executing',
+        }),
+      /TASK_CAS_CONFLICT/,
+    );
+
+    // Hand back to implicit, commit a stable checkpoint, acquire activeLease, and simulate mid-turn crash
+    const resumedToImplicit = taskHandoffOp(store, {
+      taskId: 't-cas-1',
+      fromActorId: 'proj-a:explicit',
+      toOwner: 'proj-a:implicit',
+      expectedEpoch: 2,
+      stage: 'executing',
+    });
+    assert.equal(resumedToImplicit.ownerEpoch, 3);
+
+    store.append(store.journalPath('t-cas-1'), 'checkpoint', {
+      checkpointId: 'ckpt-step-1',
+      outcome: 'rollback',
+      summary: '已完成第一阶段代码扫描',
+      turnCount: 1,
+      recoveryState: { lastSeq: 3 },
+    });
+    // Non-rollback stable checkpoint cursor
+    store.append(store.journalPath('t-cas-1'), 'checkpoint', {
+      checkpointId: 'ckpt-stable-2',
+      outcome: 'blocked',
+      summary: '稳定断点 2',
+      turnCount: 2,
+      recoveryState: { lastSeq: 4 },
+    });
+    const leased = taskAcquireLeaseOp(store, {
+      taskId: 't-cas-1',
+      holder: 'proj-a:implicit',
+      expectedEpoch: 3,
+    });
+    assert.equal(leased.snapshot.ownerEpoch, 4);
+    assert.ok(leased.snapshot.activeLease);
+    assert.equal(leased.snapshot.resumeCheckpointId, 'ckpt-stable-2');
+
+    // Simulate partial tool side effect before sudden process crash (activeLease never released)
+    store.append(store.journalPath('t-cas-1'), 'tool.result', {
+      callId: 'crash-tool-1',
+      name: 'file.write',
+      ok: true,
+      output: 'wrote partial.txt',
+    });
+
+    let sawRecoveryPrompt = false;
+    const ep = { protocol: 'responses' as const, baseUrl: 'http://fake', model: 'fake' };
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      autoCreatorReview: false,
+      endpoints: { default: ep },
+      modelStreamer: async function* (req: ModelRequest): AsyncGenerator<ModelEvent> {
+        const joined = req.messages.map((m) => m.content).join('\n');
+        if (joined.includes('[断点恢复提示]') && joined.includes('ckpt-stable-2')) {
+          sawRecoveryPrompt = true;
+        }
+        yield { type: 'completed', text: '已从稳定断点 2 恢复完成', toolCalls: [] };
+      },
+    });
+
+    for (let i = 0; i < 40; i += 1) {
+      const cur = runner.getTask('t-cas-1');
+      if (cur?.status === 'ready_for_review') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const recovered = runner.getTask('t-cas-1')!;
+    assert.equal(sawRecoveryPrompt, true, 'Resumed run must inject interrupted-turn recovery prompt');
+    assert.equal(recovered.status, 'ready_for_review');
+    assert.equal(recovered.currentOwner, 'proj-a:explicit');
+    assert.ok((recovered.ownerEpoch ?? 0) >= 6);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Three-tier task.close authority rejects executor self-close and supports nested sub-task homomorphism', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-authority-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-authority-ws-'));
+  try {
+    const ep = { protocol: 'responses' as const, baseUrl: 'http://fake', model: 'fake' };
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      autoCreatorReview: false,
+      endpoints: { default: ep },
+      modelStreamer: createFakeModelStreamer(),
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'auth-ws', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const explicitKey = `${proj.id}:explicit`;
+    const implicitKey = `${proj.id}:implicit`;
+
+    // Parent task created by explicit, assigned to implicit
+    const parent = runner.createTask({
+      title: '父级重构任务',
+      directive: '拆分模块并验证',
+      projectId: proj.id,
+      creatorId: explicitKey,
+      initialOwner: implicitKey,
+      agentKey: implicitKey,
+      requiresCreatorClose: true,
+      autoDispatch: false,
+    });
+
+    // Nested sub-task created by implicit, assigned to worker
+    const subTask = runner.createTask({
+      title: '子模块提取',
+      directive: '提取子模块',
+      projectId: proj.id,
+      parentTaskId: parent.taskId,
+      creatorId: implicitKey,
+      initialOwner: `${proj.id}:worker-1`,
+      agentKey: `${proj.id}:worker-1`,
+      requiresCreatorClose: true,
+      autoDispatch: false,
+    });
+
+    // Worker cannot close sub-task
+    assert.throws(
+      () => runner.closeTask({ taskId: subTask.taskId, callerId: `${proj.id}:worker-1` }),
+      /TASK_CLOSE_FORBIDDEN/,
+    );
+    // Implicit IS the creator of subTask -> allowed to close subTask!
+    const closedSub = runner.closeTask({ taskId: subTask.taskId, callerId: implicitKey, summary: '子任务已验收' });
+    assert.equal(closedSub.status, 'succeeded');
+    assert.equal(closedSub.stage, 'closed');
+    assert.equal(closedSub.closedBy, implicitKey);
+
+    // Implicit is ONLY executor on parent task -> FORBIDDEN from closing parent task!
+    assert.throws(
+      () => runner.closeTask({ taskId: parent.taskId, callerId: implicitKey }),
+      /TASK_CLOSE_FORBIDDEN/,
+    );
+
+    // Explicit (creator & project manager) closes parent task cleanly
+    const closedParent = runner.closeTask({ taskId: parent.taskId, callerId: explicitKey, summary: '父任务验收通过' });
+    assert.equal(closedParent.status, 'succeeded');
+    assert.equal(closedParent.stage, 'closed');
+    assert.equal(closedParent.closedBy, explicitKey);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Standard Explicit-Implicit wiring handles ask.user, Explicit comprehension relay, and creator review close', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-wiring-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-wiring-ws-'));
+  try {
+    const ep = { protocol: 'responses' as const, baseUrl: 'http://fake', model: 'fake' };
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: ep },
+      modelStreamer: createFakeModelStreamer(),
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'wiring-ws', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const explicitKey = `${proj.id}:explicit`;
+    const implicitKey = `${proj.id}:implicit`;
+
+    // 1. User dispatches task with [ask] through Explicit Agent
+    const dispatched = await runner.receiveExplicitInput('执行需要确认的架构重构 [ask]', { agentKey: explicitKey });
+    const taskId = dispatched.task!.taskId;
+
+    for (let i = 0; i < 40; i += 1) {
+      if (runner.getTask(taskId)?.status === 'waiting') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const waitingSnap = runner.getTask(taskId)!;
+    assert.equal(waitingSnap.status, 'waiting');
+    assert.equal(waitingSnap.stage, 'waiting_user');
+    assert.equal(waitingSnap.currentOwner, 'user');
+    assert.equal(waitingSnap.proxyAgent, explicitKey);
+    assert.ok((waitingSnap.pendingAsk?.options?.length ?? 0) >= 2);
+
+    // 2. User answers -> Explicit Agent comprehends & relays back to Implicit -> Implicit finishes -> Explicit closes!
+    await runner.receiveExplicitInput('JSON 格式', { taskId, agentKey: explicitKey });
+
+    for (let i = 0; i < 50; i += 1) {
+      if (runner.getTask(taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const finalSnap = runner.getTask(taskId)!;
+    assert.equal(finalSnap.status, 'succeeded');
+    assert.equal(finalSnap.stage, 'closed');
+    assert.equal(finalSnap.closedBy, explicitKey);
+    assert.equal(finalSnap.creatorId, explicitKey);
+    assert.ok(finalSnap.output.includes('已根据补充信息完成任务：JSON 格式'));
+    assert.equal(implicitKey.endsWith(':implicit'), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Memory Agent persists pending approvals across restarts (Inbox + Todo), supports approve/remove, and Patrol runs outside 8-slot pool', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-mem-patrol-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-mem-patrol-ws-'));
+  try {
+    // Verify 100% parity between AGENT_TEMPLATE_TABLE.allowedTools and CORE_TOOL_DEFINITIONS
+    const definedTools = new Set(CORE_TOOL_DEFINITIONS.flatMap((t) => [t.name, normalizeToolName(t.name)]));
+    for (const tpl of Object.values(AGENT_TEMPLATE_TABLE)) {
+      for (const tool of tpl.allowedTools) {
+        assert.equal(
+          definedTools.has(tool) || definedTools.has(normalizeToolName(tool)),
+          true,
+          `Role ${tpl.role} declares unimplemented tool: ${tool}`,
+        );
+      }
+    }
+
+    const ep = { protocol: 'responses' as const, baseUrl: 'http://fake', model: 'fake' };
+    const runner1 = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: ep },
+      modelStreamer: createFakeModelStreamer(),
+    });
+    const ws = runner1.workspaces.createWorkspace({ name: 'alpha', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const explicitKey = `${proj.id}:explicit`;
+
+    // Run task that triggers post-execution Memory Agent scan (default summary + pending approval candidate)
+    const out = await runner1.receiveExplicitInput('整理模块架构规范 [memory-approve]', { agentKey: explicitKey });
+    const taskId = out.task!.taskId;
+    for (let i = 0; i < 50; i += 1) {
+      if (runner1.getTask(taskId)?.status === 'succeeded' && runner1.getPendingMemoryView(proj.id).items.length > 0) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    // Routine project-default memory is already in project memory store
+    const defMems = runner1.workspaces.listProjectMemories(proj.id);
+    assert.ok(defMems.some((m) => m.source === 'project_default'));
+
+    // Also propose a second candidate to test remove vs approve
+    const secondCand = runner1.workspaces.proposeMemoryApproval({
+      projectId: proj.id,
+      category: 'risk',
+      title: '临时噪声记忆条目',
+      content: '用户移除后应彻底消失且不入库',
+      createdBy: `${proj.id}:memory`,
+    });
+
+    // Simulate process restart: unapproved items MUST still be in Inbox & Todo grouped by project x category!
+    const runner2 = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: ep },
+      modelStreamer: createFakeModelStreamer(),
+    });
+
+    const pendingAfterRestart = runner2.getPendingMemoryView(proj.id);
+    assert.equal(pendingAfterRestart.items.length, 2);
+    assert.equal(pendingAfterRestart.grouped.length, 1);
+    assert.equal(pendingAfterRestart.grouped[0]!.projectId, proj.id);
+    assert.ok(pendingAfterRestart.grouped[0]!.categories.length >= 2);
+
+    const explicitInbox = runner2.workspaces.readInbox(explicitKey) as Array<{ kind?: string }>;
+    assert.ok(explicitInbox.some((i) => i.kind === 'memory.pending_approval'), 'Pending memory must stay visible in Explicit Inbox');
+
+    // Approve first candidate -> enters project memory store & disappears from pending
+    const firstId = pendingAfterRestart.items.find((c) => c.candidateId !== secondCand.candidateId)!.candidateId;
+    const approved = runner2.approveMemory(firstId);
+    assert.equal(approved.candidate.status, 'approved');
+    assert.ok(runner2.workspaces.listProjectMemories(proj.id).some((m) => m.candidateId === firstId && m.source === 'user_approved'));
+
+    // Remove second candidate -> disappears permanently & NEVER enters project memory store
+    const removed = runner2.removeMemory(secondCand.candidateId);
+    assert.equal(removed.status, 'removed');
+    assert.equal(runner2.getPendingMemoryView(proj.id).items.length, 0);
+    assert.equal(
+      runner2.workspaces.listProjectMemories(proj.id).some((m) => m.candidateId === secondCand.candidateId),
+      false,
+      'Removed memory must never enter project memory store',
+    );
+
+    // Occupy all 8 main execution slots with [hang] tasks across distinct agents and verify Patrol still runs!
+    const hangingIds: string[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const p = runner2.workspaces.createProject(ws.id, `busy-${i}`);
+      const t = runner2.createTask({
+        title: `占槽任务-${i}`,
+        directive: '[hang]',
+        projectId: p.id,
+        agentKey: `${p.id}:implicit`,
+        autoDispatch: true,
+      });
+      hangingIds.push(t.taskId);
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(runner2.status().activeCount, 8, 'All 8 main execution slots must be busy');
+
+    const triggeredPatrols = runner2.runPatrolTick(new Date(Date.now() + 120 * 60_000));
+    assert.ok(triggeredPatrols > 0, 'Patrol scheduler must run outside the saturated 8-slot pool');
+
+    for (const id of hangingIds) {
+      await runner2.stop(id, 'test-cleanup');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("anthropicCodecOp merges consecutive tool messages into a single user turn content array", async () => {
+  const origFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> | undefined;
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    capturedBody = init?.body ? JSON.parse(init.body) : undefined;
+    return new Response(
+      JSON.stringify({ content: [{ type: "text", text: "merged-ok" }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+  try {
+    const events = [];
+    for await (const evt of anthropicCodecOp({
+      endpoint: { protocol: "anthropic", baseUrl: "http://mock-anthropic.local", model: "claude-test" },
+      stream: false,
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: "run two tools" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            { callId: "tu-1", name: "file.read", arguments: { path: "a.txt" } },
+            { callId: "tu-2", name: "file.read", arguments: { path: "b.txt" } },
+          ],
+        },
+        { role: "tool", toolCallId: "tu-1", content: "content-a" },
+        { role: "tool", toolCallId: "tu-2", content: "content-b" },
+      ],
+    })) {
+      events.push(evt);
+    }
+    assert.ok(capturedBody);
+    const msgs = capturedBody!.messages as Array<{ role: string; content: unknown }>;
+    assert.equal(msgs.length, 3, "Consecutive tool outputs must merge into one user message");
+    assert.equal(msgs[2]!.role, "user");
+    assert.equal(Array.isArray(msgs[2]!.content), true);
+    assert.equal((msgs[2]!.content as unknown[]).length, 2);
+    assert.ok(events.some((e) => e.type === "completed" && e.text === "merged-ok"));
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });

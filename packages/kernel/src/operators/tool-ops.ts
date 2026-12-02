@@ -83,9 +83,158 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
   {
+    name: 'task.create',
+    description: 'Create a task or nested sub-task with persistent CAS owner binding.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        directive: { type: 'string' },
+        toAgentKey: { type: 'string' },
+        parentTaskId: { type: 'string' },
+      },
+      required: ['title', 'directive'],
+    },
+  },
+  {
+    name: 'task.update',
+    description: 'Update progress note, stage, or mounted participants on an active task.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        progressNote: { type: 'string' },
+        stage: { type: 'string', enum: ['dispatching', 'executing', 'waiting_user', 'blocked_escalated', 'ready_for_review'] },
+      },
+      required: ['progressNote'],
+    },
+  },
+  {
+    name: 'task.handoff',
+    description: 'Atomically transfer task currentOwner via CAS ownerEpoch (e.g. escalate blocker, dispatch guidance, or submit ready_for_review).',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        toOwner: { type: 'string' },
+        stage: { type: 'string', enum: ['dispatching', 'executing', 'waiting_user', 'blocked_escalated', 'ready_for_review'] },
+        expectedEpoch: { type: 'number' },
+        reason: { type: 'string' },
+        progressNote: { type: 'string' },
+      },
+      required: ['toOwner', 'stage'],
+    },
+  },
+  {
+    name: 'task.close',
+    description: 'Close a task after verification. Permitted ONLY for the task creator or project creator/manager/admin.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        outcome: { type: 'string', enum: ['succeeded', 'stopped', 'failed'] },
+        expectedEpoch: { type: 'number' },
+        summary: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'comm.send',
+    description: 'Send a task-mounted or general message to another agent with delivery receipt.',
+    parameters: {
+      type: 'object',
+      properties: {
+        toAgentKey: { type: 'string' },
+        subject: { type: 'string' },
+        body: { type: 'string' },
+        taskId: { type: 'string' },
+      },
+      required: ['toAgentKey', 'body'],
+    },
+  },
+  {
+    name: 'comm.inbox',
+    description: 'Read incoming agent messages (optionally filtered by taskId or unprocessed status).',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        unprocessedOnly: { type: 'boolean' },
+        ackMessageId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'board.read',
+    description: 'Read project task board, live task currentOwner/stage tracking, and todos.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'patrol.status',
+    description: 'Inspect multi-cycle patrol schedules and last run timestamps.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'memory.commit_default',
+    description: 'Store a routine project-default execution summary directly into the project memory store.',
+    parameters: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', enum: ['architecture', 'decision', 'convention', 'risk', 'progress', 'general'] },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        sourceTaskId: { type: 'string' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'memory.propose_approval',
+    description: 'Propose a memory item requiring user approval; stays persistently in User Inbox & Todo List until approved or removed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', enum: ['architecture', 'decision', 'convention', 'risk', 'progress', 'general'] },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        sourceTaskId: { type: 'string' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
     name: 'ask.user',
-    description: 'Ask the user a clarifying question and pause until answered.',
-    parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
+    description: 'Ask the user a clarifying question (with optional multiple-choice options and custom input) and pause until answered.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              description: { type: 'string' },
+            },
+            required: ['id', 'label'],
+          },
+        },
+        allowCustomAnswer: { type: 'boolean' },
+      },
+      required: ['question'],
+    },
   },
   {
     name: 'turn.end',
@@ -194,6 +343,22 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
   }
   const started = Date.now();
   try {
+    if (ctx.invokeKernelTool) {
+      const delegated = await ctx.invokeKernelTool(toolName, args, call.callId);
+      if (delegated) {
+        const semantic =
+          delegated.semantic ??
+          resolveToolSemantic({ name: toolName, arguments: args, output: delegated.output, ok: delegated.ok });
+        ctx.trace('tool.completed', {
+          callId: call.callId,
+          name: toolName,
+          durationMs: Date.now() - started,
+          semantic,
+        });
+        return { ...delegated, semantic };
+      }
+    }
+
     let output: string;
     let diff: string | undefined;
     const filePathArg = String(args.path ?? args.file_path ?? '');
@@ -226,55 +391,67 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       diff = buildLineDiff(current, nextContent, relPath);
       output = `edited ${relPath}`;
     } else if (toolName === 'bash.exec') {
-      const mode = ctx.sandbox?.mode ?? 'workspace-write';
-      if (mode === 'read-only') throw new Error('sandbox: read-only mode forbids bash.exec');
-      const command = String(args.command ?? args.cmd ?? '');
-      const env = sanitizeEnv(ctx.sandbox);
+      if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids bash.exec');
+      const cmd = String(args.command ?? args.cmd ?? '');
       const realRoot = existsSync(ctx.workspaceRoot) ? realpathSync(ctx.workspaceRoot) : resolve(ctx.workspaceRoot);
-      const useSeatbelt = mode === 'workspace-write' && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
-      const file = useSeatbelt ? '/usr/bin/sandbox-exec' : 'zsh';
-      const execArgs = useSeatbelt
-        ? ['-p', buildSeatbeltProfile(realRoot, ctx.sandbox?.network ?? false, ctx.sandbox?.extraAllowedPaths), 'zsh', '-lc', command]
-        : ['-lc', command];
-      const { stdout, stderr } = await runExecFile(file, execArgs, {
-        cwd: realRoot,
-        env,
-        signal: ctx.signal,
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      output = [stdout, stderr].filter(Boolean).join('\n').trim() || '(no output)';
+      const env = sanitizeEnv(ctx.sandbox);
+      const useSeatbelt = process.platform === 'darwin' && ctx.sandbox && ctx.sandbox.mode !== 'unrestricted' && existsSync('/usr/bin/sandbox-exec');
+      const res = useSeatbelt
+        ? await runExecFile(
+            '/usr/bin/sandbox-exec',
+            ['-p', buildSeatbeltProfile(realRoot, ctx.sandbox!.network, ctx.sandbox!.extraAllowedPaths), '/bin/bash', '-lc', cmd],
+            { cwd: realRoot, env, signal: ctx.signal, maxBuffer: 2 * 1024 * 1024 },
+          )
+        : await runExecFile('/bin/bash', ['-lc', cmd], { cwd: realRoot, env, signal: ctx.signal, maxBuffer: 2 * 1024 * 1024 });
+      output = `${res.stdout}${res.stderr}`.trim() || '(no output)';
     } else if (toolName === 'code.search') {
-      const { stdout } = await runExecFile('rg', ['--no-follow', '-n', '--max-count', '50', String(args.query ?? ''), '.'], {
-        cwd: ctx.workspaceRoot,
+      const query = String(args.query ?? args.pattern ?? '');
+      const { realRoot } = resolveWorkspacePath(ctx.workspaceRoot, '.');
+      const res = await runExecFile('rg', ['--line-number', '--max-count', '50', query, '.'], {
+        cwd: realRoot,
         env: sanitizeEnv(ctx.sandbox),
         signal: ctx.signal,
-        maxBuffer: 2 * 1024 * 1024,
-      }).catch((err: { stdout?: string; code?: number }) => {
-        if (err.code === 1) return { stdout: '(no matches)' };
-        throw err;
-      });
-      output = stdout.trim() || '(no matches)';
+        maxBuffer: 1024 * 1024,
+      }).catch(() => ({ stdout: '(no matches)', stderr: '' }));
+      output = res.stdout.trim() || '(no matches)';
     } else if (toolName === 'web.search') {
-      const q = encodeURIComponent(String(args.query ?? ''));
-      const res = await fetch(`https://api.duckduckgo.com/?q=${q}&format=json&no_html=1`, { signal: ctx.signal }).catch(() => undefined);
-      if (res?.ok) {
-        const body = (await res.json()) as { AbstractText?: string; Heading?: string };
-        output = body.AbstractText || body.Heading || `search completed for: ${String(args.query ?? '')}`;
+      if (ctx.sandbox && !ctx.sandbox.network) throw new Error('sandbox: network access disabled');
+      const q = String(args.query ?? '').trim();
+      if (!q) {
+        output = '(empty query)';
       } else {
-        output = `web.search unavailable for: ${String(args.query ?? '')}`;
+        const res = await fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`, {
+          signal: ctx.signal,
+        }).catch(() => undefined);
+        if (res && res.ok) {
+          const data = (await res.json()) as { AbstractText?: string; Heading?: string; RelatedTopics?: Array<{ Text?: string; FirstURL?: string }> };
+          const snippets: string[] = [];
+          if (data.AbstractText) snippets.push(`${data.Heading ?? q}: ${data.AbstractText}`);
+          for (const item of (data.RelatedTopics ?? []).slice(0, 5)) {
+            if (item.Text) snippets.push(`- ${item.Text}${item.FirstURL ? ` (${item.FirstURL})` : ''}`);
+          }
+          output = snippets.length > 0 ? snippets.join('\n') : `No instant summary found for "${q}".`;
+        } else {
+          output = `Search unavailable for "${q}".`;
+        }
       }
-    } else if (toolName === 'ask.user') {
-      output = String(args.question ?? '请提供更多信息');
     } else {
-      return { callId: call.callId, name: call.name, ok: false, output: `unknown tool: ${call.name}` };
+      const unknownOut = `unknown tool: ${call.name}`;
+      const unknownSem = resolveToolSemantic({ name: call.name, arguments: args, output: unknownOut, ok: false });
+      return { callId: call.callId, name: call.name, ok: false, output: unknownOut, semantic: unknownSem };
     }
-    const semantic = resolveToolSemantic({ name: toolName, arguments: args, output, ok: true, ...(diff ? { diff } : {}) });
-    ctx.trace('tool.completed', { callId: call.callId, name: call.name, ok: true, durationMs: Date.now() - started });
+    const semantic = resolveToolSemantic({ name: toolName, arguments: args, output, ok: true, diff });
+    ctx.trace('tool.completed', { callId: call.callId, name: toolName, durationMs: Date.now() - started, semantic });
     return { callId: call.callId, name: call.name, ok: true, output, semantic };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const semantic = resolveToolSemantic({ name: call.name, arguments: args, output: message, ok: false });
-    ctx.trace('tool.completed', { callId: call.callId, name: call.name, ok: false, error: message, durationMs: Date.now() - started });
-    return { callId: call.callId, name: call.name, ok: false, output: message, semantic };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const semantic = resolveToolSemantic({ name: toolName, arguments: args, output: errMsg, ok: false });
+    return {
+      callId: call.callId,
+      name: call.name,
+      ok: false,
+      output: errMsg,
+      semantic,
+    };
   }
 }
