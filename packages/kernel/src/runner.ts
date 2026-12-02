@@ -1611,17 +1611,34 @@ export class TaskRunner {
     const scope = new ResourceScope();
     this.scopes.set(taskId, scope);
 
-    const initialSnap = this.tasks.get(taskId)!;
+    const initialSnap = this.store.rebuildTaskSnapshot(taskId) ?? this.tasks.get(taskId)!;
+    this.tasks.set(taskId, initialSnap);
     const ownerKey = initialSnap.currentOwner && initialSnap.currentOwner !== 'user'
       ? initialSnap.currentOwner
       : (initialSnap.agentKey ?? initialSnap.creatorId ?? 'gp-mvp:ceo');
 
     // Persist atomic lease acquisition on disk before running model turns.
-    const { snapshot: leasedSnap } = taskAcquireLeaseOp(this.store, {
-      taskId,
-      holder: ownerKey,
-      expectedEpoch: initialSnap.ownerEpoch,
-    });
+    let leasedSnap: TaskSnapshot;
+    try {
+      ({ snapshot: leasedSnap } = taskAcquireLeaseOp(this.store, {
+        taskId,
+        holder: ownerKey,
+        expectedEpoch: initialSnap.ownerEpoch,
+      }));
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'TASK_CAS_CONFLICT') {
+        const fresh = this.store.rebuildTaskSnapshot(taskId);
+        if (fresh) this.tasks.set(taskId, fresh);
+        await scope.dispose();
+        if (this.scopes.get(taskId) === scope) {
+          this.scopes.delete(taskId);
+          this.active.delete(taskId);
+        }
+        return;
+      }
+      throw err;
+    }
     this.tasks.set(taskId, leasedSnap);
     this.emit(taskId, 'task.started', { holder: ownerKey, ownerEpoch: leasedSnap.ownerEpoch });
 
