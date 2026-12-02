@@ -16,6 +16,7 @@ const chatFeedEl = document.getElementById('chat-feed');
 const activeTasksEl = document.getElementById('active-tasks');
 const chatForm = document.getElementById('chat-form');
 const chatInput = document.getElementById('chat-input');
+const turboModeBtn = document.getElementById('turbo-mode-btn');
 const sidePanelEl = document.getElementById('side-panel');
 const panelTitleEl = document.getElementById('panel-title');
 const panelContentEl = document.getElementById('panel-content');
@@ -42,6 +43,7 @@ const state = {
   debug: true,
   activePanel: null,
   selectedTaskId: null,
+  sandboxMode: 'turbo',
   rerunFromSeq: null,
   pendingIntakeStartedAt: null,
   pendingText: null,
@@ -1399,6 +1401,15 @@ async function refreshAll() {
     state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
     state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
     state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : (Array.isArray(allTasksRes) ? allTasksRes : []);
+    state.sandboxMode = liveRes.sandboxMode || 'turbo';
+    if (turboModeBtn) {
+      const isTurbo = state.sandboxMode === 'turbo' || state.sandboxMode === 'unrestricted';
+      turboModeBtn.classList.toggle('active', isTurbo);
+      turboModeBtn.textContent = isTurbo ? '🛡️ Turbo' : '🔒 审批模式';
+      turboModeBtn.title = isTurbo
+        ? 'Turbo 模式（默认）：除批量删除与危险命令外全部默认允许；点击切换为标准审批模式'
+        : '标准审批模式：工作区外路径需授权；点击切换回 Turbo 模式';
+    }
     livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
     renderSidebar();
     renderView();
@@ -1420,6 +1431,15 @@ document.getElementById('open-context-btn').addEventListener('click', () => void
 document.getElementById('corner-ckpt-btn').addEventListener('click', () => void openPanel('checkpoints'));
 document.getElementById('corner-trace-btn').addEventListener('click', () => void openPanel('trace'));
 document.getElementById('corner-comm-btn').addEventListener('click', () => void openPanel('comm'));
+turboModeBtn?.addEventListener('click', async () => {
+  const nextMode = (state.sandboxMode === 'turbo' || state.sandboxMode === 'unrestricted') ? 'workspace-write' : 'turbo';
+  await fetch('/api/runtime/mode', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: nextMode }),
+  }).catch(() => undefined);
+  await refreshAll();
+});
 debugToggleBtn.addEventListener('click', () => {
   state.debug = !state.debug;
   debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;

@@ -94,7 +94,7 @@ export function resolveKernelConfig(overrides?: {
   let port = 10086;
   let host = '127.0.0.1';
   let maxConcurrentTasks = 32;
-  let sandboxMode: SandboxMode = 'unrestricted';
+  let sandboxMode: SandboxMode = 'turbo';
   let sandboxNetwork = true;
   let sandboxAllowEnvKeys: string[] = [];
   let rccBaseUrl = 'http://127.0.0.1:4444';
@@ -128,7 +128,7 @@ export function resolveKernelConfig(overrides?: {
       if (typeof execSec?.maxConcurrentTasks === 'number' && execSec.maxConcurrentTasks > 0) maxConcurrentTasks = execSec.maxConcurrentTasks;
 
       const sandboxSec = toml.sandbox as Record<string, unknown> | undefined;
-      if (sandboxSec?.mode === 'workspace-write' || sandboxSec?.mode === 'read-only' || sandboxSec?.mode === 'unrestricted') {
+      if (sandboxSec?.mode === 'turbo' || sandboxSec?.mode === 'workspace-write' || sandboxSec?.mode === 'read-only' || sandboxSec?.mode === 'unrestricted') {
         sandboxMode = sandboxSec.mode;
       }
       if (typeof sandboxSec?.network === 'boolean') sandboxNetwork = sandboxSec.network;
@@ -167,7 +167,7 @@ export function resolveKernelConfig(overrides?: {
   if (process.env.HUMANAGENT_MODEL?.trim()) model = process.env.HUMANAGENT_MODEL.trim();
   if (process.env.HUMANAGENT_PROVIDER === 'fake' || process.env.HUMANAGENT_PROVIDER === 'rcc') providerMode = process.env.HUMANAGENT_PROVIDER;
   const envSandboxMode = process.env.HUMANAGENT_SANDBOX_MODE;
-  if (envSandboxMode === 'workspace-write' || envSandboxMode === 'read-only' || envSandboxMode === 'unrestricted') {
+  if (envSandboxMode === 'turbo' || envSandboxMode === 'workspace-write' || envSandboxMode === 'read-only' || envSandboxMode === 'unrestricted') {
     sandboxMode = envSandboxMode;
   }
 

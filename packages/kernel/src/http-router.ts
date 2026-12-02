@@ -41,7 +41,24 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       }
       if (path === '/api/liveness' && method === 'GET') {
         const st = runner.status();
-        return json(res, 200, { ok: true, activeCount: st.activeCount, queuedCount: st.queuedCount, totalTasks: st.tasks.length, uptimeMs: st.uptimeMs });
+        return json(res, 200, {
+          ok: true,
+          activeCount: st.activeCount,
+          queuedCount: st.queuedCount,
+          maxConcurrent: st.maxConcurrent,
+          sandboxMode: st.sandboxMode,
+          totalTasks: st.tasks.length,
+          uptimeMs: st.uptimeMs,
+        });
+      }
+      if (path === '/api/runtime/mode' && method === 'POST') {
+        const body = await readBody(req);
+        const mode = String(body.mode ?? '').trim();
+        if (mode !== 'turbo' && mode !== 'workspace-write' && mode !== 'read-only' && mode !== 'unrestricted') {
+          return json(res, 400, { error: 'invalid sandbox mode' });
+        }
+        const updated = runner.setSandboxMode(mode);
+        return json(res, 200, { ok: true, mode: updated });
       }
       if (path === '/api/workspaces' && method === 'GET') {
         return json(res, 200, runner.workspaces.list());

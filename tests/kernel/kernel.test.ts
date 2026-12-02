@@ -18,6 +18,7 @@ import {
   buildTaskContract,
   composeAgentSystemPrompt,
   createKernelHttpServer,
+  detectDangerousShellCommand,
   ensureDefaultAgentsAndSkills,
   JsonlStore,
   loadWorkspaceContextFiles,
@@ -1697,6 +1698,57 @@ test('Large failing heredoc shell error returns clean stderr without echoing 12K
     assert.equal(wStrict.ok, false);
     assert.ok(wStrict.output.includes('SANDBOX_PATH_APPROVAL_REQUIRED'));
   } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(extDir, { recursive: true, force: true });
+  }
+});
+
+test('MVP default Turbo mode allows normal file/shell work while blocking bulk deletions and dangerous commands', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-turbo-cfg-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-turbo-ws-'));
+  const extDir = mkdtempSync(join(tmpdir(), 'ha-turbo-ext-'));
+  try {
+    const cfg = resolveKernelConfig({ dataRoot: root });
+    assert.equal(cfg.sandbox.mode, 'turbo');
+
+    const ctxTurbo = {
+      taskId: 't-turbo',
+      workspaceRoot: wsDir,
+      sandbox: { mode: 'turbo' as const, network: true, allowEnvKeys: [] },
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      trace: () => undefined,
+      registerCleanup: () => undefined,
+    };
+
+    // Normal external file write & normal shell commands are allowed by default in Turbo mode
+    const extFile = join(extDir, 'turbo-ok.txt');
+    const w = await runToolOperator(ctxTurbo, { callId: 't1', name: 'file.write', arguments: { path: extFile, content: 'turbo-ok' } });
+    assert.equal(w.ok, true);
+    const sOk = await runToolOperator(ctxTurbo, { callId: 't2', name: 'shell', arguments: { command: 'echo turbo-shell-ok' } });
+    assert.equal(sOk.ok, true);
+    assert.equal(sOk.output, 'turbo-shell-ok');
+
+    // Heredoc body containing dangerous text as Python comment must NOT false-positive
+    assert.equal(detectDangerousShellCommand("cat <<'EOF'\n# example: rm -rf /\nEOF\necho safe"), null);
+
+    // Bulk deletions & dangerous commands MUST be blocked in Turbo mode
+    for (const badCmd of [
+      'rm -rf /',
+      'rm -rf ~',
+      'rm -rf *',
+      'find . -name "*.tmp" -delete',
+      'tmux kill-server',
+      'killall node',
+      'git push --force origin main',
+      'sudo rm -rf /tmp/foo',
+    ]) {
+      const blocked = await runToolOperator(ctxTurbo, { callId: 't-bad', name: 'shell', arguments: { command: badCmd } });
+      assert.equal(blocked.ok, false, `expected Turbo mode to block: ${badCmd}`);
+      assert.ok(blocked.output.includes('TURBO_DANGEROUS_COMMAND_APPROVAL_REQUIRED'), `unexpected output for ${badCmd}: ${blocked.output}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
     rmSync(extDir, { recursive: true, force: true });
   }

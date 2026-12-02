@@ -284,7 +284,7 @@ export interface ErrorPolicyRule {
 
 export type PipelineStep = 'intake' | 'plan' | 'execute' | 'tool' | 'review' | 'checkpoint';
 
-export type SandboxMode = 'workspace-write' | 'read-only' | 'unrestricted';
+export type SandboxMode = 'turbo' | 'workspace-write' | 'read-only' | 'unrestricted';
 
 export interface SandboxConfig {
   readonly mode: SandboxMode;

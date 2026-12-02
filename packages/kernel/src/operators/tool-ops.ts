@@ -33,7 +33,7 @@ function runExecFile(
 }
 
 function sanitizeEnv(sandbox?: SandboxConfig): Record<string, string | undefined> {
-  if (sandbox?.mode === 'unrestricted') return { ...process.env };
+  if (!sandbox || sandbox.mode === 'turbo' || sandbox.mode === 'unrestricted') return { ...process.env };
   const out: Record<string, string | undefined> = {};
   for (const key of BASELINE_ENV_KEYS) {
     if (process.env[key] !== undefined) out[key] = process.env[key];
@@ -42,6 +42,50 @@ function sanitizeEnv(sandbox?: SandboxConfig): Record<string, string | undefined
     if (process.env[key] !== undefined) out[key] = process.env[key];
   }
   return out;
+}
+
+/** Strip heredoc bodies so code payloads inside <<EOF...EOF do not trigger shell safety rules. */
+function stripHeredocBodies(cmd: string): string {
+  const lines = cmd.split('\n');
+  const out: string[] = [];
+  let terminator: string | null = null;
+  for (const line of lines) {
+    if (terminator !== null) {
+      if (line.trim() === terminator) terminator = null;
+      continue;
+    }
+    out.push(line);
+    const m = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/.exec(line);
+    if (m?.[1]) terminator = m[1];
+  }
+  return out.join('\n');
+}
+
+/**
+ * Turbo Mode safety guard: allows normal dev/file/shell work by default,
+ * while blocking bulk destructive deletions and high-risk system/process commands.
+ */
+export function detectDangerousShellCommand(cmd: string): string | null {
+  const effective = stripHeredocBodies(cmd);
+  const rules: readonly { readonly re: RegExp; readonly reason: string }[] = [
+    { re: /\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b[^\n;|&]*(?:\s+(?:\/(?:\s|$|\*)|~(?:\/|\s|$|\*)|\$HOME\b|\.\.(?:\/|\s|$)|\*|\.(?:\s|$)))/, reason: '批量/根目录递归删除 (rm -rf)' },
+    { re: /\bsudo\s+rm\b/, reason: '特权删除命令 (sudo rm)' },
+    { re: /\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)/, reason: '批量查找删除 (find -delete / -exec rm)' },
+    { re: /\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d/, reason: '批量清理未跟踪文件 (git clean -fd)' },
+    { re: /\bgit\s+reset\s+--hard\b/, reason: '破坏性重置工作区 (git reset --hard)' },
+    { re: /\bgit\s+push\b[^\n;|&]*(?:--force\b|-f\b)[^\n;|&]*(?:\bmain\b|\bmaster\b)/, reason: '强制推送主分支 (git push --force)' },
+    { re: /\btmux\s+(?:kill-server\b|kill-session\s+-a\b)/, reason: '终止全部 tmux 会话 (tmux kill-server / kill-session -a)' },
+    { re: /\b(?:killall|pkill)\b/, reason: '批量终止进程 (killall / pkill)' },
+    { re: /\b(?:mkfs(?:\.[a-z0-9]+)?|shutdown|reboot|halt|poweroff)\b/, reason: '高危系统/磁盘命令' },
+    { re: /\bdd\b[^\n;|&]*\bof=\/dev\//, reason: '直接写设备文件 (dd of=/dev/...)' },
+    { re: /\b(?:chmod|chown)\s+-R\b[^\n;|&]*\s+\/(?:\s|$)/, reason: '根目录递归权限修改' },
+    { re: /\btccutil\s+reset\b/, reason: '系统隐私权限重置 (tccutil reset)' },
+    { re: /:\(\)\s*\{\s*:\|:\s*&\s*\}\s*;\s*:/, reason: 'Fork 炸弹' },
+  ];
+  for (const rule of rules) {
+    if (rule.re.test(effective)) return rule.reason;
+  }
+  return null;
 }
 
 function buildSeatbeltProfile(realWorkspaceRoot: string, network: boolean, extraAllowedPaths: readonly string[] = []): string {
@@ -460,7 +504,7 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
     let output: string;
     let diff: string | undefined;
     const filePathArg = String(args.path ?? args.file_path ?? '');
-    const isUnrestricted = ctx.sandbox?.mode === 'unrestricted';
+    const isUnrestricted = !ctx.sandbox || ctx.sandbox.mode === 'turbo' || ctx.sandbox.mode === 'unrestricted';
     if (toolName === 'file.read') {
       const { target } = resolveWorkspacePath(ctx.workspaceRoot, filePathArg, false, ctx.sandbox?.extraAllowedPaths, isUnrestricted);
       output = await readFile(target, 'utf8');
@@ -492,9 +536,15 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
     } else if (toolName === 'bash.exec') {
       if (ctx.sandbox?.mode === 'read-only') throw new Error('sandbox: read-only mode forbids bash.exec');
       const cmd = String(args.command ?? args.cmd ?? '');
+      if (!ctx.sandbox || ctx.sandbox.mode === 'turbo') {
+        const danger = detectDangerousShellCommand(cmd);
+        if (danger) {
+          throw new Error(`TURBO_DANGEROUS_COMMAND_APPROVAL_REQUIRED: ${danger}`);
+        }
+      }
       const realRoot = existsSync(ctx.workspaceRoot) ? realpathSync(ctx.workspaceRoot) : resolve(ctx.workspaceRoot);
       const env = sanitizeEnv(ctx.sandbox);
-      const useSeatbelt = process.platform === 'darwin' && ctx.sandbox && ctx.sandbox.mode !== 'unrestricted' && existsSync('/usr/bin/sandbox-exec');
+      const useSeatbelt = process.platform === 'darwin' && ctx.sandbox && ctx.sandbox.mode !== 'turbo' && ctx.sandbox.mode !== 'unrestricted' && existsSync('/usr/bin/sandbox-exec');
       const res = useSeatbelt
         ? await runExecFile(
             '/usr/bin/sandbox-exec',

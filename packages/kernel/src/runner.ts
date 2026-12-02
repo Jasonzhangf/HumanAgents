@@ -157,6 +157,7 @@ export class TaskRunner {
   private readonly patrolRunning = new Set<string>();
   private readonly memoryRunning = new Set<string>();
   private readonly maxConcurrent: number;
+  private sandboxMode: SandboxConfig['mode'];
   private readonly autoCreatorReview: boolean;
   private readonly idleThresholdMs: number;
   private readonly explicitStates = new Map<string, ExplicitAgentState>();
@@ -171,9 +172,19 @@ export class TaskRunner {
     this.workspaces = new WorkspaceStore(options.dataRoot, options.workspaceRoot, this.store);
     this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
+    this.sandboxMode = options.sandbox?.mode ?? 'turbo';
     this.autoCreatorReview = options.autoCreatorReview !== false;
     this.idleThresholdMs = options.idleThresholdMs ?? 120_000;
     this.recoverInterruptedTasks();
+  }
+
+  getSandboxMode(): SandboxConfig['mode'] {
+    return this.sandboxMode;
+  }
+
+  setSandboxMode(mode: SandboxConfig['mode']): SandboxConfig['mode'] {
+    this.sandboxMode = mode;
+    return this.sandboxMode;
   }
 
   getExplicitAgentState(agentKey: string): ExplicitAgentState {
@@ -691,6 +702,7 @@ export class TaskRunner {
     readonly activeCount: number;
     readonly queuedCount: number;
     readonly maxConcurrent: number;
+    readonly sandboxMode: SandboxConfig['mode'];
     readonly patrolActiveCount: number;
     readonly pendingMemoryApprovals: number;
     readonly tasks: Array<TaskSnapshot & { readonly semanticStage: string }>;
@@ -702,6 +714,7 @@ export class TaskRunner {
       activeCount: this.active.size,
       queuedCount: this.queue.length,
       maxConcurrent: this.maxConcurrent,
+      sandboxMode: this.sandboxMode,
       patrolActiveCount: this.patrolRunning.size,
       pendingMemoryApprovals: this.workspaces.listPendingMemoryApprovals().length,
       tasks: this.listTasks(),
@@ -1869,7 +1882,11 @@ export class TaskRunner {
    * Shared standard multi-turn Agent runtime loop used by CEO, Explicit, Implicit, Memory, and Patrol turns.
    */
   async runAgentTurn(opts: AgentTurnRunOptions): Promise<{ readonly finalText: string; readonly rounds: number }> {
-    const baseSandbox = this.options.sandbox ?? { mode: 'unrestricted', network: true, allowEnvKeys: [] };
+    const baseSandbox: SandboxConfig = {
+      mode: this.sandboxMode,
+      network: this.options.sandbox?.network ?? true,
+      allowEnvKeys: this.options.sandbox?.allowEnvKeys ?? [],
+    };
     const effectiveTaskId = opts.taskId ?? `turn-${randomUUID().slice(0, 8)}`;
     const tools: ToolDefinition[] = CORE_TOOL_DEFINITIONS.filter(
       (t) => opts.allowedTools.includes(t.name) || opts.allowedTools.includes(normalizeToolName(t.name)),
@@ -2283,8 +2300,8 @@ export class TaskRunner {
       const resource = String(args.resource ?? '').trim();
       const reason = String(args.reason ?? '').trim();
       const requireUserApproval = args.requireUserApproval === true;
-      const sandboxMode = this.options.sandbox?.mode ?? 'unrestricted';
-      if (!requireUserApproval && sandboxMode === 'unrestricted') {
+      const sandboxMode = this.sandboxMode;
+      if (!requireUserApproval && (sandboxMode === 'turbo' || sandboxMode === 'unrestricted')) {
         if (scope === 'path' && resource) {
           this.workspaces.grantAllowedPath({ agentKey: callerAgentKey, path: resource });
         }
