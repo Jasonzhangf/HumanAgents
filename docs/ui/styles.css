@@ -214,7 +214,20 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .ckpt-field { font-size: 12px; color: var(--text); }
 .ckpt-field-label { color: var(--muted); margin-right: 4px; }
 .failed-branch { margin-left: 14px; padding: 6px 9px; background: var(--surface-2); border: 1px solid var(--fail-border); border-radius: 7px; font-size: 12px; color: var(--fail-border); display: flex; flex-direction: column; gap: 3px; }
-.ckpt-detail-box { margin-top: 4px; padding: 6px 8px; background: var(--surface); border-radius: 6px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; white-space: pre-wrap; }
+.ckpt-detail-box { margin-top: 4px; padding: 6px 8px; background: var(--surface); border-radius: 6px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.task-conclusion { padding: 8px 10px; background: var(--surface-2); border-left: 3px solid var(--ok-border); border-radius: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.task-card.failed .task-conclusion { border-left-color: var(--fail-border); }
+.task-conclusion-row { display: flex; gap: 8px; align-items: baseline; }
+.task-conclusion-label { color: var(--muted); min-width: 48px; flex-shrink: 0; font-weight: 600; }
+.md-body { line-height: 1.55; word-break: break-word; }
+.md-body p { margin: 0 0 6px 0; }
+.md-body p:last-child { margin-bottom: 0; }
+.md-body ul, .md-body ol { margin: 4px 0 6px 18px; padding: 0; }
+.md-body li { margin: 2px 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 6px 0 4px 0; font-size: 13px; font-weight: 600; }
+.md-body code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: var(--surface); padding: 1px 4px; border-radius: 4px; }
+.md-body pre { margin: 4px 0 6px 0; padding: 6px 8px; background: var(--surface); border-radius: 6px; overflow-x: auto; font-size: 11px; }
+.md-body pre code { background: transparent; padding: 0; }
 .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); display: inline-block; flex-shrink: 0; animation: ha-pulse 1.1s ease-in-out infinite; }
 @keyframes ha-pulse { 0%, 100% { opacity: 0.25; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
 .task-output { font-size: 13px; white-space: pre-wrap; word-break: break-word; }

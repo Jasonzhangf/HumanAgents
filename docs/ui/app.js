@@ -87,6 +87,93 @@ function renderSidebar() {
   `).join('');
 }
 
+function formatInlineMd(escapedLine) {
+  return escapedLine
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
+function renderMarkdown(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const codeBlocks = [];
+  const withTokens = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_m, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${esc(code.trimEnd())}</code></pre>`);
+    return `\n@@CODEBLOCK_${idx}@@\n`;
+  });
+  const lines = withTokens.split('\n');
+  const out = [];
+  let listType = null;
+  const closeList = () => {
+    if (listType) {
+      out.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const tokenMatch = /^@@CODEBLOCK_(\d+)@@$/.exec(line.trim());
+    if (tokenMatch) {
+      closeList();
+      out.push(codeBlocks[Number(tokenMatch[1])]);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    if (headingMatch) {
+      closeList();
+      const level = Math.min(4, headingMatch[1].length + 1);
+      out.push(`<h${level}>${formatInlineMd(esc(headingMatch[2]))}</h${level}>`);
+      continue;
+    }
+    const ulMatch = /^[-*]\s+(.+)$/.exec(line.trim());
+    if (ulMatch) {
+      if (listType !== 'ul') {
+        closeList();
+        listType = 'ul';
+        out.push('<ul>');
+      }
+      out.push(`<li>${formatInlineMd(esc(ulMatch[1]))}</li>`);
+      continue;
+    }
+    const olMatch = /^(?:\d+[.)])\s+(.+)$/.exec(line.trim());
+    if (olMatch) {
+      if (listType !== 'ol') {
+        closeList();
+        listType = 'ol';
+        out.push('<ol>');
+      }
+      out.push(`<li>${formatInlineMd(esc(olMatch[1]))}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p>${formatInlineMd(esc(line.trim()))}</p>`);
+  }
+  closeList();
+  return out.join('');
+}
+
+function normalizeText(text) {
+  const s = String(text || '').trim();
+  if (s === 'max tool rounds reached') return '工具调用轮次已达上限，未收敛完成';
+  return s;
+}
+
+function renderExpandableMd(raw, maxLen = 180) {
+  const text = normalizeText(raw);
+  if (!text) return '';
+  if (text.length <= maxLen && !text.includes('\n')) {
+    return `<div class="md-body">${renderMarkdown(text)}</div>`;
+  }
+  const firstLine = text.split('\n').map((l) => l.trim()).find(Boolean) || text;
+  const preview = firstLine.length > maxLen ? `${firstLine.slice(0, maxLen - 1)}…` : firstLine;
+  return `<div class="md-body"><p>${formatInlineMd(esc(preview))}</p></div><details><summary>展开完整内容</summary><div class="md-body">${renderMarkdown(text)}</div></details>`;
+}
+
 function renderChat(agent) {
   if (state.messages.length === 0 && !state.pendingIntakeStartedAt) {
     const emptyMsg = agent && !agent.live
@@ -108,7 +195,7 @@ function renderChat(agent) {
           <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
         </div>`
       : '';
-    return `<div class="msg ${esc(role)}"><div>${esc(content)}</div>${actionsHtml}</div>`;
+    return `<div class="msg ${esc(role)}"><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
   }).join('');
   const pendingHtml = state.pendingIntakeStartedAt
     ? `${state.pendingText ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
@@ -180,9 +267,9 @@ function renderCheckpointTree(t) {
     return `
       <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}">
         <div class="ckpt-node-head"><span>检查点 · ${esc(c.outcome === 'succeeded' ? '已完成' : c.outcome)}</span>${detailBtn}</div>
-        ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${esc(comp.purpose)}</div>` : ''}
-        ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${esc(comp.process)}</div>` : ''}
-        <div class="ckpt-field"><span class="ckpt-field-label">结果</span>${esc(comp.result || comp.summary || c.summary)}</div>
+        ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${renderExpandableMd(comp.purpose, 140)}</div>` : ''}
+        ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${renderExpandableMd(comp.process, 140)}</div>` : ''}
+        <div class="ckpt-field"><span class="ckpt-field-label">结果</span>${renderExpandableMd(comp.result || comp.summary || c.summary, 180)}</div>
         ${c.detailRef?.detailId ? `<div class="ckpt-detail-box" data-detail-box="${esc(c.detailRef.detailId)}" hidden></div>` : ''}
       </div>
       ${branchesHtml}
@@ -195,6 +282,30 @@ function renderCheckpointTree(t) {
   return `<div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div>`;
 }
 
+function renderTaskConclusion(t, checkpoints, steps) {
+  const goal = t.title || t.directive || '完成当前任务';
+  const processes = checkpoints
+    .map((c) => c.compressed?.process)
+    .filter(Boolean);
+  const doneText = processes.length > 0
+    ? processes.join(' → ')
+    : (steps.filter((s) => s.title !== '发出请求等待响应').map((s) => s.title).slice(0, 4).join('、') || '完成模型推理与状态核验');
+  const rawResult = t.checkpoint?.compressed?.result
+    || t.checkpoint?.compressed?.summary
+    || t.checkpoint?.summary
+    || t.output
+    || t.error?.message
+    || t.semanticStage
+    || '已完成';
+  return `
+    <div class="task-conclusion">
+      <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><span>${esc(goal)}</span></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">做了什么</span><span>${esc(doneText)}</span></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;">${renderExpandableMd(rawResult, 180)}</div></div>
+    </div>
+  `;
+}
+
 function renderTasks() {
   activeTasksEl.innerHTML = state.tasks.slice(0, 8).map((t) => {
     const isRunning = ['created', 'queued', 'running'].includes(t.status);
@@ -204,9 +315,7 @@ function renderTasks() {
       || t.blockerDiagnosis?.diagnosis
       || t.checkpoint?.recoveryState?.lastError
       || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
-    const normalizedReason = rawReason === 'max tool rounds reached'
-      ? '工具调用轮次已达上限（20 轮），未收敛完成'
-      : rawReason;
+    const normalizedReason = normalizeText(rawReason);
     const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
     const errHtml = (normalizedReason || t.status === 'blocked' || t.status === 'failed')
       ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
@@ -217,6 +326,7 @@ function renderTasks() {
     const stepsHtml = showLiveSteps
       ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
       : '';
+    const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
     const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
     const waitingHtml = t.status === 'waiting'
       ? `<div class="task-waiting">
@@ -238,6 +348,7 @@ function renderTasks() {
           <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}</span>
         </div>
         ${retryHtml}
+        ${conclusionHtml}
         ${stepsHtml}
         ${ckptTreeHtml}
         ${t.output ? `<div class="task-output">${esc(t.output)}</div>` : ''}
@@ -763,7 +874,7 @@ document.addEventListener('click', async (e) => {
       const stepsList = Array.isArray(d.steps) && d.steps.length > 0
         ? `<div class="task-steps">${d.steps.map((s) => renderStepItem(s)).join('')}</div>`
         : '';
-      box.innerHTML = `${d.detail ? `<div>${esc(d.detail)}</div>` : ''}${stepsList}`;
+      box.innerHTML = `${d.detail ? `<div class="md-body">${renderMarkdown(d.detail)}</div>` : ''}${stepsList}`;
     }
     box.hidden = false;
     return;

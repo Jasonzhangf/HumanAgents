@@ -78,8 +78,8 @@ const runner = new TaskRunner({
           purpose: '更新并验证 demo.txt',
           process: '将 beta 替换为 beta-updated 并读取文件内容核验',
           result: 'demo.txt 已更新为 beta-updated',
-          summary: '完成 demo.txt 修改与读取验证',
-          detail: '最终轮详细流水：成功局部替换 beta -> beta-updated，并读取核验通过。',
+          summary: '完成 demo.txt 修改与读取验证。\n\n- 已将 `beta` 替换为 `beta-updated`\n- 已读取 `demo.txt` 确认内容完整\n- 所有检查项通过',
+          detail: '最终轮详细流水：\n\n1. 成功局部替换 `beta` -> `beta-updated`\n2. 读取 `demo.txt` 核验通过',
           keyFacts: ['demo.txt updated'],
           artifacts: ['demo.txt'],
         },
@@ -136,6 +136,11 @@ try {
     return {
       ckptCount: ckptNodes.length,
       failedBranchCount: failedBranches.length,
+      hasConclusionBlock: document.querySelectorAll('.task-conclusion').length >= 1
+        && (document.querySelector('.task-conclusion')?.textContent?.includes('目标') ?? false)
+        && (document.querySelector('.task-conclusion')?.textContent?.includes('做了什么') ?? false)
+        && (document.querySelector('.task-conclusion')?.textContent?.includes('结果') ?? false),
+      hasFormattedMdList: document.querySelectorAll('.ckpt-detail-box .md-body ol li, .ckpt-detail-box .md-body ul li').length >= 2,
       hasPurposeProcessResult: bodyText.includes('目的') && bodyText.includes('过程') && bodyText.includes('结果'),
       hasNoExecCmdLabel: !bodyText.includes('执行命令'),
       hasNoLineCountStats: !/已读取 \d+ 行|已写入（\d+ 行|输出 \d+ 行/.test(bodyText),
@@ -151,6 +156,8 @@ try {
 
   assert.ok(domReport.ckptCount >= 1);
   assert.ok(domReport.failedBranchCount >= 1);
+  assert.equal(domReport.hasConclusionBlock, true, 'completed task must render .task-conclusion with 目标/做了什么/结果');
+  assert.equal(domReport.hasFormattedMdList, true, 'markdown lists must render as HTML <li> elements');
   assert.equal(domReport.hasPurposeProcessResult, true, 'checkpoint must display 目的/过程/结果');
   assert.equal(domReport.hasNoExecCmdLabel, true, 'must not render 执行命令');
   assert.equal(domReport.hasNoLineCountStats, true, 'must not render line/byte count stats');

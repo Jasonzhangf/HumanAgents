@@ -786,10 +786,21 @@ export class TaskRunner {
           }
           if (call.name === 'turn.end') {
             const args = call.arguments;
-            const summary = String(args.summary ?? result.text.slice(0, 240) ?? 'turn completed');
-            const purpose = typeof args.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : undefined;
-            const process = typeof args.process === 'string' && args.process.trim() ? args.process.trim() : undefined;
-            const turnResult = typeof args.result === 'string' && args.result.trim() ? args.result.trim() : undefined;
+            const rawSummary = String(args.summary ?? result.text ?? 'turn completed').trim();
+            const conciseText = (text: string, max = 220): string => {
+              const firstPara = text.split(/\n{2,}/)[0]?.trim() || text.trim();
+              return firstPara.length > max ? `${firstPara.slice(0, max - 1)}…` : firstPara;
+            };
+            const turnSteps = this.getTaskSteps(taskId);
+            const actionSummary = turnSteps
+              .filter((s) => s.title !== '发出请求等待响应')
+              .map((s) => s.title)
+              .slice(0, 4)
+              .join('、');
+            const summary = conciseText(rawSummary, 220);
+            const purpose = (typeof args.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : snap.title) || undefined;
+            const process = (typeof args.process === 'string' && args.process.trim() ? args.process.trim() : (actionSummary || '执行推理与工具调用')) || undefined;
+            const turnResult = (typeof args.result === 'string' && args.result.trim() ? conciseText(args.result.trim(), 220) : summary) || undefined;
             const detailText = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
             const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
             const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
@@ -797,14 +808,13 @@ export class TaskRunner {
             const rbRaw = args.rollback as Record<string, unknown> | undefined;
             const shouldRollback = rbRaw?.shouldRollback === true;
             const semantic = resolveToolSemantic({ name: call.name, arguments: args });
-            const turnSteps = this.getTaskSteps(taskId);
             const detailId = `detail-${randomUUID().slice(0, 8)}`;
             const detailEntry = this.store.append(this.store.tracePath(taskId), 'turn.detail', {
               detailId,
               ...(purpose ? { purpose } : {}),
               ...(process ? { process } : {}),
               ...(turnResult ? { result: turnResult } : {}),
-              detail: detailText ?? ([purpose, process, turnResult].filter(Boolean).join('\n') || summary),
+              detail: detailText ?? (rawSummary.length > summary.length ? rawSummary : ([purpose, process, rawSummary].filter(Boolean).join('\n\n') || summary)),
               shouldRollback,
               steps: turnSteps,
               ts: new Date().toISOString(),
