@@ -242,7 +242,11 @@ function renderMessageHtml(m) {
       </div>`
     : '';
   const taskAttr = m.data?.taskId ? ` data-task-id="${esc(m.data.taskId)}"` : '';
-  return `<div class="msg ${esc(role)}"${taskAttr}><div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
+  const conclusionBadge = linkedTask
+    ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}（${esc(linkedTask.taskId)}）</div>`
+    : '';
+  return `<div class="msg ${esc(role)}"${taskAttr}>${conclusionBadge}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 function captureWaitingInputFocus(container) {

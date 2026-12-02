@@ -2240,10 +2240,11 @@ export class TaskRunner {
     const turnResult = (rawResultArg ? conciseText(rawResultArg, 360) : summary) || undefined;
     const fullUserConclusion =
       userSummaryArg ??
-      (text && text.trim() ? text.trim() : undefined) ??
       rawResultArg ??
+      (rawSummary && rawSummary.trim() ? rawSummary.trim() : undefined) ??
       detailText ??
-      rawSummary;
+      (text && text.trim() ? text.trim() : undefined) ??
+      `已完成任务：${snap.title}`;
     const keyFacts = Array.isArray(args.keyFacts) ? args.keyFacts.map(String) : [];
     const artifacts = Array.isArray(args.artifacts) ? args.artifacts.map(String) : [];
     const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
@@ -2673,7 +2674,7 @@ export class TaskRunner {
     let startIdx = 0;
     for (let i = journal.length - 1; i >= 0; i -= 1) {
       const e = journal[i]!;
-      if (e.kind === 'checkpoint' && (e.data as { outcome?: string }).outcome === 'rollback') {
+      if (e.kind === 'checkpoint') {
         startIdx = i + 1;
         break;
       }

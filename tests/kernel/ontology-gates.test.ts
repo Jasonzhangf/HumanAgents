@@ -298,6 +298,9 @@ test('Gate 6 (gate-request-debug-inspector): debug.exchange records unique reque
 
     const diff = buildDebugRequestDiff(reqs[0]!, reqs[1]!);
     assert.ok(diff.added.length >= 1, 'consecutive requests must produce non-empty diff');
+    const dbgView = runner.getDebugContextView(explicitKey, task.taskId);
+    assert.ok(dbgView.checkpoints.length >= 1, 'completed task must have committed checkpoint');
+    assert.equal(dbgView.liveTurn.length, 0, 'after checkpoint commit with no new steps, liveTurn must be 0');
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
