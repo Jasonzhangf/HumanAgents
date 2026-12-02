@@ -1287,10 +1287,23 @@ for (const b of document.querySelectorAll('.tool-tab')) {
   });
 }
 
+function autoGrowChatInput() {
+  if (!chatInput) return;
+  chatInput.style.height = 'auto';
+  const lineHeight = parseFloat(getComputedStyle(chatInput).lineHeight) || 20;
+  const maxHeight = Math.round(lineHeight * 10 + 8);
+  const nextHeight = Math.min(chatInput.scrollHeight, maxHeight);
+  chatInput.style.height = `${nextHeight}px`;
+  chatInput.style.overflowY = chatInput.scrollHeight > maxHeight ? 'auto' : 'hidden';
+}
+
+chatInput?.addEventListener('input', autoGrowChatInput);
+
 document.getElementById('steer-btn')?.addEventListener('click', async () => {
   const input = chatInput.value.trim();
   if (!input) return;
   chatInput.value = '';
+  autoGrowChatInput();
   const { agent } = findCurrentSelection();
   await fetch('/api/chat', {
     method: 'POST',
@@ -1305,6 +1318,7 @@ chatForm.addEventListener('submit', async (e) => {
   const input = chatInput.value.trim();
   if (!input) return;
   chatInput.value = '';
+  autoGrowChatInput();
   const { agent } = findCurrentSelection();
   state.pendingIntakeStartedAt = Date.now();
   state.pendingText = input;
@@ -1597,6 +1611,7 @@ document.addEventListener('click', async (e) => {
     if (msg?.data?.content) {
       state.rerunFromSeq = seq;
       chatInput.value = String(msg.data.content);
+      autoGrowChatInput();
       chatInput.focus();
       const banner = document.getElementById('rerun-banner');
       const bannerText = document.getElementById('rerun-banner-text');
