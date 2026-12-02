@@ -918,26 +918,42 @@ function closePanel() {
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
 }
 
-async function refreshAll() {
-  const wsRes = await fetch('/api/workspaces').then((r) => r.json());
-  state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
-  state.workspaces = Array.isArray(wsRes.workspaces) ? wsRes.workspaces : [];
-  const { proj, agent } = findCurrentSelection();
-  if (proj && !state.projId) state.projId = proj.id;
-  if (agent && !state.agentKey) state.agentKey = agent.key;
+let refreshInFlight = false;
+let refreshQueued = false;
 
-  const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
-  const [historyRes, liveRes] = await Promise.all([
-    fetch(historyUrl).then((r) => r.json()),
-    fetch('/api/liveness').then((r) => r.json()),
-  ]);
-  state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
-  state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
-  livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
-  renderSidebar();
-  renderView();
-  if (state.activePanel && !sidePanelEl.classList.contains('hidden')) {
-    await openPanel(state.activePanel, state.selectedTaskId);
+async function refreshAll() {
+  if (refreshInFlight) {
+    refreshQueued = true;
+    return;
+  }
+  refreshInFlight = true;
+  try {
+    const wsRes = await fetch('/api/workspaces').then((r) => r.json());
+    state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
+    state.workspaces = Array.isArray(wsRes.workspaces) ? wsRes.workspaces : [];
+    const { proj, agent } = findCurrentSelection();
+    if (proj && !state.projId) state.projId = proj.id;
+    if (agent && !state.agentKey) state.agentKey = agent.key;
+
+    const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
+    const [historyRes, liveRes] = await Promise.all([
+      fetch(historyUrl).then((r) => r.json()),
+      fetch('/api/liveness').then((r) => r.json()),
+    ]);
+    state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
+    state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
+    livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
+    renderSidebar();
+    renderView();
+    if (state.activePanel && !sidePanelEl.classList.contains('hidden')) {
+      await openPanel(state.activePanel, state.selectedTaskId);
+    }
+  } finally {
+    refreshInFlight = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refreshAll();
+    }
   }
 }
 
@@ -1219,5 +1235,12 @@ const sse = new EventSource('/api/events');
 sse.addEventListener('snapshot', () => { void refreshAll(); });
 sse.addEventListener('update', () => { void refreshAll(); });
 sse.onerror = () => { livenessBadgeEl.textContent = '重连中'; };
+window.addEventListener('beforeunload', () => { sse.close(); });
+setInterval(() => {
+  const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
+  if (hasActive || sse.readyState !== EventSource.OPEN) {
+    void refreshAll();
+  }
+}, 2000);
 
 void refreshAll();

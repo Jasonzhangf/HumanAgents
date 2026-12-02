@@ -59,6 +59,7 @@ const runner = new TaskRunner({
       return;
     }
     if (turn === 5) {
+      await new Promise((r) => setTimeout(r, 800));
       yield { type: 'tool_call', call: { callId: 'c-read', name: 'file.read', arguments: { path: 'demo.txt' } } };
       yield { type: 'done', usage: { inputTokens: 10, outputTokens: 10 } };
       return;
@@ -110,6 +111,10 @@ try {
 
   await page.fill('#chat-input', '修改 demo.txt 并读取验证');
   await page.click('#send-btn');
+
+  // Reload mid-inference while task is actively running and verify UI keeps updating to completion
+  await page.waitForSelector('.task-card.active-run', { timeout: 10000 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
 
   // After turn.end completes, live .task-steps on the task card is replaced by .checkpoint-tree
   await page.waitForFunction(() => {

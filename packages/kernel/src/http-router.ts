@@ -231,11 +231,29 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
           'cache-control': 'no-cache',
           connection: 'keep-alive',
         });
-        res.write(`event: snapshot\ndata: ${JSON.stringify(runner.status())}\n\n`);
+        const safeWrite = (chunk: string): boolean => {
+          try {
+            res.write(chunk);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        safeWrite(`event: snapshot\ndata: ${JSON.stringify(runner.status())}\n\n`);
+        let cleaned = false;
         const unsubscribe = runner.subscribeAll((evt) => {
-          res.write(`event: update\ndata: ${JSON.stringify(evt)}\n\n`);
+          if (!safeWrite(`event: update\ndata: ${JSON.stringify(evt)}\n\n`)) cleanup();
         });
-        req.on('close', unsubscribe);
+        const heartbeat = setInterval(() => {
+          if (!safeWrite(': ping\n\n')) cleanup();
+        }, 15_000);
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          clearInterval(heartbeat);
+          unsubscribe();
+        };
+        req.on('close', cleanup);
         return;
       }
       if (path === '/api/product/board' && method === 'GET') {
