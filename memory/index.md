@@ -231,6 +231,22 @@ _Empty._
 - tags: `mvp`, `ontology`, `stage-label`, `ux`
 - details: [L2/user-facing-stage-labels-20261108.md](L2/user-facing-stage-labels-20261108.md)
 
+### MVP 内核核心不变量基线（控制根隔离、双协议直连、10次退避重试、单轮Checkpoint与语义阶段）
+- tags: `checkpoint`, `codec`, `control-root`, `kernel`, `mvp`, `ontology`, `retry`
+- details: [L2/mvp-kernel-core-semantics-20261201.md](L2/mvp-kernel-core-semantics-20261201.md)
+
+### 统一标准 Agent 骨架与声明式客制化（复用同一推理底座与算子表）
+- tags: `agent-template`, `config`, `customization`, `kernel`, `mvp`, `ontology`, `operators`, `skeleton`
+- details: [L2/unified-agent-skeleton-and-customization-20261201.md](L2/unified-agent-skeleton-and-customization-20261201.md)
+
+### 标准显隐接线、基于 taskId 的三权闭环与持久化原子锁断点恢复
+- tags: `ask`, `atomic-lock`, `handoff`, `mvp`, `ontology`, `ownership`, `recovery`, `relay`, `task`
+- details: [L2/task-persistent-atomic-ownership-and-wiring-20261201.md](L2/task-persistent-atomic-ownership-and-wiring-20261201.md)
+
+### 项目挂载记忆 Agent（默认直入库 + 待审批持久驻留收件箱/待办）与独立周期巡检
+- tags: `approval`, `inbox`, `memory-agent`, `mvp`, `ontology`, `patrol`, `project`, `todo`
+- details: [L2/project-memory-agent-approval-and-patrol-20261201.md](L2/project-memory-agent-approval-and-patrol-20261201.md)
+
 ## Level 3 — new or unreviewed
 
 ### Frank 用户视角巡检目标已退役，由 Mia 接替
