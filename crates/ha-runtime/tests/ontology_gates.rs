@@ -110,3 +110,32 @@ fn gate_ontology_control_plane_never_leaks_into_model_prompt() {
     assert!(!prompt.contains("activeLease"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_ontology_steer_produces_convergence_checkpoint() {
+    let dir = std::env::temp_dir().join(format!("ha-steer-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Steer test".into(),
+                directive: "Run long work".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+    let stopped = rt.stop_task(&tid, "user_steer").await.unwrap();
+    assert_eq!(stopped.snapshot.status, ha_types::TaskStatus::Stopped);
+    assert!(
+        stopped.snapshot.checkpoint.is_some(),
+        "steer/stop must commit a convergence checkpoint, not merely cancel"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

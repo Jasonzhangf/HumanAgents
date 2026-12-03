@@ -1,5 +1,6 @@
-use crate::KernelRuntime;
-use serde_json::json;
+use crate::{KernelRuntime, ProjectedTask};
+use ha_types::KernelError;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
@@ -137,5 +138,53 @@ impl KernelRuntime {
             json!({ "taskId": task_id, "planUpdated": true }),
         );
         Ok(self.get_task(task_id).unwrap())
+    }
+
+    pub fn get_task_detail(&self, task_id: &str, detail_id: &str) -> Option<Value> {
+        let trace = self.store.replay(&self.store.trace_path(task_id));
+        for entry in trace.into_iter().rev() {
+            if entry.kind == "turn.detail" {
+                let id_match = entry
+                    .data
+                    .get("detailId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s == detail_id)
+                    .unwrap_or(false)
+                    || entry
+                        .data
+                        .get("checkpointId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s == detail_id)
+                        .unwrap_or(false);
+                if id_match {
+                    return Some(serde_json::to_value(&entry.data).unwrap_or(Value::Null));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn close_task_by_actor(
+        &self,
+        task_id: &str,
+        actor: &str,
+        note: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let closed = ha_operators::task_ops::task_close_op(
+            &self.store,
+            task_id,
+            actor,
+            &[],
+            "succeeded",
+            note,
+        )?;
+        self.state
+            .write()
+            .unwrap()
+            .tasks
+            .insert(task_id.to_string(), closed);
+        self.broadcast_update("task.updated", json!({ "taskId": task_id, "closed": true }));
+        self.get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }
 }

@@ -120,6 +120,11 @@ try {
   await page.fill('#ws-modal-cwd', dataRoot);
   await page.click('#ws-modal-form button[type="submit"]');
   await page.waitForFunction(() => document.querySelectorAll('.agent-stack .agent-row').length >= 4, null, { timeout: 10000 });
+  await page.locator('[data-edit-ws]').first().click();
+  await page.waitForSelector('#ws-modal:not(.hidden) #ws-modal-form', { timeout: 5000 });
+  await page.fill('#ws-modal-name', 'E2E Renamed WS');
+  await page.click('#ws-modal-form button[type="submit"]');
+  await page.waitForFunction(() => document.body.innerText.includes('E2E Renamed WS'), null, { timeout: 10000 });
   await page.locator('#open-context-btn').click();
   await page.waitForSelector('#side-panel:not(.hidden) .ctx-layer', { timeout: 10000 });
   assert.equal(await page.locator('#side-panel .ctx-layer').count(), 5, 'Debug context drawer must show 5 ordered layers');

@@ -275,7 +275,8 @@ pub async fn delete_project(
 }
 
 pub async fn get_project_overview(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    Json(st.runtime.scope_status(&format!("{id}:explicit"), Some(&id)))
+    let explicit_key = ha_types::default_explicit_agent_for_project(&id);
+    Json(st.runtime.scope_status(&explicit_key, Some(&id)))
 }
 
 pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
@@ -295,7 +296,8 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
         "agentKey": key,
         "board": [],
         "tickets": [],
-        "inbox": [],
+        "inbox": st.runtime.list_agent_inbox(&key),
+        "allowedPaths": st.runtime.list_agent_allowed_paths(&key),
         "tasks": tasks,
         "approvals": approvals,
     }))
@@ -487,6 +489,46 @@ pub async fn post_agent_ticket(
 }
 
 #[derive(Deserialize)]
+pub struct CommBody {
+    #[serde(rename = "toAgentKey")]
+    to_agent_key: String,
+    subject: Option<String>,
+    body: String,
+}
+
+pub async fn post_agent_comm(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<CommBody>,
+) -> Response {
+    match st.runtime.send_agent_comm(
+        &key,
+        &body.to_agent_key,
+        body.subject.as_deref().unwrap_or("消息"),
+        &body.body,
+    ) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PathBody {
+    path: String,
+}
+
+pub async fn post_agent_paths(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<PathBody>,
+) -> Response {
+    match st.runtime.add_agent_allowed_path(&key, &body.path) {
+        Ok(paths) => Json(json!({ "ok": true, "allowedPaths": paths })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct SeqBody {
     seq: u64,
 }
@@ -497,6 +539,15 @@ pub async fn post_session_remove(
     Json(body): Json<SeqBody>,
 ) -> Json<Value> {
     let ok = st.runtime.remove_chat_seq(&key, body.seq);
+    Json(json!({ "ok": ok, "seq": body.seq }))
+}
+
+pub async fn post_session_fork(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<SeqBody>,
+) -> Json<Value> {
+    let ok = st.runtime.fork_chat_from_seq(&key, body.seq);
     Json(json!({ "ok": ok, "seq": body.seq }))
 }
 
@@ -521,6 +572,35 @@ pub async fn post_session_rerun(
 pub async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.remove_task_entry(&id);
     Json(json!({ "ok": ok, "taskId": id }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct CloseTaskBody {
+    actor: Option<String>,
+    note: Option<String>,
+}
+
+pub async fn post_task_close(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<CloseTaskBody>>,
+) -> Response {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let actor = b
+        .actor
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+    match st.runtime.close_task_by_actor(&id, &actor, b.note.as_deref()) {
+        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_task_detail(
+    State(st): State<AppState>,
+    AxumPath((id, detail_id)): AxumPath<(String, String)>,
+) -> Json<Value> {
+    Json(json!({ "detail": st.runtime.get_task_detail(&id, &detail_id) }))
 }
 
 pub async fn post_task_archive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {

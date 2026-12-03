@@ -83,7 +83,7 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         .unwrap_or_else(|| creator_id.clone());
     let manager_id = input
         .manager_id
-        .or_else(|| input.project_id.as_ref().map(|p| format!("{p}:explicit")));
+        .or_else(|| input.project_id.as_deref().map(ha_types::default_explicit_agent_for_project));
     let requires_creator_close = creator_id != current_owner;
 
     let (_, snap) = store.cas_task_transition_box(&task_id, 0, "task.created", Box::new(move |_, _| {

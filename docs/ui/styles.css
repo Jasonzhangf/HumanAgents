@@ -203,6 +203,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   gap: 10px;
   overflow-y: auto;
 }
+.modal-error { color: var(--danger); font-size: 12px; }
 .hidden { display: none !important; }
 
 .debug-bar {

@@ -2,8 +2,8 @@
   "graph": "kernel-execution",
   "operator": { "operator": "humanagent-kernel-execution", "operator_version": "1" },
   "nodes": {
-    "dequeue_task": { "ownerPath": "packages/kernel/src/runner.ts", "ownerRel": "packages/kernel/src/runner.ts" },
-    "model_retry_loop": { "ownerPath": "packages/kernel/src/operators/retry-op.ts", "ownerRel": "packages/kernel/src/operators/retry-op.ts" },
-    "tool_or_checkpoint": { "ownerPath": "packages/kernel/src/operators/tool-ops.ts", "ownerRel": "packages/kernel/src/operators/tool-ops.ts" }
+    "dequeue_task": { "ownerPath": "crates/ha-runtime/src/turn_loop.rs", "ownerRel": "crates/ha-runtime/src/turn_loop.rs" },
+    "model_retry_loop": { "ownerPath": "crates/ha-operators/src/retry_op.rs", "ownerRel": "crates/ha-operators/src/retry_op.rs" },
+    "tool_or_checkpoint": { "ownerPath": "crates/ha-operators/src/tool_ops.rs", "ownerRel": "crates/ha-operators/src/tool_ops.rs" }
   }
 }

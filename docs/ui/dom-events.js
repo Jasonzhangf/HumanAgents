@@ -240,7 +240,7 @@ export function registerDomEvents(ctx) {
         const seq = state.rerunFromSeq;
         state.rerunFromSeq = null;
         document.getElementById('rerun-banner')?.classList.add('hidden');
-        await apiClient.rerunSession(agent.key, seq, input, imagesToSend);
+        await apiClient.rerunSession(agent.key, seq, input);
         await refreshAll();
         return;
       }
@@ -689,6 +689,13 @@ export function registerDomEvents(ctx) {
           await refreshAll();
         },
       });
+      return;
+    }
+    const closeTaskBtn = e.target.closest('button[data-close-task]');
+    if (closeTaskBtn) {
+      closeTaskBtn.disabled = true;
+      await apiClient.closeTask(closeTaskBtn.getAttribute('data-close-task'), state.agentKey || undefined);
+      await refreshAll();
       return;
     }
     const stopBtn = e.target.closest('button[data-stop-task]');

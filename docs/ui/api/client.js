@@ -73,6 +73,11 @@ export const apiClient = {
   archiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' }),
   unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
   removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
+  closeTask: (taskId, actor, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ actor, note }),
+  }),
   stopTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
   resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
     method: 'POST',
@@ -91,10 +96,10 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ live }),
   }),
-  rerunSession: (agentKey, fromSeq, directive, images) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, {
+  rerunSession: (agentKey, seq, input) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ fromSeq, directive, images }),
+    body: JSON.stringify({ seq, input }),
   }),
   removeSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/remove`, {
     method: 'POST',

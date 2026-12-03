@@ -41,7 +41,7 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
           <span>本地目录路径（cwd）</span>
           <input type="text" id="ws-modal-cwd" value="${esc(defaultCwd)}" placeholder="例如：/Users/name/code/my-repo" ${cwdRequired ? 'required' : ''} style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-family:monospace;" />
         </label>` : ''}
-        <div id="ws-modal-error" class="muted hidden" style="color:#f87171;font-size:12px;"></div>
+        <div id="ws-modal-error" class="modal-error hidden"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
           <button type="button" class="subtle-btn" data-close-ws-modal="1">取消</button>
           <button type="submit" class="send-btn">保存</button>

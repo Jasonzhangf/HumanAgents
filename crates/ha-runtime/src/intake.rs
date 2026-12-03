@@ -83,6 +83,30 @@ impl KernelRuntime {
         .is_ok()
     }
 
+    pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
+        let path = self.chat_path(Some(agent_key));
+        let kept: Vec<_> = self
+            .store
+            .replay(&path)
+            .into_iter()
+            .filter(|e| e.seq <= seq)
+            .collect();
+        let content = kept
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(
+            &path,
+            if content.is_empty() {
+                String::new()
+            } else {
+                format!("{content}\n")
+            },
+        )
+        .is_ok()
+    }
+
     pub async fn receive_chat(
         self: &Arc<Self>,
         text: &str,
@@ -176,8 +200,8 @@ impl KernelRuntime {
                     directive,
                     ..
                 } => {
-                    let target_explicit = format!("{project_id}:explicit");
-                    let target_implicit = format!("{project_id}:implicit");
+                    let target_explicit = ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Explicit);
+                    let target_implicit = ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Implicit);
                     let proj_cwd = self.find_project_cwd(&project_id);
                     let created = self.create_task(
                         TaskCreateInput {

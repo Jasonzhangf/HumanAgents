@@ -216,6 +216,76 @@ impl KernelRuntime {
         Ok(())
     }
 
+    fn agent_safe_dir(&self, agent_key: &str) -> std::path::PathBuf {
+        let safe: String = agent_key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        self.config.data_root.join("agents").join(safe)
+    }
+
+    pub fn send_agent_comm(
+        &self,
+        from_key: &str,
+        to_key: &str,
+        subject: &str,
+        body: &str,
+    ) -> Result<(), KernelError> {
+        if to_key.trim().is_empty() || body.trim().is_empty() {
+            return Err(KernelError::Invalid("toAgentKey and body are required".into()));
+        }
+        let dir = self.agent_safe_dir(to_key);
+        let _ = std::fs::create_dir_all(&dir);
+        let inbox_path = dir.join("inbox.jsonl");
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("from".into(), serde_json::Value::String(from_key.to_string()));
+        data.insert("to".into(), serde_json::Value::String(to_key.to_string()));
+        data.insert("subject".into(), serde_json::Value::String(subject.to_string()));
+        data.insert("body".into(), serde_json::Value::String(body.to_string()));
+        let _ = self.store.append(&inbox_path, "comm.message", data)?;
+        self.broadcast_update("comm.message", serde_json::json!({ "from": from_key, "to": to_key }));
+        Ok(())
+    }
+
+    pub fn list_agent_inbox(&self, agent_key: &str) -> Vec<serde_json::Value> {
+        let inbox_path = self.agent_safe_dir(agent_key).join("inbox.jsonl");
+        self.store
+            .replay(&inbox_path)
+            .into_iter()
+            .filter_map(|e| serde_json::to_value(e).ok())
+            .collect()
+    }
+
+    pub fn list_agent_allowed_paths(&self, agent_key: &str) -> Vec<String> {
+        let p = self.agent_safe_dir(agent_key).join("allowed-paths.json");
+        std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add_agent_allowed_path(
+        &self,
+        agent_key: &str,
+        path_val: &str,
+    ) -> Result<Vec<String>, KernelError> {
+        let trimmed = path_val.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::Invalid("path is required".into()));
+        }
+        let dir = self.agent_safe_dir(agent_key);
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("allowed-paths.json");
+        let mut list = self.list_agent_allowed_paths(agent_key);
+        if !list.iter().any(|x| x == trimmed) {
+            list.push(trimmed.to_string());
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(&list) {
+            let _ = std::fs::write(&p, raw);
+        }
+        Ok(list)
+    }
+
     pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
         let mut st = self.state.write().unwrap();
         let mut changed = false;
@@ -349,7 +419,7 @@ impl KernelRuntime {
 pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
     let agents = if is_global {
         vec![AgentNode {
-            key: format!("{id}:ceo"),
+            key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Ceo),
             role: "ceo".into(),
             name: "CEO".into(),
             live: true,
@@ -360,7 +430,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
     } else {
         vec![
             AgentNode {
-                key: format!("{id}:explicit"),
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Explicit),
                 role: "explicit".into(),
                 name: "显式 Agent".into(),
                 live: true,
@@ -369,7 +439,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 report_channel: "工作区主会话".into(),
             },
             AgentNode {
-                key: format!("{id}:implicit"),
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
                 role: "implicit".into(),
                 name: "隐式 Agent".into(),
                 live: true,
@@ -378,7 +448,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 report_channel: "内部执行队列".into(),
             },
             AgentNode {
-                key: format!("{id}:memory"),
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Memory),
                 role: "memory".into(),
                 name: "记忆 Agent".into(),
                 live: true,

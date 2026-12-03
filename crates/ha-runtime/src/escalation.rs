@@ -68,7 +68,7 @@ impl KernelRuntime {
             push_uniq(ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit));
         } else if let Some(proj) = snap.project_id.as_deref() {
             if !is_global_project(proj) {
-                push_uniq(format!("{proj}:explicit"));
+                push_uniq(ha_types::default_explicit_agent_for_project(proj));
             }
         }
         push_uniq(origin.clone());
