@@ -1,3 +1,38 @@
+import { apiClient } from './api/client.js';
+import { MAIN_TAB_PANELS, state, findCurrentSelection } from './state/store.js';
+import {
+  esc,
+  normalizeText,
+  formatOwnerLabel,
+  resolveRootTaskId,
+  isLiveTaskStatus,
+} from './operators/task-tree.js';
+import {
+  formatElapsed,
+  formatInlineMd,
+  renderMarkdown,
+  renderExpandableMd,
+} from './operators/checkpoint-view.js';
+import { formatTaskTrackingBadge } from './components/status-badge.js';
+import {
+  renderWinTreeNode,
+  renderPlanChecklistHtml,
+  renderEditedFilesCard,
+  renderCheckpoint3LayerItem,
+} from './components/win-tree.js';
+import { renderTaskHistoryView } from './views/task-history-view.js';
+import { renderProjectOverview } from './views/project-overview.js';
+import { renderGlobalDashboardView } from './views/global-dashboard.js';
+import { renderMemoryApprovalsView } from './views/memory-approvals.js';
+import { renderBoardView } from './views/board-view.js';
+import { renderDebugPane } from './views/debug-pane.js';
+import {
+  renderDiffLines,
+  openChangesModal,
+  selectChangesModalFile,
+  closeChangesModal,
+} from './components/changes-modal.js';
+
 const sidebarEl = document.getElementById('sidebar');
 const globalProjListEl = document.getElementById('global-proj-list');
 const workspaceTreeEl = document.getElementById('workspace-tree');
@@ -23,39 +58,18 @@ const turboModeBtn = document.getElementById('turbo-mode-btn');
 const sidePanelEl = document.getElementById('side-panel');
 const panelTitleEl = document.getElementById('panel-title');
 const panelContentEl = document.getElementById('panel-content');
-const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'inbox', 'patrol']);
 
-const state = {
-  globalProjects: [],
-  workspaces: [],
-  messages: [],
-  tasks: [],
-  allTasks: [],
-  viewMode: 'agent', // 'project' | 'agent' | 'history'
-  scopeType: 'workspace', // 'global' | 'workspace'
-  projId: null,
-  agentKey: null,
-  historyScope: null,
-  memoryApprovalProjId: null,
-  expandedProjIds: new Set(),
-  pillStickToBottom: true,
-  sessionStickToBottom: true,
-  debugStickToBottom: true,
-  debugLocked: false,
-  selectedUserSeq: null,
-  selectedRequestId: null,
-  debugReqIndex: null,
-  debugShowDiff: true,
-  waitingDrafts: new Map(),
-  debug: true,
-  activePanel: null,
-  selectedTaskId: null,
-  sandboxMode: 'turbo',
-  rerunFromSeq: null,
-  pendingIntakeStartedAt: null,
-  pendingText: null,
-  navStack: [],
-};
+state.expandedProjIds = new Set();
+state.waitingDrafts = new Map();
+state.debug = true;
+state.debugLocked = false;
+state.debugShowDiff = true;
+state.debugStickToBottom = true;
+state.sessionStickToBottom = true;
+state.selectedUserSeq = null;
+state.selectedRequestId = null;
+state.debugReqIndex = null;
+state.rerunFromSeq = null;
 
 function currentNavLabel() {
   const { proj, agent } = findCurrentSelection();
@@ -129,21 +143,7 @@ function renderNavBreadcrumbBar() {
   </div>`;
 }
 
-function esc(v) {
-  return String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-}
-
-function findCurrentSelection() {
-  const allProjects = [
-    ...state.globalProjects.map((p) => ({ scopeType: 'global', ws: null, p })),
-    ...state.workspaces.flatMap((ws) => ws.projects.map((p) => ({ scopeType: 'workspace', ws, p }))),
-  ];
-  const ceoEntry = allProjects.find((x) => x.scopeType === 'global' && x.p.agents.some((a) => a.role === 'ceo' || a.key.endsWith(':ceo')));
-  const entry = allProjects.find((x) => x.p.id === state.projId) || ceoEntry || allProjects[0];
-  if (!entry) return { scopeType: 'global', ws: null, proj: null, agent: null };
-  const agent = entry.p.agents.find((a) => a.key === state.agentKey) || entry.p.agents.find((a) => a.role === 'ceo' || a.key.endsWith(':ceo')) || entry.p.agents[0] || null;
-  return { scopeType: entry.scopeType, ws: entry.ws, proj: entry.p, agent };
-}
+// esc and findCurrentSelection are imported from ./operators/task-tree.js and ./state/store.js
 
 function taskBelongsToProject(t, p, isGlobal) {
   if (isGlobal) return true;
@@ -261,121 +261,7 @@ function renderSidebar() {
   `).join('');
 }
 
-function formatInlineMd(escapedLine) {
-  return escapedLine
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-}
-
-function renderMarkdown(raw) {
-  const text = String(raw || '').trim();
-  if (!text) return '';
-  const codeBlocks = [];
-  const withTokens = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_m, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(`<pre><code>${esc(code.trimEnd())}</code></pre>`);
-    return `\n@@CODEBLOCK_${idx}@@\n`;
-  });
-  const normalized = withTokens.replace(/([；;。])\s*(\d+[.)]\s+)/g, '$1\n$2');
-  const lines = normalized.split('\n');
-  const out = [];
-  let listType = null;
-  let tableRows = [];
-  const closeList = () => {
-    if (listType) {
-      out.push(`</${listType}>`);
-      listType = null;
-    }
-  };
-  const flushTable = () => {
-    if (tableRows.length === 0) return;
-    const parseCells = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
-    const headerCells = parseCells(tableRows[0]);
-    const isSep = tableRows.length > 1 && /^[\s|:-]+$/.test(tableRows[1].replace(/\|/g, ''));
-    const bodyRows = (isSep ? tableRows.slice(2) : tableRows.slice(1)).map(parseCells);
-    out.push(`<table class="md-table"><thead><tr>${headerCells.map((c) => `<th>${formatInlineMd(esc(c))}</th>`).join('')}</tr></thead><tbody>${bodyRows.map((cells) => `<tr>${cells.map((c) => `<td>${formatInlineMd(esc(c))}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
-    tableRows = [];
-  };
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd();
-    const trimmed = line.trim();
-    const tokenMatch = /^@@CODEBLOCK_(\d+)@@$/.exec(trimmed);
-    if (tokenMatch) {
-      closeList();
-      flushTable();
-      out.push(codeBlocks[Number(tokenMatch[1])]);
-      continue;
-    }
-    if (trimmed.startsWith('|') && trimmed.includes('|', 1)) {
-      closeList();
-      tableRows.push(trimmed);
-      continue;
-    }
-    flushTable();
-    if (!trimmed) {
-      closeList();
-      continue;
-    }
-    const quoteMatch = /^>\s?(.*)$/.exec(trimmed);
-    if (quoteMatch) {
-      closeList();
-      out.push(`<blockquote>${formatInlineMd(esc(quoteMatch[1]))}</blockquote>`);
-      continue;
-    }
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      closeList();
-      const level = Math.min(4, headingMatch[1].length + 1);
-      out.push(`<h${level}>${formatInlineMd(esc(headingMatch[2]))}</h${level}>`);
-      continue;
-    }
-    const indent = line.length - line.trimStart().length;
-    const ulMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
-    if (ulMatch) {
-      if (listType !== 'ul') {
-        closeList();
-        listType = 'ul';
-        out.push('<ul>');
-      }
-      const padStyle = indent >= 2 ? ` style="margin-left:${Math.min(24, indent * 6)}px"` : '';
-      out.push(`<li${padStyle}>${formatInlineMd(esc(ulMatch[1]))}</li>`);
-      continue;
-    }
-    const olMatch = /^(?:\d+[.)])\s+(.+)$/.exec(trimmed);
-    if (olMatch) {
-      if (listType !== 'ol') {
-        closeList();
-        listType = 'ol';
-        out.push('<ol>');
-      }
-      const padStyle = indent >= 2 ? ` style="margin-left:${Math.min(24, indent * 6)}px"` : '';
-      out.push(`<li${padStyle}>${formatInlineMd(esc(olMatch[1]))}</li>`);
-      continue;
-    }
-    closeList();
-    out.push(`<p>${formatInlineMd(esc(trimmed))}</p>`);
-  }
-  closeList();
-  flushTable();
-  return out.join('');
-}
-
-function normalizeText(text) {
-  const s = String(text || '').trim();
-  if (s === 'max tool rounds reached') return '工具调用轮次已达上限，未收敛完成';
-  return s;
-}
-
-function renderExpandableMd(raw, maxLen = 280) {
-  const text = normalizeText(raw);
-  if (!text) return '';
-  if (text.length <= maxLen) {
-    return `<div class="md-body">${renderMarkdown(text)}</div>`;
-  }
-  const firstLine = text.split('\n').map((l) => l.trim()).find(Boolean) || text;
-  const preview = firstLine.length > maxLen ? `${firstLine.slice(0, maxLen - 1)}…` : firstLine;
-  return `<div class="md-body"><p>${formatInlineMd(esc(preview))}</p></div><details><summary>展开完整内容</summary><div class="md-body">${renderMarkdown(text)}</div></details>`;
-}
+// formatInlineMd, renderMarkdown, normalizeText, renderExpandableMd imported from ./operators/
 
 function renderMessageHtml(m) {
   const role = m.data?.role || 'system';
@@ -586,19 +472,9 @@ function renderChat(agent) {
   }
 }
 
-function formatElapsed(iso) {
-  const ms = Math.max(0, Date.now() - Date.parse(iso));
-  return `${(ms / 1000).toFixed(1)}s`;
-}
+// formatElapsed imported from ./operators/checkpoint-view.js
 
-function renderDiffLines(diff) {
-  return String(diff).split('\n').map((line) => {
-    const cls = line.startsWith('+') && !line.startsWith('+++')
-      ? 'diff-add'
-      : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del' : 'diff-ctx');
-    return `<span class="${cls}">${esc(line)}</span>`;
-  }).join('');
-}
+// renderDiffLines imported from ./components/changes-modal.js
 
 function renderStepItem(s) {
   if (s.action === 'model.text') {
@@ -649,191 +525,9 @@ function renderFailedBranch(taskId, f) {
   `;
 }
 
-function renderDiffWithLineNumbers(diff) {
-  if (!diff) return '<div class="changes-empty">暂无具体行级变更内容</div>';
-  let oldLine = 1;
-  let newLine = 1;
-  return String(diff).split('\n').map((line) => {
-    const hunkMatch = line.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
-    if (hunkMatch) {
-      oldLine = Number(hunkMatch[1]);
-      newLine = Number(hunkMatch[2]);
-      return `<div class="changes-diff-row diff-hunk"><span class="changes-ln">…</span><span class="changes-ln">…</span><span class="changes-code">${esc(line)}</span></div>`;
-    }
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) {
-      return `<div class="changes-diff-row diff-meta"><span class="changes-ln"></span><span class="changes-ln"></span><span class="changes-code">${esc(line)}</span></div>`;
-    }
-    if (line.startsWith('+')) {
-      const ln = newLine++;
-      return `<div class="changes-diff-row diff-add"><span class="changes-ln"></span><span class="changes-ln">${ln}</span><span class="changes-code">${esc(line)}</span></div>`;
-    }
-    if (line.startsWith('-')) {
-      const ln = oldLine++;
-      return `<div class="changes-diff-row diff-del"><span class="changes-ln">${ln}</span><span class="changes-ln"></span><span class="changes-code">${esc(line)}</span></div>`;
-    }
-    const oLn = oldLine++;
-    const nLn = newLine++;
-    return `<div class="changes-diff-row diff-ctx"><span class="changes-ln">${oLn}</span><span class="changes-ln">${nLn}</span><span class="changes-code">${esc(line)}</span></div>`;
-  }).join('');
-}
+// changes modal helpers imported from ./components/changes-modal.js
 
-let activeChangesModalState = null;
-
-function renderChangesModalContent() {
-  const modal = document.getElementById('changes-modal');
-  if (!modal || !activeChangesModalState) return;
-  const { files, selectedPath } = activeChangesModalState;
-  const totalAdd = files.reduce((acc, f) => acc + Number(f.added || 0), 0);
-  const totalDel = files.reduce((acc, f) => acc + Number(f.removed || 0), 0);
-  const selected = files.find((f) => f.path === selectedPath) || files[0];
-  const fileListHtml = files.map((f) => {
-    const isActive = selected && f.path === selected.path;
-    const base = f.path.split('/').pop() || f.path;
-    return `
-      <button type="button" class="changes-file-item ${isActive ? 'active' : ''}" data-select-change-path="${esc(f.path)}" title="${esc(f.path)}">
-        <span class="changes-file-name">${esc(base)}</span>
-        <span class="changes-file-path">${esc(f.path)}</span>
-        <span class="changes-file-stats"><span class="stat-add">+${f.added}</span><span class="stat-del">-${f.removed}</span></span>
-      </button>
-    `;
-  }).join('');
-  modal.innerHTML = `
-    <div class="changes-modal-backdrop" data-close-changes-modal></div>
-    <div class="changes-modal-dialog">
-      <div class="changes-modal-header">
-        <div class="changes-modal-title">
-          <span>文件变更详情</span>
-          <span class="changes-modal-summary">${files.length} 个文件 <span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span>
-        </div>
-        <button type="button" class="subtle-btn" data-close-changes-modal>关闭</button>
-      </div>
-      <div class="changes-modal-body">
-        <div class="changes-file-list">${fileListHtml}</div>
-        <div class="changes-diff-pane">
-          <div class="changes-diff-filehead">
-            <span class="changes-diff-filepath">${esc(selected?.path || '')}</span>
-            <span><span class="stat-add">+${selected?.added ?? 0}</span><span class="stat-del">-${selected?.removed ?? 0}</span></span>
-          </div>
-          <div class="changes-diff-scroll">${renderDiffWithLineNumbers(selected?.diff || '')}</div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function openChangesModal(files, selectedPath) {
-  const modal = document.getElementById('changes-modal');
-  if (!modal || !Array.isArray(files) || files.length === 0) return;
-  activeChangesModalState = {
-    files,
-    selectedPath: selectedPath && files.some((f) => f.path === selectedPath) ? selectedPath : files[0].path,
-  };
-  renderChangesModalContent();
-  modal.classList.remove('hidden');
-}
-
-function closeChangesModal() {
-  const modal = document.getElementById('changes-modal');
-  if (modal) {
-    modal.classList.add('hidden');
-    modal.innerHTML = '';
-  }
-  activeChangesModalState = null;
-}
-
-function renderEditedFilesCard(checkpoints) {
-  const map = new Map();
-  for (const c of checkpoints) {
-    for (const fc of (c.compressed?.fileChanges || [])) {
-      const cur = map.get(fc.path) || { added: 0, removed: 0, diffs: [] };
-      cur.added += Number(fc.added || 0);
-      cur.removed += Number(fc.removed || 0);
-      if (fc.diff) cur.diffs.push(fc.diff);
-      map.set(fc.path, cur);
-    }
-  }
-  if (map.size === 0) return '';
-  let totalAdd = 0;
-  let totalDel = 0;
-  const files = [...map.entries()].map(([path, s]) => {
-    totalAdd += s.added;
-    totalDel += s.removed;
-    return { path, added: s.added, removed: s.removed, diff: s.diffs.filter(Boolean).join('\n') };
-  });
-  const rows = files.map((f) => {
-    return `<div class="edited-files-row clickable" data-open-change-path="${esc(f.path)}"><span>${esc(f.path)}</span><span><span class="stat-add">+${f.added}</span><span class="stat-del">-${f.removed}</span></span></div>`;
-  }).join('');
-  const allDiffs = files.map((f) => f.diff).filter(Boolean).join('\n');
-  const viewChangesBtn = allDiffs
-    ? `<button type="button" class="subtle-btn" data-toggle-changes>View changes</button>`
-    : '';
-  const diffsBox = allDiffs
-    ? `<div class="edited-files-diffs" hidden><div class="diff-block">${renderDiffLines(allDiffs)}</div></div>`
-    : '';
-  const payload = encodeURIComponent(JSON.stringify(files));
-  return `
-    <div class="edited-files-card" data-changes-payload="${payload}">
-      <div class="edited-files-head"><span>修改了 ${map.size} 个文件 <span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span>${viewChangesBtn}</div>
-      ${rows}
-      ${diffsBox}
-    </div>
-  `;
-}
-
-function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
-  const openLevel2 = Boolean(opts.openLevel2);
-  const extraMeta = opts.extraMeta || '';
-  const comp = c.compressed || {};
-  const titleRaw = String(c.title || comp.purpose || c.summary || '检查点').replace(/\s+/g, ' ').trim();
-  const title50 = titleRaw.length > 50 ? `${titleRaw.slice(0, 49)}…` : titleRaw;
-  const tsLabel = c.createdAt ? String(c.createdAt).slice(0, 16).replace('T', ' ') : '';
-  const summaryText = String(c.summary || comp.summary || comp.result || '').trim();
-  const purposeText = String(comp.purpose || '').replace(/\s+/g, ' ').trim();
-  const processRaw = String(comp.process || '').trim();
-  const processBrief = processRaw.length > 140 ? `${processRaw.replace(/\s+/g, ' ').slice(0, 139)}…` : processRaw.replace(/\s+/g, ' ');
-  const detailBase = String(c.detail || comp.result || summaryText || '').trim();
-  const detailBlocks = [];
-  if (detailBase) detailBlocks.push(detailBase);
-  if (processRaw && processRaw.length > 140 && !detailBase.includes(processRaw.slice(0, 40))) {
-    detailBlocks.push(`### 执行过程详情\n${processRaw}`);
-  }
-  const detailFullMd = detailBlocks.join('\n\n');
-  const editedFilesHtml = renderEditedFilesCard([c]);
-  const editBtn = `<button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">编辑</button>`;
-  const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
-  return `
-    <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(taskId)}">
-      <details class="ckpt-3layer"${openLevel2 ? ' open' : ''}>
-        <summary class="ckpt-node-head">
-          <span class="ckpt-title-50" title="${esc(titleRaw)}">${esc(title50)}</span>
-          <span class="ckpt-head-right">
-            ${tsLabel ? `<span class="muted" style="font-size:10.5px;">${esc(tsLabel)}</span>` : ''}
-            ${extraMeta}
-            ${editBtn}${removeCkptBtn}
-          </span>
-        </summary>
-        <div class="ckpt-layer-summary">
-          ${purposeText ? `<div class="ckpt-field"><span class="ckpt-field-label">目标</span><span>${esc(purposeText.length > 140 ? `${purposeText.slice(0, 139)}…` : purposeText)}</span></div>` : ''}
-          ${processBrief ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span><span>${esc(processBrief)}</span></div>` : ''}
-          <div class="ckpt-field"><span class="ckpt-field-label">总结</span><div class="md-body" style="flex:1;min-width:0;">${renderMarkdown(summaryText || '已完成')}</div></div>
-          ${(detailFullMd || editedFilesHtml) ? `
-            <details class="debug-ckpt-detail" style="margin-top:4px;">
-              <summary>查看详情（第 3 层）</summary>
-              ${detailFullMd ? `<div class="md-body debug-ckpt-md">${renderMarkdown(detailFullMd)}</div>` : ''}
-              ${editedFilesHtml}
-            </details>
-          ` : ''}
-        </div>
-        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
-          <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
-          <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(summaryText)}</textarea>
-          <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailBase)}</textarea>
-          <div style="display:flex;gap:6px;"><button type="submit" class="send-btn">保存修改</button><button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">取消</button></div>
-        </form>
-      </details>
-    </div>
-  `;
-}
+// renderEditedFilesCard, renderCheckpoint3LayerItem imported from ./components/win-tree.js
 
 function renderCheckpointTree(t, expandLatestSummary = false) {
   const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
@@ -888,63 +582,7 @@ function renderTaskConclusion(t, checkpoints, steps) {
 }
 
 
-function formatOwnerLabel(owner) {
-  if (!owner) return '默认执行器';
-  if (owner === 'user') return '用户（待回复）';
-  if (owner.endsWith(':explicit')) return '显式 Agent';
-  if (owner.endsWith(':implicit')) return '隐式编排 Agent';
-  if (owner.endsWith(':memory')) return '记忆 Agent';
-  if (owner.endsWith(':ceo')) return 'CEO';
-  return owner;
-}
-
-function renderPendingMemoryGroupsHtml(groups) {
-  if (!Array.isArray(groups) || groups.length === 0) return '';
-  return groups.map((g) => `
-    <div class="sub-card mem-proj-group">
-      <div class="ctx-head">
-        <strong>待审批记忆 · ${esc(g.projectName)}</strong>
-        <span class="task-meta">${g.totalPending || 0} 条待审</span>
-      </div>
-      ${(g.categories || []).map((cat) => `
-        <div class="mem-cat-block">
-          <div class="task-meta">分类：${esc(cat.categoryLabel || cat.category)}</div>
-          ${(cat.items || []).map((item) => {
-            const raw = String(item.content || '').trim();
-            const firstLines = raw.split('\n').slice(0, 4).join('\n');
-            const isLong = raw.length > 220 || raw.split('\n').length > 4;
-            const previewMd = isLong ? `${firstLines.slice(0, 220)}…` : raw;
-            const sourceMeta = [item.sourceTaskId ? `来源任务 ${item.sourceTaskId}` : '', item.createdAt ? new Date(item.createdAt).toLocaleString() : ''].filter(Boolean).join(' · ');
-            return `
-            <div class="mem-cand-row" data-mem-id="${esc(item.candidateId)}">
-              <div class="mem-cand-head">
-                <span class="mem-cand-title">${esc(item.title)}</span>
-                <span class="task-meta">${esc(sourceMeta)}</span>
-              </div>
-              <div class="mem-cand-preview md-body">${renderMarkdown(previewMd)}</div>
-              ${isLong ? `<details class="mem-detail-fold"><summary>展开完整详情</summary><div class="md-body" style="margin-top:6px;">${renderMarkdown(raw)}</div></details>` : ''}
-              <div class="mem-actions">
-                <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(item.candidateId)}">审批入库</button>
-                <button type="button" class="subtle-btn mem-btn" data-remove-mem="${esc(item.candidateId)}">移除</button>
-              </div>
-            </div>
-          `;
-          }).join('')}
-        </div>
-      `).join('')}
-    </div>
-  `).join('');
-}
-
-function resolveRootTaskId(task, taskMap) {
-  let curr = task;
-  const visited = new Set();
-  while (curr?.parentTaskId && taskMap.has(curr.parentTaskId) && !visited.has(curr.taskId)) {
-    visited.add(curr.taskId);
-    curr = taskMap.get(curr.parentTaskId);
-  }
-  return curr?.taskId || task.taskId;
-}
+// formatOwnerLabel, resolveRootTaskId imported from ./operators/task-tree.js
 
 function getSubtasksForRoot(rootTaskId, pool = null) {
   const merged = new Map();
@@ -1019,29 +657,7 @@ function renderSubtasksHtml(subtasks, rootTaskId = null) {
   `;
 }
 
-function renderPlanChecklistHtml(planSteps) {
-  if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
-  return `<div class="task-plan-checklist">${planSteps.map((s) => {
-    const st = s.status || 'pending';
-    const icon = st === 'done'
-      ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
-      : (st === 'in_progress'
-        ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
-        : (st === 'removed'
-          ? '<span class="plan-icon removed" aria-label="已移除">×</span>'
-          : (st === 'failed'
-            ? '<span class="plan-icon failed" aria-label="失败">!</span>'
-            : '<span class="plan-icon pending" aria-label="待执行">○</span>')));
-    const badge = st === 'removed'
-      ? '<span class="plan-tag removed">已移除</span>'
-      : ((st === 'edited' || s.previousTitle) ? `<span class="plan-tag edited" title="原步骤：${esc(s.previousTitle || '')}">已编辑</span>` : '');
-    return `<div class="plan-step-row status-${esc(st)}">
-      ${icon}
-      <span class="plan-step-title">${esc(s.title)}</span>
-      ${badge}
-    </div>`;
-  }).join('')}</div>`;
-}
+// renderPlanChecklistHtml imported from ./components/win-tree.js
 
 function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const expandLatestSummary = Boolean(opts.expandLatestSummary);
@@ -1163,306 +779,7 @@ setInterval(() => {
   }
 }, 200);
 
-function formatTaskTrackingBadge(tk) {
-  const st = String(tk.status || '').toLowerCase();
-  if (st === 'succeeded') return '<span class="track-badge track-done">✓ 已完成</span>';
-  if (st === 'blocked') return '<span class="track-badge track-blocked">⚠ 受阻 (Blocked)</span>';
-  if (st === 'waiting') return '<span class="track-badge track-waiting">⏳ 等待输入</span>';
-  if (st === 'failed') return '<span class="track-badge track-failed">✕ 已失败</span>';
-  if (st === 'running') return '<span class="track-badge track-running">● 执行中</span>';
-  if (st === 'ready_for_review') return '<span class="track-badge track-waiting">◎ 待验收</span>';
-  if (st === 'stopped') return '<span class="track-badge track-muted">■ 已停止</span>';
-  return `<span class="track-badge track-muted">○ ${esc(tk.semanticStage || tk.status || '待执行')}</span>`;
-}
-
-async function renderProjectOverview(proj) {
-  projectOverviewEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
-  const ov = await fetch(`/api/projects/${encodeURIComponent(proj.id)}/overview`).then((r) => r.json());
-  const tasks = Array.isArray(ov.tasks) ? ov.tasks : [];
-  const total = tasks.length;
-  const succeeded = tasks.filter((t) => t.status === 'succeeded').length;
-  const blocked = tasks.filter((t) => t.status === 'blocked' || t.status === 'waiting').length;
-  const failed = tasks.filter((t) => t.status === 'failed').length;
-  const activeRuntime = tasks.filter((t) => ['running', 'queued', 'created'].includes(t.status)).length;
-  const stats = ov.stats || {};
-  const s = {
-    total: total > 0 ? total : (stats.total || 0),
-    succeeded: total > 0 ? succeeded : (stats.succeeded || 0),
-    blocked,
-    failed: total > 0 ? failed : (stats.failed || 0),
-    activeAgents: activeRuntime > 0 ? activeRuntime : (stats.activeAgents || 0),
-  };
-  const taskIdSet = new Set(tasks.map((t) => t.taskId));
-  const childrenByParent = new Map();
-  for (const tk of tasks) {
-    if (tk.parentTaskId && taskIdSet.has(tk.parentTaskId)) {
-      const list = childrenByParent.get(tk.parentTaskId) || [];
-      list.push(tk);
-      childrenByParent.set(tk.parentTaskId, list);
-    }
-  }
-  const rootTrackingTasks = tasks.filter((t) => !t.parentTaskId || !taskIdSet.has(t.parentTaskId));
-  const renderTrackingNode = (tk, depth = 0, seen = new Set()) => {
-    if (seen.has(tk.taskId)) return '';
-    const nextSeen = new Set(seen);
-    nextSeen.add(tk.taskId);
-    const kids = childrenByParent.get(tk.taskId) || [];
-    const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
-      ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
-      : '';
-    const headerRow = `
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" title="点击进入该任务">
-        <strong>${esc(tk.title)}</strong>
-        ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
-      </span>
-      ${formatTaskTrackingBadge(tk)}
-    `;
-    const metaAndBlocker = `
-      <div class="track-row-meta" style="padding-left:22px;">
-        <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey))}</span>
-        <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
-        ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
-      </div>
-      ${blockerText ? `<div class="track-row-blocker" style="margin-left:22px;">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
-    `;
-    if (kids.length > 0) {
-      return `
-        <li class="win-tree-item">
-          <div class="list-row track-task-row">
-            <details class="win-tree-fold" open>
-              <summary class="win-tree-summary">${headerRow}</summary>
-              ${metaAndBlocker}
-              <ul class="win-tree-children">${kids.map((c) => renderTrackingNode(c, depth + 1, nextSeen)).join('')}</ul>
-            </details>
-          </div>
-        </li>
-      `;
-    }
-    return `
-      <li class="win-tree-item">
-        <div class="list-row track-task-row">
-          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headerRow}</div>
-          ${metaAndBlocker}
-        </div>
-      </li>
-    `;
-  };
-  const trackingHtml = rootTrackingTasks.length === 0
-    ? '<div class="list-row">暂无任务</div>'
-    : `<ul class="win-tree">${rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingNode(tk, 0)).join('')}</ul>`;
-  projectOverviewEl.innerHTML = `
-    <div class="stats-grid">
-      <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
-      <div class="stat-box"><span class="stat-num">${s.succeeded}</span><span class="stat-label">已完成</span></div>
-      <div class="stat-box${s.blocked > 0 ? ' stat-warn' : ''}"><span class="stat-num">${s.blocked}</span><span class="stat-label">受阻 / 待反馈</span></div>
-      <div class="stat-box${s.failed > 0 ? ' stat-fail' : ''}"><span class="stat-num">${s.failed}</span><span class="stat-label">执行失败</span></div>
-      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">在线执行</span></div>
-    </div>
-    <div class="overview-grid">
-      <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>Bug 列表</h3>${(proj.bugs || []).map((b) => `<div class="list-row">${esc(b)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>Tickets</h3>${(proj.tickets || []).map((t) => `<div class="list-row">${esc(t)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>待办事项</h3>${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>任务跟踪（状态与负责人）</h3>${trackingHtml}</div>
-    </div>
-  `;
-}
-
-function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen = new Set()) {
-  if (seen.has(t.taskId)) return '';
-  const nextSeen = new Set(seen);
-  nextSeen.add(t.taskId);
-  const kids = childrenByParent.get(t.taskId) || [];
-  const ownerLabel = formatOwnerLabel(t.currentOwner || t.agentKey || '');
-  const creatorLabel = formatOwnerLabel(t.creatorId || '');
-  const tsStart = t.createdAt ? String(t.createdAt).slice(0, 16).replace('T', ' ') : '';
-  const elapsedMs = Math.max(0, Date.parse(t.updatedAt || t.createdAt || '') - Date.parse(t.createdAt || ''));
-  const elapsedText = Number.isFinite(elapsedMs) && elapsedMs > 0 ? `${(elapsedMs / 1000).toFixed(1)}s` : '';
-  const outcomeRaw = String(
-    (t.status === 'blocked' || t.status === 'failed')
-      ? (t.pendingApproval?.reason || t.blockerDiagnosis?.diagnosis || t.error?.message || t.checkpoint?.title || '')
-      : (t.checkpoint?.title || t.directive || ''),
-  ).replace(/\s+/g, ' ').trim();
-  const outcomeBrief = outcomeRaw.length > 90 ? `${outcomeRaw.slice(0, 89)}…` : outcomeRaw;
-  const targetAgentKey = t.agentKey || (t.projectId ? `${t.projectId}:implicit` : state.agentKey || '');
-  const targetProjId = t.projectId || state.projId || '';
-  const cardCls = depth === 0 ? 'sub-card board-chain-card' : 'board-tree-child';
-  const headRow = `
-    <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
-      <strong>${esc(t.title)}</strong>
-      <span class="board-role-pill">${esc(t.subagentRole || ownerLabel)}</span>
-      ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
-    </span>
-    ${formatTaskTrackingBadge(t)}
-  `;
-  const bodyHtml = `
-    <div class="track-row-meta" style="padding-left:22px;">
-      <span>派发：${esc(creatorLabel)} → 责任人：${esc(ownerLabel)}</span>
-      ${tsStart ? `<span>· ${esc(tsStart)}</span>` : ''}
-      ${elapsedText ? `<span>· 用时 ${esc(elapsedText)}</span>` : ''}
-    </div>
-    ${outcomeBrief ? `<div class="${(t.status === 'blocked' || t.status === 'failed') ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
-    <div class="task-actions" style="margin-top:4px;padding-left:22px;">
-      <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>
-      <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
-      <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
-      <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
-    </div>
-  `;
-  if (kids.length > 0) {
-    return `
-      <li class="win-tree-item" data-history-task-id="${esc(t.taskId)}">
-        <div class="${cardCls}">
-          <details class="win-tree-fold" open>
-            <summary class="win-tree-summary">${headRow}</summary>
-            ${bodyHtml}
-            <ul class="win-tree-children">${kids.map((c) => renderTaskHistoryTreeNode(c, childrenByParent, depth + 1, nextSeen)).join('')}</ul>
-          </details>
-        </div>
-      </li>
-    `;
-  }
-  return `
-    <li class="win-tree-item" data-history-task-id="${esc(t.taskId)}">
-      <div class="${cardCls}">
-        <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headRow}</div>
-        ${bodyHtml}
-      </div>
-    </li>
-  `;
-}
-
-async function renderTaskHistoryView(scope) {
-  projectOverviewEl.innerHTML = '<div class="msg system">加载任务历史...</div>';
-  const isCeo = scope?.kind === 'ceo';
-  let allPool = [];
-  let titleText = 'CEO · 任务历史（任务与子任务）';
-  if (isCeo) {
-    const res = await fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] }));
-    allPool = Array.isArray(res.tasks) ? res.tasks : state.tasks;
-  } else {
-    const projId = scope?.projId || state.projId;
-    const ov = projId ? await fetch(`/api/projects/${encodeURIComponent(projId)}/overview`).then((r) => r.json()).catch(() => ({})) : {};
-    allPool = Array.isArray(ov.tasks) ? ov.tasks : [];
-    const allProjs = [
-      ...(state.globalProjects || []),
-      ...(state.workspaces || []).flatMap((w) => w.projects || []),
-    ];
-    const matchedProj = allProjs.find((p) => p.id === projId);
-    const projName = matchedProj?.name || ov.project?.name || projId || '项目';
-    titleText = `${projName} · 任务历史（任务与子任务）`;
-  }
-  const donePool = allPool.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status));
-  const doneIds = new Set(donePool.map((p) => p.taskId));
-  const childrenByParent = new Map();
-  for (const t of donePool) {
-    if (t.parentTaskId && doneIds.has(t.parentTaskId)) {
-      const list = childrenByParent.get(t.parentTaskId) || [];
-      list.push(t);
-      childrenByParent.set(t.parentTaskId, list);
-    }
-  }
-  const rootTasks = donePool.filter((t) => !t.parentTaskId || !doneIds.has(t.parentTaskId));
-  const childCount = donePool.length - rootTasks.length;
-  const headerHtml = `
-    <div class="history-head">
-      <div>
-        <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
-        <div class="task-meta">共 ${rootTasks.length} 条主任务 · ${childCount} 条子任务（仅展示任务接收、派发与完结状态；查看 Agent 运行会话与 Checkpoint 请点击「查看关联 Session」）</div>
-      </div>
-      <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
-    </div>
-  `;
-  const listHtml = rootTasks.length === 0
-    ? '<div class="msg system">暂无已完结任务</div>'
-    : `<ul class="win-tree history-list">${rootTasks.map((t) => renderTaskHistoryTreeNode(t, childrenByParent, 0)).join('')}</ul>`;
-  projectOverviewEl.innerHTML = headerHtml + listHtml;
-}
-
-async function renderMemoryApprovalsView(projectId) {
-  projectOverviewEl.innerHTML = '<div class="msg system">加载待审批记忆...</div>';
-  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
-  const data = await fetch(`/api/memory/pending${qs}`).then((r) => r.json()).catch(() => ({ items: [], grouped: [] }));
-  const groups = Array.isArray(data.grouped) ? data.grouped : [];
-  const total = Array.isArray(data.items) ? data.items.length : 0;
-  const headerHtml = `
-    <div class="history-head">
-      <div>
-        <h3 style="margin:0;font-size:16px;">记忆审批中心${projectId ? ` · ${esc(projectId)}` : '（全局）'}</h3>
-        <div class="task-meta">共 ${total} 条待审批项目语义记忆（与 Board / 收件箱独立，仅沉淀 GATE、状态机、目标、流程与核心项目事实）</div>
-      </div>
-      <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
-    </div>
-  `;
-  const bodyHtml = groups.length === 0
-    ? '<div class="msg system">当前暂无待审批记忆</div>'
-    : `<div class="history-list">${renderPendingMemoryGroupsHtml(groups)}</div>`;
-  projectOverviewEl.innerHTML = headerHtml + bodyHtml;
-}
-
-async function renderGlobalDashboardView() {
-  projectOverviewEl.innerHTML = '<div class="msg system">加载全局 Dashboard...</div>';
-  const [dashRes, approvalsRes] = await Promise.all([
-    fetch('/api/dashboard').then((r) => r.json()).catch(() => ({ tasks: [] })),
-    fetch('/api/approvals?agentKey=gp-mvp:ceo').then((r) => r.json()).catch(() => ({ approvals: [] })),
-  ]);
-  const allTasks = Array.isArray(dashRes.tasks) ? dashRes.tasks : state.allTasks;
-  const approvals = Array.isArray(approvalsRes.approvals) ? approvalsRes.approvals : [];
-  const liveTasks = allTasks.filter((t) => ['created', 'queued', 'running', 'ready_for_review'].includes(t.status));
-  const allProjects = [
-    ...state.globalProjects.map((p) => ({ scope: 'global', wsName: 'CEO 全局', p })),
-    ...state.workspaces.flatMap((w) => w.projects.map((p) => ({ scope: 'workspace', wsName: w.name, p }))),
-  ];
-  const projCards = allProjects.map(({ scope, wsName, p }) => {
-    const pLive = typeof p.liveTaskCount === 'number'
-      ? p.liveTaskCount
-      : allTasks.filter((t) => ['running', 'queued'].includes(t.status) && taskBelongsToProject(t, p, false)).length;
-    const defaultAgent = p.agents[0]?.key || '';
-    return `<div class="overview-card">
-      <div class="board-chain-head">
-        <strong>${esc(wsName)} / ${esc(p.name)}</strong>
-        <span class="muted">运行中 ${pLive} · Tickets ${(p.tickets || []).length}</span>
-      </div>
-      <div class="muted" style="font-size:11px;margin:4px 0;">${esc(p.cwd)}</div>
-      <div class="task-actions">
-        <button type="button" class="subtle-btn" data-select-agent="${esc(defaultAgent)}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">进入项目会话 →</button>
-      </div>
-    </div>`;
-  }).join('');
-  const approvalCards = approvals.length > 0
-    ? approvals.map((t) => {
-        const ap = t.pendingApproval;
-        const reason = ap?.reason || t.waitingQuestion || t.error?.message || '受阻待审批';
-        return `<div class="overview-card" data-approval-task="${esc(t.taskId)}">
-          <div class="board-chain-head"><strong>${esc(t.title)}</strong><span class="muted">${esc(t.semanticStage || t.status)}</span></div>
-          <div class="muted" style="font-size:12px;margin:4px 0;">${esc(reason)}</div>
-          <div class="approval-actions">
-            <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
-            <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
-            <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || 'gp-mvp:ceo')}" data-proj-id="${esc(t.projectId || 'gp-mvp')}">直达处理 →</button>
-          </div>
-        </div>`;
-      }).join('')
-    : '<div class="msg system">当前无跨项目受阻或待审批任务</div>';
-  const liveCards = liveTasks.length > 0
-    ? liveTasks.map((t) => renderTaskCardHtml(t, false)).join('')
-    : '<div class="msg system">当前无运行中的跨项目任务</div>';
-  projectOverviewEl.innerHTML = `
-    <div class="history-head">
-      <div>
-        <h3 style="margin:0;font-size:16px;">全局 Dashboard · 跨项目运行总览</h3>
-        <div class="task-meta">汇总全部工作区与 CEO 的在线任务、受阻审批与项目并发（与 CEO 自身 Board/Ticket 严格分离）</div>
-      </div>
-      <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
-    </div>
-    <div class="debug-section-title">一、跨项目受阻与待审批（${approvals.length}）</div>
-    <div class="history-list">${approvalCards}</div>
-    <div class="debug-section-title" style="margin-top:14px;">二、跨项目在线运行任务（${liveTasks.length}）</div>
-    <div class="history-list">${liveCards}</div>
-    <div class="debug-section-title" style="margin-top:14px;">三、各项目状态总览（${allProjects.length}）</div>
-    <div class="history-list">${projCards}</div>
-  `;
-}
+// renderProjectOverview, renderTaskHistoryView, renderMemoryApprovalsView, renderGlobalDashboardView are imported from ./views/*
 
 function renderView() {
   const { ws, proj, agent } = findCurrentSelection();
@@ -1483,7 +800,7 @@ function renderView() {
     agentTabPanelEl?.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
     if (taskPillBarEl) taskPillBarEl.innerHTML = '';
-    void renderGlobalDashboardView();
+    void renderGlobalDashboardView(projectOverviewEl, renderTaskCardHtml);
     return;
   }
 
@@ -1499,7 +816,7 @@ function renderView() {
     agentTabPanelEl?.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
     renderTaskPills();
-    void renderMemoryApprovalsView(state.memoryApprovalProjId);
+    void renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
     return;
   }
 
@@ -1516,7 +833,7 @@ function renderView() {
     agentTabPanelEl?.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
     renderTaskPills();
-    void renderTaskHistoryView(state.historyScope);
+    void renderTaskHistoryView(projectOverviewEl, state.historyScope);
     return;
   }
 
@@ -1543,7 +860,7 @@ function renderView() {
     } else {
       agentTabPanelEl?.classList.add('hidden');
       projectOverviewEl.classList.remove('hidden');
-      void renderProjectOverview(proj);
+      void renderProjectOverview(projectOverviewEl, proj);
     }
     return;
   }
@@ -1604,7 +921,7 @@ function renderView() {
   const hasRunning = state.tasks.some((t) => t.status === 'running');
   document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
   if (state.debug && state.viewMode === 'agent' && agent) {
-    void renderDebugPane(agent, latestTaskId);
+    void renderDebugPane(debugPaneEl, agent, latestTaskId);
   }
 }
 
@@ -1662,261 +979,7 @@ function renderTaskPills() {
   }
 }
 
-function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
-  if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
-    return `<div class="reg-row"><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="reg-val">${esc(String(value))}</span></div>`;
-  }
-  if (typeof value === 'string') {
-    if (value.length <= 120 && !value.includes('\n')) {
-      return `<div class="reg-row"><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="reg-val">${esc(value)}</span></div>`;
-    }
-    const preview = `${value.slice(0, 80).replace(/\s+/g, ' ')}… (${value.length} 字符)`;
-    return `<details class="reg-node"${openByDefault ? ' open' : ''}><summary><span class="reg-key">${esc(key)}</span><span class="reg-sep">:</span><span class="muted">${esc(preview)}</span></summary><div class="reg-children"><div class="reg-val">${esc(value)}</div></div></details>`;
-  }
-  if (Array.isArray(value)) {
-    const items = value.map((item, idx) => renderRegistryTree(`[${idx}]`, item, false, depth + 1)).join('');
-    return `<details class="reg-node"${openByDefault ? ' open' : ''}><summary><span class="reg-key">${esc(key)}</span><span class="muted">(${value.length} 项)</span></summary><div class="reg-children">${items || '<div class="muted">(空)</div>'}</div></details>`;
-  }
-  const entries = Object.entries(value);
-  const children = entries.map(([k, v]) => renderRegistryTree(k, v, false, depth + 1)).join('');
-  return `<details class="reg-node"${openByDefault ? ' open' : ''}><summary><span class="reg-key">${esc(key)}</span><span class="muted">(${entries.length} 键)</span></summary><div class="reg-children">${children || '<div class="muted">(空)</div>'}</div></details>`;
-}
-
-async function renderDebugPane(agent, taskId) {
-  if (!debugPaneEl || !state.debug) return;
-  if (!debugPaneEl.dataset.scrollBound) {
-    debugPaneEl.dataset.scrollBound = '1';
-    debugPaneEl.setAttribute('tabindex', '0');
-    debugPaneEl.addEventListener('scroll', () => {
-      state.debugStickToBottom = (debugPaneEl.scrollHeight - debugPaneEl.scrollTop - debugPaneEl.clientHeight) < 60;
-    });
-    debugPaneEl.addEventListener('keydown', (ev) => {
-      if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        const total = Number(debugPaneEl.dataset.reqTotal || '0');
-        if (total <= 0) return;
-        const curRaw = Number(debugPaneEl.dataset.reqIdx ?? '-1');
-        const cur = curRaw >= 0 ? curRaw : (state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1));
-        state.debugLocked = true;
-        state.debugReqIndex = ev.key === 'ArrowUp' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
-        const sel = findCurrentSelection();
-        if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
-      }
-    });
-  }
-  const prevDebugScroll = debugPaneEl.scrollTop;
-  const effTaskId = state.debugLocked ? state.selectedTaskId : taskId;
-  const taskObj = effTaskId ? state.tasks.find((t) => t.taskId === effTaskId) : null;
-  const ctxAgentKey = (taskObj?.agentKey && taskObj.agentKey !== 'user') ? taskObj.agentKey : agent.key;
-  const params = new URLSearchParams();
-  if (effTaskId) params.set('taskId', effTaskId);
-  if (state.debugLocked && state.selectedUserSeq !== null) params.set('userSeq', String(state.selectedUserSeq));
-  if (state.debugLocked && state.selectedRequestId) params.set('requestId', state.selectedRequestId);
-  const qs = params.toString() ? `?${params.toString()}` : '';
-  const data = await fetch(`/api/agents/${encodeURIComponent(ctxAgentKey)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
-  if (!data?.view) return;
-  const { staticSections, checkpoints, failedAttempts, liveTurn, contextBudget } = data.view;
-  const binding = data.binding || null;
-  const fmtTokens = (n) => {
-    const v = Number(n || 0);
-    if (v >= 1000) return `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}K`;
-    return String(v);
-  };
-  const budget = contextBudget || null;
-  const reqList = Array.isArray(data.requests) ? data.requests : [];
-  debugPaneEl.dataset.reqTotal = String(reqList.length);
-  const serverSelectedIdx = typeof data.selectedIndex === 'number' && data.selectedIndex >= 0
-    ? Math.min(data.selectedIndex, Math.max(0, reqList.length - 1))
-    : reqList.length - 1;
-  const reqIdx = reqList.length > 0
-    ? (state.debugReqIndex === null ? serverSelectedIdx : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
-    : -1;
-  debugPaneEl.dataset.reqIdx = String(reqIdx);
-  const activeReqItem = reqIdx >= 0 ? reqList[reqIdx] : null;
-  const activeReqData = activeReqItem?.data || null;
-  const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '无请求');
-  const reqPhase = activeReqData?.phase === 'intake' ? '理解/路由' : (activeReqData?.phase === 'execution' ? '执行轮次' : (activeReqData?.phase || '会话'));
-  const reqStruct = activeReqData?.request || null;
-  const respStruct = activeReqData?.response || null;
-  const respUsage = (respStruct && typeof respStruct === 'object' && respStruct.usage) ? respStruct.usage : null;
-  const cacheHitRate = (respStruct && typeof respStruct === 'object' && typeof respStruct.cacheHitRate === 'number')
-    ? respStruct.cacheHitRate
-    : null;
-  const respToolCalls = (respStruct && typeof respStruct === 'object' && Array.isArray(respStruct.toolCalls)) ? respStruct.toolCalls : [];
-  const respTextOnly = typeof respStruct === 'string'
-    ? respStruct
-    : (respStruct?.text || respStruct?.summary || '');
-  const reqMessages = (reqStruct && Array.isArray(reqStruct.messages)) ? reqStruct.messages : [];
-  const reqMessagesPreview = reqMessages.length > 0
-    ? reqMessages.map((m, idx) => `[#${idx + 1} ${m.role || 'msg'}] ${String(m.content || (m.toolCalls ? JSON.stringify(m.toolCalls) : '')).slice(0, 600)}`).join('\n\n')
-    : (Array.isArray(activeReqData?.layers)
-      ? activeReqData.layers.map((l) => `[${l.layer || l.role}] ${String(l.content || '').slice(0, 600)}`).join('\n\n')
-      : '暂无发送给模型的消息记录');
-
-  const diffObj = activeReqItem?.diffWithPrev || null;
-  const reqDiffAdded = diffObj?.requestAdded ?? diffObj?.added ?? [];
-  const reqDiffRemoved = diffObj?.requestRemoved ?? diffObj?.removed ?? [];
-  const reqDiffChanged = diffObj?.requestChanged ?? [];
-  const respDiffChanged = diffObj?.responseChanged ?? (diffObj?.changed ?? []).filter((l) => l.startsWith('response'));
-  const totalDiffCount = reqDiffAdded.length + reqDiffRemoved.length + reqDiffChanged.length + respDiffChanged.length;
-  const diffBadge = diffObj
-    ? (totalDiffCount > 0 ? ` (+${reqDiffAdded.length} -${reqDiffRemoved.length} ~${reqDiffChanged.length + respDiffChanged.length})` : ' (无变化)')
-    : '';
-  const diffHtml = state.debugShowDiff && reqList.length > 0
-    ? (diffObj
-      ? `<div class="debug-diff-card">
-          <div class="debug-diff-head">
-            <span><strong>轮次 Diff</strong> · <code>${esc(diffObj.prevRequestId)}</code> → <code>${esc(diffObj.currRequestId)}</code></span>
-            <span class="debug-diff-stats">
-              <span class="diff-pill add">+${reqDiffAdded.length}</span>
-              <span class="diff-pill del">-${reqDiffRemoved.length}</span>
-              <span class="diff-pill chg">~${reqDiffChanged.length + respDiffChanged.length}</span>
-            </span>
-          </div>
-          <div class="debug-diff-group">
-            <div class="debug-diff-sub">请求上下文变化（Request Diff）</div>
-            <div class="diff-block debug-diff-lines">${[
-              ...reqDiffAdded.map((l) => `<div class="diff-line add"><span class="diff-sig">+</span><span>${esc(l)}</span></div>`),
-              ...reqDiffRemoved.map((l) => `<div class="diff-line del"><span class="diff-sig">-</span><span>${esc(l)}</span></div>`),
-              ...reqDiffChanged.map((l) => `<div class="diff-line chg"><span class="diff-sig">~</span><span>${esc(l)}</span></div>`),
-            ].join('') || '<div class="diff-line ctx">请求上下文与上一轮一致</div>'}</div>
-          </div>
-          <div class="debug-diff-group">
-            <div class="debug-diff-sub">模型响应变化（Response Diff）</div>
-            <div class="diff-block debug-diff-lines">${[
-              ...respDiffChanged.map((l) => `<div class="diff-line chg"><span class="diff-sig">~</span><span>${esc(l)}</span></div>`),
-            ].join('') || '<div class="diff-line ctx">模型响应与上一轮一致</div>'}</div>
-          </div>
-        </div>`
-      : `<div class="debug-diff-card"><div class="muted">当前为会话首轮（#1），无上一轮可做 Diff 对比</div></div>`)
-    : '';
-
-  const turnStripHtml = reqList.length > 0
-    ? `<div class="debug-turn-strip" role="tablist" aria-label="会话轮次切换">${reqList.map((r, i) => {
-        const rd = r.data || {};
-        const ph = rd.phase === 'intake' ? '理解' : '执行';
-        const dPrev = r.diffWithPrev;
-        const hasDiff = Boolean(dPrev && ((dPrev.added?.length || 0) + (dPrev.removed?.length || 0) + (dPrev.changed?.length || 0) > 0));
-        const tip = [rd.requestId || `#${i + 1}`, rd.taskId ? `任务 ${rd.taskId}` : 'Q&A', rd.userPreview || ''].filter(Boolean).join(' · ');
-        return `<button type="button" class="debug-turn-pill${i === reqIdx ? ' active' : ''}" data-debug-turn-idx="${i}" title="${esc(tip)}">#${i + 1} ${ph}${hasDiff ? '<span class="diff-dot"></span>' : ''}</button>`;
-      }).join('')}</div>`
-    : '';
-
-  const boundSeq = activeReqData?.userMsgSeq ?? binding?.userSeq ?? state.selectedUserSeq;
-  const boundPreview = activeReqData?.userPreview ?? binding?.userPreview ?? '';
-  const boundTask = activeReqData?.taskId ?? binding?.taskId ?? effTaskId;
-  const boundTypeLabel = binding?.boundType === 'qa_request' || (!boundTask && activeReqData?.phase === 'intake')
-    ? '直接问答'
-    : (boundTask ? `任务 ${boundTask}` : '会话最新');
-  const bindBannerHtml = `
-    <div class="debug-bind-banner${state.debugLocked ? ' locked' : ''}">
-      <div class="debug-bind-info">
-        <span class="debug-bind-tag">${state.debugLocked ? '已锁定请求' : '自动跟随'}</span>
-        <span>${boundSeq !== null && boundSeq !== undefined ? `#${boundSeq} · ` : ''}${esc(boundTypeLabel)}</span>
-        ${boundPreview ? `<span class="debug-bind-preview" title="${esc(boundPreview)}">${esc(boundPreview)}</span>` : ''}
-      </div>
-      ${state.debugLocked ? '<button type="button" class="subtle-btn" data-debug-follow-latest="1">跟随最新</button>' : ''}
-    </div>
-  `;
-
-  const budgetHtml = budget
-    ? `<div class="debug-budget-card">
-        <div class="debug-budget-head">
-          <span>上下文窗口</span>
-          <span><strong>${esc(fmtTokens(budget.usedTokens))}</strong> / ${esc(fmtTokens(budget.windowTokens))} tokens (${esc(String(budget.usedPercent))}%)</span>
-        </div>
-        <div class="debug-budget-bar"><div class="debug-budget-fill" style="width:${Math.min(100, Math.max(0, Number(budget.usedPercent) || 0))}%"></div></div>
-        <div class="debug-budget-breakdown">
-          <span>系统 ${esc(fmtTokens(budget.systemPromptTokens))}</span>
-          <span>角色 ${esc(fmtTokens(budget.rolePromptTokens))}</span>
-          <span>AGENTS ${esc(fmtTokens(budget.agentsMdTokens || 0))}</span>
-          <span>Skills ${esc(fmtTokens(budget.skillsTokens || 0))}</span>
-          <span>工具 ${esc(fmtTokens(budget.toolsTokens))}</span>
-          <span>Checkpoints ${esc(fmtTokens(budget.checkpointsTotalTokens))}</span>
-          <span>Live Turn ${esc(fmtTokens(budget.liveTurnTokens))}</span>
-        </div>
-      </div>`
-    : '';
-  const reqSummaryHtml = activeReqData
-    ? `<div class="debug-req-meta">
-        <span>缓存命中率：<strong>${cacheHitRate !== null ? `${esc(String(cacheHitRate))}%` : '—'}</strong></span>
-        ${respUsage ? `<span>输入 ${esc(fmtTokens(respUsage.inputTokens))}${respUsage.cachedInputTokens ? `（缓存 ${esc(fmtTokens(respUsage.cachedInputTokens))}）` : ''} · 输出 ${esc(fmtTokens(respUsage.outputTokens))}</span>` : '<span class="muted">等待模型用量回执</span>'}
-      </div>`
-    : '';
-  const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
-  const agentsMdList = Array.isArray(staticSections.agentsMd) ? staticSections.agentsMd : [];
-  const agentsMdText = agentsMdList.length > 0
-    ? agentsMdList.map((d) => `=== [${d.scope}] ${d.path} (${fmtTokens(d.tokens)} tokens) ===\n${d.content}`).join('\n\n')
-    : '（未加载 AGENTS.md）';
-  const skillsList = Array.isArray(staticSections.skills) ? staticSections.skills : [];
-  const skillsText = skillsList.length > 0
-    ? skillsList.map((s) => `- ${s.name} [${s.scope}] (${s.path})\n  ${s.description}`).join('\n')
-    : '（未发现可用 Skill）';
-  const ckptHtml = checkpoints.length > 0
-    ? checkpoints.map((c, idx) => {
-        const isLast = idx === checkpoints.length - 1;
-        const tokenPill = `<span class="debug-token-pill">${esc(fmtTokens(c.tokens || 0))} tokens</span>`;
-        return renderCheckpoint3LayerItem(effTaskId || '', c, { openLevel2: isLast, extraMeta: tokenPill });
-      }).join('')
-    : '<div class="muted">暂无已提交 Checkpoint</div>';
-  const failHtml = failedAttempts.map((f) => `
-    <div class="debug-entry fail">
-      <div><strong>失败分支 ${esc(f.checkpointId)}</strong> · ${esc(f.reason)}</div>
-      <div>${esc(f.summary)}</div>
-    </div>
-  `).join('');
-  const toolCallsHtml = respToolCalls.length > 0
-    ? `<div class="debug-resp-tools">
-        <div class="debug-sub-label">工具调用（${respToolCalls.length}）</div>
-        ${respToolCalls.map((tc) => `<div class="debug-tool-call-item"><code>${esc(tc.name || 'tool')}</code><pre>${esc(typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2))}</pre></div>`).join('')}
-      </div>`
-    : '';
-  const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${effTaskId})` : agent.name;
-  debugPaneEl.innerHTML = `
-    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(effTaskId || '')}">${esc(focusLabel)}</span></div>
-    ${bindBannerHtml}
-    ${reqList.length > 0 ? `
-      <div class="debug-nav-bar">
-        <span>轮次 <strong>${reqIdx + 1}/${reqList.length}</strong> · <code>${esc(reqIdLabel)}</code> · ${esc(reqPhase)}</span>
-        <span class="debug-nav-actions">
-          <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一轮</button>
-          <button type="button" class="subtle-btn" data-debug-nav="next" ${reqIdx >= reqList.length - 1 ? 'disabled' : ''}>↓ 下一轮</button>
-          <button type="button" class="subtle-btn${state.debugShowDiff ? ' active-toggle' : ''}" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}${esc(diffBadge)}</button>
-        </span>
-      </div>
-      ${turnStripHtml}
-    ` : '<div class="muted">当前会话暂无模型请求记录（发送消息或点击左侧请求后显示）</div>'}
-    ${diffHtml}
-    <section class="debug-part-card debug-part-req">
-      <div class="debug-part-head"><span>第一部分 · 请求与上下文（Request）</span><span class="muted">${activeReqData?.model ? esc(activeReqData.model) : ''}</span></div>
-      ${budgetHtml}
-      <details class="debug-fold"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.systemPrompt || staticSections.systemPrompt || '')}</pre></details>
-      <details class="debug-fold"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre></details>
-      <details class="debug-fold"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
-      <details class="debug-fold"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
-      <details class="debug-fold"><summary>工具列表（${(reqStruct?.tools?.length ?? staticSections.tools?.length ?? 0)}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
-      <details class="debug-fold"><summary>Checkpoints（${checkpoints.length}）${budget ? ` · ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${ckptHtml}${failHtml}</div></details>
-      <div class="debug-sub-label">Lifetime / Live Turn · 发送给模型的请求消息（${reqMessages.length || liveTurn.length} 条）</div>
-      <pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre>
-      ${activeReqData ? `<div class="reg-tree">${renderRegistryTree(`原始 Request 结构 (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false)}</div>` : ''}
-    </section>
-    <section class="debug-part-card debug-part-resp">
-      <div class="debug-part-head"><span>第二部分 · 模型响应（Response）</span><span class="muted">${esc(reqIdLabel)}</span></div>
-      ${reqSummaryHtml}
-      ${activeReqData ? `
-        <div class="debug-sub-label">响应文本输出</div>
-        <pre class="debug-payload-pre">${esc(respTextOnly || '（无文本输出，见下方工具调用）')}</pre>
-        ${toolCallsHtml}
-        <div class="reg-tree">${renderRegistryTree(`原始 Response 结构 (${reqIdLabel})`, respStruct || { text: respTextOnly || '（空响应）' }, false)}</div>
-      ` : '<div class="muted">暂无响应记录</div>'}
-    </section>
-  `;
-  if (!state.debugLocked) {
-    debugPaneEl.scrollTop = state.debugStickToBottom ? debugPaneEl.scrollHeight : prevDebugScroll;
-  } else {
-    debugPaneEl.scrollTop = prevDebugScroll;
-  }
-}
+// renderRegistryTree and renderDebugPane are imported from ./views/debug-pane.js
 
 function parseTraceSemantic(entry) {
   const d = entry?.data || {};
@@ -2087,193 +1150,7 @@ async function openPanel(kind, taskId) {
   const agentState = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/state`).then((r) => r.json());
   const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
   if (kind === 'board') {
-    targetTitleEl.textContent = `Board · ${agent.name}`;
-    const projId = state.projId;
-    const isImplicitFocused = Boolean(
-      (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId,
-    );
-    const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
-    const allKnown = Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped;
-    const poolMap = new Map();
-    for (const t of rawScoped) poolMap.set(t.taskId, t);
-    // Include project tasks & dispatched implicit-agent child tasks so parent -> child hierarchy is complete
-    if (!isImplicitFocused && projId) {
-      for (const t of allKnown) {
-        if (t.projectId === projId || (projId === 'gp-mvp' && t.agentKey === 'gp-mvp:ceo')) {
-          if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);
-        }
-      }
-    }
-    // Pull in any descendants whose parentTaskId is in the pool
-    let addedDescendant = true;
-    while (addedDescendant) {
-      addedDescendant = false;
-      for (const t of allKnown) {
-        if (t.parentTaskId && poolMap.has(t.parentTaskId) && !poolMap.has(t.taskId)) {
-          poolMap.set(t.taskId, t);
-          addedDescendant = true;
-        }
-      }
-    }
-    const mergedTasks = Array.from(poolMap.values());
-    const scopedTasks = isImplicitFocused
-      ? mergedTasks.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
-      : mergedTasks;
-    const scopedIdSet = new Set(scopedTasks.map((t) => t.taskId));
-    const childrenByParent = new Map();
-    for (const t of scopedTasks) {
-      if (t.parentTaskId && scopedIdSet.has(t.parentTaskId)) {
-        const list = childrenByParent.get(t.parentTaskId) || [];
-        list.push(t);
-        childrenByParent.set(t.parentTaskId, list);
-      }
-    }
-    const rootTasks = scopedTasks.filter((t) => !t.parentTaskId || !scopedIdSet.has(t.parentTaskId));
-    const isLiveSt = (st) => ['running', 'queued', 'waiting', 'blocked'].includes(st);
-    const hasLiveDescendant = (t, seen = new Set()) => {
-      if (seen.has(t.taskId)) return false;
-      seen.add(t.taskId);
-      const kids = childrenByParent.get(t.taskId) || [];
-      return kids.some((c) => isLiveSt(c.status) || hasLiveDescendant(c, seen));
-    };
-    const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveDescendant(t));
-    const pendingTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status));
-    const completedTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && !pendingTasks.includes(t));
-
-    const renderBoardTreeNode = (t, depth = 0, visited = new Set()) => {
-      if (visited.has(t.taskId)) return '';
-      const nextVisited = new Set(visited);
-      nextVisited.add(t.taskId);
-      const children = childrenByParent.get(t.taskId) || [];
-      const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
-      const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : agent.key);
-      const isLiveNode = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
-
-      if (depth > 0) {
-        const roleLabel = t.subagentRole || formatOwnerLabel(t.currentOwner || t.agentKey);
-        const modelBadge = t.providerId || t.modelOverride ? ` · ${t.providerId || 'default'}${t.modelOverride ? `/${t.modelOverride}` : ''}` : '';
-        const headRow = `
-          <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
-            <span class="board-role-pill">${esc(roleLabel)}</span>
-            <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
-            ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
-          </span>
-          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
-            ${formatTaskTrackingBadge(t)}
-            <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
-          </span>
-        `;
-        const childBody = `
-          ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
-          ${renderPlanChecklistHtml(t.planSteps)}
-        `;
-        if (children.length > 0) {
-          return `<li class="win-tree-item"><div class="board-tree-child">
-            <details class="win-tree-fold" open>
-              <summary class="win-tree-summary">${headRow}</summary>
-              ${childBody}
-              <ul class="win-tree-children">${children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('')}</ul>
-            </details>
-          </div></li>`;
-        }
-        return `<li class="win-tree-item"><div class="board-tree-child">
-          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headRow}</div>
-          ${childBody}
-        </div></li>`;
-      }
-
-      const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey);
-      const rootHead = `
-        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
-          <strong>${esc(t.title)}</strong>
-          <span class="board-role-pill">${esc(ownerRole)}</span>
-          ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
-        </span>
-        ${formatTaskTrackingBadge(t)}
-      `;
-      const rootBody = `
-        ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
-        <div class="board-chain-flow" style="padding-left:22px;">
-          <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
-          ${isLiveNode
-            ? `<button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime →</button>`
-            : `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>`}
-        </div>
-        ${renderPlanChecklistHtml(t.planSteps)}
-      `;
-      if (children.length > 0) {
-        return `<li class="win-tree-item"><div class="sub-card board-chain-card">
-          <details class="win-tree-fold" open>
-            <summary class="win-tree-summary">${rootHead}</summary>
-            ${rootBody}
-            <ul class="win-tree-children">${children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('')}</ul>
-          </details>
-        </div></li>`;
-      }
-      return `<li class="win-tree-item"><div class="sub-card board-chain-card">
-        <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${rootHead}</div>
-        ${rootBody}
-      </div></li>`;
-    };
-    const renderBoardTaskChain = (t) => renderBoardTreeNode(t, 0);
-    const historyBoardHtml = `
-      <div class="debug-section-title" style="margin-top:12px;">二、历史记录（按父子任务树分层 · ${completedTasks.length}）</div>
-      ${completedTasks.length > 0
-        ? `<ul class="win-tree">${completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')}</ul>`
-        : '<div class="muted">暂无未归档历史记录</div>'}
-      <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
-      <form class="waiting-form archive-search-form" data-archive-search-form="board">
-        <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
-        <button type="submit" class="send-btn">搜索</button>
-      </form>
-      <div class="archive-search-results" data-archive-results="board"></div>
-    `;
-    const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
-    const approvalsSectionHtml = [
-      `<div class="debug-section-title">受阻与待审批（需处理）（${pendingApprovals.length}）</div>`,
-      ...(pendingApprovals.length > 0
-        ? pendingApprovals.map((apTask) => {
-            const ap = apTask.pendingApproval;
-            const reason = ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
-            const chain = ap && Array.isArray(ap.escalationChain)
-              ? ap.escalationChain.map((l) => (l === 'human' ? '人类审批' : formatOwnerLabel(l))).join(' → ')
-              : '';
-            return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
-              <div class="board-chain-head">
-                <strong>${esc(apTask.title)}</strong>
-                ${formatTaskTrackingBadge(apTask)}
-              </div>
-              <div class="muted" style="font-size:11.5px;">${esc(reason)}</div>
-              ${chain ? `<div class="approval-chain">上报链路：${esc(chain)}</div>` : ''}
-              <div class="approval-actions" style="margin-top:4px;">
-                <button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
-                <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
-                <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">直达审批 / 反馈 →</button>
-              </div>
-            </div>`;
-          })
-        : ['<div class="muted">当前无待审批或受阻项</div>']),
-    ];
-    targetContentEl.innerHTML = [
-      sessionHeader,
-      ...approvalsSectionHtml,
-      `<div class="debug-section-title">一、在线任务 · 进行中的任务树（${inProgressTasks.length}）</div>`,
-      inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map(renderBoardTaskChain).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
-      `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
-      pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map(renderBoardTaskChain).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
-      historyBoardHtml,
-      `<div class="debug-section-title">Board 待办清单</div>`,
-      `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
-      ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
-    ].join('');
-    document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const input = ev.target.querySelector('input');
-      const item = input.value.trim();
-      if (!item) return;
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/board`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ item }) });
-      await openPanel('board');
-    });
+    renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });
   } else if (kind === 'tickets') {
     targetTitleEl.textContent = `Ticket · ${agent.name}`;
     targetContentEl.innerHTML = [
@@ -2689,7 +1566,7 @@ document.addEventListener('click', async (e) => {
       state.debugLocked = true;
       state.debugReqIndex = dir === 'prev' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
       const sel = findCurrentSelection();
-      if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
     }
     return;
   }
@@ -2700,7 +1577,7 @@ document.addEventListener('click', async (e) => {
       state.debugLocked = true;
       state.debugReqIndex = idx;
       const sel = findCurrentSelection();
-      if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
     }
     return;
   }
@@ -2713,7 +1590,7 @@ document.addEventListener('click', async (e) => {
     state.debugReqIndex = null;
     const sel = findCurrentSelection();
     renderChat(sel.agent);
-    if (sel.agent) void renderDebugPane(sel.agent, null);
+    if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, null);
     return;
   }
   const debugDiffBtn = e.target.closest('button[data-debug-diff-toggle]');
@@ -2737,7 +1614,7 @@ document.addEventListener('click', async (e) => {
     state.openPillTaskId = state.openPillTaskId === tid ? null : tid;
     renderTaskPills();
     const { agent } = findCurrentSelection();
-    if (state.debug && agent) void renderDebugPane(agent, tid);
+    if (state.debug && agent) void renderDebugPane(debugPaneEl, agent, tid);
     return;
   }
   const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
@@ -2762,7 +1639,7 @@ document.addEventListener('click', async (e) => {
       approveMemBtn.textContent = '入库中...';
       await fetch(`/api/memory/${encodeURIComponent(cid)}/approve`, { method: 'POST' });
       if (state.viewMode === 'memory-approvals') {
-        await renderMemoryApprovalsView(state.memoryApprovalProjId);
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
       } else {
         await refreshAll();
       }
@@ -2776,7 +1653,7 @@ document.addEventListener('click', async (e) => {
       removeMemBtn.disabled = true;
       await fetch(`/api/memory/${encodeURIComponent(cid)}/remove`, { method: 'POST' });
       if (state.viewMode === 'memory-approvals') {
-        await renderMemoryApprovalsView(state.memoryApprovalProjId);
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
       } else {
         await refreshAll();
       }
@@ -3045,9 +1922,8 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const selectChangeFileBtn = e.target.closest('button[data-select-change-path]');
-  if (selectChangeFileBtn && activeChangesModalState) {
-    activeChangesModalState.selectedPath = selectChangeFileBtn.getAttribute('data-select-change-path');
-    renderChangesModalContent();
+  if (selectChangeFileBtn) {
+    selectChangesModalFile(selectChangeFileBtn.getAttribute('data-select-change-path'));
     return;
   }
   const toggleChangesBtn = e.target.closest('button[data-toggle-changes]');
@@ -3210,7 +2086,7 @@ document.addEventListener('click', async (e) => {
         : (clickedTid ? `Debug · 已锁定任务 ${clickedTid}` : 'Debug · 已锁定当前请求');
       const { agent } = findCurrentSelection();
       renderChat(agent);
-      if (state.debug && agent) void renderDebugPane(agent, clickedTid);
+      if (state.debug && agent) void renderDebugPane(debugPaneEl, agent, clickedTid);
     }
   }
 });
@@ -3228,7 +2104,7 @@ setInterval(() => {
 }, 2000);
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && activeChangesModalState) {
+  if (e.key === 'Escape') {
     closeChangesModal();
   }
 });

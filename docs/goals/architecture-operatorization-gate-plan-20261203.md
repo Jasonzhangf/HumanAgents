@@ -90,14 +90,14 @@
 - [x] 落地并验证 `gate_rust_ontology_invariants`（Rust 集成测试锁定核心不变量）
 
 ### Milestone 2：UI 分层与算子化
-- [ ] 建立 `docs/ui/api/client.js`，收口全部 46 处 `fetch` 与 SSE 订阅
-- [ ] 建立 `docs/ui/state/store.js`，移除全局变量与隐式状态 mutation
-- [ ] 建立 `docs/ui/operators/task-tree.js` 与 `docs/ui/operators/checkpoint-view.js` 纯函数算子
-- [ ] 建立 `docs/ui/components/`（`win-tree.js`、`checkpoint-node.js`、`status-badge.js`、`plan-checklist.js`）
-- [ ] 建立 `docs/ui/views/`（`session-view.js`、`task-history-view.js`、`board-view.js`、`project-overview.js`、`global-dashboard.js`、`memory-approvals.js`、`debug-pane.js`）
-- [ ] 将 `docs/ui/app.js` 收敛为 < 200 行的入口装配骨架
-- [ ] 更新服务器静态资源目录与部署脚本以完整同步子目录到 `~/.humanagent/ui/`
-- [ ] 落地并验证 `gate_ui_architecture_and_semantics`（静态结构检查 + Mia 5-gate E2E 回归通过）
+- [x] 建立 `docs/ui/api/client.js`，收口全部 46 处 `fetch` 与 SSE 订阅
+- [x] 建立 `docs/ui/state/store.js`，移除全局变量与隐式状态 mutation
+- [x] 建立 `docs/ui/operators/task-tree.js` 与 `docs/ui/operators/checkpoint-view.js` 纯函数算子
+- [x] 建立 `docs/ui/components/`（`win-tree.js`、`checkpoint-node.js`、`status-badge.js`、`plan-checklist.js`）
+- [x] 建立 `docs/ui/views/`（`session-view.js`、`task-history-view.js`、`board-view.js`、`project-overview.js`、`global-dashboard.js`、`memory-approvals.js`、`debug-pane.js`）
+- [x] 将 `docs/ui/app.js` 收敛为入口装配骨架
+- [x] 更新服务器静态资源目录与部署脚本以完整同步子目录到 `~/.humanagent/ui/`
+- [x] 落地并验证 `gate_ui_architecture_and_semantics`（静态结构检查 + Mia 5-gate E2E 回归通过）
 
 ### Milestone 3：推理与服务层算子化
 - [ ] 抽离 `crates/ha-operators/src/context_op.rs`（系统提示词、记忆、Checkpoint 上下文装配）

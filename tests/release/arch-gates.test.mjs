@@ -39,3 +39,44 @@ test('gate_no_hardcoded_identities: crates/ business code has no raw gp-mvp magi
   }
   assert.deepEqual(violations, [], `Found raw gp-mvp literals outside ha-types:\n${violations.join('\n')}`);
 });
+
+test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators/components/views without fetch in views or decorative blue', () => {
+  const uiDir = path.join(ROOT, 'docs', 'ui');
+  const requiredModules = [
+    'api/client.js',
+    'state/store.js',
+    'operators/task-tree.js',
+    'operators/checkpoint-view.js',
+    'components/win-tree.js',
+    'components/status-badge.js',
+    'views/task-history-view.js',
+    'views/board-view.js',
+    'views/project-overview.js',
+    'views/global-dashboard.js',
+    'views/memory-approvals.js',
+    'views/debug-pane.js',
+  ];
+  const missing = requiredModules.filter((m) => !fs.existsSync(path.join(uiDir, m)));
+  assert.deepEqual(missing, [], `Missing required UI modules:\n${missing.join('\n')}`);
+
+  for (const dirName of ['views', 'components', 'operators']) {
+    const dirPath = path.join(uiDir, dirName);
+    if (!fs.existsSync(dirPath)) continue;
+    for (const f of walkFiles(dirPath, ['.js'])) {
+      const content = fs.readFileSync(f, 'utf8');
+      assert.equal(
+        /\bfetch\s*\(/.test(content),
+        false,
+        `${path.relative(ROOT, f)} must not call fetch() directly; use api/client.js`,
+      );
+    }
+  }
+
+  const appLines = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8').split('\n').length;
+  assert.ok(appLines <= 2200, `docs/ui/app.js has ${appLines} lines; must be modularized`);
+
+  const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  const blueTokens = ['#38bdf8', '#7dd3fc', '#4da3ff', '#93c5fd'];
+  const foundBlues = blueTokens.filter((tok) => css.includes(tok));
+  assert.deepEqual(foundBlues, [], `Decorative blue tokens must not exist in styles.css: ${foundBlues.join(', ')}`);
+});
