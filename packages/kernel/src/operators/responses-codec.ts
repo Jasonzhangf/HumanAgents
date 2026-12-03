@@ -15,7 +15,10 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   const url = `${req.endpoint.baseUrl.replace(/\/$/, '')}/v1/responses`;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (req.endpoint.apiKey) headers.authorization = `Bearer ${req.endpoint.apiKey}`;
-  if (req.cacheKey) headers['x-session-id'] = req.cacheKey;
+  if (req.cacheKey) {
+    headers['x-session-id'] = req.cacheKey;
+    headers['x-routecodex-session-id'] = req.cacheKey;
+  }
 
   const input: unknown[] = [];
   for (const m of req.messages) {

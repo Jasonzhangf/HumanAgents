@@ -95,6 +95,7 @@ export interface TaskRunnerOptions {
   readonly sandbox?: SandboxConfig;
   readonly modelStreamer?: ModelStreamer;
   readonly autoCreatorReview?: boolean;
+  readonly skipRecovery?: boolean;
 }
 
 export function buildDebugRequestDiff(prevEntry: JournalEntry, currEntry: JournalEntry): DebugRequestDiff {
@@ -261,7 +262,14 @@ export class TaskRunner {
     this.sandboxMode = options.sandbox?.mode ?? 'turbo';
     this.autoCreatorReview = options.autoCreatorReview !== false;
     this.idleThresholdMs = options.idleThresholdMs ?? 120_000;
-    this.recoverInterruptedTasks();
+    if (!options.skipRecovery) {
+      this.recoverInterruptedTasks();
+    } else {
+      for (const taskId of this.store.listTaskIds()) {
+        const snap = this.store.rebuildTaskSnapshot(taskId);
+        if (snap) this.tasks.set(taskId, snap);
+      }
+    }
   }
 
   getSandboxMode(): SandboxConfig['mode'] {

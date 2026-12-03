@@ -13,7 +13,10 @@ export function formatCliError(error: unknown, _argv?: readonly string[]): strin
   return error instanceof Error ? error.stack ?? error.message : String(error);
 }
 
-function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; uiRoot: string; port: number; host: string; logsRoot: string; sandboxSummary: string } {
+function createRunnerFromArgs(
+  argv: readonly string[],
+  opts?: { readonly skipRecovery?: boolean },
+): { runner: TaskRunner; uiRoot: string; port: number; host: string; logsRoot: string; sandboxSummary: string } {
   const uiRoot = resolve(readArg(argv, '--ui-root') ?? process.env.HUMANAGENT_UI_ROOT ?? resolve(process.cwd(), 'docs', 'ui'));
   const portArg = readArg(argv, '--port');
   const cfg = resolveKernelConfig({
@@ -40,6 +43,7 @@ function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; ui
     providers: cfg.providers,
     subagentDefaults: cfg.subagentDefaults,
     modelStreamer: cfg.providerMode === 'fake' ? createFakeModelStreamer() : undefined,
+    skipRecovery: opts?.skipRecovery === true,
   });
   const sandboxSummary = `mode=${cfg.sandbox.mode} network=${cfg.sandbox.network}`;
   return { runner, uiRoot, port: cfg.port, host: cfg.host, logsRoot: cfg.logsRoot, sandboxSummary };
@@ -82,7 +86,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log(JSON.stringify({ ok: true, kernel: '@humanagent/kernel', port: cfg.port, host: cfg.host, agentCwd: cfg.agentCwd, maxConcurrentTasks: cfg.maxConcurrentTasks, sandbox: cfg.sandbox, providerMode: cfg.providerMode, dataRoot: cfg.dataRoot, endpoint: cfg.defaultEndpoint }, null, 2));
     return;
   }
-  const { runner } = createRunnerFromArgs(argv);
+  if (!cmd || cmd === 'serve') {
+    startKernelCli(argv);
+    return;
+  }
+  const skipRecovery = cmd === 'stop' || (cmd === 'session' && argv[1] === 'inspect');
+  const { runner } = createRunnerFromArgs(argv, { skipRecovery });
   if (cmd === 'run') {
     const directive = readArg(argv, '--directive') ?? argv.slice(1).find((a) => !a.startsWith('-')) ?? '';
     if (!directive) throw new Error('directive is required for run');

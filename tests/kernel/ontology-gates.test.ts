@@ -837,6 +837,7 @@ test('Gate 12 (gate-image-input-cache-key-and-framework-status): image input in 
     assert.ok(respCall, 'expected /v1/responses call');
     assert.equal(respCall!.body.prompt_cache_key, 'ha-task-demo123');
     assert.equal(respCall!.headers['x-session-id'], 'ha-task-demo123');
+    assert.equal(respCall!.headers['x-routecodex-session-id'], 'ha-task-demo123');
     const respInput = respCall!.body.input as Array<{ role: string; content: unknown }>;
     const respUserContent = respInput.find((m) => m.role === 'user')?.content as Array<{ type: string; image_url?: string }>;
     assert.ok(Array.isArray(respUserContent));
@@ -890,6 +891,56 @@ test('Gate 12 (gate-image-input-cache-key-and-framework-status): image input in 
     (runner as unknown as { active: Set<string> }).active.delete(t.taskId);
   } finally {
     server.close();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Gate 13 (gate-single-runner-serve-no-duplicate-recovery): cli serve must instantiate strictly one TaskRunner and never double-recover an interrupted task', async () => {
+  const { JsonlStore, taskAcquireLeaseOp, taskCreateOp } = await import('../../packages/kernel/src/index.js');
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-single-runner-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-single-ws-'));
+  try {
+    // Seed an interrupted task on disk with an active lease
+    const store = new JsonlStore(root);
+    const created = taskCreateOp(store, {
+      title: '单实例恢复测试',
+      directive: '验证不会双实例抢租约',
+      agentKey: 'gp-mvp:ceo',
+      workspaceCwd: wsDir,
+    });
+    taskAcquireLeaseOp(store, { taskId: created.taskId, holder: 'gp-mvp:ceo', expectedEpoch: created.ownerEpoch });
+
+    // Verify cli.ts main() routes serve BEFORE createRunnerFromArgs (no double TaskRunner)
+    const cliSource = readFileSync(join(process.cwd(), 'packages', 'kernel', 'src', 'cli.ts'), 'utf8');
+    const serveIdx = cliSource.indexOf("if (!cmd || cmd === 'serve')");
+    const createIdx = cliSource.indexOf('const { runner } = createRunnerFromArgs(');
+    assert.ok(serveIdx > 0 && createIdx > serveIdx, 'cli.ts main() must dispatch serve BEFORE calling createRunnerFromArgs');
+
+    // Verify skipRecovery=true loads tasks without writing recovery/lease events
+    const readerRunner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: createFakeModelStreamer(),
+      skipRecovery: true,
+    });
+    assert.ok(readerRunner.getTask(created.taskId), 'skipRecovery runner must still load persisted tasks');
+    const recoveredBefore = store.replay(store.journalPath(created.taskId)).filter((e) => e.kind === 'task.lease_recovered');
+    assert.equal(recoveredBefore.length, 0, 'skipRecovery must not write task.lease_recovered');
+
+    // Verify single normal TaskRunner recovers strictly once
+    const liveRunner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: createFakeModelStreamer(),
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const recoveredAfter = store.replay(store.journalPath(created.taskId)).filter((e) => e.kind === 'task.lease_recovered');
+    assert.equal(recoveredAfter.length, 1, 'single TaskRunner must recover interrupted task strictly once');
+    assert.ok(liveRunner.getTask(created.taskId));
+  } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
   }
