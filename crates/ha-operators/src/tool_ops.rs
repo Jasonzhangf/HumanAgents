@@ -1,4 +1,4 @@
-use ha_types::{SandboxConfig, SandboxMode, ToolCall, ToolDefinition, ToolResult, ToolSemantic};
+use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolDefinition, ToolResult, ToolSemantic};
 use regex::Regex;
 use serde_json::json;
 use std::fs;
@@ -95,9 +95,44 @@ fn arg_usize(call: &ToolCall, key: &str) -> Option<usize> {
     call.arguments.get(key).and_then(|v| v.as_u64()).and_then(|n| usize::try_from(n).ok())
 }
 
+/// Builds a concise line-level diff (`+line` / `-line`) and returns `(added, removed, diff_text)`.
+pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecord {
+    let old_lines: Vec<&str> = if before.is_empty() { Vec::new() } else { before.lines().collect() };
+    let new_lines: Vec<&str> = if after.is_empty() { Vec::new() } else { after.lines().collect() };
+    let mut diff_lines: Vec<String> = vec![format!("--- {path}"), format!("+++ {path}")];
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let max_len = old_lines.len().max(new_lines.len());
+    for i in 0..max_len {
+        let o = old_lines.get(i).copied();
+        let n = new_lines.get(i).copied();
+        if o == n {
+            if let Some(line) = o {
+                diff_lines.push(format!(" {line}"));
+            }
+        } else {
+            if let Some(line) = o {
+                removed += 1;
+                diff_lines.push(format!("- {line}"));
+            }
+            if let Some(line) = n {
+                added += 1;
+                diff_lines.push(format!("+ {line}"));
+            }
+        }
+    }
+    FileChangeRecord {
+        path: path.to_string(),
+        added,
+        removed,
+        diff: Some(diff_lines.join("\n")),
+    }
+}
+
 /// Pure tool execution operator for filesystem, shell (with Turbo guard), and in-process Rust code-intel.
 pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolResult {
     let name = call.name.as_str();
+    let mut file_change: Option<FileChangeRecord> = None;
     let result: Result<String, String> = match name {
         "file.read" => {
             let Some(path_arg) = arg_str(call, "path") else {
@@ -118,12 +153,18 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
                 Ok(p) => {
+                    let before = fs::read_to_string(&p).unwrap_or_default();
                     if let Some(parent) = p.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
-                    fs::write(&p, content)
-                        .map(|_| format!("wrote {} ({} bytes)", p.display(), content.len()))
-                        .map_err(|e| format!("write {}: {e}", p.display()))
+                    let fc = build_line_diff(path_arg, &before, content);
+                    let res = fs::write(&p, content)
+                        .map(|_| format!("wrote {} (+{} -{})", p.display(), fc.added, fc.removed))
+                        .map_err(|e| format!("write {}: {e}", p.display()));
+                    if res.is_ok() {
+                        file_change = Some(fc);
+                    }
+                    res
                 }
                 Err(e) => Err(e),
             }
@@ -144,9 +185,14 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                             Err(format!("oldText not found in {}", p.display()))
                         } else {
                             let updated = orig.replacen(old_text, new_text, 1);
-                            fs::write(&p, &updated)
-                                .map(|_| format!("edited {}", p.display()))
-                                .map_err(|e| format!("edit {}: {e}", p.display()))
+                            let fc = build_line_diff(path_arg, &orig, &updated);
+                            let res = fs::write(&p, &updated)
+                                .map(|_| format!("edited {} (+{} -{})", p.display(), fc.added, fc.removed))
+                                .map_err(|e| format!("edit {}: {e}", p.display()));
+                            if res.is_ok() {
+                                file_change = Some(fc);
+                            }
+                            res
                         }
                     }
                     Err(e) => Err(format!("read {}: {e}", p.display())),
@@ -255,19 +301,24 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
     };
 
     match result {
-        Ok(output) => ToolResult {
-            call_id: call.call_id.clone(),
-            name: call.name.clone(),
-            ok: true,
-            output,
-            semantic: Some(ToolSemantic {
-                category: classify_tool_category(name).into(),
-                title: name.into(),
-                action: None,
-                status: "succeeded".into(),
-                summary: None,
-            }),
-        },
+        Ok(output) => {
+            let diff = file_change.as_ref().and_then(|fc| fc.diff.clone());
+            ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: true,
+                output,
+                semantic: Some(ToolSemantic {
+                    category: classify_tool_category(name).into(),
+                    title: name.into(),
+                    action: None,
+                    status: "succeeded".into(),
+                    summary: None,
+                    diff,
+                    file_change,
+                }),
+            }
+        }
         Err(err) => fail_result(call, &err),
     }
 }
@@ -395,6 +446,8 @@ fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
             action: None,
             status: "failed".into(),
             summary: Some(msg.chars().take(160).collect()),
+            diff: None,
+            file_change: None,
         }),
     }
 }

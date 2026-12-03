@@ -1,5 +1,6 @@
 use ha_config::{default_allowed_tools, role_system_prompt, KernelRuntimeConfig};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
+use ha_operators::intake_op::{parse_intake_decision, ExplicitIntakeDecision};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{
@@ -8,9 +9,10 @@ use ha_operators::task_ops::{
 use ha_operators::tool_ops::{core_tool_definitions, run_tool_operator, ToolContext};
 use ha_store::JsonlStore;
 use ha_types::{
-    AgentRuntimeStatus, CompressedCheckpoint, ConsoleAgentRole, ImageAttachment, KernelError,
-    MessageRole, ModelEvent, ModelMessage, ModelRequest, ModelUsage, ProjectConcurrencyConfig,
-    SandboxMode, TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolDefinition,
+    AgentRuntimeStatus, CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, ImageAttachment,
+    KernelError, MessageRole, ModelEvent, ModelMessage, ModelRequest, ModelUsage,
+    ProjectConcurrencyConfig, SandboxMode, TaskSnapshot, TaskStage, TaskStatus, ToolCall,
+    ToolDefinition,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -300,6 +302,7 @@ impl KernelRuntime {
                                 result: Some(summary.clone()),
                                 key_facts: Vec::new(),
                                 artifacts: Vec::new(),
+                                file_changes: Vec::new(),
                             }),
                             recovery_state: None,
                         },
@@ -337,6 +340,97 @@ impl KernelRuntime {
             }
         }
 
+        // Real-RCC Two-Tier Intake Routing (CEO -> Project Explicit -> Live/Historical/New Implicit)
+        if self.config.provider_mode != "fake" {
+            let decision = self.run_real_intake(eff_agent, text, &images).await;
+            match decision {
+                ExplicitIntakeDecision::Answer { answer } => {
+                    self.append_chat("assistant", &answer, Some(eff_agent), None, &[]);
+                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer } }));
+                }
+                ExplicitIntakeDecision::RouteProject { project_id, directive, .. } => {
+                    let target_explicit = format!("{project_id}:explicit");
+                    let target_implicit = format!("{project_id}:implicit");
+                    let proj_cwd = self.find_project_cwd(&project_id);
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title: directive.chars().take(60).collect(),
+                            directive: directive.clone(),
+                            project_id: Some(project_id.clone()),
+                            creator_id: Some(target_explicit.clone()),
+                            initial_owner: Some(target_implicit.clone()),
+                            agent_key: Some(target_implicit),
+                            workspace_cwd: proj_cwd,
+                            images,
+                            ..Default::default()
+                        },
+                        true,
+                    )?;
+                    self.append_chat(
+                        "system",
+                        &format!("已按项目/CWD 路由转交项目「{project_id}」执行 → 任务 {}", created.snapshot.task_id),
+                        Some(eff_agent),
+                        Some(&created.snapshot.task_id),
+                        &[],
+                    );
+                    return Ok(json!({ "decision": { "kind": "route_project", "projectId": project_id }, "task": created }));
+                }
+                ExplicitIntakeDecision::RouteTask { task_id: target_tid, directive, .. } => {
+                    if self.get_task(&target_tid).is_some() {
+                        let t = self.steer_task(&target_tid, &directive, images).await?;
+                        return Ok(json!({ "decision": { "kind": "steered", "taskId": target_tid }, "task": t }));
+                    }
+                }
+                ExplicitIntakeDecision::Relay { question } => {
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title: text.chars().take(60).collect(),
+                            directive: text.to_string(),
+                            agent_key: Some(eff_agent.to_string()),
+                            images,
+                            ..Default::default()
+                        },
+                        false,
+                    )?;
+                    let mut m = BTreeMap::new();
+                    m.insert("question".into(), Value::String(question.clone()));
+                    m.insert("proxyAgent".into(), Value::String(eff_agent.to_string()));
+                    let _ = self.store.append(&self.store.journal_path(&created.snapshot.task_id), "task.waiting", m);
+                    if let Some(r) = self.store.rebuild_task_snapshot(&created.snapshot.task_id) {
+                        self.state.write().unwrap().tasks.insert(created.snapshot.task_id.clone(), r);
+                    }
+                    self.append_chat("assistant", &question, Some(eff_agent), Some(&created.snapshot.task_id), &[]);
+                    return Ok(json!({ "decision": { "kind": "relay", "question": question }, "task": self.get_task(&created.snapshot.task_id) }));
+                }
+                ExplicitIntakeDecision::Dispatch { title, directive, target_agent_key } => {
+                    let eff_target = target_agent_key.unwrap_or_else(|| {
+                        if eff_agent.ends_with(":explicit") {
+                            eff_agent.replace(":explicit", ":implicit")
+                        } else {
+                            eff_agent.to_string()
+                        }
+                    });
+                    let proj_id = eff_target.split(':').next().map(ToString::to_string);
+                    let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title,
+                            directive,
+                            project_id: proj_id,
+                            creator_id: Some(eff_agent.to_string()),
+                            initial_owner: Some(eff_target.clone()),
+                            agent_key: Some(eff_target),
+                            workspace_cwd: proj_cwd,
+                            images,
+                            ..Default::default()
+                        },
+                        true,
+                    )?;
+                    return Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }));
+                }
+            }
+        }
+
         let created = self.create_task(
             TaskCreateInput {
                 title: text.chars().take(60).collect(),
@@ -348,6 +442,164 @@ impl KernelRuntime {
             true,
         )?;
         Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
+    }
+
+    fn find_project_cwd(&self, project_id: &str) -> Option<String> {
+        let st = self.state.read().unwrap();
+        st.workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .find(|p| p.id == project_id)
+            .map(|p| p.cwd.clone())
+    }
+
+    async fn run_real_intake(
+        &self,
+        agent_key: &str,
+        text: &str,
+        images: &[ImageAttachment],
+    ) -> ExplicitIntakeDecision {
+        let reg = self.list_workspaces();
+        let proj_lines: Vec<String> = reg
+            .workspaces
+            .iter()
+            .flat_map(|w| w.projects.iter())
+            .map(|p| format!("- projectId={} name={} cwd={}", p.id, p.name, p.cwd))
+            .collect();
+        let task_lines: Vec<String> = self
+            .list_tasks(None)
+            .into_iter()
+            .take(12)
+            .map(|t| format!("- {} [{:?}] {}", t.snapshot.task_id, t.snapshot.status, t.snapshot.title))
+            .collect();
+        let sys = format!(
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>):\n\
+             - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\"}}\n\
+             - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\"}}\n\
+             - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\"}}\n\
+             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\"}}\n\
+             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\"}}\n\n\
+             Available Projects:\n{}\n\nRecent Tasks:\n{}",
+            if proj_lines.is_empty() { "(none)".into() } else { proj_lines.join("\n") },
+            if task_lines.is_empty() { "(none)".into() } else { task_lines.join("\n") },
+        );
+        let req = ModelRequest {
+            endpoint: self.config.default_endpoint.clone(),
+            messages: vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: sys,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: text.to_string(),
+                    images: images.to_vec(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+            ],
+            tools: Vec::new(),
+            stream: false,
+            cache_key: Some(format!("ha-intake-{agent_key}")),
+        };
+        let mut raw_text = String::new();
+        let mut usage: Option<ModelUsage> = None;
+        invoke_model_codec(&self.client, &req, |evt| {
+            if let ModelEvent::Completed { text: t, usage: u, .. } = evt {
+                raw_text = t;
+                usage = u;
+            }
+        })
+        .await;
+        let decision = parse_intake_decision(&raw_text, text);
+        let mut dbg = BTreeMap::new();
+        dbg.insert("requestId".into(), Value::String(format!("req-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])));
+        dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
+        dbg.insert("phase".into(), Value::String("intake".into()));
+        dbg.insert("model".into(), Value::String(self.config.default_endpoint.model.clone()));
+        dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
+        let _ = self.store.append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        decision
+    }
+
+    pub fn list_pending_memories(&self) -> Vec<Value> {
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let entries = self.store.replay(&path);
+        let mut removed = HashSet::new();
+        let mut items: Vec<Value> = Vec::new();
+        for e in entries {
+            if matches!(e.kind.as_str(), "memory.approved" | "memory.removed") {
+                if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                    removed.insert(id.to_string());
+                }
+            } else if e.kind == "memory.pending" {
+                items.push(json!(e.data));
+            }
+        }
+        items
+            .into_iter()
+            .filter(|v| v.get("id").and_then(|i| i.as_str()).map(|id| !removed.contains(id)).unwrap_or(true))
+            .collect()
+    }
+
+    pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let mut m = BTreeMap::new();
+        m.insert("id".into(), Value::String(id.to_string()));
+        let kind = if approved { "memory.approved" } else { "memory.removed" };
+        self.store.append(&path, kind, m).is_ok()
+    }
+
+    pub fn remove_task_entry(&self, task_id: &str) -> bool {
+        let mut st = self.state.write().unwrap();
+        st.queue.retain(|id| id != task_id);
+        st.active.remove(task_id);
+        let existed = st.tasks.remove(task_id).is_some();
+        let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
+        existed
+    }
+
+    pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
+        let path = self.chat_path(Some(agent_key));
+        let kept: Vec<_> = self.store.replay(&path).into_iter().filter(|e| e.seq != seq).collect();
+        let content = kept
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, if content.is_empty() { String::new() } else { format!("{content}\n") }).is_ok()
+    }
+
+    pub fn add_project_board_item(&self, agent_key: &str, item: &str, is_ticket: bool) -> bool {
+        let proj_id = agent_key.split(':').next().unwrap_or("gp-mvp");
+        let mut st = self.state.write().unwrap();
+        let mut changed = false;
+        {
+            let ws = &mut st.workspaces;
+            for p in ws
+                .global_projects
+                .iter_mut()
+                .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
+            {
+                if p.id == proj_id {
+                    if is_ticket {
+                        p.tickets.push(item.to_string());
+                    } else {
+                        p.todos.push(item.to_string());
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            save_workspaces(&self.config.data_root, &st.workspaces);
+        }
+        changed
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
@@ -752,6 +1004,7 @@ impl KernelRuntime {
                             result: Some(summary.clone()),
                             key_facts: Vec::new(),
                             artifacts: Vec::new(),
+                            file_changes: Vec::new(),
                         }),
                         recovery_state: None,
                     },
@@ -800,6 +1053,7 @@ impl KernelRuntime {
 
             let cache_key = Some(format!("ha-task-{task_id}"));
             let debug_path = self.agent_debug_trace_path(&holder);
+            let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
 
             loop {
                 if *abort_rx.borrow() {
@@ -905,6 +1159,7 @@ impl KernelRuntime {
                                         result: Some(text.clone()),
                                         key_facts: Vec::new(),
                                         artifacts: Vec::new(),
+                                        file_changes: turn_file_changes.clone(),
                                     }),
                                     recovery_state: None,
                                 },
@@ -932,13 +1187,17 @@ impl KernelRuntime {
                             cm.insert("arguments".into(), json!(call.arguments));
                             let _ = self.store.append(&self.store.journal_path(task_id), "tool.call", cm);
 
-                            let tr = if let Some(kernel_tr) = self.handle_kernel_tool(task_id, &snap, &holder, call) {
+                            let tr = if let Some(kernel_tr) = self.handle_kernel_tool(task_id, &snap, &holder, call, &turn_file_changes) {
                                 if call.name == "turn.end" || call.name == "ask.user" {
                                     turn_ended = true;
                                 }
                                 kernel_tr
                             } else {
-                                run_tool_operator(&tctx, call).await
+                                let res = run_tool_operator(&tctx, call).await;
+                                if let Some(fc) = res.semantic.as_ref().and_then(|s| s.file_change.clone()) {
+                                    turn_file_changes.push(fc);
+                                }
+                                res
                             };
 
                             let mut rm = BTreeMap::new();
@@ -1002,6 +1261,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &str,
         call: &ToolCall,
+        turn_file_changes: &[FileChangeRecord],
     ) -> Option<ha_types::ToolResult> {
         let ok = |out: String| ha_types::ToolResult {
             call_id: call.call_id.clone(),
@@ -1111,6 +1371,7 @@ impl KernelRuntime {
                             result: call.arguments.get("result").and_then(|v| v.as_str()).map(ToString::to_string),
                             key_facts: Vec::new(),
                             artifacts: Vec::new(),
+                            file_changes: turn_file_changes.to_vec(),
                         }),
                         recovery_state: None,
                     },

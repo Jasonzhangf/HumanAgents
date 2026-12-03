@@ -40,9 +40,16 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/agents/{key}/state", get(get_agent_state))
         .route("/api/agents/{key}/debug-context", get(get_agent_debug_context))
         .route("/api/agents/{key}/runtime", post(post_agent_runtime))
+        .route("/api/agents/{key}/board", post(post_agent_board))
+        .route("/api/agents/{key}/tickets", post(post_agent_ticket))
+        .route("/api/agents/{key}/session/remove", post(post_session_remove))
+        .route("/api/agents/{key}/session/rerun", post(post_session_rerun))
         .route("/api/memory/pending", get(get_memory_pending))
+        .route("/api/memory/{id}/approve", post(post_memory_approve))
+        .route("/api/memory/{id}/remove", post(post_memory_remove))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route("/api/tasks/{id}", get(get_task))
+        .route("/api/tasks/{id}/remove", post(post_task_remove))
         .route("/api/tasks/{id}/stop", post(stop_task))
         .route("/api/tasks/{id}/resume", post(resume_task))
         .route("/api/tasks/{id}/start", post(resume_task))
@@ -281,8 +288,84 @@ async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeBody>
     Json(json!({ "ok": true, "sandboxMode": mode }))
 }
 
-async fn get_memory_pending() -> Json<Value> {
-    Json(json!({ "items": [], "grouped": [] }))
+async fn get_memory_pending(State(st): State<AppState>) -> Json<Value> {
+    let items = st.runtime.list_pending_memories();
+    Json(json!({ "items": items, "grouped": [] }))
+}
+
+async fn post_memory_approve(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    let ok = st.runtime.resolve_pending_memory(&id, true);
+    Json(json!({ "ok": ok, "id": id, "status": "approved" }))
+}
+
+async fn post_memory_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    let ok = st.runtime.resolve_pending_memory(&id, false);
+    Json(json!({ "ok": ok, "id": id, "status": "removed" }))
+}
+
+#[derive(Deserialize)]
+struct BoardItemBody {
+    item: String,
+}
+
+async fn post_agent_board(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<BoardItemBody>,
+) -> Json<Value> {
+    let ok = st.runtime.add_project_board_item(&key, &body.item, false);
+    Json(json!({ "ok": ok }))
+}
+
+#[derive(Deserialize)]
+struct TicketBody {
+    ticket: String,
+}
+
+async fn post_agent_ticket(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<TicketBody>,
+) -> Json<Value> {
+    let ok = st.runtime.add_project_board_item(&key, &body.ticket, true);
+    Json(json!({ "ok": ok }))
+}
+
+#[derive(Deserialize)]
+struct SeqBody {
+    seq: u64,
+}
+
+async fn post_session_remove(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<SeqBody>,
+) -> Json<Value> {
+    let ok = st.runtime.remove_chat_seq(&key, body.seq);
+    Json(json!({ "ok": ok, "seq": body.seq }))
+}
+
+#[derive(Deserialize)]
+struct RerunBody {
+    seq: u64,
+    input: String,
+}
+
+async fn post_session_rerun(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<RerunBody>,
+) -> Response {
+    let _ = st.runtime.remove_chat_seq(&key, body.seq);
+    match st.runtime.receive_chat(&body.input, Some(&key), None, Vec::new()).await {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    let ok = st.runtime.remove_task_entry(&id);
+    Json(json!({ "ok": ok, "taskId": id }))
 }
 
 #[derive(Deserialize)]
