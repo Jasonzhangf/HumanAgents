@@ -31,6 +31,8 @@ export type TaskAuthorityRole =
 
 export type SubagentRole = 'planner' | 'reviewer' | 'worker';
 
+export type AgentRuntimeStatus = 'idle' | 'busy' | 'offline';
+
 export interface TaskParticipant {
   readonly actorId: string;
   readonly role: TaskAuthorityRole;

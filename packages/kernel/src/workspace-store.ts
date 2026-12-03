@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, join, resolve } from 'node:path';
 import { AGENT_TEMPLATE_TABLE, type ConsoleAgentRole } from './config-table.js';
 import type { JsonlStore } from './jsonl-store.js';
+import type { AgentRuntimeStatus } from './types.js';
 import {
   approveMemoryCandidateOp,
   commitProjectDefaultMemoryOp,
@@ -46,6 +47,7 @@ export interface AgentInstanceState {
   readonly role: ConsoleAgentRole;
   readonly name: string;
   live: boolean;
+  runtimeStatus?: AgentRuntimeStatus;
   readonly reportChannel: string;
   readonly allowedTools: readonly string[];
   patrol: {
@@ -82,13 +84,14 @@ export interface WorkspaceRegistry {
   ceoAllowedPaths?: string[];
 }
 
-function makeAgent(projId: string, role: ConsoleAgentRole, live: boolean): AgentInstanceState {
+function makeAgent(projId: string, role: ConsoleAgentRole, live = true): AgentInstanceState {
   const m = AGENT_TEMPLATE_TABLE[role];
   return {
     key: `${projId}:${role}`,
     role,
     name: m.name,
     live,
+    runtimeStatus: live ? 'idle' : 'offline',
     reportChannel: m.reportChannel,
     allowedTools: [...m.allowedTools],
     patrol: {
@@ -239,9 +242,9 @@ export class WorkspaceStore {
               tickets: ['已从历史会话目录恢复'],
               todos: ['继续推进'],
               agents: [
-                makeAgent(projId, 'explicit', false),
-                makeAgent(projId, 'implicit', false),
-                makeAgent(projId, 'memory', false),
+                makeAgent(projId, 'explicit', true),
+                makeAgent(projId, 'implicit', true),
+                makeAgent(projId, 'memory', true),
               ],
             },
           ],
@@ -282,9 +285,9 @@ export class WorkspaceStore {
           tickets: ['初始化工单'],
           todos: ['拆解首轮目标'],
           agents: [
-            makeAgent(projId, 'explicit', false),
-            makeAgent(projId, 'implicit', false),
-            makeAgent(projId, 'memory', false),
+            makeAgent(projId, 'explicit', true),
+            makeAgent(projId, 'implicit', true),
+            makeAgent(projId, 'memory', true),
           ],
         },
       ],
@@ -326,9 +329,9 @@ export class WorkspaceStore {
       tickets: ['待建档'],
       todos: ['待拆解'],
       agents: [
-        makeAgent(projId, 'explicit', false),
-        makeAgent(projId, 'implicit', false),
-        makeAgent(projId, 'memory', false),
+        makeAgent(projId, 'explicit', true),
+        makeAgent(projId, 'implicit', true),
+        makeAgent(projId, 'memory', true),
       ],
     };
     ws.projects.push(proj);
@@ -385,6 +388,7 @@ export class WorkspaceStore {
     const found = this.findAgent(agentKey);
     if (!found) throw new Error(`unknown agent: ${agentKey}`);
     found.agent.live = action === 'activate';
+    found.agent.runtimeStatus = action === 'activate' ? 'idle' : 'offline';
     this.save();
     return found.agent;
   }

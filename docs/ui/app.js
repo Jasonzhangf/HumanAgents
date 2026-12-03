@@ -99,12 +99,17 @@ function renderProjectCard(scopeType, p) {
             : [];
           const liveRtCount = implicitTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
-          const statusLabel = isImplicit && liveRtCount > 0 ? `${liveRtCount} 运行中` : (a.live ? '活跃' : '休眠');
+          const rtStatus = a.runtimeStatus || (a.live ? 'idle' : 'offline');
+          const statusLabel = rtStatus === 'offline'
+            ? '离线'
+            : (isImplicit && liveRtCount > 0 ? `忙碌 (${liveRtCount})` : (rtStatus === 'busy' ? '忙碌' : '空闲'));
           const nestedRts = isImplicit && implicitTasks.length > 0
             ? `<div class="implicit-rt-list">${implicitTasks.slice(0, 5).map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const rtLive = ['running', 'queued'].includes(rt.status);
-                const dotCls = rtLive ? 'rt-dot live' : (rt.status === 'succeeded' ? 'rt-dot ok' : (rt.status === 'blocked' || rt.status === 'failed' ? 'rt-dot err' : 'rt-dot'));
+                const rtBusy = ['running', 'queued'].includes(rt.status);
+                const rtOffline = ['succeeded', 'stopped', 'failed'].includes(rt.status);
+                const dotCls = rtBusy ? 'rt-dot live' : (rtOffline ? 'rt-dot' : 'rt-dot ok');
+                const rtStatusText = rtBusy ? '忙碌' : (rtOffline ? '离线' : '空闲');
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
@@ -112,15 +117,15 @@ function renderProjectCard(scopeType, p) {
                   <div class="implicit-rt-main">
                     <span class="${dotCls}"></span>
                     <span class="implicit-rt-title">${esc(roleTag)}${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''}</span>
-                    <span class="muted">${esc(rt.status === 'running' ? '执行中' : (rt.status === 'queued' ? '排队' : (rt.status === 'succeeded' ? '完成' : rt.status)))}</span>
+                    <span class="muted">${esc(rtStatusText)}</span>
                   </div>
                   ${briefText ? `<div class="implicit-rt-brief">${esc(briefText)}</div>` : ''}
                 </button>`;
               }).join('')}</div>`
             : '';
-          return `<button type="button" class="agent-row ${a.live ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
+          return `<button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
             <span>${esc(a.name)}</span>
-            <span>${esc(statusLabel)}</span>
+            <span class="rt-badge-${esc(rtStatus)}">${esc(statusLabel)}</span>
           </button>${nestedRts}`;
         }).join('')}
         ${historyBtn}
@@ -327,9 +332,9 @@ function renderChat(agent) {
   }
   const nearBottom = state.sessionStickToBottom;
   if (state.messages.length === 0 && state.tasks.length === 0 && !state.pendingIntakeStartedAt) {
-    const emptyMsg = agent && !agent.live
-      ? `${agent.name} 当前处于按需休眠状态。点击右上角「激活 Runtime」或发送消息即可拉起。`
-      : '已就绪：可直接提问，或下达复杂任务自动建档执行。';
+    const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
+      ? `${agent.name} 当前处于离线（OFFLINE）状态。点击右上角「启动 Runtime」或发送消息即可恢复至空闲（IDLE）。`
+      : '空闲就绪（IDLE）：可直接提问，或下达复杂任务自动建档执行。';
     chatFeedEl.innerHTML = `<div class="msg system">${esc(emptyMsg)}</div>`;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
@@ -750,7 +755,7 @@ async function renderProjectOverview(proj) {
       <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
       <div class="stat-box"><span class="stat-num">${s.succeeded}</span><span class="stat-label">执行成功</span></div>
       <div class="stat-box"><span class="stat-num">${s.failed}</span><span class="stat-label">执行失败</span></div>
-      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">活跃 Runtime</span></div>
+      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">在线 Runtime</span></div>
     </div>
     <div class="overview-grid">
       <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
@@ -855,7 +860,9 @@ function renderView() {
 
   if (state.viewMode === 'project' && proj) {
     headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj.name}`;
-    livenessBadgeEl.textContent = `活跃 Agent：${proj.agents.filter((a) => a.live).length}`;
+    const busyCount = proj.agents.filter((a) => a.runtimeStatus === 'busy').length;
+    const idleCount = proj.agents.filter((a) => (a.runtimeStatus || (a.live ? 'idle' : 'offline')) === 'idle').length;
+    livenessBadgeEl.textContent = `忙碌 ${busyCount} · 空闲 ${idleCount}`;
     headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     toggleRuntimeBtn.classList.remove('hidden');
     toggleRuntimeBtn.textContent = '进入默认 Agent 会话';
@@ -888,11 +895,13 @@ function renderView() {
 
   if (agent) {
     headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj?.name || ''} / ${agent.name}`;
-    livenessBadgeEl.textContent = `Runtime：${agent.live ? '已激活' : '按需休眠'} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
-    toggleRuntimeBtn.textContent = agent.live ? '休眠 / 释放' : '激活 Runtime';
-    chatInput.placeholder = agent.live
-      ? `向 ${agent.name} 发送指令（简单问题直接回答，复杂任务自动建档执行）...`
-      : `向 ${agent.name} 发送指令并激活 Runtime...`;
+    const rtSt = agent.runtimeStatus || (agent.live ? 'idle' : 'offline');
+    const rtText = rtSt === 'busy' ? '忙碌 (BUSY)' : (rtSt === 'idle' ? '空闲 (IDLE)' : '离线 (OFFLINE)');
+    livenessBadgeEl.textContent = `Runtime：${rtText} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
+    toggleRuntimeBtn.textContent = rtSt === 'offline' ? '启动 Runtime' : '停止 Runtime';
+    chatInput.placeholder = rtSt !== 'offline'
+      ? `向 ${agent.name} 发送指令（简单问题直接回答，复杂任务优先匹配近期会话或新建执行）...`
+      : `向 ${agent.name} 发送指令并拉起 Runtime...`;
   }
   debugBarEl.classList.toggle('hidden', !state.debug);
   debugPaneEl?.classList.toggle('hidden', !state.debug || state.viewMode !== 'agent');
@@ -1476,7 +1485,7 @@ async function refreshAll() {
         ? 'Turbo 模式（默认）：除批量删除与危险命令外全部默认允许；点击切换为标准审批模式'
         : '标准审批模式：工作区外路径需授权；点击切换回 Turbo 模式';
     }
-    livenessBadgeEl.textContent = `运行中 · 活跃 ${liveRes.activeCount ?? 0}`;
+    livenessBadgeEl.textContent = `忙碌 ${liveRes.activeCount ?? 0} · 并发上限 ${liveRes.maxConcurrent ?? 32}`;
     renderSidebar();
     renderView();
     if (state.activePanel && !sidePanelEl.classList.contains('hidden')) {

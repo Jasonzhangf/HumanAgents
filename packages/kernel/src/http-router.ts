@@ -61,7 +61,22 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
         return json(res, 200, { ok: true, mode: updated });
       }
       if (path === '/api/workspaces' && method === 'GET') {
-        return json(res, 200, runner.workspaces.list());
+        const reg = runner.workspaces.list();
+        const enrichProj = <T extends { readonly agents: readonly { readonly key: string }[] }>(p: T) => ({
+          ...p,
+          agents: p.agents.map((a) => ({
+            ...a,
+            runtimeStatus: runner.getAgentRuntimeStatus(a.key),
+          })),
+        });
+        return json(res, 200, {
+          ...reg,
+          globalProjects: reg.globalProjects.map(enrichProj),
+          workspaces: reg.workspaces.map((ws) => ({
+            ...ws,
+            projects: ws.projects.map(enrichProj),
+          })),
+        });
       }
       if (path === '/api/workspaces' && method === 'POST') {
         const body = await readBody(req);

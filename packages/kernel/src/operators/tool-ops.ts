@@ -299,6 +299,18 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: 'session.list',
+    description: '[Manager Session & Runtime Inspector] Query agent runtime statuses (idle / busy / offline) and list recent live & historical/stopped sessions for a project so Manager can inspect what prior sessions did and resume/continue a matching session via task.resume or route_task before creating a new task.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional projectId filter (defaults to current project).' },
+        includeHistorical: { type: 'boolean', description: 'Whether to include stopped/completed historical sessions (default true).' },
+        limit: { type: 'number', description: 'Maximum number of recent sessions to return (default 12).' },
+      },
+    },
+  },
+  {
     name: 'patrol.status',
     description: 'Inspect patrol schedules, intervals, and last execution timestamps.',
     parameters: {

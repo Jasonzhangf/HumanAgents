@@ -399,10 +399,17 @@ test('WorkspaceStore, comm permissions, and structured 5-layer Debug context wor
     const createdWs = runner.workspaces.createWorkspace({ name: 'demo', cwd: workspace });
     const proj = runner.workspaces.createProject(createdWs.id, 'sub-proj');
     assert.equal(proj.agents.length, 3);
-    assert.equal(proj.agents.every((a) => a.live === false), true);
+    // Newly created agents default to IDLE (online)
+    assert.equal(proj.agents.every((a) => a.live === true && a.runtimeStatus === 'idle'), true);
+    assert.equal(runner.getAgentRuntimeStatus(proj.agents[0]!.key), 'idle');
 
+    // Stopping runtime transitions agent to OFFLINE; activating returns to IDLE
+    const stopped = runner.workspaces.setAgentRuntime(proj.agents[0]!.key, 'sleep');
+    assert.equal(stopped.live, false);
+    assert.equal(runner.getAgentRuntimeStatus(proj.agents[0]!.key), 'offline');
     const activated = runner.workspaces.setAgentRuntime(proj.agents[0]!.key, 'activate');
     assert.equal(activated.live, true);
+    assert.equal(runner.getAgentRuntimeStatus(proj.agents[0]!.key), 'idle');
 
     const sent = sendAgentMessage({
       store: runner.store,
@@ -492,7 +499,8 @@ test('Checkpoint pruning on rollback, malformed tool JSON hint, auto blocker rec
     const implicitKey = `${ws.projects[0]!.id}:implicit`;
     assert.equal(runner.workspaces.list().workspaces.length, 1);
     assert.equal(runner.workspaces.list().globalProjects[0]?.cwd, workspace);
-    assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, false);
+    assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, true);
+    assert.equal(runner.getAgentRuntimeStatus(implicitKey), 'idle');
     const res = await runner.receiveExplicitInput('Recover from max rounds', { agentKey: implicitKey });
     assert.equal(runner.workspaces.findAgent(implicitKey)?.agent.live, true);
     assert.ok(runner.readChatHistory(50, implicitKey).length >= 2);

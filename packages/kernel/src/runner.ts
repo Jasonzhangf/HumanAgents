@@ -37,6 +37,7 @@ import { resolveToolSemantic } from './operators/tool-semantics.js';
 import { ResourceScope } from './resource-scope.js';
 import { WorkspaceStore } from './workspace-store.js';
 import type {
+  AgentRuntimeStatus,
   BrainRole,
   CheckpointData,
   DebugRequestDiff,
@@ -165,6 +166,7 @@ export class TaskRunner {
   private readonly autoCreatorReview: boolean;
   private readonly idleThresholdMs: number;
   private readonly explicitStates = new Map<string, ExplicitAgentState>();
+  private readonly busyAgentCounts = new Map<string, number>();
   private readonly agentRequestSeqs = new Map<string, number>();
   private readonly interruptCooldown = new Map<string, number>();
   private readonly startedAt = Date.now();
@@ -189,6 +191,31 @@ export class TaskRunner {
   setSandboxMode(mode: SandboxConfig['mode']): SandboxConfig['mode'] {
     this.sandboxMode = mode;
     return this.sandboxMode;
+  }
+
+  private markAgentBusy(agentKey?: string): void {
+    if (!agentKey) return;
+    this.busyAgentCounts.set(agentKey, (this.busyAgentCounts.get(agentKey) ?? 0) + 1);
+  }
+
+  private unmarkAgentBusy(agentKey?: string): void {
+    if (!agentKey) return;
+    const next = Math.max(0, (this.busyAgentCounts.get(agentKey) ?? 0) - 1);
+    if (next === 0) this.busyAgentCounts.delete(agentKey);
+    else this.busyAgentCounts.set(agentKey, next);
+  }
+
+  getAgentRuntimeStatus(agentKey: string): AgentRuntimeStatus {
+    const found = this.workspaces.findAgent(agentKey);
+    if (found && !found.agent.live) return 'offline';
+    if ((this.busyAgentCounts.get(agentKey) ?? 0) > 0) return 'busy';
+    for (const activeId of this.active) {
+      const t = this.tasks.get(activeId);
+      if (t && (t.agentKey === agentKey || t.currentOwner === agentKey) && t.status !== 'waiting') {
+        return 'busy';
+      }
+    }
+    return 'idle';
   }
 
   getExplicitAgentState(agentKey: string): ExplicitAgentState {
@@ -1075,6 +1102,7 @@ export class TaskRunner {
 
     const decision = await runWithRetry(
       async () => {
+        this.markAgentBusy(agentKey);
         try {
           let intakeMeta: { readonly systemPrompt: string; readonly usage?: ModelUsage; readonly cacheHitRate: number | null } | undefined;
           const d = await intakeOp({
@@ -1128,6 +1156,8 @@ export class TaskRunner {
             throw Object.assign(err, { retryable: true });
           }
           throw err;
+        } finally {
+          this.unmarkAgentBusy(agentKey);
         }
       },
       { maxRetries: 3, baseDelayMs: 500, signal: new AbortController().signal },
@@ -1892,6 +1922,15 @@ export class TaskRunner {
    * Shared standard multi-turn Agent runtime loop used by CEO, Explicit, Implicit, Memory, and Patrol turns.
    */
   async runAgentTurn(opts: AgentTurnRunOptions): Promise<{ readonly finalText: string; readonly rounds: number }> {
+    this.markAgentBusy(opts.agentKey);
+    try {
+      return await this.runAgentTurnInternal(opts);
+    } finally {
+      this.unmarkAgentBusy(opts.agentKey);
+    }
+  }
+
+  private async runAgentTurnInternal(opts: AgentTurnRunOptions): Promise<{ readonly finalText: string; readonly rounds: number }> {
     const baseSandbox: SandboxConfig = {
       mode: this.sandboxMode,
       network: this.options.sandbox?.network ?? true,
@@ -2272,6 +2311,44 @@ export class TaskRunner {
         name: toolName,
         ok: true,
         output: JSON.stringify({ projectId: projId, todos: proj?.todos ?? [], tickets: proj?.tickets ?? [], tasks }),
+      };
+    }
+
+    if (toolName === 'session.list') {
+      const projId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : effectiveProjId;
+      const includeHistorical = args.includeHistorical !== false;
+      const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(50, Math.floor(args.limit)) : 12;
+      const proj = this.workspaces.findProject(projId);
+      const agents = (proj?.agents ?? []).map((a) => ({
+        agentKey: a.key,
+        name: a.name,
+        role: a.role,
+        runtimeStatus: this.getAgentRuntimeStatus(a.key),
+      }));
+      const sessions = this.listTasks(projId)
+        .filter((t) => includeHistorical || !['succeeded', 'stopped', 'failed'].includes(t.status))
+        .slice(0, limit)
+        .map((t) => {
+          const isBusy = this.active.has(t.taskId) && t.status !== 'waiting';
+          const isTerminal = ['succeeded', 'stopped', 'failed'].includes(t.status) || t.stage === 'closed';
+          return {
+            taskId: t.taskId,
+            title: t.title,
+            status: t.status,
+            stage: t.stage,
+            runtimeStatus: isBusy ? 'busy' : isTerminal ? 'offline' : 'idle',
+            currentOwner: t.currentOwner,
+            ...(t.subagentRole ? { subagentRole: t.subagentRole } : {}),
+            resumeCheckpointId: t.resumeCheckpointId ?? t.checkpoint?.checkpointId ?? null,
+            summary: t.checkpoint?.compressed?.summary ?? t.checkpoint?.summary ?? t.output?.slice(0, 160) ?? '',
+            updatedAt: t.updatedAt,
+          };
+        });
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ projectId: projId, agents, sessions }),
       };
     }
 
