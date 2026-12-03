@@ -15,6 +15,7 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
   const url = `${req.endpoint.baseUrl.replace(/\/$/, '')}/v1/responses`;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (req.endpoint.apiKey) headers.authorization = `Bearer ${req.endpoint.apiKey}`;
+  if (req.cacheKey) headers['x-session-id'] = req.cacheKey;
 
   const input: unknown[] = [];
   for (const m of req.messages) {
@@ -25,6 +26,13 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
       for (const c of m.toolCalls) {
         input.push({ type: 'function_call', call_id: c.callId, name: c.name, arguments: JSON.stringify(c.arguments) });
       }
+    } else if (m.role === 'user' && m.images && m.images.length > 0) {
+      const parts: unknown[] = [];
+      if (m.content) parts.push({ type: 'input_text', text: m.content });
+      for (const img of m.images) {
+        if (img?.dataUrl) parts.push({ type: 'input_image', image_url: img.dataUrl });
+      }
+      input.push({ role: 'user', content: parts });
     } else {
       input.push({ role: m.role === 'system' ? 'developer' : m.role, content: m.content });
     }
@@ -37,6 +45,7 @@ export async function* responsesCodecOp(req: ModelRequest): AsyncGenerator<Model
     body: JSON.stringify({
       model: req.endpoint.model,
       stream: req.stream !== false,
+      ...(req.cacheKey ? { prompt_cache_key: req.cacheKey } : {}),
       input,
       ...(req.tools && req.tools.length > 0
         ? {

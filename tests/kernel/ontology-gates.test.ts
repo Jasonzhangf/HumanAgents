@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
   AGENT_TEMPLATE_TABLE,
   TaskRunner,
+  anthropicCodecOp,
   buildDebugRequestDiff,
   commitCheckpoint,
   createFakeModelStreamer,
   intakeOp,
   resolveKernelConfig,
+  responsesCodecOp,
   runToolOperator,
 } from '../../packages/kernel/src/index.js';
 import type { ModelEvent, ModelRequest } from '../../packages/kernel/src/types.js';
@@ -790,6 +793,103 @@ test('Gate 11 (gate-manager-scope-concurrency-compression-and-codeintel-log): 25
     const logLines = readFileSync(ciLogPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { tool: string; ok: boolean });
     assert.ok(logLines.some((l) => l.tool === 'code.search' && l.ok === true));
   } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Gate 12 (gate-image-input-cache-key-and-framework-status): image input in Responses/Anthropic codecs, prompt_cache_key/cache_control, and framework-owned task status', async () => {
+  const captured: Array<{ path: string; headers: Record<string, string | string[] | undefined>; body: Record<string, unknown> }> = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Uint8Array[] = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+    const hdrs = ((req as unknown as { headers?: Record<string, string | string[] | undefined> }).headers ?? {});
+    captured.push({ path: req.url ?? '', headers: hdrs, body });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url === '/v1/responses') {
+      res.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'vision ok' }] }] }));
+    } else {
+      res.end(JSON.stringify({ content: [{ type: 'text', text: 'anthropic vision ok' }] }));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const imgDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-img-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-img-ws-'));
+  try {
+    // 1. Responses codec: prompt_cache_key + x-session-id + input_image
+    for await (const _evt of responsesCodecOp({
+      endpoint: { protocol: 'responses', baseUrl, model: 'gpt-5.4' },
+      cacheKey: 'ha-task-demo123',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'look at this', images: [{ name: 'a.png', mimeType: 'image/png', dataUrl: imgDataUrl }] },
+      ],
+      stream: false,
+    })) {
+      // drain
+    }
+    const respCall = captured.find((c) => c.path === '/v1/responses');
+    assert.ok(respCall, 'expected /v1/responses call');
+    assert.equal(respCall!.body.prompt_cache_key, 'ha-task-demo123');
+    assert.equal(respCall!.headers['x-session-id'], 'ha-task-demo123');
+    const respInput = respCall!.body.input as Array<{ role: string; content: unknown }>;
+    const respUserContent = respInput.find((m) => m.role === 'user')?.content as Array<{ type: string; image_url?: string }>;
+    assert.ok(Array.isArray(respUserContent));
+    assert.ok(respUserContent.some((p) => p.type === 'input_image' && p.image_url === imgDataUrl));
+
+    // 2. Anthropic codec: cache_control on system & last tool + base64 image block
+    for await (const _evt of anthropicCodecOp({
+      endpoint: { protocol: 'anthropic', baseUrl, model: 'claude-sonnet-4-6' },
+      messages: [
+        { role: 'system', content: 'sys-prompt' },
+        { role: 'user', content: 'describe', images: [{ name: 'a.png', mimeType: 'image/png', dataUrl: imgDataUrl }] },
+      ],
+      tools: [{ name: 'code.query', description: 'query', parameters: { type: 'object', properties: {} } }],
+      stream: false,
+    })) {
+      // drain
+    }
+    const anthCall = captured.find((c) => c.path === '/v1/messages');
+    assert.ok(anthCall, 'expected /v1/messages call');
+    const anthSys = anthCall!.body.system as Array<{ type: string; cache_control?: { type: string } }>;
+    assert.equal(anthSys[0]?.cache_control?.type, 'ephemeral');
+    const anthTools = anthCall!.body.tools as Array<{ cache_control?: { type: string } }>;
+    assert.equal(anthTools[0]?.cache_control?.type, 'ephemeral');
+    const anthMsgs = anthCall!.body.messages as Array<{ content: Array<{ type: string; source?: { type: string; media_type: string } }> }>;
+    assert.ok(anthMsgs[0]!.content.some((b) => b.type === 'image' && b.source?.type === 'base64' && b.source?.media_type === 'image/png'));
+
+    // 3. Framework-owned status truth: active task never projects as stopped/offline
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: createFakeModelStreamer(),
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'img-ws', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const t = runner.createTask({
+      title: '状态一致性验证',
+      directive: 'test',
+      projectId: proj.id,
+      agentKey: `${proj.id}:implicit`,
+      workspaceCwd: wsDir,
+      images: [{ name: 'a.png', mimeType: 'image/png', dataUrl: imgDataUrl }],
+      autoDispatch: false,
+    });
+    assert.equal(t.images?.length, 1);
+    // Simulate framework active set having taskId even if journal snapshot temporarily said stopped
+    (runner as unknown as { active: Set<string> }).active.add(t.taskId);
+    const projected = runner.getTask(t.taskId) as unknown as { status: string; runtimeStatus: string };
+    assert.equal(projected.status, 'running', 'framework active task must project as running');
+    assert.equal(projected.runtimeStatus, 'busy', 'framework active task must project as busy');
+    (runner as unknown as { active: Set<string> }).active.delete(t.taskId);
+  } finally {
+    server.close();
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
   }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { JsonlStore } from '../jsonl-store.js';
 import type {
+  ImageAttachment,
   TaskAuthorityRole,
   TaskParticipant,
   TaskSnapshot,
@@ -53,6 +54,7 @@ export interface TaskCreateInput {
   readonly modelOverride?: string;
   readonly dependsOn?: readonly string[];
   readonly writeScope?: readonly string[];
+  readonly images?: readonly ImageAttachment[];
 }
 
 export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSnapshot {
@@ -93,6 +95,7 @@ export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSna
     ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
     ...(input.dependsOn && input.dependsOn.length > 0 ? { dependsOn: [...input.dependsOn] } : {}),
     ...(input.writeScope && input.writeScope.length > 0 ? { writeScope: [...input.writeScope] } : {}),
+    ...(input.images && input.images.length > 0 ? { images: [...input.images] } : {}),
     participants: [...participantMap.values()],
     ...(input.agentKey ?? currentOwner ? { agentKey: input.agentKey ?? currentOwner } : {}),
     ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),

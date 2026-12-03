@@ -109,8 +109,8 @@ function renderProjectCard(scopeType, p) {
           const nestedRts = isImplicit && implicitTasks.length > 0
             ? `<div class="implicit-rt-list">${implicitTasks.slice(0, 5).map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const rtBusy = ['running', 'queued'].includes(rt.status);
-                const rtOffline = ['succeeded', 'stopped', 'failed'].includes(rt.status);
+                const rtBusy = rt.runtimeStatus ? rt.runtimeStatus === 'busy' : ['running', 'queued'].includes(rt.status);
+                const rtOffline = rt.runtimeStatus ? rt.runtimeStatus === 'offline' : ['succeeded', 'stopped', 'failed'].includes(rt.status);
                 const dotCls = rtBusy ? 'rt-dot live' : (rtOffline ? 'rt-dot' : 'rt-dot ok');
                 const rtStatusText = rtBusy ? '忙碌' : (rtOffline ? '离线' : '空闲');
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
@@ -304,7 +304,11 @@ function renderMessageHtml(m) {
   const conclusionBadge = linkedTask
     ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}（${esc(linkedTask.taskId)}）</div>`
     : '';
-  return `<div class="msg ${esc(role)}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
+  const imagesHtml = msgImages.length > 0
+    ? `<div class="msg-images">${msgImages.map((img) => `<a class="msg-image-link" href="${esc(img.dataUrl || '')}" target="_blank" rel="noopener"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></a>`).join('')}</div>`
+    : '';
+  return `<div class="msg ${esc(role)}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 function captureWaitingInputFocus(container) {
@@ -1794,15 +1798,99 @@ document.getElementById('steer-btn')?.addEventListener('click', async () => {
   await refreshAll();
 });
 
+const imageFileInput = document.getElementById('image-file-input');
+const attachImageBtn = document.getElementById('attach-image-btn');
+const composerAttachmentsEl = document.getElementById('composer-attachments');
+let pendingImages = [];
+
+function renderPendingImages() {
+  if (!composerAttachmentsEl) return;
+  if (pendingImages.length === 0) {
+    composerAttachmentsEl.classList.add('hidden');
+    composerAttachmentsEl.innerHTML = '';
+    return;
+  }
+  composerAttachmentsEl.classList.remove('hidden');
+  composerAttachmentsEl.innerHTML = pendingImages.map((img) => `
+    <div class="attachment-chip" title="${esc(img.name || 'image')}">
+      <img src="${esc(img.dataUrl)}" alt="${esc(img.name || 'image')}" />
+      <span class="attachment-name">${esc(img.name || 'image')}</span>
+      <button type="button" class="attachment-remove" data-remove-attachment="${esc(img.id)}" aria-label="移除图片">×</button>
+    </div>
+  `).join('');
+}
+
+async function addImageFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+  for (const file of files) {
+    if (pendingImages.length >= 8) break;
+    if (file.size > 10 * 1024 * 1024) continue;
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) continue;
+    pendingImages.push({
+      id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: file.name || `pasted-${pendingImages.length + 1}.png`,
+      mimeType: file.type || 'image/png',
+      dataUrl,
+      sizeBytes: file.size,
+    });
+  }
+  renderPendingImages();
+}
+
+attachImageBtn?.addEventListener('click', () => {
+  imageFileInput?.click();
+});
+imageFileInput?.addEventListener('change', async (e) => {
+  const target = e.target;
+  if (target?.files?.length) {
+    await addImageFiles(target.files);
+    target.value = '';
+  }
+});
+composerAttachmentsEl?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-remove-attachment]');
+  if (!btn) return;
+  const id = btn.getAttribute('data-remove-attachment');
+  pendingImages = pendingImages.filter((img) => img.id !== id);
+  renderPendingImages();
+});
+chatInput?.addEventListener('paste', async (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const imgFiles = items.filter((it) => it.type?.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+  if (imgFiles.length > 0) {
+    e.preventDefault();
+    await addImageFiles(imgFiles);
+  }
+});
+chatForm?.addEventListener('dragover', (e) => {
+  e.preventDefault();
+});
+chatForm?.addEventListener('drop', async (e) => {
+  const files = e.dataTransfer?.files;
+  if (files && files.length > 0) {
+    e.preventDefault();
+    await addImageFiles(files);
+  }
+});
+
 chatForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = chatInput.value.trim();
-  if (!input) return;
+  const imagesToSend = pendingImages.slice();
+  if (!input && imagesToSend.length === 0) return;
   chatInput.value = '';
+  pendingImages = [];
+  renderPendingImages();
   autoGrowChatInput();
   const { agent } = findCurrentSelection();
   state.pendingIntakeStartedAt = Date.now();
-  state.pendingText = input;
+  state.pendingText = input || `（已附 ${imagesToSend.length} 张图片）`;
   renderChat(agent);
   try {
     if (state.rerunFromSeq !== null && agent) {
@@ -1823,6 +1911,7 @@ chatForm.addEventListener('submit', async (e) => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         input,
+        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         ...(agent ? { agentKey: agent.key } : {}),
         ...(isImplicitFocused ? { taskId: state.selectedTaskId } : {}),
       }),

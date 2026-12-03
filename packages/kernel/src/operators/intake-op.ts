@@ -1,4 +1,4 @@
-import type { ModelEndpointConfig, ModelEvent, ModelRequest, ModelUsage } from '../types.js';
+import type { ImageAttachment, ModelEndpointConfig, ModelEvent, ModelRequest, ModelUsage } from '../types.js';
 import { anthropicCodecOp } from './anthropic-codec.js';
 import { responsesCodecOp } from './responses-codec.js';
 
@@ -53,6 +53,8 @@ const INTAKE_SYSTEM_PROMPT = [
 
 export async function intakeOp(input: {
   readonly text: string;
+  readonly images?: readonly ImageAttachment[];
+  readonly cacheKey?: string;
   readonly endpoint: ModelEndpointConfig;
   readonly systemPrompt?: string;
   readonly currentContext?: {
@@ -113,9 +115,10 @@ export async function intakeOp(input: {
     messages: [
       { role: 'system', content: sysContent },
       ...(input.historyMessages ?? []),
-      { role: 'user', content: input.text },
+      { role: 'user', content: input.text, ...(input.images?.length ? { images: input.images } : {}) },
     ],
     stream: false,
+    ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}),
     signal: input.signal,
   };
   const stream = input.modelStreamer

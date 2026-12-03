@@ -241,6 +241,7 @@ export class JsonlStore {
     let modelOverride: string | undefined;
     let dependsOn: string[] | undefined;
     let writeScope: string[] | undefined;
+    let images: TaskSnapshot['images'];
 
     const addParticipant = (actorId: string | undefined, role: TaskAuthorityRole, ts: string): void => {
       if (!actorId) return;
@@ -277,6 +278,7 @@ export class JsonlStore {
         if (typeof d.modelOverride === 'string' && d.modelOverride.trim()) modelOverride = d.modelOverride.trim();
         if (Array.isArray(d.dependsOn)) dependsOn = d.dependsOn.map(String).filter(Boolean);
         if (Array.isArray(d.writeScope)) writeScope = d.writeScope.map(String).filter(Boolean);
+        if (Array.isArray(d.images)) images = d.images as TaskSnapshot['images'];
         if (ownerEpoch === 0) ownerEpoch = 1;
         stage = (typeof d.stage === 'string' ? (d.stage as TaskStage) : undefined) ?? 'dispatching';
         status = 'created';
@@ -326,6 +328,9 @@ export class JsonlStore {
         } else if (stage === 'executing' || stage === 'dispatching') {
           pendingAsk = undefined;
           waitingQuestion = undefined;
+          if (status === 'stopped' || status === 'failed' || status === 'succeeded' || status === 'waiting' || status === 'blocked') {
+            status = 'queued';
+          }
         }
       } else if (entry.kind === 'task.lease_acquired' || entry.kind === 'task.lease_recovered') {
         if (typeof d.holder === 'string') {
@@ -493,6 +498,7 @@ export class JsonlStore {
       ...(modelOverride ? { modelOverride } : {}),
       ...(dependsOn && dependsOn.length > 0 ? { dependsOn } : {}),
       ...(writeScope && writeScope.length > 0 ? { writeScope } : {}),
+      ...(images && images.length > 0 ? { images } : {}),
       ...(agentKey ? { agentKey } : {}),
       ...(workspaceCwd ? { workspaceCwd } : {}),
       ...(typeof userMsgSeq === 'number' ? { userMsgSeq } : {}),

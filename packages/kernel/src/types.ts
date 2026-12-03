@@ -202,6 +202,7 @@ export interface TaskSnapshot {
   readonly modelOverride?: string;
   readonly dependsOn?: readonly string[];
   readonly writeScope?: readonly string[];
+  readonly images?: readonly ImageAttachment[];
   readonly agentKey?: string;
   readonly workspaceCwd?: string;
   readonly userMsgSeq?: number;
@@ -236,9 +237,18 @@ export interface ToolResult {
   readonly semantic?: ToolSemantic;
 }
 
+export interface ImageAttachment {
+  readonly id?: string;
+  readonly name?: string;
+  readonly mimeType: string;
+  readonly dataUrl: string;
+  readonly sizeBytes?: number;
+}
+
 export interface ModelMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool';
   readonly content: string;
+  readonly images?: readonly ImageAttachment[];
   readonly toolCalls?: readonly ToolCall[];
   readonly toolCallId?: string;
 }
@@ -256,6 +266,7 @@ export interface ModelRequest {
   readonly messages: readonly ModelMessage[];
   readonly tools?: readonly ToolDefinition[];
   readonly stream?: boolean;
+  readonly cacheKey?: string;
   readonly signal?: AbortSignal;
 }
 

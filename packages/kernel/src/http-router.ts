@@ -339,12 +339,24 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       }
       if (path === '/api/chat' && method === 'POST') {
         const body = await readBody(req);
-        const text = String(body.input ?? body.text ?? body.rawInput ?? '').trim();
-        if (!text) return json(res, 400, { error: 'input is required' });
+        const rawText = String(body.input ?? body.text ?? body.rawInput ?? '').trim();
+        const rawImages = Array.isArray(body.images) ? body.images : [];
+        const images = rawImages
+          .filter((img): img is Record<string, unknown> => typeof img === 'object' && img !== null && typeof (img as { dataUrl?: unknown }).dataUrl === 'string' && String((img as { dataUrl: string }).dataUrl).startsWith('data:image/'))
+          .slice(0, 8)
+          .map((img, idx) => ({
+            id: typeof img.id === 'string' && img.id ? img.id : `img-${idx + 1}`,
+            name: typeof img.name === 'string' ? img.name : `image-${idx + 1}.png`,
+            mimeType: typeof img.mimeType === 'string' && img.mimeType.startsWith('image/') ? img.mimeType : 'image/png',
+            dataUrl: String(img.dataUrl),
+            ...(typeof img.sizeBytes === 'number' ? { sizeBytes: img.sizeBytes } : {}),
+          }));
+        const text = rawText || (images.length > 0 ? '请分析我附上的图片' : '');
+        if (!text) return json(res, 400, { error: 'input or images is required' });
         const taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : undefined;
         const agentKey = typeof body.agentKey === 'string' && body.agentKey.trim() ? body.agentKey.trim() : undefined;
         const mode = body.mode === 'steer' || body.mode === 'queue' ? body.mode : 'auto';
-        const result = await runner.receiveExplicitInput(text, { taskId, agentKey, mode });
+        const result = await runner.receiveExplicitInput(text, { taskId, agentKey, mode, ...(images.length > 0 ? { images } : {}) });
         return json(res, 200, result);
       }
       if (path === '/api/events' && method === 'GET') {

@@ -610,6 +610,8 @@ function resolveCodeIntelBinary(): string | null {
   const candidates = [
     resolve(here, '..', 'bin', binName),
     resolve(here, '..', '..', 'bin', binName),
+    resolve(here, '..', '..', 'dist', 'bin', binName),
+    resolve(here, '..', '..', '..', 'node_modules', '@humanagent', 'kernel', 'dist', 'bin', binName),
     resolve(here, '..', '..', '..', 'code-intel', 'target', 'release', binName),
     resolve(process.cwd(), 'packages', 'kernel', 'dist', 'bin', binName),
     resolve(process.cwd(), 'packages', 'code-intel', 'target', 'release', binName),

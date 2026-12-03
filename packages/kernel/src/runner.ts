@@ -50,6 +50,7 @@ import type {
   ExplicitAgentState,
   ExplicitInterruptKind,
   ExplicitRecoveryReport,
+  ImageAttachment,
   JournalEntry,
   MemoryCandidate,
   ModelEndpointConfig,
@@ -520,13 +521,28 @@ export class TaskRunner {
     return tools;
   }
 
-  private projectTask(t: TaskSnapshot): TaskSnapshot & { readonly semanticStage: string } {
+  private projectTask(t: TaskSnapshot): TaskSnapshot & { readonly semanticStage: string; readonly runtimeStatus: AgentRuntimeStatus } {
+    const isActivelyRunning = this.active.has(t.taskId) && t.status !== 'waiting';
     const isQueuedInQueue = this.queue.includes(t.taskId) && !this.active.has(t.taskId);
-    const status = isQueuedInQueue && t.status === 'running' ? 'queued' : t.status;
+    let status: TaskStatus = t.status;
+    if (isActivelyRunning) {
+      status = 'running';
+    } else if (isQueuedInQueue) {
+      status = 'queued';
+    } else if (t.status === 'running') {
+      // Framework truth: no active runner loop owns this taskId right now.
+      status = 'stopped';
+    }
+    const runtimeStatus: AgentRuntimeStatus = isActivelyRunning
+      ? 'busy'
+      : isQueuedInQueue || status === 'waiting' || status === 'ready_for_review' || status === 'blocked'
+        ? 'idle'
+        : 'offline';
     return {
       ...t,
       status,
-      semanticStage: this.getSemanticStage(t.taskId),
+      runtimeStatus,
+      semanticStage: toSemanticStage(status, this.phases.get(t.taskId), t.stage),
     };
   }
 
@@ -1017,6 +1033,7 @@ export class TaskRunner {
       readonly taskId?: string;
       readonly agentKey?: string;
       readonly mode?: 'auto' | 'steer' | 'queue';
+      readonly images?: readonly ImageAttachment[];
       readonly hopDepth?: number;
       readonly forwardedFrom?: string;
     },
@@ -1077,7 +1094,11 @@ export class TaskRunner {
       };
     }
 
-    const userEntry = this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
+    const userChatMeta = {
+      ...(options?.taskId ? { taskId: options.taskId } : {}),
+      ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
+    };
+    const userEntry = this.appendChat('user', text, Object.keys(userChatMeta).length > 0 ? userChatMeta : undefined, agentKey);
     const userMsgSeq = userEntry.seq;
     const userPreview = text.replace(/\s+/g, ' ').trim().slice(0, 80);
 
@@ -1091,6 +1112,7 @@ export class TaskRunner {
           rawUserText: text,
           comprehendedBy: agentKey,
           reviveHistorical: isTerminal,
+          ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
         });
         this.appendChat(
           'system',
@@ -1200,6 +1222,8 @@ export class TaskRunner {
           let intakeMeta: { readonly systemPrompt: string; readonly usage?: ModelUsage; readonly cacheHitRate: number | null } | undefined;
           const d = await intakeOp({
             text,
+            ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
+            cacheKey: `ha-intake-${agentKey ?? 'ceo'}`,
             endpoint,
             systemPrompt: intakePrompt,
             currentContext,
@@ -1283,6 +1307,7 @@ export class TaskRunner {
       const forwarded = await this.receiveExplicitInput(forwardDirective, {
         agentKey: targetProj.explicitKey,
         mode: options?.mode,
+        ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
         hopDepth: hopDepth + 1,
         forwardedFrom: agentKey,
       });
@@ -1331,27 +1356,40 @@ export class TaskRunner {
     if (effectiveDecision.kind === 'route_task') {
       const target = this.tasks.get(effectiveDecision.taskId);
       if (target) {
+        const wasRunning = this.active.has(target.taskId);
         const isRevive = effectiveDecision.action === 'revive' || isTerminalStatus(target.status, target.stage);
-        if (effectiveDecision.action === 'steer' && this.active.has(target.taskId)) {
+        const shouldSteer = effectiveDecision.action === 'steer' || wasRunning;
+        if (shouldSteer && wasRunning) {
           await this.stop(target.taskId, 'steered');
+          // Update task directive with the steered correction so the resumed runtime owns the corrected goal.
+          this.updateTaskProgress({
+            taskId: target.taskId,
+            callerId: agentKey ?? target.creatorId ?? 'user',
+            progressNote: `Steer 纠正目标：${effectiveDecision.directive.slice(0, 140)}`,
+            stage: 'executing',
+          });
+          this.emit(target.taskId, 'task.updated', { directive: effectiveDecision.directive });
         }
         const updated = this.appendInput(target.taskId, effectiveDecision.directive, {
           rawUserText: text,
           comprehendedBy: agentKey,
-          reviveHistorical: isRevive,
+          reviveHistorical: isRevive || shouldSteer,
+          ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
         });
         this.setExplicitState(agentKey, 'SUPERVISING');
         this.appendChat(
           'system',
-          isRevive
-            ? `已唤醒历史会话任务 ${target.taskId}（${target.title}）并沿已有检查点继续推进`
-            : `已将输入关联到活跃任务 ${target.taskId}（${target.title}）继续推进`,
+          shouldSteer && wasRunning
+            ? `已对运行中任务 ${target.taskId}（${target.title}）执行 Steering 纠偏并更新目标继续推进`
+            : isRevive
+              ? `已唤醒历史会话任务 ${target.taskId}（${target.title}）并沿已有检查点继续推进`
+              : `已将输入关联到活跃任务 ${target.taskId}（${target.title}）继续推进`,
           { taskId: target.taskId },
           agentKey,
         );
         return {
           interactionId,
-          decision: { kind: 'resumed', taskId: target.taskId },
+          decision: { kind: shouldSteer && wasRunning ? 'steered' : 'resumed', taskId: target.taskId },
           task: this.projectTask(updated),
         };
       }
@@ -1422,6 +1460,7 @@ export class TaskRunner {
         agentKey: execAgentKey,
         workspaceCwd: execWorkspaceCwd,
         userMsgSeq,
+        ...(options?.images && options.images.length > 0 ? { images: options.images } : {}),
         requiresCreatorClose: Boolean(execAgentKey && execAgentKey !== creatorId),
         autoDispatch: false,
       });
@@ -1703,6 +1742,7 @@ export class TaskRunner {
     readonly modelOverride?: string;
     readonly dependsOn?: readonly string[];
     readonly writeScope?: readonly string[];
+    readonly images?: readonly ImageAttachment[];
     readonly autoDispatch?: boolean;
   }): TaskSnapshot {
     const agentInfo = input.agentKey ? this.workspaces.findAgent(input.agentKey) : undefined;
@@ -1725,6 +1765,7 @@ export class TaskRunner {
       modelOverride: input.modelOverride,
       dependsOn: input.dependsOn,
       writeScope: input.writeScope,
+      images: input.images,
     });
     this.tasks.set(snap.taskId, snap);
     const createdEntry = this.store.replay(this.store.journalPath(snap.taskId)).at(-1);
@@ -1863,7 +1904,7 @@ export class TaskRunner {
   appendInput(
     taskId: string,
     text: string,
-    meta?: { readonly rawUserText?: string; readonly comprehendedBy?: string; readonly reviveHistorical?: boolean },
+    meta?: { readonly rawUserText?: string; readonly comprehendedBy?: string; readonly reviveHistorical?: boolean; readonly images?: readonly ImageAttachment[] },
   ): TaskSnapshot {
     const snap = this.tasks.get(taskId);
     if (!snap) throw new Error(`unknown task: ${taskId}`);
@@ -1897,6 +1938,7 @@ export class TaskRunner {
       text,
       ...(meta?.rawUserText ? { rawUserText: meta.rawUserText } : {}),
       ...(meta?.comprehendedBy ? { comprehendedBy: meta.comprehendedBy } : {}),
+      ...(meta?.images && meta.images.length > 0 ? { images: meta.images } : {}),
     });
     if (!this.active.has(taskId)) this.enqueue(taskId);
     return this.tasks.get(taskId)!;
@@ -2346,13 +2388,14 @@ export class TaskRunner {
         }),
     };
 
+    const cacheKey = opts.taskId ? `ha-task-${opts.taskId}` : (opts.agentKey ? `ha-agent-${opts.agentKey}` : undefined);
     let rounds = 0;
     let lastText = '';
     while (!opts.scope.aborted) {
       rounds += 1;
       opts.phaseSink?.('model');
       const result = await runWithRetry(
-        async () => this.invokeModel(ctx, { endpoint: opts.endpoint, messages, tools: tools.length > 0 ? tools : undefined, signal: opts.scope.signal }, opts.agentKey),
+        async () => this.invokeModel(ctx, { endpoint: opts.endpoint, messages, tools: tools.length > 0 ? tools : undefined, ...(cacheKey ? { cacheKey } : {}), signal: opts.scope.signal }, opts.agentKey),
         {
           signal: opts.scope.signal,
           baseDelayMs: this.options.retryBaseDelayMs,
@@ -3565,7 +3608,7 @@ export class TaskRunner {
     );
     const messages: ModelMessage[] = [
       { role: 'system', content: sysContent },
-      { role: 'user', content: snap.directive },
+      { role: 'user', content: snap.directive, ...(snap.images && snap.images.length > 0 ? { images: snap.images } : {}) },
     ];
 
     const journal = this.readJournal(taskId);
@@ -3617,7 +3660,8 @@ export class TaskRunner {
         if (askCall) {
           messages.push({ role: 'tool', toolCallId: askCall.callId, content: entry.data.text });
         } else {
-          messages.push({ role: 'user', content: `[显式补充指令]\n${entry.data.text}` });
+          const inputImages = Array.isArray(entry.data.images) ? (entry.data.images as ImageAttachment[]) : undefined;
+          messages.push({ role: 'user', content: `[显式补充指令]\n${entry.data.text}`, ...(inputImages?.length ? { images: inputImages } : {}) });
         }
       }
     }

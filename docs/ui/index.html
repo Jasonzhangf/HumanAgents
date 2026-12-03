@@ -67,8 +67,11 @@
             <span id="rerun-banner-text"></span>
             <button type="button" class="subtle-btn" id="cancel-rerun-btn">取消重跑</button>
           </div>
+          <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
           <form class="composer" id="chat-form">
-            <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动建档执行..."></textarea>
+            <input type="file" id="image-file-input" accept="image/*" multiple hidden />
+            <button type="button" class="subtle-btn" id="attach-image-btn" title="添加图片（也支持 Ctrl/Cmd+V 粘贴或拖拽）">🖼️ 图片</button>
+            <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动建档执行（支持粘贴/拖拽图片）..."></textarea>
             <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式（MVP 默认）：除批量删除与危险命令外全部默认允许">🛡️ Turbo</button>
             <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
             <button type="submit" class="send-btn" id="send-btn">发送</button>

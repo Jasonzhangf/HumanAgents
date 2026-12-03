@@ -51,6 +51,21 @@ export async function* anthropicCodecOp(req: ModelRequest): AsyncGenerator<Model
       nonSystem.push({ role: 'assistant', content: blocks });
       continue;
     }
+    if (m.role === 'user' && m.images && m.images.length > 0) {
+      const blocks: AnthropicContentBlock[] = [];
+      for (const img of m.images) {
+        if (!img?.dataUrl) continue;
+        const commaIdx = img.dataUrl.indexOf(',');
+        const base64 = commaIdx >= 0 ? img.dataUrl.slice(commaIdx + 1) : img.dataUrl;
+        blocks.push({
+          type: 'image',
+          source: { type: 'base64', media_type: img.mimeType || 'image/png', data: base64 },
+        });
+      }
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      nonSystem.push({ role: 'user', content: blocks });
+      continue;
+    }
     nonSystem.push({
       role: m.role === 'assistant' ? 'assistant' : 'user',
       content: m.content,
@@ -63,12 +78,15 @@ export async function* anthropicCodecOp(req: ModelRequest): AsyncGenerator<Model
     stream: req.stream ?? true,
     messages: nonSystem,
   };
-  if (systemText) body.system = systemText;
+  if (systemText) {
+    body.system = [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }];
+  }
   if (req.tools && req.tools.length > 0) {
-    body.tools = req.tools.map((t) => ({
+    body.tools = req.tools.map((t, idx) => ({
       name: t.name,
       description: t.description,
       input_schema: t.parameters,
+      ...(idx === req.tools!.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
     }));
   }
 
