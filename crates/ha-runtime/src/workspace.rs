@@ -5,12 +5,21 @@ use ha_types::{AgentRuntimeStatus, KernelError, ProjectConcurrencyConfig, Sandbo
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
         let mut reg = self.state.read().unwrap().workspaces.clone();
-        let active_count = self.state.read().unwrap().active.len();
+        let projected_tasks = self.list_tasks(None);
+        let agent_is_busy = |agent_key: &str| -> bool {
+            projected_tasks.iter().any(|t| {
+                matches!(
+                    t.snapshot.status,
+                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+                ) && (t.snapshot.agent_key.as_deref() == Some(agent_key)
+                    || t.snapshot.current_owner.as_deref() == Some(agent_key))
+            })
+        };
         for p in &mut reg.global_projects {
             for a in &mut p.agents {
                 a.runtime_status = Some(if !a.live {
                     AgentRuntimeStatus::Offline
-                } else if active_count > 0 && a.role == "implicit" {
+                } else if agent_is_busy(&a.key) {
                     AgentRuntimeStatus::Busy
                 } else {
                     AgentRuntimeStatus::Idle
@@ -22,6 +31,8 @@ impl KernelRuntime {
                 for a in &mut p.agents {
                     a.runtime_status = Some(if !a.live {
                         AgentRuntimeStatus::Offline
+                    } else if agent_is_busy(&a.key) {
+                        AgentRuntimeStatus::Busy
                     } else {
                         AgentRuntimeStatus::Idle
                     });

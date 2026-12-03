@@ -230,12 +230,12 @@ async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<Str
         "board": [],
         "tickets": [],
         "inbox": [],
-        "tasks": st.runtime.list_tasks(None),
+        "tasks": st.runtime.list_tasks_for_agent(Some(&key)),
     }))
 }
 
 async fn get_agent_debug_context(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
-    let tasks = st.runtime.list_tasks(None);
+    let tasks = st.runtime.list_tasks_for_agent(Some(&key));
     let latest = tasks.first();
     let ckpt_count = latest.map(|t| t.snapshot.checkpoints.len()).unwrap_or(0);
     let debug_entries = st.runtime.store.replay(&st.runtime.agent_debug_trace_path(&key));
@@ -378,7 +378,7 @@ async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHistor
     let messages = st.runtime.read_chat_history(q.agent_key.as_deref());
     let tasks: Vec<Value> = st
         .runtime
-        .list_tasks(None)
+        .list_tasks_for_agent(q.agent_key.as_deref())
         .into_iter()
         .map(|t| {
             let mut v = json!(t);

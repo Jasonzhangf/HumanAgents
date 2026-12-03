@@ -194,6 +194,20 @@ impl KernelRuntime {
         } else if effective.status == TaskStatus::Running {
             effective.status = TaskStatus::Stopped;
         }
+        if effective
+            .current_owner
+            .as_deref()
+            .map(|o| o.trim().is_empty() || o == "user")
+            .unwrap_or(true)
+        {
+            effective.current_owner = effective
+                .active_lease
+                .as_ref()
+                .map(|l| l.holder.clone())
+                .or_else(|| effective.agent_key.clone())
+                .or_else(|| effective.creator_id.clone())
+                .or_else(|| Some("gp-mvp:ceo".to_string()));
+        }
         let runtime_status = if is_active {
             AgentRuntimeStatus::Busy
         } else if is_queued
@@ -214,6 +228,32 @@ impl KernelRuntime {
         }
     }
 
+    pub fn task_belongs_to_project(&self, task: &TaskSnapshot, project_id: &str) -> bool {
+        if let Some(pid) = task.project_id.as_deref() {
+            return pid == project_id;
+        }
+        let prefix = format!("{project_id}:");
+        if task
+            .agent_key
+            .as_deref()
+            .map(|k| k.starts_with(&prefix))
+            .unwrap_or(false)
+            || task
+                .current_owner
+                .as_deref()
+                .map(|k| k.starts_with(&prefix))
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        if let Some(proj_cwd) = self.find_project_cwd(project_id) {
+            if !proj_cwd.is_empty() && task.workspace_cwd.as_deref() == Some(proj_cwd.as_str()) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn list_tasks(&self, project_id: Option<&str>) -> Vec<ProjectedTask> {
         let snaps: Vec<TaskSnapshot> = self
             .state
@@ -221,12 +261,51 @@ impl KernelRuntime {
             .unwrap()
             .tasks
             .values()
-            .filter(|t| project_id.is_none() || t.project_id.as_deref() == project_id)
             .cloned()
             .collect();
-        let mut out: Vec<ProjectedTask> = snaps.iter().map(|s| self.project_task(s)).collect();
+        let mut out: Vec<ProjectedTask> = snaps
+            .iter()
+            .filter(|t| match project_id {
+                None => true,
+                Some(pid) => self.task_belongs_to_project(t, pid),
+            })
+            .map(|s| self.project_task(s))
+            .collect();
         out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
         out
+    }
+
+    /// Agent-scoped task list:
+    /// - Global CEO (`*:ceo` or None): full task list across all projects.
+    /// - Project Explicit parent agent (`<proj>:explicit`): all tasks strictly belonging to `<proj>`.
+    /// - Project Implicit / Memory agent (`<proj>:implicit` / `<proj>:memory`): only tasks in `<proj>` owned by that agent.
+    pub fn list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
+        let Some(key) = agent_key.filter(|k| !k.trim().is_empty()) else {
+            return self.list_tasks(None);
+        };
+        if key.ends_with(":ceo") {
+            return self.list_tasks(None);
+        }
+        if let Some(proj_id) = key.strip_suffix(":explicit") {
+            return self.list_tasks(Some(proj_id));
+        }
+        if let Some((proj_id, _role)) = key.split_once(':') {
+            return self
+                .list_tasks(Some(proj_id))
+                .into_iter()
+                .filter(|t| {
+                    t.snapshot.agent_key.as_deref() == Some(key)
+                        || t.snapshot.current_owner.as_deref() == Some(key)
+                })
+                .collect();
+        }
+        self.list_tasks(None)
+            .into_iter()
+            .filter(|t| {
+                t.snapshot.agent_key.as_deref() == Some(key)
+                    || t.snapshot.current_owner.as_deref() == Some(key)
+            })
+            .collect()
     }
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
@@ -484,10 +563,10 @@ fn to_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static s
         return "待创建者验收";
     }
     match status {
-        TaskStatus::Created | TaskStatus::Queued => "已入队等待执行",
-        TaskStatus::Running => "发出请求等待响应",
+        TaskStatus::Created | TaskStatus::Queued => "已派发待执行",
+        TaskStatus::Running => "执行中",
         TaskStatus::Waiting => "等待补充信息",
-        TaskStatus::Blocked => "受阻待显式协调",
+        TaskStatus::Blocked => "受阻待协调",
         TaskStatus::Stopped => "已收拢停止",
         TaskStatus::Succeeded => "已完成",
         TaskStatus::Failed => "执行失败",
@@ -545,6 +624,30 @@ mod tests {
         assert_eq!(scope["contextWindowTokens"], 262_144);
         assert_eq!(scope["resources"]["highConcurrency"], true);
         assert_eq!(scope["resources"]["projectMaxConcurrency"], 8);
+
+        // Project isolation + owner invariant check
+        let t_other = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "other-project-task".into(),
+                    directive: "other".into(),
+                    project_id: Some("p2".into()),
+                    agent_key: Some("p2:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(t_other.snapshot.current_owner.as_deref(), Some("p2:implicit"));
+        let p1_explicit = rt.list_tasks_for_agent(Some("p1:explicit"));
+        assert!(p1_explicit.iter().all(|t| t.snapshot.project_id.as_deref() == Some("p1")));
+        assert!(!p1_explicit.iter().any(|t| t.snapshot.task_id == t_other.snapshot.task_id));
+        let p2_implicit = rt.list_tasks_for_agent(Some("p2:implicit"));
+        assert_eq!(p2_implicit.len(), 1);
+        assert_eq!(p2_implicit[0].snapshot.task_id, t_other.snapshot.task_id);
+        let ceo_all = rt.list_tasks_for_agent(Some("gp-mvp:ceo"));
+        assert_eq!(ceo_all.len(), 3);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

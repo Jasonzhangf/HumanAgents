@@ -68,12 +68,24 @@ function findCurrentSelection() {
   return { scopeType: entry.scopeType, ws: entry.ws, proj: entry.p, agent };
 }
 
+function taskBelongsToProject(t, p, isGlobal) {
+  if (isGlobal) return true;
+  if (t.projectId) return t.projectId === p.id;
+  if (t.agentKey && t.agentKey.startsWith(`${p.id}:`)) return true;
+  if (t.currentOwner && t.currentOwner.startsWith(`${p.id}:`)) return true;
+  if (p.cwd && t.workspaceCwd && t.workspaceCwd === p.cwd) return true;
+  return false;
+}
+
 function renderProjectCard(scopeType, p) {
   const isProjSel = state.viewMode === 'project' && state.projId === p.id;
   const isGlobal = scopeType === 'global';
   const isExpanded = isGlobal || state.expandedProjIds.has(p.id);
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
   const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
+  const projLiveCount = state.allTasks.filter((t) =>
+    ['running', 'queued'].includes(t.status) && taskBelongsToProject(t, p, isGlobal),
+  ).length;
   const historyBtn = isGlobal
     ? `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="ceo" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">总控汇报</span></button>`
     : `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="project" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">已完成</span></button>`;
@@ -84,35 +96,38 @@ function renderProjectCard(scopeType, p) {
     <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}">
         <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span>${esc(p.name)}</span></span>
-        <span class="subtle-btn">${esc((p.tickets || []).length)}</span>
+        <span class="subtle-btn" title="运行中任务数">${esc(projLiveCount)}</span>
       </div>
       ${isExpanded ? `
       <div class="agent-stack">
         ${p.agents.map((a) => {
           const isImplicit = a.role === 'implicit' || a.key.endsWith(':implicit');
-          const implicitTasks = isImplicit
-            ? state.allTasks
-                .filter((t) => t.agentKey === a.key || t.currentOwner === a.key)
-                .sort((x, y) => {
-                  const xLive = ['running', 'queued', 'waiting', 'blocked'].includes(x.status) ? 0 : 1;
-                  const yLive = ['running', 'queued', 'waiting', 'blocked'].includes(y.status) ? 0 : 1;
-                  if (xLive !== yLive) return xLive - yLive;
-                  return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
-                })
-            : [];
-          const liveRtCount = implicitTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
+          const agentOwnedTasks = state.allTasks.filter((t) =>
+            (t.agentKey === a.key || t.currentOwner === a.key) && taskBelongsToProject(t, p, isGlobal),
+          );
+          const liveAgentTasks = agentOwnedTasks
+            .filter((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status))
+            .sort((x, y) => {
+              const xBusy = ['running', 'queued'].includes(x.status) ? 0 : 1;
+              const yBusy = ['running', 'queued'].includes(y.status) ? 0 : 1;
+              if (xBusy !== yBusy) return xBusy - yBusy;
+              return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
+            });
+          const liveRtCount = agentOwnedTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
-          const rtStatus = a.runtimeStatus || (a.live ? 'idle' : 'offline');
+          const baseRtStatus = a.runtimeStatus || (a.live ? 'idle' : 'offline');
+          const rtStatus = baseRtStatus === 'offline'
+            ? 'offline'
+            : (liveRtCount > 0 ? 'busy' : baseRtStatus);
           const statusLabel = rtStatus === 'offline'
             ? '离线'
-            : (isImplicit && liveRtCount > 0 ? `忙碌 (${liveRtCount})` : (rtStatus === 'busy' ? '忙碌' : '空闲'));
-          const nestedRts = isImplicit && implicitTasks.length > 0
-            ? `<div class="implicit-rt-list">${implicitTasks.slice(0, 5).map((rt) => {
+            : (liveRtCount > 0 ? `忙碌 (${liveRtCount})` : (rtStatus === 'busy' ? '忙碌' : '空闲'));
+          const nestedRts = isImplicit && liveAgentTasks.length > 0
+            ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const rtBusy = rt.runtimeStatus ? rt.runtimeStatus === 'busy' : ['running', 'queued'].includes(rt.status);
-                const rtOffline = rt.runtimeStatus ? rt.runtimeStatus === 'offline' : ['succeeded', 'stopped', 'failed'].includes(rt.status);
-                const dotCls = rtBusy ? 'rt-dot live' : (rtOffline ? 'rt-dot' : 'rt-dot ok');
-                const rtStatusText = rtBusy ? '忙碌' : (rtOffline ? '离线' : '空闲');
+                const rtBusy = ['running', 'queued'].includes(rt.status);
+                const dotCls = rtBusy ? 'rt-dot live' : 'rt-dot ok';
+                const rtStatusText = rtBusy ? '忙碌' : (rt.status === 'waiting' ? '等待' : '受阻');
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
@@ -1014,8 +1029,14 @@ function renderView() {
 
   if (agent) {
     headerTitleEl.textContent = `${ws ? ws.name + ' / ' : '全局 / '}${proj?.name || ''} / ${agent.name}`;
-    const rtSt = agent.runtimeStatus || (agent.live ? 'idle' : 'offline');
-    const rtText = rtSt === 'busy' ? '忙碌 (BUSY)' : (rtSt === 'idle' ? '空闲 (IDLE)' : '离线 (OFFLINE)');
+    const ownLiveCount = state.tasks.filter((t) =>
+      ['running', 'queued'].includes(t.status) && (t.agentKey === agent.key || t.currentOwner === agent.key),
+    ).length;
+    const baseRtSt = agent.runtimeStatus || (agent.live ? 'idle' : 'offline');
+    const rtSt = baseRtSt === 'offline' ? 'offline' : (ownLiveCount > 0 ? 'busy' : baseRtSt);
+    const rtText = rtSt === 'busy'
+      ? (ownLiveCount > 0 ? `忙碌 (${ownLiveCount})` : '忙碌 (BUSY)')
+      : (rtSt === 'idle' ? '空闲 (IDLE)' : '离线 (OFFLINE)');
     livenessBadgeEl.textContent = `Runtime：${rtText} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     toggleRuntimeBtn.textContent = rtSt === 'offline' ? '启动 Runtime' : '停止 Runtime';
     chatInput.placeholder = rtSt !== 'offline'
@@ -1049,34 +1070,32 @@ function renderView() {
 
 function renderTaskPills() {
   if (!taskPillBarEl) return;
-  const taskMap = new Map(state.tasks.map((t) => [t.taskId, t]));
-  const rootGroups = new Map();
-  for (const t of state.tasks) {
-    const rootId = resolveRootTaskId(t, taskMap);
-    if (!rootGroups.has(rootId)) rootGroups.set(rootId, []);
-    rootGroups.get(rootId).push(t);
+  const { agent } = findCurrentSelection();
+  const isImplicitView = Boolean(agent && (agent.role === 'implicit' || agent.key.endsWith(':implicit')));
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  let scopedTasks = state.tasks;
+  if (state.viewMode === 'agent' && isImplicitView && state.selectedTaskId) {
+    scopedTasks = state.tasks.filter(
+      (t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId,
+    );
   }
-  const rootTasks = state.tasks.filter((t) => !t.parentTaskId || !taskMap.has(t.parentTaskId));
-  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'ready_for_review'].includes(s);
-  const pillTasks = rootTasks.filter((root) => (rootGroups.get(root.taskId) || [root]).some((item) => isLiveStatus(item.status))).slice(0, 4);
-  if (pillTasks.length === 0) {
+  const liveAgents = scopedTasks.filter((t) => isLiveStatus(t.status)).slice(0, 6);
+  if (liveAgents.length === 0) {
     taskPillBarEl.innerHTML = '';
     return;
   }
-  const pillsHtml = pillTasks.map((t) => {
-    const group = rootGroups.get(t.taskId) || [t];
-    const subCount = Math.max(0, group.length - 1);
-    const activeChild = group.find((item) => item.status === 'running') || t;
-    const isRunningNow = activeChild.status === 'running';
+  const pillsHtml = liveAgents.map((t) => {
+    const isRunningNow = t.status === 'running';
     const dot = isRunningNow
       ? '<span class="pulse-dot"></span>'
-      : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>'));
-    const timer = isRunningNow ? `<span class="live-timer" data-started-at="${esc(activeChild.createdAt)}">${formatElapsed(activeChild.createdAt)}</span>` : '';
+      : (t.status === 'blocked' ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
+    const timer = isRunningNow ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+    const ownerLabel = formatOwnerLabel(t.currentOwner || t.agentKey);
+    const roleTag = t.subagentRole ? `[${t.subagentRole}] ` : `[${ownerLabel}] `;
     const shortTitle = t.title.length > 14 ? `${t.title.slice(0, 14)}…` : t.title;
-    const subBadge = subCount > 0 ? `<span class="muted">(${subCount} 子任务)</span>` : '';
-    return `<button type="button" class="task-pill ${esc(activeChild.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(shortTitle)}</span>${subBadge}<span class="muted">${esc(activeChild.semanticStage || activeChild.status)}</span>${timer}</button>`;
+    return `<button type="button" class="task-pill ${esc(t.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span><span class="muted">${esc(t.semanticStage || t.status)}</span>${timer}</button>`;
   }).join('');
-  const openTask = state.openPillTaskId ? state.tasks.find((t) => t.taskId === state.openPillTaskId) : null;
+  const openTask = state.openPillTaskId ? scopedTasks.find((t) => t.taskId === state.openPillTaskId) : null;
   const prevPopover = taskPillBarEl.querySelector('.task-pill-popover');
   const isSameOpen = Boolean(openTask && prevPopover && prevPopover.getAttribute('data-popover-task') === openTask.taskId);
   const prevScrollTop = prevPopover ? prevPopover.scrollTop : 0;
@@ -1495,19 +1514,21 @@ async function openPanel(kind, taskId) {
   if (kind === 'board') {
     panelTitleEl.textContent = `Board · ${agent.name}`;
     const projId = state.projId;
-    const scopedTasks = (state.allTasks || []).filter(
-      (t) =>
-        !projId ||
-        projId === 'gp-mvp' ||
-        t.projectId === projId ||
-        t.agentKey?.startsWith(`${projId}:`) ||
-        t.creatorId?.startsWith(`${projId}:`),
+    const isImplicitFocused = Boolean(
+      (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId,
     );
-    const rootTasks = scopedTasks.filter((t) => !t.parentTaskId);
-    const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status));
-    const pendingTasks = rootTasks.filter((t) => ['queued', 'created', 'ready_for_review'].includes(t.status));
+    const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
+    const scopedTasks = isImplicitFocused
+      ? rawScoped.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
+      : rawScoped;
+    const scopedIdSet = new Set(scopedTasks.map((t) => t.taskId));
+    const rootTasks = scopedTasks.filter((t) => !t.parentTaskId || !scopedIdSet.has(t.parentTaskId));
+    const hasLiveChild = (t) => scopedTasks.some((c) => c.parentTaskId === t.taskId && ['running', 'queued', 'waiting', 'blocked'].includes(c.status));
+    const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveChild(t));
+    const pendingTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status));
+    const completedTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && !pendingTasks.includes(t));
     const implicitRuntimes = scopedTasks
-      .filter((t) => t.agentKey && t.agentKey.endsWith(':implicit'))
+      .filter((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status))
       .slice(0, 10);
     const renderBoardTaskChain = (t) => {
       const children = scopedTasks.filter((c) => c.parentTaskId === t.taskId);
@@ -1530,31 +1551,39 @@ async function openPanel(kind, taskId) {
         </div>
         ${brief ? `<div class="muted" style="font-size:11.5px;">${esc(brief.slice(0, 90))}${brief.length > 90 ? '…' : ''}</div>` : ''}
         <div class="board-chain-flow">
-          <span>显式 (${esc(formatOwnerLabel(t.creatorId))})</span>
-          <span>→</span>
-          <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入隐式 Runtime (${esc(t.taskId)}) →</button>
+          <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(formatOwnerLabel(t.currentOwner || t.agentKey))}</span>
+          <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime (${esc(t.taskId)}) →</button>
         </div>
         ${chainChildrenHtml}
       </div>`;
     };
+    const archivedHtml = completedTasks.length > 0
+      ? `<details class="debug-ckpt-detail" style="margin-top:8px;">
+          <summary>已归档历史任务（${completedTasks.length}）</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+            ${completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')}
+          </div>
+        </details>`
+      : '';
     panelContentEl.innerHTML = [
       sessionHeader,
       `<div class="debug-section-title">进行中的任务链（${inProgressTasks.length}）</div>`,
       ...(inProgressTasks.length > 0 ? inProgressTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无进行中的任务</div>']),
       `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
       ...(pendingTasks.length > 0 ? pendingTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无待进行任务</div>']),
-      `<div class="debug-section-title">隐式 Runtime 列表（${implicitRuntimes.length}）</div>`,
+      `<div class="debug-section-title">活跃子 Agent（${implicitRuntimes.length}）</div>`,
       ...(implicitRuntimes.length > 0
         ? implicitRuntimes.map((rt) => {
             const brief = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
-            const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
+            const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : `[${formatOwnerLabel(rt.currentOwner || rt.agentKey)}] `;
             const modelTag = rt.providerId || rt.modelOverride ? ` (${rt.providerId || 'default'}${rt.modelOverride ? `/${rt.modelOverride}` : ''})` : '';
             return `<button type="button" class="sub-card board-rt-item" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(rt.agentKey)}" data-proj-id="${esc(rt.projectId || projId || '')}">
               <div class="board-chain-head"><strong>${esc(roleTag)}${esc(rt.title)}${esc(modelTag)}</strong><span class="muted">${esc(rt.semanticStage || rt.status)}</span></div>
               ${brief ? `<span class="muted">${esc(brief.slice(0, 72))}${brief.length > 72 ? '…' : ''}</span>` : ''}
             </button>`;
           })
-        : ['<div class="muted">暂无隐式 Runtime</div>']),
+        : ['<div class="muted">暂无活跃子 Agent</div>']),
+      archivedHtml,
       `<div class="debug-section-title">Board 待办清单</div>`,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
       ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
