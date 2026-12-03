@@ -219,6 +219,8 @@ impl JsonlStore {
         let mut error: Option<TaskErrorInfo> = None;
         let mut waiting_question: Option<String> = None;
         let mut pending_approval: Option<ha_types::PendingApproval> = None;
+        let mut archived = false;
+        let mut plan_steps: Vec<ha_types::PlanStep> = Vec::new();
 
         let str_field = |d: &BTreeMap<String, Value>, k: &str| -> Option<String> {
             d.get(k)
@@ -435,6 +437,19 @@ impl JsonlStore {
                         error = None;
                     }
                 }
+                "task.archived" => {
+                    archived = true;
+                }
+                "task.unarchived" => {
+                    archived = false;
+                }
+                "task.plan_updated" => {
+                    if let Some(steps_val) = d.get("steps") {
+                        if let Ok(parsed) = serde_json::from_value::<Vec<ha_types::PlanStep>>(steps_val.clone()) {
+                            plan_steps = parsed;
+                        }
+                    }
+                }
                 "task.input" => {
                     waiting_question = None;
                     pending_approval = None;
@@ -531,6 +546,8 @@ impl JsonlStore {
             error,
             waiting_question,
             pending_approval,
+            archived,
+            plan_steps,
         })
     }
 

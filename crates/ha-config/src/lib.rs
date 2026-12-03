@@ -455,14 +455,14 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
             "session.list", "scope.status", "runtime.close", "runtime.load_session",
             "checkpoint.read", "patrol.status", "permission.request", "approval.approve",
-            "approval.reject", "approval.escalate", "ask.user", "turn.end",
+            "approval.reject", "approval.escalate", "plan.update", "ask.user", "turn.end",
         ],
         ConsoleAgentRole::Implicit => &[
             "file.read", "file.write", "file.edit", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
             "web.search", "task.create", "task.update", "task.handoff", "task.close",
             "comm.send", "comm.inbox", "board.read", "scope.status", "checkpoint.read",
-            "permission.request", "turn.end",
+            "permission.request", "plan.update", "turn.end",
         ],
         ConsoleAgentRole::Memory => &[
             "memory.commit_default", "memory.propose_approval", "comm.send", "comm.inbox",

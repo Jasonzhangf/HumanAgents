@@ -619,6 +619,48 @@ impl KernelRuntime {
                     Err(e) => Some(err(e.to_string())),
                 }
             }
+            "plan.update" => {
+                let target_tid = call
+                    .arguments
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(task_id);
+                let steps_val = call
+                    .arguments
+                    .get("steps")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let parsed: Vec<ha_types::PlanStep> = steps_val
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .enumerate()
+                            .filter_map(|(i, item)| {
+                                let title = item.get("title")?.as_str()?.to_string();
+                                let id = item
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| format!("step-{}", i + 1));
+                                let status = item
+                                    .get("status")
+                                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                    .unwrap_or(ha_types::PlanStepStatus::Pending);
+                                Some(ha_types::PlanStep {
+                                    id,
+                                    title,
+                                    status,
+                                    previous_title: None,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match self.update_task_plan_steps(target_tid, parsed) {
+                    Ok(t) => Some(ok(json!({ "ok": true, "planSteps": t.snapshot.plan_steps }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
             "ask.user" => {
                 let q = call
                     .arguments

@@ -49,8 +49,11 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/memory/{id}/remove", post(post_memory_remove))
         .route("/api/approvals", get(get_approvals))
         .route("/api/tasks", get(list_tasks).post(create_task))
+        .route("/api/tasks/archived", get(get_archived_tasks))
         .route("/api/tasks/{id}", get(get_task))
         .route("/api/tasks/{id}/remove", post(post_task_remove))
+        .route("/api/tasks/{id}/archive", post(post_task_archive))
+        .route("/api/tasks/{id}/unarchive", post(post_task_unarchive))
         .route("/api/tasks/{id}/approval", post(post_task_approval))
         .route("/api/tasks/{id}/escalate", post(post_task_escalate))
         .route("/api/tasks/{id}/stop", post(stop_task))
@@ -601,6 +604,40 @@ async fn post_session_rerun(
 async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.remove_task_entry(&id);
     Json(json!({ "ok": ok, "taskId": id }))
+}
+
+async fn post_task_archive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match st.runtime.set_task_archived(&id, true) {
+        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+async fn post_task_unarchive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match st.runtime.set_task_archived(&id, false) {
+        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArchivedTasksQuery {
+    q: Option<String>,
+    #[serde(rename = "agentKey")]
+    agent_key: Option<String>,
+}
+
+async fn get_archived_tasks(
+    State(st): State<AppState>,
+    Query(query): Query<ArchivedTasksQuery>,
+) -> Json<Value> {
+    let tasks: Vec<Value> = st
+        .runtime
+        .search_archived_tasks(query.q.as_deref().unwrap_or(""), query.agent_key.as_deref())
+        .into_iter()
+        .map(compact_projected_task)
+        .collect();
+    Json(json!({ "tasks": tasks }))
 }
 
 #[derive(Deserialize)]

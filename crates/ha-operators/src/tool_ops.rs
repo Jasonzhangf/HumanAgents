@@ -437,6 +437,29 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "note": { "type": "string" } }, "required": ["taskId"] }),
         },
         ToolDefinition {
+            name: "plan.update".into(),
+            description: "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "done", "edited", "removed", "failed", "skipped"] }
+                            },
+                            "required": ["title", "status"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            }),
+        },
+        ToolDefinition {
             name: "turn.end".into(),
             description: "Commit a compressed checkpoint and deliver a clear Markdown userSummary to chat.".into(),
             parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "summary": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),

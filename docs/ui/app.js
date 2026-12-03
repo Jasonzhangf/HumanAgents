@@ -487,6 +487,13 @@ function renderChat(agent) {
       .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
       .map((m) => m.data.taskId),
   );
+  const isLiveTaskStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(s);
+  const timelineTasks = focusedTask
+    ? visibleTasks
+    : visibleTasks.filter((t) => isLiveTaskStatus(t.status));
+  const historyTasks = focusedTask
+    ? []
+    : visibleTasks.filter((t) => !isLiveTaskStatus(t.status));
   const timeline = [
     ...visibleMessages.map((m, idx) => {
       let sortMs = Date.parse(m.ts || '') || 0;
@@ -507,7 +514,7 @@ function renderChat(agent) {
         html: renderMessageHtml(m),
       };
     }),
-    ...visibleTasks.map((t, idx) => ({
+    ...timelineTasks.map((t, idx) => ({
       kind: 'task',
       sortMs: Date.parse(t.createdAt || '') || 0,
       order: idx,
@@ -518,7 +525,22 @@ function renderChat(agent) {
     if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
     return a.order - b.order;
   });
-  const itemsHtml = navBarHtml + implicitRtBarHtml + timeline.map((item) => item.html).join('');
+  const historyTierHtml = !focusedTask
+    ? `<section class="history-tier-section">
+        <div class="history-tier-head">
+          <span>历史记录（${historyTasks.length}）</span>
+          <form class="archive-search-form" data-archive-search-form="session">
+            <input type="search" class="archive-search-input" placeholder="搜索已归档任务并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
+            <button type="submit" class="subtle-btn">搜归档</button>
+          </form>
+        </div>
+        <div class="archive-search-results" data-archive-results="session"></div>
+        ${historyTasks.length > 0
+          ? `<div class="history-tier-list">${historyTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId))).join('')}</div>`
+          : '<div class="muted" style="font-size:11.5px;">暂无未归档的历史记录</div>'}
+      </section>`
+    : '';
+  const itemsHtml = navBarHtml + implicitRtBarHtml + timeline.map((item) => item.html).join('') + historyTierHtml;
   const alreadyPersisted = Boolean(
     state.pendingText && state.messages.some(
       (m) => m.data?.role === 'user'
@@ -874,6 +896,30 @@ function renderSubtasksHtml(subtasks) {
   return `<div class="task-subtasks"><div class="task-subtasks-head">关联子任务（${subtasks.length}）</div>${rows}</div>`;
 }
 
+function renderPlanChecklistHtml(planSteps) {
+  if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
+  return `<div class="task-plan-checklist">${planSteps.map((s) => {
+    const st = s.status || 'pending';
+    const icon = st === 'done'
+      ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
+      : (st === 'in_progress'
+        ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
+        : (st === 'removed'
+          ? '<span class="plan-icon removed" aria-label="已移除">×</span>'
+          : (st === 'failed'
+            ? '<span class="plan-icon failed" aria-label="失败">!</span>'
+            : '<span class="plan-icon pending" aria-label="待执行">○</span>')));
+    const badge = st === 'removed'
+      ? '<span class="plan-tag removed">已移除</span>'
+      : ((st === 'edited' || s.previousTitle) ? `<span class="plan-tag edited" title="原步骤：${esc(s.previousTitle || '')}">已编辑</span>` : '');
+    return `<div class="plan-step-row status-${esc(st)}">
+      ${icon}
+      <span class="plan-step-title">${esc(s.title)}</span>
+      ${badge}
+    </div>`;
+  }).join('')}</div>`;
+}
+
 function renderTaskCardHtml(t, hasSpokenConclusion = false) {
   const isRunning = ['created', 'queued', 'running'].includes(t.status);
   const isActivelyRunning = t.status === 'running';
@@ -943,8 +989,10 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId));
+  const planChecklistHtml = renderPlanChecklistHtml(t.planSteps);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
-  const canEnterDirect = state.selectedTaskId !== t.taskId;
+  const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
+  const canEnterDirect = isLiveTask && state.selectedTaskId !== t.taskId;
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
@@ -953,6 +1001,7 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
       </div>
       ${ownerMetaHtml}
       ${retryHtml}
+      ${planChecklistHtml}
       ${subtasksHtml}
       ${conclusionHtml}
       ${editedFilesHtml}
@@ -963,12 +1012,13 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
       ${approvalCardHtml}
       ${waitingHtml}
       <div class="task-actions">
-        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : '进入任务 →'}</button>` : ''}
+        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : '查看隐式执行 →'}</button>` : ''}
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
         ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
         ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
         ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
+        ${!isLiveTask ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
         <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
       </div>
     </article>
@@ -1658,19 +1708,26 @@ async function openPanel(kind, taskId) {
         ${brief ? `<div class="muted" style="font-size:11.5px;">${esc(brief.slice(0, 90))}${brief.length > 90 ? '…' : ''}</div>` : ''}
         <div class="board-chain-flow">
           <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(formatOwnerLabel(t.currentOwner || t.agentKey))}</span>
-          <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime (${esc(t.taskId)}) →</button>
+          ${['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status)
+            ? `<button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime (${esc(t.taskId)}) →</button>`
+            : `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>`}
         </div>
+        ${renderPlanChecklistHtml(t.planSteps)}
         ${chainChildrenHtml}
       </div>`;
     };
-    const archivedHtml = completedTasks.length > 0
-      ? `<details class="debug-ckpt-detail" style="margin-top:8px;">
-          <summary>已归档历史任务（${completedTasks.length}）</summary>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-            ${completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')}
-          </div>
-        </details>`
-      : '';
+    const historyBoardHtml = `
+      <div class="debug-section-title" style="margin-top:12px;">二、历史记录（${completedTasks.length}）</div>
+      ${completedTasks.length > 0
+        ? completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')
+        : '<div class="muted">暂无未归档历史记录</div>'}
+      <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
+      <form class="waiting-form archive-search-form" data-archive-search-form="board">
+        <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
+        <button type="submit" class="send-btn">搜索</button>
+      </form>
+      <div class="archive-search-results" data-archive-results="board"></div>
+    `;
     const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
     const approvalsSectionHtml = [
       `<div class="debug-section-title">受阻与待审批（需处理）（${pendingApprovals.length}）</div>`,
@@ -1700,7 +1757,7 @@ async function openPanel(kind, taskId) {
     panelContentEl.innerHTML = [
       sessionHeader,
       ...approvalsSectionHtml,
-      `<div class="debug-section-title">进行中的任务链（${inProgressTasks.length}）</div>`,
+      `<div class="debug-section-title">一、在线任务 · 进行中的任务链（${inProgressTasks.length}）</div>`,
       ...(inProgressTasks.length > 0 ? inProgressTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无进行中的任务</div>']),
       `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
       ...(pendingTasks.length > 0 ? pendingTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无待进行任务</div>']),
@@ -1716,7 +1773,7 @@ async function openPanel(kind, taskId) {
             </button>`;
           })
         : ['<div class="muted">暂无活跃子 Agent</div>']),
-      archivedHtml,
+      historyBoardHtml,
       `<div class="debug-section-title">Board 待办清单</div>`,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
       ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
@@ -2284,6 +2341,22 @@ document.addEventListener('click', async (e) => {
     renderView();
     return;
   }
+  const archiveTaskBtn = e.target.closest('button[data-archive-task]');
+  if (archiveTaskBtn) {
+    const tid = archiveTaskBtn.getAttribute('data-archive-task');
+    archiveTaskBtn.disabled = true;
+    await fetch(`/api/tasks/${encodeURIComponent(tid)}/archive`, { method: 'POST' });
+    await refreshAll();
+    return;
+  }
+  const unarchiveTaskBtn = e.target.closest('button[data-unarchive-task]');
+  if (unarchiveTaskBtn) {
+    const tid = unarchiveTaskBtn.getAttribute('data-unarchive-task');
+    unarchiveTaskBtn.disabled = true;
+    await fetch(`/api/tasks/${encodeURIComponent(tid)}/unarchive`, { method: 'POST' });
+    await refreshAll();
+    return;
+  }
   const navBackBtn = e.target.closest('button[data-nav-back]');
   if (navBackBtn) {
     restoreNavSnapshot();
@@ -2632,6 +2705,38 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && activeChangesModalState) {
     closeChangesModal();
   }
+});
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest('form[data-archive-search-form]');
+  if (!form) return;
+  e.preventDefault();
+  const scope = form.getAttribute('data-archive-search-form') || 'session';
+  const input = form.querySelector('.archive-search-input');
+  const q = input?.value?.trim() || '';
+  state.archiveSearchQuery = q;
+  const resultsEl = form.parentElement?.parentElement?.querySelector(`[data-archive-results="${scope}"]`)
+    || document.querySelector(`[data-archive-results="${scope}"]`);
+  if (!resultsEl) return;
+  if (!q) {
+    resultsEl.innerHTML = '';
+    return;
+  }
+  const qs = new URLSearchParams({ q });
+  if (state.agentKey) qs.set('agentKey', state.agentKey);
+  const res = await fetch(`/api/tasks/archived?${qs.toString()}`).then((r) => r.json()).catch(() => ({ tasks: [] }));
+  const items = Array.isArray(res.tasks) ? res.tasks : [];
+  resultsEl.innerHTML = items.length === 0
+    ? '<div class="muted" style="font-size:11.5px;">未找到匹配的已归档任务</div>'
+    : items.map((t) => `
+        <div class="sub-card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="min-width:0;flex:1;">
+            <strong>${esc(t.title)}</strong>
+            <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.checkpoint?.summary || t.directive || t.taskId)}</div>
+          </div>
+          <button type="button" class="send-btn" data-unarchive-task="${esc(t.taskId)}">恢复</button>
+        </div>
+      `).join('');
 });
 
 void refreshAll();

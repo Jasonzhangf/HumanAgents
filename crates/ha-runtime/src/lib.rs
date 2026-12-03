@@ -293,6 +293,14 @@ impl KernelRuntime {
     }
 
     pub fn list_tasks(&self, project_id: Option<&str>) -> Vec<ProjectedTask> {
+        self.list_tasks_raw(project_id, false)
+    }
+
+    pub(crate) fn list_tasks_raw(
+        &self,
+        project_id: Option<&str>,
+        include_archived: bool,
+    ) -> Vec<ProjectedTask> {
         let snaps: Vec<TaskSnapshot> = self
             .state
             .read()
@@ -303,6 +311,7 @@ impl KernelRuntime {
             .collect();
         let mut out: Vec<ProjectedTask> = snaps
             .iter()
+            .filter(|t| include_archived || !t.archived)
             .filter(|t| match project_id {
                 None => true,
                 Some(pid) => self.task_belongs_to_project(t, pid),
@@ -313,23 +322,31 @@ impl KernelRuntime {
         out
     }
 
-    /// Agent-scoped task list:
+    /// Agent-scoped task list (excludes archived tasks by default):
     /// - Global CEO (`*:ceo` or None): full task list across all projects.
     /// - Project Explicit parent agent (`<proj>:explicit`): all tasks strictly belonging to `<proj>`.
     /// - Project Implicit / Memory agent (`<proj>:implicit` / `<proj>:memory`): only tasks in `<proj>` owned by that agent.
     pub fn list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
+        self.list_tasks_for_agent_raw(agent_key, false)
+    }
+
+    pub(crate) fn list_tasks_for_agent_raw(
+        &self,
+        agent_key: Option<&str>,
+        include_archived: bool,
+    ) -> Vec<ProjectedTask> {
         let Some(key) = agent_key.filter(|k| !k.trim().is_empty()) else {
-            return self.list_tasks(None);
+            return self.list_tasks_raw(None, include_archived);
         };
         if key.ends_with(":ceo") {
-            return self.list_tasks(None);
+            return self.list_tasks_raw(None, include_archived);
         }
         if let Some(proj_id) = key.strip_suffix(":explicit") {
-            return self.list_tasks(Some(proj_id));
+            return self.list_tasks_raw(Some(proj_id), include_archived);
         }
         if let Some((proj_id, _role)) = key.split_once(':') {
             return self
-                .list_tasks(Some(proj_id))
+                .list_tasks_raw(Some(proj_id), include_archived)
                 .into_iter()
                 .filter(|t| {
                     t.snapshot.agent_key.as_deref() == Some(key)
@@ -337,7 +354,7 @@ impl KernelRuntime {
                 })
                 .collect();
         }
-        self.list_tasks(None)
+        self.list_tasks_raw(None, include_archived)
             .into_iter()
             .filter(|t| {
                 t.snapshot.agent_key.as_deref() == Some(key)
@@ -766,6 +783,69 @@ mod tests {
             .unwrap();
         assert_eq!(approved.snapshot.status, TaskStatus::Succeeded);
         assert_eq!(approved.snapshot.task_id, approve_task.snapshot.task_id);
+
+        // Archive hides task from default list; search finds it; unarchive restores it
+        let archived = rt.set_task_archived(&approve_task.snapshot.task_id, true).unwrap();
+        assert!(archived.snapshot.archived);
+        assert!(!rt.list_tasks(None).iter().any(|t| t.snapshot.task_id == approve_task.snapshot.task_id));
+        let found = rt.search_archived_tasks("need-approval", Some("gp-mvp:ceo"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].snapshot.task_id, approve_task.snapshot.task_id);
+        let restored = rt.set_task_archived(&approve_task.snapshot.task_id, false).unwrap();
+        assert!(!restored.snapshot.archived);
+        assert!(rt.list_tasks(None).iter().any(|t| t.snapshot.task_id == approve_task.snapshot.task_id));
+
+        // Plan steps checklist: supports done/in_progress/pending, tracks edits (previous_title), and retains removed steps as Removed
+        let _ = rt
+            .update_task_plan_steps(
+                &approve_task.snapshot.task_id,
+                vec![
+                    ha_types::PlanStep {
+                        id: "s1".into(),
+                        title: "Analyze requirements".into(),
+                        status: ha_types::PlanStepStatus::Done,
+                        previous_title: None,
+                    },
+                    ha_types::PlanStep {
+                        id: "s2".into(),
+                        title: "Old step to drop".into(),
+                        status: ha_types::PlanStepStatus::Pending,
+                        previous_title: None,
+                    },
+                    ha_types::PlanStep {
+                        id: "s3".into(),
+                        title: "Original step title".into(),
+                        status: ha_types::PlanStepStatus::InProgress,
+                        previous_title: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let updated_plan = rt
+            .update_task_plan_steps(
+                &approve_task.snapshot.task_id,
+                vec![
+                    ha_types::PlanStep {
+                        id: "s1".into(),
+                        title: "Analyze requirements".into(),
+                        status: ha_types::PlanStepStatus::Done,
+                        previous_title: None,
+                    },
+                    ha_types::PlanStep {
+                        id: "s3".into(),
+                        title: "Edited step title".into(),
+                        status: ha_types::PlanStepStatus::InProgress,
+                        previous_title: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let steps = &updated_plan.snapshot.plan_steps;
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[1].title, "Edited step title");
+        assert_eq!(steps[1].previous_title.as_deref(), Some("Original step title"));
+        assert_eq!(steps[2].id, "s2");
+        assert_eq!(steps[2].status, ha_types::PlanStepStatus::Removed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
