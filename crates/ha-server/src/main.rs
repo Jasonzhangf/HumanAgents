@@ -39,14 +39,14 @@ async fn main() {
         .or_else(|| std::env::var("HUMANAGENT_UI_ROOT").ok())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            let local_ui = std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("docs")
-                .join("ui");
-            if local_ui.join("index.html").exists() {
-                local_ui
+            let installed_ui = cfg.data_root.join("ui");
+            if installed_ui.join("index.html").exists() {
+                installed_ui
             } else {
-                cfg.data_root.join("ui")
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join("docs")
+                    .join("ui")
             }
         });
 

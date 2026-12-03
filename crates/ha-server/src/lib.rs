@@ -855,7 +855,14 @@ async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -> Re
 
 fn serve_static(ui_root: &PathBuf, file: &str, content_type: &'static str) -> Response {
     match fs::read(ui_root.join(file)) {
-        Ok(bytes) => ([(header::CONTENT_TYPE, content_type)], bytes).into_response(),
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
