@@ -1,6 +1,9 @@
 use crate::{AgentNode, KernelRuntime, ProjectNode, WorkspaceNode, WorkspaceRegistry};
 use ha_config::KernelRuntimeConfig;
-use ha_types::{AgentRuntimeStatus, KernelError, ProjectConcurrencyConfig, SandboxMode};
+use ha_types::{
+    AgentRuntimeStatus, KernelError, ProjectConcurrencyConfig, SandboxMode,
+    DEFAULT_GLOBAL_PROJECT_ID,
+};
 
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
@@ -165,7 +168,10 @@ impl KernelRuntime {
     }
 
     pub fn add_project_board_item(&self, agent_key: &str, item: &str, is_ticket: bool) -> bool {
-        let proj_id = agent_key.split(':').next().unwrap_or("gp-mvp");
+        let proj_id = agent_key
+            .split(':')
+            .next()
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
         let mut st = self.state.write().unwrap();
         let mut changed = false;
         {
@@ -303,7 +309,7 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
     }
     let reg = WorkspaceRegistry {
         global_projects: vec![make_project(
-            "gp-mvp",
+            DEFAULT_GLOBAL_PROJECT_ID,
             "全局 MVP 总控",
             &cfg.data_root.display().to_string(),
             true,

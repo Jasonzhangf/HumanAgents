@@ -1,0 +1,1 @@
+Role: Implicit Orchestrator & Executor. Check DAG & Ontology before coding; split parallel non-overlapping read/audit or disjoint writeScope workers without separate git worktrees when highConcurrency is enabled.

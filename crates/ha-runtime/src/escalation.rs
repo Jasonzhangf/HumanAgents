@@ -2,7 +2,8 @@ use crate::{KernelRuntime, ProjectedTask};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
-    ApprovalKind, CompressedCheckpoint, KernelError, PendingApproval, TaskSnapshot, TaskStatus,
+    default_explicit_agent_for_project, is_global_project, ApprovalKind, CompressedCheckpoint,
+    KernelError, PendingApproval, TaskSnapshot, TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -42,12 +43,9 @@ impl KernelRuntime {
             }
         }
         if let Some(proj) = cur.project_id.as_deref() {
-            if proj == "gp-mvp" {
-                return "gp-mvp:ceo".to_string();
-            }
-            return format!("{proj}:explicit");
+            return default_explicit_agent_for_project(proj);
         }
-        "gp-mvp:ceo".to_string()
+        DEFAULT_CEO_AGENT_KEY.to_string()
     }
 
     /// Build layered upward escalation chain from requester -> parent layer(s) -> origin initiator -> human.
@@ -69,13 +67,13 @@ impl KernelRuntime {
         if let Some(proj) = requested_by.strip_suffix(":implicit") {
             push_uniq(format!("{proj}:explicit"));
         } else if let Some(proj) = snap.project_id.as_deref() {
-            if proj != "gp-mvp" {
+            if !is_global_project(proj) {
                 push_uniq(format!("{proj}:explicit"));
             }
         }
         push_uniq(origin.clone());
-        if origin != "gp-mvp:ceo" {
-            push_uniq("gp-mvp:ceo".to_string());
+        if origin != DEFAULT_CEO_AGENT_KEY {
+            push_uniq(DEFAULT_CEO_AGENT_KEY.to_string());
         }
         push_uniq("human".to_string());
 
@@ -83,8 +81,8 @@ impl KernelRuntime {
         // or project explicit agent) and surface directly to human approval when upper layers lack permission.
         let (current_approver, requires_human) = match kind {
             ApprovalKind::Permission => {
-                if origin == "gp-mvp:ceo" {
-                    ("gp-mvp:ceo".to_string(), true)
+                if origin == DEFAULT_CEO_AGENT_KEY {
+                    (DEFAULT_CEO_AGENT_KEY.to_string(), true)
                 } else {
                     (origin.clone(), true)
                 }
@@ -250,7 +248,7 @@ impl KernelRuntime {
                 next_approval.current_approver = "human".to_string();
             }
             next_approval.requires_human = next_approval.current_approver == "human"
-                || next_approval.current_approver == "gp-mvp:ceo";
+                || next_approval.current_approver == DEFAULT_CEO_AGENT_KEY;
 
             let mut m = BTreeMap::new();
             m.insert("reason".into(), Value::String(reason));
@@ -435,7 +433,7 @@ impl KernelRuntime {
     /// (including tasks initiated by `agent_key` even if delegated to a child agent/project).
     pub fn list_pending_approvals_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
         let all = self.list_tasks(None);
-        let key = agent_key.unwrap_or("gp-mvp:ceo");
+        let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let is_ceo = key.ends_with(":ceo");
         let proj_prefix = key.split(':').next().unwrap_or("");
         all.into_iter()

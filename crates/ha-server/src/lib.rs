@@ -121,7 +121,24 @@ fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
         .map(compact_checkpoint);
     t.snapshot.checkpoint = latest_ckpt;
     t.snapshot.checkpoints.clear();
-    json!(t)
+    let is_live = t.snapshot.status.is_live();
+    let is_terminal = t.snapshot.status.is_terminal();
+    let owner_key = t
+        .snapshot
+        .current_owner
+        .as_deref()
+        .or(t.snapshot.agent_key.as_deref())
+        .unwrap_or("");
+    let owner_role = ha_types::ConsoleAgentRole::from_agent_key(owner_key);
+    let owner_display_name = ha_types::display_name_for_agent_key(owner_key);
+    let mut v = json!(t);
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("isLive".into(), Value::Bool(is_live));
+        obj.insert("isTerminal".into(), Value::Bool(is_terminal));
+        obj.insert("ownerRole".into(), json!(owner_role));
+        obj.insert("ownerDisplayName".into(), Value::String(owner_display_name));
+    }
+    v
 }
 
 fn compact_debug_request(entry: &ha_types::JournalEntry, is_active: bool) -> Value {
@@ -225,7 +242,10 @@ struct ScopeQuery {
 }
 
 async fn scope_status(State(st): State<AppState>, Query(q): Query<ScopeQuery>) -> Json<Value> {
-    let agent = q.agent_key.as_deref().unwrap_or("gp-mvp:ceo");
+    let agent = q
+        .agent_key
+        .as_deref()
+        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
     Json(st.runtime.scope_status(agent, q.project_id.as_deref()))
 }
 
@@ -809,7 +829,9 @@ async fn post_task_escalate(
         &id,
         kind,
         &body.reason,
-        body.requested_by.as_deref().unwrap_or("gp-mvp:ceo"),
+        body.requested_by
+            .as_deref()
+            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY),
     ) {
         Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
         Err(err) => (

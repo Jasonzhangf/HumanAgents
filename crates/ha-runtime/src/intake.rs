@@ -5,7 +5,7 @@ use ha_operators::invoke_model_codec;
 use ha_operators::task_ops::{task_close_op, TaskCreateInput};
 use ha_types::{
     CompressedCheckpoint, ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage,
-    ModelRequest, ModelUsage, TaskStatus,
+    ModelRequest, ModelUsage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 impl KernelRuntime {
     pub(crate) fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {
-        let key = agent_key.unwrap_or("gp-mvp:ceo");
+        let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let safe: String = key
             .chars()
             .map(|c| {
@@ -90,7 +90,7 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
     ) -> Result<Value, KernelError> {
-        let eff_agent = agent_key.unwrap_or("gp-mvp:ceo");
+        let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks(None)
                 .into_iter()

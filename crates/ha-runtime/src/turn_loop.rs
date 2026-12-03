@@ -8,8 +8,9 @@ use ha_operators::task_ops::{
 };
 use ha_operators::tool_ops::{core_tool_definitions, run_tool_operator, ToolContext};
 use ha_types::{
-    CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, MessageRole, ModelEvent,
-    ModelMessage, ModelRequest, ModelUsage, TaskSnapshot, TaskStage, ToolCall, ToolDefinition,
+    default_explicit_agent_for_project, CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord,
+    MessageRole, ModelEvent, ModelMessage, ModelRequest, ModelUsage, TaskSnapshot, TaskStage,
+    ToolCall, ToolDefinition, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -34,7 +35,7 @@ impl KernelRuntime {
             .clone()
             .filter(|o| o != "user")
             .or_else(|| snap.agent_key.clone())
-            .unwrap_or_else(|| "gp-mvp:ceo".into());
+            .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.into());
         if let Ok(leased) =
             task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
         {
@@ -598,7 +599,7 @@ impl KernelRuntime {
                     .arguments
                     .get("toOwner")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("gp-mvp:ceo");
+                    .unwrap_or(DEFAULT_CEO_AGENT_KEY);
                 let stage: TaskStage = call
                     .arguments
                     .get("stage")
@@ -670,7 +671,7 @@ impl KernelRuntime {
                     .get("projectId")
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref())
-                    .unwrap_or("gp-mvp");
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
                 let title = call
                     .arguments
                     .get("title")
@@ -725,7 +726,7 @@ impl KernelRuntime {
                     .get("projectId")
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref())
-                    .unwrap_or("gp-mvp");
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
                 let kind = call
                     .arguments
                     .get("kind")
@@ -746,13 +747,7 @@ impl KernelRuntime {
                     .get("assigneeAgentKey")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        if target_proj == "gp-mvp" {
-                            "gp-mvp:ceo".to_string()
-                        } else {
-                            format!("{target_proj}:explicit")
-                        }
-                    });
+                    .unwrap_or_else(|| default_explicit_agent_for_project(target_proj));
                 let ticket_text = format!("[{kind}] {title} — {desc} (from {holder})");
                 let added = self.add_project_board_item(&assignee, &ticket_text, true);
                 self.append_chat(
@@ -773,7 +768,7 @@ impl KernelRuntime {
                     .get("projectId")
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref())
-                    .unwrap_or("gp-mvp");
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
                 let tickets = self.list_project_tickets(target_proj);
                 Some(ok(json!({ "projectId": target_proj, "tickets": tickets }).to_string()))
             }
@@ -782,7 +777,7 @@ impl KernelRuntime {
                     .arguments
                     .get("toAgentKey")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("gp-mvp:ceo");
+                    .unwrap_or(DEFAULT_CEO_AGENT_KEY);
                 let subject = call
                     .arguments
                     .get("subject")

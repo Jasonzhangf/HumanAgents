@@ -11,6 +11,47 @@ pub enum AgentRuntimeStatus {
     Offline,
 }
 
+pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "gp-mvp";
+pub const DEFAULT_CEO_AGENT_KEY: &str = "gp-mvp:ceo";
+
+pub fn is_global_project(project_id: &str) -> bool {
+    project_id == DEFAULT_GLOBAL_PROJECT_ID
+}
+
+pub fn default_explicit_agent_for_project(project_id: &str) -> String {
+    if is_global_project(project_id) {
+        DEFAULT_CEO_AGENT_KEY.to_string()
+    } else {
+        format!("{project_id}:explicit")
+    }
+}
+
+pub fn default_implicit_agent_for_project(project_id: &str) -> String {
+    format!("{project_id}:implicit")
+}
+
+pub fn display_name_for_agent_key(agent_key: &str) -> String {
+    if agent_key.is_empty() {
+        return "默认执行器".to_string();
+    }
+    if agent_key == "user" {
+        return "用户（待回复）".to_string();
+    }
+    if agent_key.ends_with(":explicit") {
+        return "显式 Agent".to_string();
+    }
+    if agent_key.ends_with(":implicit") {
+        return "隐式编排 Agent".to_string();
+    }
+    if agent_key.ends_with(":memory") {
+        return "记忆 Agent".to_string();
+    }
+    if agent_key.ends_with(":ceo") {
+        return "CEO".to_string();
+    }
+    agent_key.to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsoleAgentRole {
@@ -18,6 +59,20 @@ pub enum ConsoleAgentRole {
     Explicit,
     Implicit,
     Memory,
+}
+
+impl ConsoleAgentRole {
+    pub fn from_agent_key(agent_key: &str) -> Self {
+        if agent_key.ends_with(":ceo") {
+            Self::Ceo
+        } else if agent_key.ends_with(":implicit") {
+            Self::Implicit
+        } else if agent_key.ends_with(":memory") {
+            Self::Memory
+        } else {
+            Self::Explicit
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,6 +148,18 @@ pub enum TaskStatus {
 impl TaskStatus {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Succeeded | Self::Stopped | Self::Failed)
+    }
+
+    pub fn is_live(self) -> bool {
+        matches!(
+            self,
+            Self::Created
+                | Self::Queued
+                | Self::Running
+                | Self::Waiting
+                | Self::Blocked
+                | Self::ReadyForReview
+        )
     }
 }
 

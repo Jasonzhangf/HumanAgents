@@ -1,5 +1,8 @@
 use crate::KernelRuntime;
-use ha_types::{MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus};
+use ha_types::{
+    is_global_project, MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus,
+    DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -11,7 +14,7 @@ impl KernelRuntime {
             MemoryTargetScope::UserPreference => root.join("user-preferences.md"),
             MemoryTargetScope::GlobalMemory => root.join("global-memory.md"),
             MemoryTargetScope::ProjectMemory => {
-                let pid = project_id.unwrap_or("gp-mvp");
+                let pid = project_id.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
                 let safe: String = pid
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
@@ -63,7 +66,7 @@ impl KernelRuntime {
         title: &str,
         content: &str,
     ) -> MemoryEntry {
-        let proj = project_id.unwrap_or("gp-mvp");
+        let proj = project_id.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
         let target_path = self.memory_target_file(&scope, Some(proj));
         let entry = MemoryEntry {
             id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -111,7 +114,7 @@ impl KernelRuntime {
                     .unwrap_or(&t.snapshot.title);
                 format!(
                     "[{}] {} ({:?}): {}",
-                    t.snapshot.project_id.as_deref().unwrap_or("gp-mvp"),
+                    t.snapshot.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
                     t.snapshot.title,
                     t.snapshot.status,
                     sum.chars().take(120).collect::<String>()
@@ -128,7 +131,7 @@ impl KernelRuntime {
         );
         let entry = self.propose_memory_for_approval(
             MemoryTargetScope::GlobalMemory,
-            Some("gp-mvp"),
+            Some(DEFAULT_GLOBAL_PROJECT_ID),
             None,
             &format!("每日全项目复盘总结 ({today_prefix})"),
             &body,
@@ -136,7 +139,7 @@ impl KernelRuntime {
         self.append_chat(
             "system",
             &format!("记忆 Agent 已完成每日 00:00 全项目复盘收敛（待审批：{}）", entry.id),
-            Some("gp-mvp:ceo"),
+            Some(DEFAULT_CEO_AGENT_KEY),
             None,
             &[],
         );
@@ -181,7 +184,7 @@ impl KernelRuntime {
         let proj_id = snap
             .project_id
             .clone()
-            .unwrap_or_else(|| "gp-mvp".to_string());
+            .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
         let ckpt_id = snap
             .checkpoint
             .as_ref()
@@ -217,7 +220,7 @@ impl KernelRuntime {
             || lower.contains("user style")
         {
             MemoryTargetScope::UserPreference
-        } else if proj_id == "gp-mvp"
+        } else if is_global_project(&proj_id)
             || combined.contains("全局")
             || combined.contains("AGENTS.md")
         {
@@ -439,7 +442,7 @@ impl KernelRuntime {
                 .snapshot
                 .project_id
                 .as_deref()
-                .unwrap_or("gp-mvp");
+                .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
             if !self.is_task_memorized(pid, &task.snapshot.task_id) {
                 continue;
             }

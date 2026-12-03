@@ -171,7 +171,7 @@ impl KernelRuntime {
                     .clone()
                     .filter(|o| o != "user")
                     .or_else(|| snap.agent_key.clone())
-                    .unwrap_or_else(|| "gp-mvp:ceo".to_string());
+                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                 if let Ok(recovered) =
                     task_acquire_lease_op(&self.store, &tid, &holder, snap.owner_epoch, true)
                 {
@@ -214,7 +214,7 @@ impl KernelRuntime {
                 .map(|l| l.holder.clone())
                 .or_else(|| effective.agent_key.clone())
                 .or_else(|| effective.creator_id.clone())
-                .or_else(|| Some("gp-mvp:ceo".to_string()));
+                .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
         }
         if effective.pending_approval.is_none()
             && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
@@ -228,7 +228,7 @@ impl KernelRuntime {
                 .current_owner
                 .clone()
                 .or_else(|| effective.agent_key.clone())
-                .unwrap_or_else(|| "gp-mvp:ceo".to_string());
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
             let (chain, origin, approver, req_human) =
                 self.build_escalation_chain(&effective, &req_by, &kind);
             let reason = effective
@@ -480,7 +480,10 @@ impl KernelRuntime {
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             let epoch = rebuilt.owner_epoch;
-            let owner = rebuilt.agent_key.clone().unwrap_or_else(|| "gp-mvp:ceo".into());
+            let owner = rebuilt
+                .agent_key
+                .clone()
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into());
             let _ = task_handoff_op(
                 &self.store,
                 task_id,
@@ -592,16 +595,49 @@ impl KernelRuntime {
         let global_free = self.config.max_concurrent_tasks.saturating_sub(global_busy);
         let project_free = proj_cfg.max_concurrency.saturating_sub(project_busy);
         let available_slots = global_free.min(project_free);
+        let proj_meta = project_id.and_then(|pid| {
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .find(|p| p.id == pid)
+                .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
+        });
+        let blocked_count = tasks
+            .iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            .count();
+        let succeeded_count = tasks
+            .iter()
+            .filter(|t| t.snapshot.status == TaskStatus::Succeeded)
+            .count();
+        let failed_count = tasks
+            .iter()
+            .filter(|t| t.snapshot.status == TaskStatus::Failed)
+            .count();
+        let active_count = tasks
+            .iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created))
+            .count();
         json!({
             "scope": project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
+            "project": proj_meta,
+            "stats": {
+                "total": tasks.len(),
+                "succeeded": succeeded_count,
+                "blocked": blocked_count,
+                "failed": failed_count,
+                "activeAgents": active_count,
+            },
             "tasksSummary": {
                 "total": tasks.len(),
                 "running": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Running).count(),
                 "queued": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Queued).count(),
-                "succeeded": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Succeeded).count(),
+                "succeeded": succeeded_count,
+                "blocked": blocked_count,
                 "stopped": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Stopped).count(),
-                "failed": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Failed).count(),
+                "failed": failed_count,
             },
             "tasks": tasks,
             "resources": {
@@ -928,5 +964,55 @@ mod tests {
         assert!(!after_prune.snapshot.checkpoints.iter().any(|c| c.checkpoint_id == ckpt0.checkpoint_id));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gate_rust_ontology_invariants() {
+        use ha_types::{
+            default_explicit_agent_for_project, display_name_for_agent_key, is_global_project,
+            ConsoleAgentRole, TaskStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
+        };
+
+        // 1. TaskStatus is_live vs is_terminal mutual exclusion & completeness
+        let all_statuses = [
+            TaskStatus::Created,
+            TaskStatus::Queued,
+            TaskStatus::Running,
+            TaskStatus::Waiting,
+            TaskStatus::Blocked,
+            TaskStatus::ReadyForReview,
+            TaskStatus::Succeeded,
+            TaskStatus::Stopped,
+            TaskStatus::Failed,
+        ];
+        for st in all_statuses {
+            assert_ne!(
+                st.is_live(),
+                st.is_terminal(),
+                "TaskStatus {st:?} must be either live or terminal, never both or neither"
+            );
+        }
+
+        // 2. Global project & role identity invariants
+        assert!(is_global_project(DEFAULT_GLOBAL_PROJECT_ID));
+        assert!(!is_global_project("routecodex"));
+        assert_eq!(
+            default_explicit_agent_for_project(DEFAULT_GLOBAL_PROJECT_ID),
+            DEFAULT_CEO_AGENT_KEY
+        );
+        assert_eq!(default_explicit_agent_for_project("routecodex"), "routecodex:explicit");
+        assert_eq!(ConsoleAgentRole::from_agent_key(DEFAULT_CEO_AGENT_KEY), ConsoleAgentRole::Ceo);
+        assert_eq!(ConsoleAgentRole::from_agent_key("p1:implicit"), ConsoleAgentRole::Implicit);
+        assert_eq!(ConsoleAgentRole::from_agent_key("p1:memory"), ConsoleAgentRole::Memory);
+        assert_eq!(ConsoleAgentRole::from_agent_key("p1:explicit"), ConsoleAgentRole::Explicit);
+        assert_eq!(display_name_for_agent_key(DEFAULT_CEO_AGENT_KEY), "CEO");
+        assert_eq!(display_name_for_agent_key("p1:implicit"), "隐式编排 Agent");
+
+        // 3. Explicit/Implicit/Memory tool boundaries
+        let mem_tools = ha_config::default_allowed_tools(ConsoleAgentRole::Memory);
+        assert!(!mem_tools.contains(&"file.write"));
+        assert!(!mem_tools.contains(&"shell"));
+        assert!(mem_tools.contains(&"memory.propose_approval"));
+        assert!(mem_tools.contains(&"comm.send"));
     }
 }

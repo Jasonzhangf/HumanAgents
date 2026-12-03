@@ -82,12 +82,12 @@
 ## 四、执行 Checklist
 
 ### Milestone 1：语义唯一源与去硬编码
-- [ ] 在 `crates/ha-types/src/lib.rs` 增加 `DEFAULT_GLOBAL_PROJECT_ID`、`DEFAULT_CEO_AGENT_KEY`、`TaskStatus::is_live()` / `is_terminal()` 及 `AgentRole` 辅助方法
-- [ ] 清理 `crates/ha-server`、`crates/ha-runtime`、`crates/ha-config` 中所有业务硬编码 `"gp-mvp"` / `"gp-mvp:ceo"`
-- [ ] `/api/tasks`、`/api/agents/{key}/state`、`/api/projects/{id}/overview` 下发强语义字段（`role`、`isLive`、`isTerminal`、`ownerDisplayName`、`projectDisplayName` 与完整 `stats`）
-- [ ] 将 `crates/ha-config/src/lib.rs` 的长段 Prompt 模板抽离为独立资源文件
-- [ ] 落地并验证 `gate_no_hardcoded_identities`（静态扫描无魔法身份串）
-- [ ] 落地并验证 `gate_rust_ontology_invariants`（Rust 集成测试锁定核心不变量）
+- [x] 在 `crates/ha-types/src/lib.rs` 增加 `DEFAULT_GLOBAL_PROJECT_ID`、`DEFAULT_CEO_AGENT_KEY`、`TaskStatus::is_live()` / `is_terminal()` 及 `AgentRole` 辅助方法
+- [x] 清理 `crates/ha-server`、`crates/ha-runtime`、`crates/ha-config` 中所有业务硬编码 `"gp-mvp"` / `"gp-mvp:ceo"`
+- [x] `/api/tasks`、`/api/agents/{key}/state`、`/api/projects/{id}/overview` 下发强语义字段（`role`、`isLive`、`isTerminal`、`ownerDisplayName`、`projectDisplayName` 与完整 `stats`）
+- [x] 将 `crates/ha-config/src/lib.rs` 的长段 Prompt 模板抽离为独立资源文件
+- [x] 落地并验证 `gate_no_hardcoded_identities`（静态扫描无魔法身份串）
+- [x] 落地并验证 `gate_rust_ontology_invariants`（Rust 集成测试锁定核心不变量）
 
 ### Milestone 2：UI 分层与算子化
 - [ ] 建立 `docs/ui/api/client.js`，收口全部 46 处 `fetch` 与 SSE 订阅
