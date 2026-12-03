@@ -1,0 +1,610 @@
+use chrono::Utc;
+use ha_types::{
+    CheckpointData, CheckpointIndexLayer, ImageAttachment, IndexCompressionTrigger, JournalEntry,
+    KernelError, SubagentRole, TaskAuthorityRole, TaskErrorInfo, TaskLease, TaskParticipant,
+    TaskSnapshot, TaskStage, TaskStatus, TimeRange,
+};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub struct JsonlStore {
+    root_dir: PathBuf,
+}
+
+impl JsonlStore {
+    pub fn new(root_dir: impl Into<PathBuf>) -> Self {
+        let root_dir = root_dir.into();
+        let _ = fs::create_dir_all(&root_dir);
+        Self { root_dir }
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn task_dir(&self, task_id: &str) -> PathBuf {
+        self.root_dir.join("tasks").join(task_id)
+    }
+
+    pub fn journal_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("journal.jsonl")
+    }
+
+    pub fn trace_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("trace.jsonl")
+    }
+
+    pub fn checkpoint_index_path(&self, task_id: &str) -> PathBuf {
+        let safe: String = task_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+            .collect();
+        self.root_dir.join("index").join(format!("ckpt-index-{safe}.jsonl"))
+    }
+
+    pub fn list_task_ids(&self) -> Vec<String> {
+        let tasks_root = self.root_dir.join("tasks");
+        let Ok(rd) = fs::read_dir(&tasks_root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in rd.flatten() {
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if self.journal_path(&name).exists() {
+                    out.push(name);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Crash-tolerant replay: skips any truncated trailing line from an unclean shutdown.
+    pub fn replay(&self, file_path: &Path) -> Vec<JournalEntry> {
+        let Ok(raw) = fs::read_to_string(file_path) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = serde_json::from_str::<JournalEntry>(trimmed) {
+                entries.push(entry);
+            }
+        }
+        entries
+    }
+
+    pub fn append(
+        &self,
+        file_path: &Path,
+        kind: impl Into<String>,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError> {
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let existing = self.replay(file_path);
+        let next_seq = existing.last().map(|e| e.seq + 1).unwrap_or(1);
+        let entry = JournalEntry {
+            seq: next_seq,
+            ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            kind: kind.into(),
+            data,
+        };
+        let line = serde_json::to_string(&entry)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(file_path)?;
+        writeln!(file, "{line}")?;
+        Ok(entry)
+    }
+
+    /// Persistent CAS transition guarded by `ownerEpoch`.
+    pub fn cas_task_transition<F>(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: F,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError>
+    where
+        F: FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value>,
+    {
+        let current = self.rebuild_task_snapshot(task_id);
+        let actual_epoch = current.as_ref().map(|s| s.owner_epoch).unwrap_or(0);
+        if actual_epoch != expected_epoch {
+            return Err(KernelError::CasConflict {
+                task_id: task_id.to_string(),
+                expected: expected_epoch,
+                actual: actual_epoch,
+            });
+        }
+        let next_epoch = actual_epoch + 1;
+        let mut data = build_data(current.as_ref(), next_epoch);
+        data.insert("ownerEpoch".to_string(), Value::from(next_epoch));
+        let entry = self.append(&self.journal_path(task_id), kind, data)?;
+        let snap = self
+            .rebuild_task_snapshot(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        Ok((entry, snap))
+    }
+
+    /// Rebuilds authoritative TaskSnapshot from append-only journal.jsonl (100% compatible with TS kernel format).
+    pub fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
+        let entries = self.replay(&self.journal_path(task_id));
+        if entries.is_empty() {
+            return None;
+        }
+        let created_at = entries[0].ts.clone();
+        let mut updated_at = created_at.clone();
+        let mut title = task_id.to_string();
+        let mut directive = String::new();
+        let mut status = TaskStatus::Created;
+        let mut stage: Option<TaskStage> = None;
+        let mut output = String::new();
+        let mut turn_count: u64 = 0;
+        let mut retry_count: u64 = 0;
+        let mut checkpoint: Option<CheckpointData> = None;
+        let mut checkpoints: Vec<CheckpointData> = Vec::new();
+        let mut project_id: Option<String> = None;
+        let mut parent_task_id: Option<String> = None;
+        let mut creator_id: Option<String> = None;
+        let mut manager_id: Option<String> = None;
+        let mut current_owner: Option<String> = None;
+        let mut proxy_agent: Option<String> = None;
+        let mut owner_epoch: u64 = 0;
+        let mut resume_checkpoint_id: Option<String> = None;
+        let mut active_lease: Option<TaskLease> = None;
+        let mut participant_map: BTreeMap<String, TaskParticipant> = BTreeMap::new();
+        let mut progress_note: Option<String> = None;
+        let mut closed_by: Option<String> = None;
+        let mut closed_at: Option<String> = None;
+        let mut requires_creator_close = false;
+        let mut subagent_role: Option<SubagentRole> = None;
+        let mut provider_id: Option<String> = None;
+        let mut model_override: Option<String> = None;
+        let mut depends_on: Vec<String> = Vec::new();
+        let mut write_scope: Vec<String> = Vec::new();
+        let mut images: Vec<ImageAttachment> = Vec::new();
+        let mut agent_key: Option<String> = None;
+        let mut workspace_cwd: Option<String> = None;
+        let mut error: Option<TaskErrorInfo> = None;
+        let mut waiting_question: Option<String> = None;
+
+        let str_field = |d: &BTreeMap<String, Value>, k: &str| -> Option<String> {
+            d.get(k)
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        };
+        let parse_stage = |s: &str| -> Option<TaskStage> {
+            serde_json::from_value(Value::String(s.to_string())).ok()
+        };
+
+        for entry in &entries {
+            updated_at = entry.ts.clone();
+            let d = &entry.data;
+            if let Some(ep) = d.get("ownerEpoch").and_then(|v| v.as_u64()) {
+                if ep >= owner_epoch {
+                    owner_epoch = ep;
+                }
+            }
+            if let Some(rcid) = str_field(d, "resumeCheckpointId").filter(|s| !s.is_empty()) {
+                resume_checkpoint_id = Some(rcid);
+            }
+
+            match entry.kind.as_str() {
+                "task.created" => {
+                    if let Some(v) = str_field(d, "title") { title = v; }
+                    if let Some(v) = str_field(d, "directive") { directive = v; }
+                    if let Some(v) = str_field(d, "agentKey") { agent_key = Some(v); }
+                    if let Some(v) = str_field(d, "workspaceCwd") { workspace_cwd = Some(v); }
+                    if let Some(v) = str_field(d, "projectId") { project_id = Some(v); }
+                    if let Some(v) = str_field(d, "parentTaskId") { parent_task_id = Some(v); }
+                    if let Some(v) = str_field(d, "creatorId") { creator_id = Some(v); }
+                    if let Some(v) = str_field(d, "managerId") { manager_id = Some(v); }
+                    if let Some(v) = str_field(d, "currentOwner") {
+                        current_owner = Some(v);
+                    } else if current_owner.is_none() {
+                        current_owner = agent_key.clone();
+                    }
+                    if let Some(b) = d.get("requiresCreatorClose").and_then(|v| v.as_bool()) {
+                        requires_creator_close = b;
+                    }
+                    if let Some(v) = d.get("subagentRole").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                        subagent_role = Some(v);
+                    }
+                    if let Some(v) = str_field(d, "providerId").filter(|s| !s.trim().is_empty()) {
+                        provider_id = Some(v);
+                    }
+                    if let Some(v) = str_field(d, "modelOverride").filter(|s| !s.trim().is_empty()) {
+                        model_override = Some(v);
+                    }
+                    if let Some(arr) = d.get("dependsOn").and_then(|v| v.as_array()) {
+                        depends_on = arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect();
+                    }
+                    if let Some(arr) = d.get("writeScope").and_then(|v| v.as_array()) {
+                        write_scope = arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect();
+                    }
+                    if let Some(v) = d.get("images") {
+                        if let Ok(parsed) = serde_json::from_value::<Vec<ImageAttachment>>(v.clone()) {
+                            images = parsed;
+                        }
+                    }
+                    if owner_epoch == 0 {
+                        owner_epoch = 1;
+                    }
+                    stage = str_field(d, "stage").and_then(|s| parse_stage(&s)).or(Some(TaskStage::Dispatching));
+                    status = TaskStatus::Created;
+                    if let Some(arr) = d.get("participants").and_then(|v| v.as_array()) {
+                        for p in arr {
+                            if let Ok(parsed) = serde_json::from_value::<TaskParticipant>(p.clone()) {
+                                participant_map.insert(parsed.actor_id.clone(), parsed);
+                            }
+                        }
+                    }
+                }
+                "task.updated" => {
+                    if let Some(v) = str_field(d, "progressNote") { progress_note = Some(v); }
+                    if let Some(s) = str_field(d, "stage").and_then(|s| parse_stage(&s)) {
+                        if s != TaskStage::Closed {
+                            stage = Some(s);
+                        }
+                    }
+                    if let Some(v) = str_field(d, "directive").filter(|s| !s.trim().is_empty()) {
+                        directive = v;
+                    }
+                }
+                "task.handoff" => {
+                    if let Some(to) = str_field(d, "toOwner") {
+                        current_owner = Some(to.clone());
+                        if to != "user" {
+                            if matches!(str_field(d, "stage").as_deref(), Some("executing" | "dispatching")) {
+                                agent_key = Some(to.clone());
+                            }
+                            participant_map.entry(to.clone()).or_insert_with(|| TaskParticipant {
+                                actor_id: to,
+                                role: TaskAuthorityRole::Executor,
+                                joined_at: entry.ts.clone(),
+                            });
+                        }
+                    }
+                    proxy_agent = str_field(d, "proxyAgent");
+                    if let Some(s) = str_field(d, "stage").and_then(|s| parse_stage(&s)) {
+                        stage = Some(s);
+                    }
+                    if let Some(v) = str_field(d, "progressNote") { progress_note = Some(v); }
+                    active_lease = None;
+                    match stage {
+                        Some(TaskStage::ReadyForReview) => {
+                            status = TaskStatus::ReadyForReview;
+                            waiting_question = None;
+                        }
+                        Some(TaskStage::BlockedEscalated) => status = TaskStatus::Blocked,
+                        Some(TaskStage::WaitingUser) => status = TaskStatus::Waiting,
+                        Some(TaskStage::Executing | TaskStage::Dispatching) => {
+                            waiting_question = None;
+                            if matches!(
+                                status,
+                                TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Succeeded | TaskStatus::Waiting | TaskStatus::Blocked
+                            ) {
+                                status = TaskStatus::Queued;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "task.lease_acquired" | "task.lease_recovered" => {
+                    if let Some(h) = str_field(d, "holder") {
+                        current_owner = Some(h.clone());
+                    }
+                    proxy_agent = None;
+                    stage = Some(TaskStage::Executing);
+                    status = TaskStatus::Running;
+                    active_lease = Some(TaskLease {
+                        run_id: str_field(d, "runId").unwrap_or_else(|| format!("run-{}", entry.seq)),
+                        holder: str_field(d, "holder")
+                            .or_else(|| current_owner.clone())
+                            .unwrap_or_else(|| "kernel".to_string()),
+                        pid: d.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        acquired_at: entry.ts.clone(),
+                        turn_count_at_start: turn_count,
+                    });
+                }
+                "task.lease_released" => {
+                    active_lease = None;
+                }
+                "task.queued" => {
+                    if status != TaskStatus::Succeeded && stage != Some(TaskStage::Closed) {
+                        status = TaskStatus::Queued;
+                        if stage.is_none() || stage == Some(TaskStage::Dispatching) {
+                            stage = Some(TaskStage::Dispatching);
+                        }
+                    }
+                }
+                "task.started" => {
+                    status = TaskStatus::Running;
+                    stage = Some(TaskStage::Executing);
+                    error = None;
+                    waiting_question = None;
+                }
+                "model.text" => {
+                    if let Some(t) = str_field(d, "text") {
+                        output.push_str(&t);
+                    }
+                    turn_count += 1;
+                }
+                "task.retry" => {
+                    retry_count = d.get("attempt").and_then(|v| v.as_u64()).unwrap_or(retry_count + 1);
+                }
+                "task.waiting" => {
+                    status = TaskStatus::Waiting;
+                    stage = Some(TaskStage::WaitingUser);
+                    waiting_question = str_field(d, "question");
+                    current_owner = Some("user".to_string());
+                    proxy_agent = str_field(d, "proxyAgent").or_else(|| creator_id.clone());
+                    active_lease = None;
+                }
+                "task.input" => {
+                    waiting_question = None;
+                    if current_owner.as_deref() == Some("user") {
+                        current_owner = agent_key.clone().or_else(|| proxy_agent.clone()).or_else(|| creator_id.clone());
+                        proxy_agent = None;
+                    }
+                }
+                "task.error" => {
+                    error = Some(TaskErrorInfo {
+                        code: str_field(d, "code").unwrap_or_else(|| "task.error".to_string()),
+                        message: str_field(d, "message").unwrap_or_else(|| "unknown error".to_string()),
+                        retryable: d.get("retryable").and_then(|v| v.as_bool()).unwrap_or(false),
+                    });
+                }
+                "checkpoint" => {
+                    active_lease = None;
+                    let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
+                    if let Ok(ckpt) = serde_json::from_value::<CheckpointData>(obj) {
+                        if ckpt.outcome == "rollback" {
+                            checkpoint = checkpoints.last().cloned();
+                        } else {
+                            resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
+                            checkpoints.push(ckpt.clone());
+                            checkpoint = Some(ckpt.clone());
+                            match ckpt.outcome.as_str() {
+                                "succeeded" => status = TaskStatus::Succeeded,
+                                "stopped" => status = TaskStatus::Stopped,
+                                "failed" => status = TaskStatus::Failed,
+                                "ready_for_review" => {
+                                    status = TaskStatus::ReadyForReview;
+                                    stage = Some(TaskStage::ReadyForReview);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                "task.closed" => {
+                    status = match str_field(d, "outcome").as_deref() {
+                        Some("failed") => TaskStatus::Failed,
+                        Some("stopped") => TaskStatus::Stopped,
+                        _ => TaskStatus::Succeeded,
+                    };
+                    stage = Some(TaskStage::Closed);
+                    closed_by = str_field(d, "closedBy").or_else(|| creator_id.clone());
+                    closed_at = Some(entry.ts.clone());
+                    if let Some(cb) = &closed_by {
+                        current_owner = Some(cb.clone());
+                    }
+                    proxy_agent = None;
+                    active_lease = None;
+                    waiting_question = None;
+                }
+                _ => {}
+            }
+        }
+
+        Some(TaskSnapshot {
+            task_id: task_id.to_string(),
+            title,
+            directive,
+            project_id,
+            parent_task_id,
+            creator_id,
+            manager_id,
+            current_owner,
+            proxy_agent,
+            owner_epoch,
+            stage,
+            resume_checkpoint_id,
+            active_lease,
+            participants: participant_map.into_values().collect(),
+            progress_note,
+            closed_by,
+            closed_at,
+            requires_creator_close,
+            subagent_role,
+            provider_id,
+            model_override,
+            depends_on,
+            write_scope,
+            images,
+            agent_key,
+            workspace_cwd,
+            status,
+            output,
+            turn_count,
+            retry_count,
+            created_at,
+            updated_at,
+            checkpoint,
+            checkpoints,
+            error,
+            waiting_question,
+        })
+    }
+
+    pub fn get_checkpoint_index_layers(&self, task_id: &str) -> Vec<CheckpointIndexLayer> {
+        self.replay(&self.checkpoint_index_path(task_id))
+            .into_iter()
+            .filter(|e| e.kind == "checkpoint.index")
+            .filter_map(|e| {
+                let obj = Value::Object(e.data.into_iter().collect());
+                serde_json::from_value::<CheckpointIndexLayer>(obj).ok()
+            })
+            .collect()
+    }
+
+    /// Hierarchical compression: every 100 unindexed checkpoints OR >=80% of context_window_tokens.
+    pub fn ensure_hierarchical_checkpoint_index(
+        &self,
+        task_id: &str,
+        estimated_context_tokens: usize,
+        context_window_tokens: usize,
+    ) -> Result<Vec<CheckpointIndexLayer>, KernelError> {
+        let Some(snap) = self.rebuild_task_snapshot(task_id) else {
+            return Ok(Vec::new());
+        };
+        let mut layers = self.get_checkpoint_index_layers(task_id);
+        if snap.checkpoints.is_empty() {
+            return Ok(layers);
+        }
+        let mut indexed: HashSet<String> = HashSet::new();
+        for l in &layers {
+            for cid in &l.checkpoint_ids {
+                indexed.insert(cid.clone());
+            }
+        }
+        let unindexed: Vec<&CheckpointData> = snap
+            .checkpoints
+            .iter()
+            .filter(|c| !indexed.contains(&c.checkpoint_id))
+            .collect();
+        let journal_path = self.journal_path(task_id).display().to_string();
+
+        let mut write_batch = |batch: &[&CheckpointData], trigger: IndexCompressionTrigger| -> Result<(), KernelError> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let first = batch[0];
+            let last = batch[batch.len() - 1];
+            let highlights: String = batch
+                .iter()
+                .take(6)
+                .map(|c| {
+                    let s = c.compressed.as_ref().map(|x| x.summary.as_str()).unwrap_or(c.summary.as_str());
+                    format!("[{}/{}] {}", c.checkpoint_id, c.outcome, s.chars().take(80).collect::<String>())
+                })
+                .collect::<Vec<_>>()
+                .join(" ; ");
+            let layer = CheckpointIndexLayer {
+                index_id: format!("idx-{}-{}", layers.len() + 1, &Uuid::new_v4().simple().to_string()[..6]),
+                created_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                trigger,
+                count: batch.len(),
+                from_checkpoint_id: first.checkpoint_id.clone(),
+                to_checkpoint_id: last.checkpoint_id.clone(),
+                checkpoint_ids: batch.iter().map(|c| c.checkpoint_id.clone()).collect(),
+                time_range: TimeRange {
+                    start: snap.created_at.clone(),
+                    end: snap.updated_at.clone(),
+                },
+                summary: format!(
+                    "按时间顺序归档 {} 轮 Checkpoint（{}..{}）：{}。原始记录位于 {}。",
+                    batch.len(),
+                    first.checkpoint_id,
+                    last.checkpoint_id,
+                    highlights,
+                    journal_path
+                ),
+                source_path: journal_path.clone(),
+            };
+            let Value::Object(map) = serde_json::to_value(&layer)? else {
+                return Ok(());
+            };
+            let btree: BTreeMap<String, Value> = map.into_iter().collect();
+            self.append(&self.checkpoint_index_path(task_id), "checkpoint.index", btree)?;
+            layers.push(layer);
+            Ok(())
+        };
+
+        let mut cursor = 0usize;
+        while unindexed.len().saturating_sub(cursor) >= 100 {
+            write_batch(&unindexed[cursor..cursor + 100], IndexCompressionTrigger::Checkpoint100)?;
+            cursor += 100;
+        }
+        let remaining = &unindexed[cursor..];
+        let threshold_80 = (context_window_tokens * 8) / 10;
+        if estimated_context_tokens >= threshold_80 && remaining.len() > 10 {
+            write_batch(&remaining[..remaining.len() - 10], IndexCompressionTrigger::Context80pct)?;
+        }
+        Ok(layers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerates_truncated_crash_line_and_enforces_cas_epoch() {
+        let dir = std::env::temp_dir().join(format!("ha-store-test-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let (_, snap) = store
+            .cas_task_transition("task-1", 0, "task.created", |_, _| {
+                let mut m = BTreeMap::new();
+                m.insert("title".into(), Value::String("demo".into()));
+                m.insert("directive".into(), Value::String("run demo".into()));
+                m.insert("currentOwner".into(), Value::String("proj:implicit".into()));
+                m
+            })
+            .unwrap();
+        assert_eq!(snap.owner_epoch, 1);
+
+        // Append a truncated crash line
+        let mut f = OpenOptions::new().append(true).open(store.journal_path("task-1")).unwrap();
+        write!(f, "{{\"seq\":2,\"kind\":\"broken").unwrap();
+
+        let rebuilt = store.rebuild_task_snapshot("task-1").unwrap();
+        assert_eq!(rebuilt.title, "demo");
+        assert_eq!(rebuilt.owner_epoch, 1);
+
+        // Stale epoch must fail with CasConflict
+        let err = store.cas_task_transition("task-1", 0, "task.updated", |_, _| BTreeMap::new()).unwrap_err();
+        assert!(matches!(err, KernelError::CasConflict { expected: 0, actual: 1, .. }));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compresses_100_checkpoints_into_hierarchical_index_layer() {
+        let dir = std::env::temp_dir().join(format!("ha-store-idx-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        store
+            .cas_task_transition("task-100", 0, "task.created", |_, _| {
+                let mut m = BTreeMap::new();
+                m.insert("title".into(), Value::String("long task".into()));
+                m.insert("directive".into(), Value::String("run 105 turns".into()));
+                m
+            })
+            .unwrap();
+        for i in 1..=105u64 {
+            let mut m = BTreeMap::new();
+            m.insert("checkpointId".into(), Value::String(format!("ckpt-{i}")));
+            m.insert("outcome".into(), Value::String("succeeded".into()));
+            m.insert("summary".into(), Value::String(format!("step {i}")));
+            m.insert("turnCount".into(), Value::from(i));
+            store.append(&store.journal_path("task-100"), "checkpoint", m).unwrap();
+        }
+        let layers = store.ensure_hierarchical_checkpoint_index("task-100", 1000, 262_144).unwrap();
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].count, 100);
+        assert_eq!(layers[0].trigger, IndexCompressionTrigger::Checkpoint100);
+        assert_eq!(layers[0].from_checkpoint_id, "ckpt-1");
+        assert_eq!(layers[0].to_checkpoint_id, "ckpt-100");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

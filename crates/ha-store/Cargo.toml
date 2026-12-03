@@ -1,0 +1,11 @@
+[package]
+name = "ha-store"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ha-types = { path = "../ha-types" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true

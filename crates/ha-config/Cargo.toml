@@ -1,0 +1,9 @@
+[package]
+name = "ha-config"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ha-types = { path = "../ha-types" }
+serde.workspace = true
+serde_json.workspace = true

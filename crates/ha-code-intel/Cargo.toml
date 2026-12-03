@@ -1,0 +1,16 @@
+[package]
+name = "ha-code-intel"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "ha_code_intel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "humanagent-code-intel"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+serde_json.workspace = true
