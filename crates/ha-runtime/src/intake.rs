@@ -55,7 +55,8 @@ impl KernelRuntime {
     }
 
     pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
-        self.store.replay(&self.chat_path(agent_key))
+        self.store
+            .replay_tail(&self.chat_path(agent_key), 80, 512 * 1024)
     }
 
     pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {

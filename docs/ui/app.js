@@ -1837,14 +1837,17 @@ async function refreshAll() {
     if (agent && !state.agentKey) state.agentKey = agent.key;
 
     const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
+    const isCeoAgent = !state.agentKey || state.agentKey.endsWith(':ceo');
     const [historyRes, liveRes, allTasksRes] = await Promise.all([
       fetch(historyUrl).then((r) => r.json()),
       fetch('/api/liveness').then((r) => r.json()),
-      fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] })),
+      isCeoAgent ? Promise.resolve(null) : fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] })),
     ]);
     state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
     state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
-    state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : (Array.isArray(allTasksRes) ? allTasksRes : []);
+    state.allTasks = isCeoAgent
+      ? state.tasks
+      : (Array.isArray(allTasksRes?.tasks) ? allTasksRes.tasks : (Array.isArray(allTasksRes) ? allTasksRes : []));
     state.sandboxMode = liveRes.sandboxMode || 'turbo';
     if (turboModeBtn) {
       const isTurbo = state.sandboxMode === 'turbo' || state.sandboxMode === 'unrestricted';

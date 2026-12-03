@@ -68,6 +68,111 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .with_state(state)
 }
 
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push_str("…(truncated)");
+    out
+}
+
+fn compact_checkpoint(mut ckpt: ha_types::CheckpointData) -> ha_types::CheckpointData {
+    ckpt.summary = truncate_chars(&ckpt.summary, 600);
+    // Internal resume payload is never needed in UI list projections.
+    ckpt.recovery_state = None;
+    if let Some(ref mut comp) = ckpt.compressed {
+        comp.summary = truncate_chars(&comp.summary, 600);
+        comp.purpose = comp.purpose.as_deref().map(|p| truncate_chars(p, 300));
+        comp.process = comp.process.as_deref().map(|p| truncate_chars(p, 600));
+        comp.result = comp.result.as_deref().map(|r| truncate_chars(r, 1_200));
+        comp.key_facts.truncate(6);
+        for f in &mut comp.key_facts {
+            *f = truncate_chars(f, 160);
+        }
+        comp.artifacts.truncate(6);
+        comp.file_changes.truncate(12);
+        for fc in &mut comp.file_changes {
+            fc.diff = fc.diff.as_deref().map(|d| truncate_chars(d, 800));
+        }
+    }
+    ckpt
+}
+
+fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
+    t.snapshot.directive = truncate_chars(&t.snapshot.directive, 600);
+    t.snapshot.output = truncate_chars(&t.snapshot.output, 1_200);
+    t.snapshot.images.clear();
+    // Keep only the single latest checkpoint in `checkpoint` and avoid duplicating it in `checkpoints`.
+    let latest_ckpt = t
+        .snapshot
+        .checkpoint
+        .take()
+        .or_else(|| t.snapshot.checkpoints.pop())
+        .map(compact_checkpoint);
+    t.snapshot.checkpoint = latest_ckpt;
+    t.snapshot.checkpoints.clear();
+    json!(t)
+}
+
+fn compact_debug_request(entry: &ha_types::JournalEntry, is_active: bool) -> Value {
+    if !is_active {
+        let d = &entry.data;
+        return json!({
+            "seq": entry.seq,
+            "ts": entry.ts,
+            "kind": entry.kind,
+            "data": {
+                "requestId": d.get("requestId"),
+                "taskId": d.get("taskId"),
+                "agentKey": d.get("agentKey"),
+                "phase": d.get("phase"),
+                "model": d.get("model"),
+                "userPreview": d.get("userPreview").and_then(|v| v.as_str()).map(|s| truncate_chars(s, 80)),
+                "response": {
+                    "usage": d.get("response").and_then(|r| r.get("usage")),
+                    "cacheHitRate": d.get("response").and_then(|r| r.get("cacheHitRate")),
+                }
+            }
+        });
+    }
+    truncate_json_strings(&json!(entry), 500)
+}
+
+fn truncate_json_strings(val: &Value, max_chars: usize) -> Value {
+    match val {
+        Value::String(s) => Value::String(truncate_chars(s, max_chars)),
+        Value::Array(arr) => {
+            let take_n = arr.len().min(8);
+            let skip = arr.len().saturating_sub(take_n);
+            Value::Array(
+                arr.iter()
+                    .skip(skip)
+                    .map(|v| truncate_json_strings(v, max_chars))
+                    .collect(),
+            )
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if k == "layers" && v.is_array() {
+                    let arr = v.as_array().unwrap();
+                    let compact: Vec<Value> = arr
+                        .iter()
+                        .take(5)
+                        .map(|item| truncate_json_strings(item, 300))
+                        .collect();
+                    out.insert(k.clone(), Value::Array(compact));
+                    continue;
+                }
+                out.insert(k.clone(), truncate_json_strings(v, max_chars));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
 async fn health(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -77,7 +182,11 @@ async fn health(State(st): State<AppState>) -> Json<Value> {
 }
 
 async fn liveness(State(st): State<AppState>) -> Json<Value> {
-    Json(st.runtime.runtime_status())
+    let mut v = st.runtime.runtime_status();
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("tasks");
+    }
+    Json(v)
 }
 
 async fn auth_session() -> Json<Value> {
@@ -85,7 +194,17 @@ async fn auth_session() -> Json<Value> {
 }
 
 async fn runtime_status(State(st): State<AppState>) -> Json<Value> {
-    Json(st.runtime.runtime_status())
+    let mut v = st.runtime.runtime_status();
+    if let Some(obj) = v.as_object_mut() {
+        let compact: Vec<Value> = st
+            .runtime
+            .list_tasks(None)
+            .into_iter()
+            .map(compact_projected_task)
+            .collect();
+        obj.insert("tasks".into(), Value::Array(compact));
+    }
+    Json(v)
 }
 
 #[derive(Deserialize)]
@@ -119,7 +238,13 @@ struct ListTasksQuery {
 }
 
 async fn list_tasks(State(st): State<AppState>, Query(q): Query<ListTasksQuery>) -> Json<Value> {
-    Json(json!({ "tasks": st.runtime.list_tasks(q.project_id.as_deref()) }))
+    let tasks: Vec<Value> = st
+        .runtime
+        .list_tasks(q.project_id.as_deref())
+        .into_iter()
+        .map(compact_projected_task)
+        .collect();
+    Json(json!({ "tasks": tasks }))
 }
 
 #[derive(Deserialize)]
@@ -185,9 +310,15 @@ async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>)
 }
 
 async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let mut entries = st.runtime.store.replay(&st.runtime.store.trace_path(&id));
+    let mut entries = st
+        .runtime
+        .store
+        .replay_tail(&st.runtime.store.trace_path(&id), 120, 1024 * 1024);
     if entries.is_empty() {
-        entries = st.runtime.store.replay(&st.runtime.store.journal_path(&id));
+        entries = st
+            .runtime
+            .store
+            .replay_tail(&st.runtime.store.journal_path(&id), 120, 1024 * 1024);
     }
     Json(json!({ "taskId": id, "trace": entries, "entries": entries }))
 }
@@ -228,13 +359,25 @@ async fn get_project_overview(State(st): State<AppState>, AxumPath(id): AxumPath
 }
 
 async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+    let tasks: Vec<Value> = st
+        .runtime
+        .list_tasks_for_agent(Some(&key))
+        .into_iter()
+        .map(compact_projected_task)
+        .collect();
+    let approvals: Vec<Value> = st
+        .runtime
+        .list_pending_approvals_for_agent(Some(&key))
+        .into_iter()
+        .map(compact_projected_task)
+        .collect();
     Json(json!({
         "agentKey": key,
         "board": [],
         "tickets": [],
         "inbox": [],
-        "tasks": st.runtime.list_tasks_for_agent(Some(&key)),
-        "approvals": st.runtime.list_pending_approvals_for_agent(Some(&key)),
+        "tasks": tasks,
+        "approvals": approvals,
     }))
 }
 
@@ -276,23 +419,16 @@ async fn get_agent_debug_context(
         .map(|t| t.snapshot.checkpoints.clone())
         .unwrap_or_default();
     let ckpt_count = ckpts.len();
-    let debug_entries = st
-        .runtime
-        .store
-        .replay(&st.runtime.agent_debug_trace_path(&key));
-    let recent_reqs: Vec<_> = debug_entries
-        .into_iter()
-        .rev()
-        .take(30)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let recent_reqs_raw = st.runtime.store.replay_tail(
+        &st.runtime.agent_debug_trace_path(&key),
+        8,
+        2 * 1024 * 1024,
+    );
     let sys_tokens = 256usize;
     let role_tokens = (role_prompt.len() / 4).max(32);
     let tools_tokens = tools.len() * 48;
     let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
-    let live_turn_tokens = recent_reqs
+    let live_turn_tokens = recent_reqs_raw
         .last()
         .and_then(|r| r.data.get("response"))
         .and_then(|resp| resp.get("usage"))
@@ -300,6 +436,22 @@ async fn get_agent_debug_context(
         .and_then(|v| v.as_u64())
         .map(|v| v as usize)
         .unwrap_or(0);
+    let last_idx = recent_reqs_raw.len().saturating_sub(1);
+    let recent_reqs: Vec<Value> = recent_reqs_raw
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| compact_debug_request(entry, i == last_idx))
+        .collect();
+    let compact_ckpts: Vec<_> = ckpts
+        .iter()
+        .rev()
+        .take(3)
+        .cloned()
+        .map(compact_checkpoint)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let window_tokens = st.runtime.config.context_window_tokens.max(1);
     let used_tokens = if live_turn_tokens > 0 {
         live_turn_tokens
@@ -339,7 +491,7 @@ async fn get_agent_debug_context(
                 "checkpointsTotalTokens": ckpt_tokens,
                 "liveTurnTokens": live_turn_tokens,
             },
-            "checkpoints": ckpts,
+            "checkpoints": compact_ckpts,
             "failedAttempts": [],
             "liveTurn": [],
         }
@@ -461,9 +613,12 @@ async fn get_approvals(
     State(st): State<AppState>,
     Query(q): Query<ApprovalsQuery>,
 ) -> Json<Value> {
-    let approvals = st
+    let approvals: Vec<Value> = st
         .runtime
-        .list_pending_approvals_for_agent(q.agent_key.as_deref());
+        .list_pending_approvals_for_agent(q.agent_key.as_deref())
+        .into_iter()
+        .map(compact_projected_task)
+        .collect();
     Json(json!({ "approvals": approvals }))
 }
 
@@ -534,13 +689,18 @@ struct ChatHistoryQuery {
 }
 
 async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHistoryQuery>) -> Json<Value> {
-    let messages = st.runtime.read_chat_history(q.agent_key.as_deref());
+    let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
+    let start = raw_msgs.len().saturating_sub(60);
+    let messages: Vec<Value> = raw_msgs[start..]
+        .iter()
+        .map(|m| truncate_json_strings(&json!(m), 4_000))
+        .collect();
     let tasks: Vec<Value> = st
         .runtime
         .list_tasks_for_agent(q.agent_key.as_deref())
         .into_iter()
         .map(|t| {
-            let mut v = json!(t);
+            let mut v = compact_projected_task(t);
             v["steps"] = json!([]);
             v
         })

@@ -82,6 +82,48 @@ impl JsonlStore {
         entries
     }
 
+    /// O(1)-memory tail reader: seeks to the last `max_tail_bytes` of large JSONL files
+    /// so reading a 500MB+ trace file never loads the entire file into RAM.
+    pub fn replay_tail(
+        &self,
+        file_path: &Path,
+        max_entries: usize,
+        max_tail_bytes: u64,
+    ) -> Vec<JournalEntry> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = fs::File::open(file_path) else {
+            return Vec::new();
+        };
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let skip_first_partial = file_len > max_tail_bytes;
+        if skip_first_partial {
+            let _ = file.seek(SeekFrom::Start(file_len - max_tail_bytes));
+        }
+        let mut buf = Vec::with_capacity(file_len.min(max_tail_bytes) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        let raw = String::from_utf8_lossy(&buf);
+        let mut lines = raw.lines();
+        if skip_first_partial {
+            let _ = lines.next();
+        }
+        let mut ring = std::collections::VecDeque::with_capacity(max_entries.min(256));
+        for line in lines {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = serde_json::from_str::<JournalEntry>(trimmed) {
+                if ring.len() >= max_entries {
+                    ring.pop_front();
+                }
+                ring.push_back(entry);
+            }
+        }
+        ring.into_iter().collect()
+    }
+
     pub fn append(
         &self,
         file_path: &Path,
@@ -91,8 +133,8 @@ impl JsonlStore {
         if let Some(parent) = file_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let existing = self.replay(file_path);
-        let next_seq = existing.last().map(|e| e.seq + 1).unwrap_or(1);
+        let tail = self.replay_tail(file_path, 1, 64 * 1024);
+        let next_seq = tail.last().map(|e| e.seq + 1).unwrap_or(1);
         let entry = JournalEntry {
             seq: next_seq,
             ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
