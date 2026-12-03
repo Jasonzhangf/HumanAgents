@@ -9,8 +9,8 @@ use ha_operators::tool_ops::{run_tool_operator, ToolContext};
 use ha_store::JsonlStore;
 use ha_types::{
     AgentRuntimeStatus, CompressedCheckpoint, ImageAttachment, KernelError, MessageRole,
-    ModelEvent, ModelMessage, ModelRequest, ProjectConcurrencyConfig, TaskSnapshot, TaskStage,
-    TaskStatus, ToolCall,
+    ModelEvent, ModelMessage, ModelRequest, ProjectConcurrencyConfig, SandboxMode, TaskSnapshot,
+    TaskStage, TaskStatus, ToolCall,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -30,12 +30,72 @@ pub struct ProjectedTask {
     pub semantic_stage: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentNode {
+    pub key: String,
+    pub role: String,
+    pub name: String,
+    pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_status: Option<AgentRuntimeStatus>,
+    pub report_channel: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectNode {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default = "default_true_bool")]
+    pub high_concurrency: bool,
+    #[serde(default = "default_proj_max")]
+    pub max_concurrency: usize,
+    #[serde(default)]
+    pub todos: Vec<String>,
+    #[serde(default)]
+    pub tickets: Vec<String>,
+    #[serde(default)]
+    pub bugs: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<AgentNode>,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+fn default_proj_max() -> usize {
+    8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceNode {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub projects: Vec<ProjectNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRegistry {
+    #[serde(default)]
+    pub global_projects: Vec<ProjectNode>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceNode>,
+}
+
 struct RuntimeState {
     tasks: HashMap<String, TaskSnapshot>,
     active: HashSet<String>,
     queue: VecDeque<String>,
     abort_txs: HashMap<String, watch::Sender<bool>>,
     project_overrides: HashMap<String, ProjectConcurrencyConfig>,
+    workspaces: WorkspaceRegistry,
+    sandbox_mode: SandboxMode,
 }
 
 pub struct KernelRuntime {
@@ -51,6 +111,8 @@ impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
         let store = JsonlStore::new(&config.data_root);
         let (event_tx, _) = broadcast::channel(512);
+        let workspaces = load_or_init_workspaces(&config);
+        let sandbox_mode = config.sandbox.mode;
         let runtime = Arc::new(Self {
             config,
             store,
@@ -61,12 +123,231 @@ impl KernelRuntime {
                 queue: VecDeque::new(),
                 abort_txs: HashMap::new(),
                 project_overrides: HashMap::new(),
+                workspaces,
+                sandbox_mode,
             }),
             event_tx,
             started_at: Instant::now(),
         });
         runtime.load_and_recover(skip_recovery);
         runtime
+    }
+
+    pub fn list_workspaces(&self) -> WorkspaceRegistry {
+        let mut reg = self.state.read().unwrap().workspaces.clone();
+        let active_count = self.state.read().unwrap().active.len();
+        for p in &mut reg.global_projects {
+            for a in &mut p.agents {
+                a.runtime_status = Some(if !a.live {
+                    AgentRuntimeStatus::Offline
+                } else if active_count > 0 && a.role == "implicit" {
+                    AgentRuntimeStatus::Busy
+                } else {
+                    AgentRuntimeStatus::Idle
+                });
+            }
+        }
+        for w in &mut reg.workspaces {
+            for p in &mut w.projects {
+                for a in &mut p.agents {
+                    a.runtime_status = Some(if !a.live {
+                        AgentRuntimeStatus::Offline
+                    } else {
+                        AgentRuntimeStatus::Idle
+                    });
+                }
+            }
+        }
+        reg
+    }
+
+    pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
+        let ws_id = format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let ws = WorkspaceNode {
+            id: ws_id,
+            name: name.to_string(),
+            cwd: cwd.to_string(),
+            projects: vec![make_project(&proj_id, &format!("{name} 项目"), cwd, false)],
+        };
+        let mut st = self.state.write().unwrap();
+        st.workspaces.workspaces.push(ws.clone());
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        ws
+    }
+
+    pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
+        let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let mut st = self.state.write().unwrap();
+        if ws_id == "global" {
+            let p = make_project(&proj_id, name, &self.config.data_root.display().to_string(), true);
+            st.workspaces.global_projects.push(p.clone());
+            save_workspaces(&self.config.data_root, &st.workspaces);
+            return Ok(p);
+        }
+        let ws = st
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == ws_id)
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let p = make_project(&proj_id, name, &ws.cwd, false);
+        ws.projects.push(p.clone());
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(p)
+    }
+
+    pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
+        let mut st = self.state.write().unwrap();
+        let mut changed = false;
+        {
+            let ws = &mut st.workspaces;
+            for p in ws
+                .global_projects
+                .iter_mut()
+                .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
+            {
+                if let Some(a) = p.agents.iter_mut().find(|a| a.key == agent_key) {
+                    a.live = live;
+                    a.runtime_status = Some(if live { AgentRuntimeStatus::Idle } else { AgentRuntimeStatus::Offline });
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            save_workspaces(&self.config.data_root, &st.workspaces);
+        }
+        changed
+    }
+
+    pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
+        let mut st = self.state.write().unwrap();
+        st.sandbox_mode = mode;
+        mode
+    }
+
+    fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {
+        let key = agent_key.unwrap_or("gp-mvp:ceo");
+        let safe: String = key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
+            .collect();
+        self.config.data_root.join("chat").join(format!("{safe}.jsonl"))
+    }
+
+    pub fn append_chat(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+    ) {
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String(role.to_string()));
+        m.insert("content".into(), Value::String(content.to_string()));
+        if let Some(tid) = task_id {
+            m.insert("taskId".into(), Value::String(tid.to_string()));
+        }
+        if !images.is_empty() {
+            if let Ok(v) = serde_json::to_value(images) {
+                m.insert("images".into(), v);
+            }
+        }
+        let _ = self.store.append(&self.chat_path(agent_key), "chat.message", m);
+        self.broadcast_update("chat.message", json!({ "role": role, "agentKey": agent_key, "taskId": task_id }));
+    }
+
+    pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
+        self.store.replay(&self.chat_path(agent_key))
+    }
+
+    pub async fn receive_chat(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+    ) -> Result<Value, KernelError> {
+        let eff_agent = agent_key.unwrap_or("gp-mvp:ceo");
+        // Check if answering a waiting task
+        let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
+            self.list_tasks(None)
+                .into_iter()
+                .find(|t| t.snapshot.status == TaskStatus::Waiting)
+                .map(|t| t.snapshot.task_id)
+        });
+        if let Some(wtid) = waiting_tid {
+            if self.get_task(&wtid).map(|t| t.snapshot.status == TaskStatus::Waiting).unwrap_or(false) {
+                self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);
+                if self.config.provider_mode == "fake" {
+                    let summary = format!("已根据补充信息完成任务：{text}");
+                    let mut inp = BTreeMap::new();
+                    inp.insert("text".into(), Value::String(text.to_string()));
+                    let _ = self.store.append(&self.store.journal_path(&wtid), "task.input", inp);
+                    let _ = commit_checkpoint(
+                        &self.store,
+                        &wtid,
+                        CommitCheckpointInput {
+                            outcome: "succeeded".into(),
+                            summary: summary.clone(),
+                            turn_count: 2,
+                            compressed: Some(CompressedCheckpoint {
+                                summary: summary.clone(),
+                                purpose: Some("补充确认".into()),
+                                process: Some("收到用户补充后继续执行".into()),
+                                result: Some(summary.clone()),
+                                key_facts: Vec::new(),
+                                artifacts: Vec::new(),
+                            }),
+                            recovery_state: None,
+                        },
+                    );
+                    let _ = task_close_op(&self.store, &wtid, "admin", &[], "succeeded", Some(&summary));
+                    if let Some(r) = self.store.rebuild_task_snapshot(&wtid) {
+                        self.state.write().unwrap().tasks.insert(wtid.clone(), r);
+                    }
+                    self.broadcast_update("task.updated", json!({ "taskId": wtid }));
+                    let t = self.get_task(&wtid).unwrap();
+                    return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
+                }
+                let t = self.steer_task(&wtid, text, images).await?;
+                return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
+            }
+        }
+
+        self.append_chat("user", text, Some(eff_agent), task_id, &images);
+
+        if self.config.provider_mode == "fake" {
+            let is_simple_qa = (text.contains('?') || text.contains('？'))
+                && !text.contains("[retry]")
+                && !text.contains("[ask]");
+            if is_simple_qa {
+                let ans = format!("已直接回答：{text}");
+                self.append_chat("assistant", &ans, Some(eff_agent), None, &[]);
+                return Ok(json!({ "decision": { "kind": "answer", "answer": ans } }));
+            }
+        }
+
+        if let Some(tid) = task_id {
+            if self.get_task(tid).is_some() {
+                let t = self.steer_task(tid, text, images).await?;
+                return Ok(json!({ "decision": { "kind": "steered", "taskId": tid }, "task": t }));
+            }
+        }
+
+        let created = self.create_task(
+            TaskCreateInput {
+                title: text.chars().take(60).collect(),
+                directive: text.to_string(),
+                agent_key: Some(eff_agent.to_string()),
+                images,
+                ..Default::default()
+            },
+            true,
+        )?;
+        Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
@@ -437,26 +718,46 @@ impl KernelRuntime {
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
         if self.config.provider_mode == "fake" {
-            let summary = format!("已完成指令：{}", snap.directive);
-            let _ = commit_checkpoint(
-                &self.store,
-                task_id,
-                CommitCheckpointInput {
-                    outcome: "succeeded".into(),
-                    summary: summary.clone(),
-                    turn_count: snap.turn_count + 1,
-                    compressed: Some(CompressedCheckpoint {
+            if snap.directive.contains("[ask]") {
+                let mut m = BTreeMap::new();
+                m.insert("question".into(), Value::String("请确认输出格式".into()));
+                m.insert("proxyAgent".into(), Value::String(holder.clone()));
+                let _ = self.store.append(&self.store.journal_path(task_id), "task.waiting", m);
+            } else {
+                if snap.directive.contains("[retry]") {
+                    for attempt in 1..=2u64 {
+                        let mut rm = BTreeMap::new();
+                        rm.insert("attempt".into(), Value::from(attempt));
+                        rm.insert("delayMs".into(), Value::from(10u64));
+                        rm.insert("error".into(), Value::String("transient 429".into()));
+                        let _ = self.store.append(&self.store.journal_path(task_id), "task.retry", rm);
+                    }
+                }
+                let summary = format!("已完成指令：{}", snap.directive);
+                let _ = commit_checkpoint(
+                    &self.store,
+                    task_id,
+                    CommitCheckpointInput {
+                        outcome: "succeeded".into(),
                         summary: summary.clone(),
-                        purpose: Some(snap.title.clone()),
-                        process: Some("rust-fake-provider".into()),
-                        result: Some(summary.clone()),
-                        key_facts: Vec::new(),
-                        artifacts: Vec::new(),
-                    }),
-                    recovery_state: None,
-                },
-            );
-            let _ = task_close_op(&self.store, task_id, "admin", &[], "succeeded", Some(&summary));
+                        turn_count: snap.turn_count + 1,
+                        compressed: Some(CompressedCheckpoint {
+                            summary: summary.clone(),
+                            purpose: Some(snap.title.clone()),
+                            process: Some(if snap.directive.contains("[retry]") {
+                                "已自动退避重试 2 次并完成".into()
+                            } else {
+                                "rust-fake-provider".into()
+                            }),
+                            result: Some(summary.clone()),
+                            key_facts: Vec::new(),
+                            artifacts: Vec::new(),
+                        }),
+                        recovery_state: None,
+                    },
+                );
+                let _ = task_close_op(&self.store, task_id, "admin", &[], "succeeded", Some(&summary));
+            }
         } else {
             let mut messages = vec![
                 ModelMessage {
@@ -646,6 +947,86 @@ impl KernelRuntime {
             },
             "contextWindowTokens": self.config.context_window_tokens,
         })
+    }
+}
+
+fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
+    let agents = if is_global {
+        vec![AgentNode {
+            key: format!("{id}:ceo"),
+            role: "ceo".into(),
+            name: "CEO".into(),
+            live: true,
+            runtime_status: Some(AgentRuntimeStatus::Idle),
+            report_channel: "全局控制台".into(),
+        }]
+    } else {
+        vec![
+            AgentNode {
+                key: format!("{id}:explicit"),
+                role: "explicit".into(),
+                name: "显式 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                report_channel: "工作区主会话".into(),
+            },
+            AgentNode {
+                key: format!("{id}:implicit"),
+                role: "implicit".into(),
+                name: "隐式 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                report_channel: "内部执行队列".into(),
+            },
+            AgentNode {
+                key: format!("{id}:memory"),
+                role: "memory".into(),
+                name: "记忆 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                report_channel: "独立记忆通道".into(),
+            },
+        ]
+    };
+    ProjectNode {
+        id: id.into(),
+        name: name.into(),
+        cwd: cwd.into(),
+        high_concurrency: true,
+        max_concurrency: 8,
+        todos: vec!["待拆解".into()],
+        tickets: vec!["待建档".into()],
+        bugs: vec!["暂无".into()],
+        agents,
+    }
+}
+
+fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
+    let path = cfg.data_root.join("workspaces.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
+            if !reg.global_projects.is_empty() {
+                return reg;
+            }
+        }
+    }
+    let reg = WorkspaceRegistry {
+        global_projects: vec![make_project(
+            "gp-mvp",
+            "全局 MVP 总控",
+            &cfg.data_root.display().to_string(),
+            true,
+        )],
+        workspaces: Vec::new(),
+    };
+    save_workspaces(&cfg.data_root, &reg);
+    reg
+}
+
+fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
+    let _ = std::fs::create_dir_all(data_root);
+    if let Ok(json) = serde_json::to_string_pretty(reg) {
+        let _ = std::fs::write(data_root.join("workspaces.json"), json);
     }
 }
 

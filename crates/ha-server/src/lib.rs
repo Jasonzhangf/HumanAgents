@@ -29,17 +29,29 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/liveness", get(liveness))
         .route("/api/auth/session", get(auth_session))
         .route("/api/runtime/status", get(runtime_status))
+        .route("/api/runtime/mode", post(set_runtime_mode))
         .route("/api/dashboard", get(runtime_status))
         .route("/api/scope/status", get(scope_status))
         .route("/api/events", get(sse_events))
+        .route("/api/workspaces", get(get_workspaces).post(post_workspace))
+        .route("/api/workspaces/{id}/projects", post(post_workspace_project))
+        .route("/api/projects/{id}/overview", get(get_project_overview))
+        .route("/api/projects/{id}/concurrency", post(set_project_concurrency))
+        .route("/api/agents/{key}/state", get(get_agent_state))
+        .route("/api/agents/{key}/debug-context", get(get_agent_debug_context))
+        .route("/api/agents/{key}/runtime", post(post_agent_runtime))
+        .route("/api/memory/pending", get(get_memory_pending))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route("/api/tasks/{id}", get(get_task))
         .route("/api/tasks/{id}/stop", post(stop_task))
+        .route("/api/tasks/{id}/resume", post(resume_task))
+        .route("/api/tasks/{id}/start", post(resume_task))
         .route("/api/tasks/{id}/steer", post(steer_task))
         .route("/api/tasks/{id}/checkpoints", get(get_checkpoints))
         .route("/api/tasks/{id}/journal", get(get_journal))
-        .route("/api/projects/{id}/concurrency", post(set_project_concurrency))
+        .route("/api/tasks/{id}/trace", get(get_trace))
         .route("/api/chat", post(post_chat))
+        .route("/api/chat/history", get(get_chat_history))
         .route("/", get(serve_index))
         .route("/app.js", get(serve_app_js))
         .route("/styles.css", get(serve_styles_css))
@@ -143,9 +155,153 @@ async fn create_task(
 
 async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     match st.runtime.get_task(&id) {
-        Some(t) => Json(json!(t)).into_response(),
+        Some(t) => {
+            let journal = st.runtime.store.replay(&st.runtime.store.journal_path(&id));
+            let trace = st.runtime.store.replay(&st.runtime.store.trace_path(&id));
+            Json(json!({ "task": t, "journal": journal, "trace": trace })).into_response()
+        }
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
     }
+}
+
+async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match st.runtime.enqueue(&id) {
+        Ok(()) => match st.runtime.get_task(&id) {
+            Some(t) => Json(json!(t)).into_response(),
+            None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
+        },
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    let mut entries = st.runtime.store.replay(&st.runtime.store.trace_path(&id));
+    if entries.is_empty() {
+        entries = st.runtime.store.replay(&st.runtime.store.journal_path(&id));
+    }
+    Json(json!({ "taskId": id, "trace": entries, "entries": entries }))
+}
+
+async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.runtime.list_workspaces()))
+}
+
+#[derive(Deserialize)]
+struct CreateWorkspaceBody {
+    name: String,
+    cwd: String,
+}
+
+async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateWorkspaceBody>) -> Json<Value> {
+    let ws = st.runtime.create_workspace(&body.name, &body.cwd);
+    Json(json!({ "workspace": ws }))
+}
+
+#[derive(Deserialize)]
+struct CreateProjectBody {
+    name: String,
+}
+
+async fn post_workspace_project(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<CreateProjectBody>,
+) -> Response {
+    match st.runtime.create_project(&id, &body.name) {
+        Ok(p) => Json(json!(p)).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+async fn get_project_overview(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    Json(st.runtime.scope_status(&format!("{id}:explicit"), Some(&id)))
+}
+
+async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+    Json(json!({
+        "agentKey": key,
+        "board": [],
+        "tickets": [],
+        "inbox": [],
+        "tasks": st.runtime.list_tasks(None),
+    }))
+}
+
+async fn get_agent_debug_context(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+    let tasks = st.runtime.list_tasks(None);
+    let latest = tasks.first();
+    let ckpt_count = latest.map(|t| t.snapshot.checkpoints.len()).unwrap_or(0);
+    let task_layers = json!([
+        { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
+        { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": 96, "summary": format!("agent={key}"), "content": format!("Role context for {key}") },
+        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": 128, "summary": "scope.status, code.query, file.*, shell", "content": "Built-in Rust tools" },
+        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": 64, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
+        { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
+    ]);
+    Json(json!({
+        "agentKey": key,
+        "requests": [],
+        "taskLayers": task_layers,
+        "view": {
+            "contextBudget": {
+                "windowTokens": st.runtime.config.context_window_tokens,
+                "usedTokens": 0,
+                "usedPercent": 0,
+            },
+            "checkpoints": [],
+            "liveTurn": [],
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+struct AgentRuntimeBody {
+    action: Option<String>,
+}
+
+async fn post_agent_runtime(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<AgentRuntimeBody>,
+) -> Json<Value> {
+    let live = body.action.as_deref() != Some("sleep");
+    let ok = st.runtime.set_agent_live(&key, live);
+    Json(json!({ "ok": ok, "agentKey": key, "live": live }))
+}
+
+#[derive(Deserialize)]
+struct ModeBody {
+    mode: ha_types::SandboxMode,
+}
+
+async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeBody>) -> Json<Value> {
+    let mode = st.runtime.set_sandbox_mode(body.mode);
+    Json(json!({ "ok": true, "sandboxMode": mode }))
+}
+
+async fn get_memory_pending() -> Json<Value> {
+    Json(json!({ "items": [], "grouped": [] }))
+}
+
+#[derive(Deserialize)]
+struct ChatHistoryQuery {
+    #[serde(rename = "agentKey")]
+    agent_key: Option<String>,
+}
+
+async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHistoryQuery>) -> Json<Value> {
+    let messages = st.runtime.read_chat_history(q.agent_key.as_deref());
+    let tasks: Vec<Value> = st
+        .runtime
+        .list_tasks(None)
+        .into_iter()
+        .map(|t| {
+            let mut v = json!(t);
+            v["steps"] = json!([]);
+            v
+        })
+        .collect();
+    Json(json!({ "messages": messages, "tasks": tasks }))
 }
 
 #[derive(Deserialize, Default)]
@@ -246,22 +402,12 @@ async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -> Re
     if text.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "input or images is required" }))).into_response();
     }
-    if let Some(tid) = body.task_id.as_deref() {
-        if let Ok(t) = st.runtime.steer_task(tid, &text, body.images.clone()).await {
-            return Json(json!({ "decision": { "kind": "steered", "taskId": tid }, "task": t })).into_response();
-        }
-    }
-    match st.runtime.create_task(
-        ha_operators::task_ops::TaskCreateInput {
-            title: text.chars().take(60).collect(),
-            directive: text,
-            agent_key: body.agent_key,
-            images: body.images,
-            ..Default::default()
-        },
-        true,
-    ) {
-        Ok(t) => Json(json!({ "decision": { "kind": "dispatch" }, "task": t })).into_response(),
+    match st
+        .runtime
+        .receive_chat(&text, body.agent_key.as_deref(), body.task_id.as_deref(), body.images)
+        .await
+    {
+        Ok(val) => Json(val).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }
@@ -336,7 +482,7 @@ mod tests {
 
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         let fetched: Value = client.get(format!("{base}/api/tasks/{tid}")).send().await.unwrap().json().await.unwrap();
-        assert_eq!(fetched["status"], "succeeded");
+        assert_eq!(fetched["task"]["status"], "succeeded");
 
         handle.abort();
         let _ = fs::remove_dir_all(&dir);

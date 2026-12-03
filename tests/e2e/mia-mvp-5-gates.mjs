@@ -8,17 +8,29 @@ const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/ind
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'ha-mia-data-'));
 const workspaceRoot = mkdtempSync(join(tmpdir(), 'ha-mia-ws-'));
+const customBin = process.env.HUMANAGENT_BIN;
 const cliPath = join(process.cwd(), 'dist', 'app', 'app', 'src', 'cli.js');
+const spawnCmd = customBin || process.execPath;
+const spawnArgs = customBin
+  ? [
+      'serve',
+      '--provider', 'fake',
+      '--data-root', dataRoot,
+      '--workspace', workspaceRoot,
+      '--ui-root', join(process.cwd(), 'docs', 'ui'),
+      '--port', '0',
+    ]
+  : [
+      cliPath,
+      'serve',
+      '--provider', 'fake',
+      '--data-root', dataRoot,
+      '--workspace', workspaceRoot,
+      '--ui-root', join(process.cwd(), 'docs', 'ui'),
+      '--port', '0',
+    ];
 
-const serve = spawn(process.execPath, [
-  cliPath,
-  'serve',
-  '--provider', 'fake',
-  '--data-root', dataRoot,
-  '--workspace', workspaceRoot,
-  '--ui-root', join(process.cwd(), 'docs', 'ui'),
-  '--port', '0',
-], { stdio: ['ignore', 'pipe', 'pipe'] });
+const serve = spawn(spawnCmd, spawnArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
 
 let stdout = '';
 let stderr = '';
