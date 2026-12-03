@@ -505,6 +505,15 @@ function renderChat(agent) {
   const historyTasks = focusedTask
     ? []
     : visibleTasks.filter((t) => !isLiveTaskStatus(t.status));
+  let latestHistoryTaskId = null;
+  let latestHistoryTs = -1;
+  for (const ht of historyTasks) {
+    const ts = Date.parse(ht.updatedAt || ht.createdAt || '') || 0;
+    if (ts >= latestHistoryTs) {
+      latestHistoryTs = ts;
+      latestHistoryTaskId = ht.taskId;
+    }
+  }
   const timeline = [
     ...visibleMessages.map((m, idx) => {
       let sortMs = Date.parse(m.ts || '') || 0;
@@ -529,7 +538,7 @@ function renderChat(agent) {
       kind: 'task',
       sortMs: Date.parse(t.createdAt || '') || 0,
       order: idx,
-      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId)),
+      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: Boolean(focusedTask) }),
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
@@ -547,7 +556,7 @@ function renderChat(agent) {
         </div>
         <div class="archive-search-results" data-archive-results="session"></div>
         ${historyTasks.length > 0
-          ? `<div class="history-tier-list">${historyTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId))).join('')}</div>`
+          ? `<div class="history-tier-list">${historyTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: t.taskId === latestHistoryTaskId })).join('')}</div>`
           : '<div class="muted" style="font-size:11.5px;">暂无未归档的历史记录</div>'}
       </section>`
     : '';
@@ -766,50 +775,74 @@ function renderEditedFilesCard(checkpoints) {
   `;
 }
 
-function renderCheckpointTree(t) {
+function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
+  const openLevel2 = Boolean(opts.openLevel2);
+  const extraMeta = opts.extraMeta || '';
+  const comp = c.compressed || {};
+  const titleRaw = String(c.title || comp.purpose || c.summary || '检查点').replace(/\s+/g, ' ').trim();
+  const title50 = titleRaw.length > 50 ? `${titleRaw.slice(0, 49)}…` : titleRaw;
+  const tsLabel = c.createdAt ? String(c.createdAt).slice(0, 16).replace('T', ' ') : '';
+  const summaryText = String(c.summary || comp.summary || comp.result || '').trim();
+  const purposeText = String(comp.purpose || '').replace(/\s+/g, ' ').trim();
+  const processRaw = String(comp.process || '').trim();
+  const processBrief = processRaw.length > 140 ? `${processRaw.replace(/\s+/g, ' ').slice(0, 139)}…` : processRaw.replace(/\s+/g, ' ');
+  const detailBase = String(c.detail || comp.result || summaryText || '').trim();
+  const detailBlocks = [];
+  if (detailBase) detailBlocks.push(detailBase);
+  if (processRaw && processRaw.length > 140 && !detailBase.includes(processRaw.slice(0, 40))) {
+    detailBlocks.push(`### 执行过程详情\n${processRaw}`);
+  }
+  const detailFullMd = detailBlocks.join('\n\n');
+  const editedFilesHtml = renderEditedFilesCard([c]);
+  const editBtn = `<button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">编辑</button>`;
+  const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
+  return `
+    <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(taskId)}">
+      <details class="ckpt-3layer"${openLevel2 ? ' open' : ''}>
+        <summary class="ckpt-node-head">
+          <span class="ckpt-title-50" title="${esc(titleRaw)}">${esc(title50)}</span>
+          <span class="ckpt-head-right">
+            ${tsLabel ? `<span class="muted" style="font-size:10.5px;">${esc(tsLabel)}</span>` : ''}
+            ${extraMeta}
+            ${editBtn}${removeCkptBtn}
+          </span>
+        </summary>
+        <div class="ckpt-layer-summary">
+          ${purposeText ? `<div class="ckpt-field"><span class="ckpt-field-label">目标</span><span>${esc(purposeText.length > 140 ? `${purposeText.slice(0, 139)}…` : purposeText)}</span></div>` : ''}
+          ${processBrief ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span><span>${esc(processBrief)}</span></div>` : ''}
+          <div class="ckpt-field"><span class="ckpt-field-label">总结</span><div class="md-body" style="flex:1;min-width:0;">${renderMarkdown(summaryText || '已完成')}</div></div>
+          ${(detailFullMd || editedFilesHtml) ? `
+            <details class="debug-ckpt-detail" style="margin-top:4px;">
+              <summary>查看详情（第 3 层）</summary>
+              ${detailFullMd ? `<div class="md-body debug-ckpt-md">${renderMarkdown(detailFullMd)}</div>` : ''}
+              ${editedFilesHtml}
+            </details>
+          ` : ''}
+        </div>
+        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+          <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
+          <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(summaryText)}</textarea>
+          <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailBase)}</textarea>
+          <div style="display:flex;gap:6px;"><button type="submit" class="send-btn">保存修改</button><button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">取消</button></div>
+        </form>
+      </details>
+    </div>
+  `;
+}
+
+function renderCheckpointTree(t, expandLatestSummary = false) {
   const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
     ? t.checkpoints
     : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
   const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
   if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
   const renderedFailIds = new Set();
-  const nodesHtml = checkpoints.map((c) => {
-    const comp = c.compressed || {};
-    const titleRaw = (c.title || comp.purpose || c.summary || '检查点').replace(/\s+/g, ' ').trim();
-    const title50 = titleRaw.length > 50 ? `${titleRaw.slice(0, 49)}…` : titleRaw;
-    const tsLabel = c.createdAt ? c.createdAt.slice(0, 16).replace('T', ' ') : '';
-    const detailText = c.detail || comp.result || c.summary || '';
-    const editBtn = `<button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">编辑</button>`;
-    const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(t.taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
+  const nodesHtml = checkpoints.map((c, idx) => {
+    const isLast = idx === checkpoints.length - 1;
     const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
     for (const b of branches) renderedFailIds.add(b.checkpointId);
     const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
-    return `
-      <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(t.taskId)}">
-        <details class="ckpt-3layer">
-          <summary class="ckpt-node-head">
-            <span class="ckpt-title-50" title="${esc(titleRaw)}">${esc(title50)}</span>
-            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
-              ${tsLabel ? `<span class="muted" style="font-size:10.5px;">${esc(tsLabel)}</span>` : ''}
-              ${editBtn}${removeCkptBtn}
-            </span>
-          </summary>
-          <div class="ckpt-layer-summary" style="margin-top:6px;">
-            ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目标</span>${renderExpandableMd(comp.purpose, 140)}</div>` : ''}
-            ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${renderExpandableMd(comp.process, 140)}</div>` : ''}
-            <div class="ckpt-field"><span class="ckpt-field-label">总结</span>${renderExpandableMd(c.summary || comp.summary || '', 220)}</div>
-            ${detailText ? `<details class="debug-ckpt-detail" style="margin-top:4px;"><summary>查看详情</summary><div class="md-body debug-ckpt-md">${renderMarkdown(detailText)}</div></details>` : ''}
-          </div>
-          <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(t.taskId)}" hidden style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
-            <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
-            <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(c.summary || '')}</textarea>
-            <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailText)}</textarea>
-            <div style="display:flex;gap:6px;"><button type="submit" class="send-btn">保存修改</button><button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">取消</button></div>
-          </form>
-        </details>
-      </div>
-      ${branchesHtml}
-    `;
+    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: Boolean(expandLatestSummary && isLast) })}${branchesHtml}`;
   }).join('');
   const orphanBranches = failedAttempts
     .filter((f) => !renderedFailIds.has(f.checkpointId))
@@ -817,8 +850,12 @@ function renderCheckpointTree(t) {
     .join('');
   const elapsedMs = Math.max(0, Date.parse(t.updatedAt || t.createdAt) - Date.parse(t.createdAt));
   const elapsedText = `${(elapsedMs / 1000).toFixed(1)}s`;
-  const openAttr = failedAttempts.length > 0 ? ' open' : '';
-  return `<details class="worked-toggle"${openAttr}><summary>已用时 ${esc(elapsedText)} · ${checkpoints.length} 个检查点${failedAttempts.length > 0 ? ` · ${failedAttempts.length} 个失败分支` : ''} ›</summary><div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div></details>`;
+  return `
+    <div class="checkpoint-tree-wrap">
+      <div class="ckpt-tree-meta">已用时 ${esc(elapsedText)} · ${checkpoints.length} 个检查点${failedAttempts.length > 0 ? ` · ${failedAttempts.length} 个失败分支` : ''}</div>
+      <div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div>
+    </div>
+  `;
 }
 
 function renderTaskConclusion(t, checkpoints, steps) {
@@ -951,7 +988,8 @@ function renderPlanChecklistHtml(planSteps) {
   }).join('')}</div>`;
 }
 
-function renderTaskCardHtml(t, hasSpokenConclusion = false) {
+function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
+  const expandLatestSummary = Boolean(opts.expandLatestSummary);
   const isRunning = ['created', 'queued', 'running'].includes(t.status);
   const isActivelyRunning = t.status === 'running';
   const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isActivelyRunning ? 'active-run' : '');
@@ -966,14 +1004,17 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
     ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
     : '';
   const steps = Array.isArray(t.steps) ? t.steps : [];
-  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
+  const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
+    ? t.checkpoints
+    : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
   const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting' || checkpoints.length === 0);
   const stepsHtml = showLiveSteps
     ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
     : '';
-  const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
-  const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
-  const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t) : '';
+  const hasCkpts = checkpoints.length > 0;
+  const conclusionHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderTaskConclusion(t, checkpoints, steps) : '';
+  const editedFilesHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderEditedFilesCard(checkpoints) : '';
+  const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t, expandLatestSummary) : '';
   const ownerMetaHtml = t.currentOwner
     ? `<div class="task-meta">当前负责人：${esc(formatOwnerLabel(t.currentOwner))}${t.ownerEpoch ? ` · 锁版本 #${t.ownerEpoch}` : ''}${t.progressNote ? ` · ${esc(t.progressNote.slice(0, 60))}` : ''}</div>`
     : '';
@@ -1067,23 +1108,70 @@ setInterval(() => {
   }
 }, 200);
 
+function formatTaskTrackingBadge(tk) {
+  const st = String(tk.status || '').toLowerCase();
+  if (st === 'succeeded') return '<span class="track-badge track-done">✓ 已完成</span>';
+  if (st === 'blocked') return '<span class="track-badge track-blocked">⚠ 受阻 (Blocked)</span>';
+  if (st === 'waiting') return '<span class="track-badge track-waiting">⏳ 等待输入</span>';
+  if (st === 'failed') return '<span class="track-badge track-failed">✕ 已失败</span>';
+  if (st === 'running') return '<span class="track-badge track-running">● 执行中</span>';
+  if (st === 'ready_for_review') return '<span class="track-badge track-waiting">◎ 待验收</span>';
+  if (st === 'stopped') return '<span class="track-badge track-muted">■ 已停止</span>';
+  return `<span class="track-badge track-muted">○ ${esc(tk.semanticStage || tk.status || '待执行')}</span>`;
+}
+
 async function renderProjectOverview(proj) {
   projectOverviewEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
   const ov = await fetch(`/api/projects/${encodeURIComponent(proj.id)}/overview`).then((r) => r.json());
-  const s = ov.stats || { total: 0, succeeded: 0, failed: 0, activeAgents: 0 };
+  const tasks = Array.isArray(ov.tasks) ? ov.tasks : [];
+  const total = tasks.length;
+  const succeeded = tasks.filter((t) => t.status === 'succeeded').length;
+  const blocked = tasks.filter((t) => t.status === 'blocked' || t.status === 'waiting').length;
+  const failed = tasks.filter((t) => t.status === 'failed').length;
+  const activeRuntime = tasks.filter((t) => ['running', 'queued', 'created'].includes(t.status)).length;
+  const stats = ov.stats || {};
+  const s = {
+    total: total > 0 ? total : (stats.total || 0),
+    succeeded: total > 0 ? succeeded : (stats.succeeded || 0),
+    blocked,
+    failed: total > 0 ? failed : (stats.failed || 0),
+    activeAgents: activeRuntime > 0 ? activeRuntime : (stats.activeAgents || 0),
+  };
+  const trackingHtml = tasks.length === 0
+    ? '<div class="list-row">暂无任务</div>'
+    : tasks.slice(0, 12).map((tk) => {
+        const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
+          ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
+          : '';
+        return `
+          <div class="list-row track-task-row" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" style="cursor:pointer;">
+            <div class="track-row-top">
+              <strong>${esc(tk.title)}</strong>
+              ${formatTaskTrackingBadge(tk)}
+            </div>
+            <div class="track-row-meta">
+              <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey))}</span>
+              <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
+              ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
+            </div>
+            ${blockerText ? `<div class="track-row-blocker">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
+          </div>
+        `;
+      }).join('');
   projectOverviewEl.innerHTML = `
     <div class="stats-grid">
       <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
-      <div class="stat-box"><span class="stat-num">${s.succeeded}</span><span class="stat-label">执行成功</span></div>
-      <div class="stat-box"><span class="stat-num">${s.failed}</span><span class="stat-label">执行失败</span></div>
-      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">在线 Runtime</span></div>
+      <div class="stat-box"><span class="stat-num">${s.succeeded}</span><span class="stat-label">已完成</span></div>
+      <div class="stat-box${s.blocked > 0 ? ' stat-warn' : ''}"><span class="stat-num">${s.blocked}</span><span class="stat-label">受阻 / 待反馈</span></div>
+      <div class="stat-box${s.failed > 0 ? ' stat-fail' : ''}"><span class="stat-num">${s.failed}</span><span class="stat-label">执行失败</span></div>
+      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">在线执行</span></div>
     </div>
     <div class="overview-grid">
       <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
       <div class="overview-card"><h3>Bug 列表</h3>${(proj.bugs || []).map((b) => `<div class="list-row">${esc(b)}</div>`).join('')}</div>
       <div class="overview-card"><h3>Tickets</h3>${(proj.tickets || []).map((t) => `<div class="list-row">${esc(t)}</div>`).join('')}</div>
       <div class="overview-card"><h3>待办事项</h3>${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>任务跟踪（实时负责人）</h3>${((ov.tasks || []).length === 0 ? '<div class="list-row">暂无任务</div>' : (ov.tasks || []).slice(0, 8).map((tk) => `<div class="list-row"><strong>${esc(tk.title)}</strong> · ${esc(tk.semanticStage || tk.status)} · 负责人：${esc(formatOwnerLabel(tk.currentOwner))}</div>`).join(''))}</div>
+      <div class="overview-card"><h3>任务跟踪（状态与负责人）</h3>${trackingHtml}</div>
     </div>
   `;
 }
@@ -1105,18 +1193,24 @@ async function renderTaskHistoryView(scope) {
     titleText = `${projName} · 任务历史（已完成）`;
     tasks = all.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status));
   }
+  let latestId = null;
+  let latestTs = -1;
+  for (const t of tasks) {
+    const ts = Date.parse(t.updatedAt || t.createdAt || '') || 0;
+    if (ts >= latestTs) { latestTs = ts; latestId = t.taskId; }
+  }
   const headerHtml = `
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
-        <div class="task-meta">共 ${tasks.length} 条已完结任务（与 Board / Ticket / 收件箱 / 巡检独立）</div>
+        <div class="task-meta">共 ${tasks.length} 条已完结任务（历史默认收起为标题，最新完成展开概要）</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
   `;
   const listHtml = tasks.length === 0
     ? '<div class="msg system">暂无已完成任务</div>'
-    : `<div class="history-list">${tasks.map((t) => renderTaskCardHtml(t, false)).join('')}</div>`;
+    : `<div class="history-list">${tasks.map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: t.taskId === latestId })).join('')}</div>`;
   projectOverviewEl.innerHTML = headerHtml + listHtml;
 }
 
@@ -1579,26 +1673,10 @@ async function renderDebugPane(agent, taskId) {
     ? skillsList.map((s) => `- ${s.name} [${s.scope}] (${s.path})\n  ${s.description}`).join('\n')
     : '（未发现可用 Skill）';
   const ckptHtml = checkpoints.length > 0
-    ? checkpoints.map((c) => {
-        const previewText = String(c.compressed?.result || c.compressed?.summary || c.summary || '').replace(/\s+/g, ' ').trim();
-        const mdParts = [];
-        if (c.compressed?.purpose) mdParts.push(`### 目的\n${c.compressed.purpose}`);
-        if (c.compressed?.process) mdParts.push(`### 过程\n${c.compressed.process}`);
-        mdParts.push(`### 结果\n${c.compressed?.result || c.compressed?.summary || c.summary || ''}`);
-        if (c.detailRef?.detailId) mdParts.push(`\`detailRef: ${c.detailRef.detailId}\``);
-        return `
-        <div class="debug-entry debug-ckpt-card">
-          <div class="debug-ckpt-head">
-            <span><strong>${esc(c.checkpointId)}</strong> · ${esc(c.outcome)}</span>
-            <span class="debug-token-pill">${esc(fmtTokens(c.tokens || 0))} tokens</span>
-          </div>
-          <div class="debug-ckpt-preview">${esc(previewText)}</div>
-          <details class="debug-ckpt-detail">
-            <summary>展开 Markdown 详情</summary>
-            <div class="md-body debug-ckpt-md">${renderMarkdown(mdParts.join('\n\n'))}</div>
-          </details>
-        </div>
-      `;
+    ? checkpoints.map((c, idx) => {
+        const isLast = idx === checkpoints.length - 1;
+        const tokenPill = `<span class="debug-token-pill">${esc(fmtTokens(c.tokens || 0))} tokens</span>`;
+        return renderCheckpoint3LayerItem(effTaskId || '', c, { openLevel2: isLast, extraMeta: tokenPill });
       }).join('')
     : '<div class="muted">暂无已提交 Checkpoint</div>';
   const failHtml = failedAttempts.map((f) => `
@@ -1762,15 +1840,53 @@ async function openPanel(kind, taskId) {
   }
 
   if (kind === 'checkpoints') {
-    panelTitleEl.textContent = 'Checkpoint 与失败记忆';
-    const task = state.tasks.find((t) => t.taskId === targetTaskId);
-    if (!task) { panelContentEl.innerHTML = '<div class="msg system">暂无 Checkpoint</div>'; return; }
-    const ckpts = task.checkpoints || (task.checkpoint ? [task.checkpoint] : []);
-    const fails = task.failedAttempts || [];
-    panelContentEl.innerHTML = [
-      ...fails.map((f) => `<div class="sub-card"><strong>失败尝试记忆（${esc(f.reason)}）</strong><span>${esc(f.summary)}</span></div>`),
-      ...ckpts.map((c) => `<div class="sub-card"><strong>${esc(c.checkpointId)} · ${esc(c.outcome)}</strong><span>${esc(c.compressed?.summary || c.summary)}</span></div>`),
-    ].join('') || '<div class="msg system">暂无 Checkpoint</div>';
+    panelTitleEl.textContent = 'Checkpoint 与失败记忆（三层管理）';
+    const task = targetTaskId ? state.tasks.find((t) => t.taskId === targetTaskId) : null;
+    const searchBarHtml = `
+      <form class="ckpt-search-bar" id="panel-ckpt-search-form" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+        <input type="search" name="q" placeholder="搜索 Checkpoint 关键词..." class="approval-note-input" style="flex:1;min-width:140px;" />
+        <input type="date" name="before" title="筛选某天之前" class="approval-note-input" style="width:130px;" />
+        <select name="sort" class="approval-note-input" style="width:92px;">
+          <option value="desc">最新优先</option>
+          <option value="asc">最早优先</option>
+        </select>
+        <button type="submit" class="send-btn">搜索</button>
+      </form>
+      <div id="panel-ckpt-list"></div>
+    `;
+    panelContentEl.innerHTML = searchBarHtml;
+    const listEl = document.getElementById('panel-ckpt-list');
+    const renderItems = (items, fails = []) => {
+      if (!listEl) return;
+      const failHtml = fails.map((f) => `<div class="sub-card"><strong>失败尝试记忆（${esc(f.reason)}）</strong><span>${esc(f.summary)}</span></div>`).join('');
+      const nodes = items.map((c, idx) => renderCheckpoint3LayerItem(c.taskId || targetTaskId || '', c, { openLevel2: idx === 0 })).join('');
+      listEl.innerHTML = (failHtml + nodes) || '<div class="msg system">暂无匹配 Checkpoint</div>';
+    };
+    if (task) {
+      const ckpts = (task.checkpoints && task.checkpoints.length > 0 ? task.checkpoints : (task.checkpoint ? [task.checkpoint] : []))
+        .map((c) => ({ ...c, taskId: task.taskId }));
+      renderItems([...ckpts].reverse(), task.failedAttempts || []);
+    } else {
+      const qs = new URLSearchParams({ sort: 'desc' });
+      if (agent?.key) qs.set('agentKey', agent.key);
+      const res = await fetch(`/api/checkpoints/search?${qs.toString()}`).then((r) => r.json()).catch(() => ({ checkpoints: [] }));
+      renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
+    }
+    const formEl = document.getElementById('panel-ckpt-search-form');
+    formEl?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(formEl);
+      const qs = new URLSearchParams();
+      if (agent?.key) qs.set('agentKey', agent.key);
+      const q = String(fd.get('q') || '').trim();
+      const before = String(fd.get('before') || '').trim();
+      const sort = String(fd.get('sort') || 'desc');
+      if (q) qs.set('q', q);
+      if (before) qs.set('before', before);
+      qs.set('sort', sort);
+      const res = await fetch(`/api/checkpoints/search?${qs.toString()}`).then((r) => r.json()).catch(() => ({ checkpoints: [] }));
+      renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
+    });
     return;
   }
 
