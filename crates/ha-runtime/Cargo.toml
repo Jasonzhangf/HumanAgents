@@ -1,0 +1,16 @@
+[package]
+name = "ha-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ha-types = { path = "../ha-types" }
+ha-config = { path = "../ha-config" }
+ha-store = { path = "../ha-store" }
+ha-operators = { path = "../ha-operators" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
