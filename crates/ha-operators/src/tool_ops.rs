@@ -437,6 +437,48 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "note": { "type": "string" } }, "required": ["taskId"] }),
         },
         ToolDefinition {
+            name: "memory.commit_default".into(),
+            description: "Commit a non-conflicting factual observation into Layer 1 stream memory.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["title", "content"]
+            }),
+        },
+        ToolDefinition {
+            name: "memory.propose_approval".into(),
+            description: "Propose a curated memory or Ontology/code/user-intent conflict resolution for user approval (user_preference, global_memory, or project_memory).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "enum": ["user_preference", "global_memory", "project_memory"] },
+                    "projectId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "content": { "type": "string" },
+                    "conflict": { "type": "string" }
+                },
+                "required": ["scope", "title", "content"]
+            }),
+        },
+        ToolDefinition {
+            name: "comm.send".into(),
+            description: "Deliver a structured message to another agent (e.g. notify project explicit/implicit agent of semantic drift with autoFix=true).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "toAgentKey": { "type": "string" },
+                    "subject": { "type": "string" },
+                    "body": { "type": "string" },
+                    "autoFix": { "type": "boolean" }
+                },
+                "required": ["toAgentKey", "body"]
+            }),
+        },
+        ToolDefinition {
             name: "plan.update".into(),
             description: "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed).".into(),
             parameters: json!({

@@ -627,6 +627,114 @@ impl KernelRuntime {
                     Err(e) => Some(err(e.to_string())),
                 }
             }
+            "memory.commit_default" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref())
+                    .unwrap_or("gp-mvp");
+                let title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&snap.title);
+                let content = call
+                    .arguments
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                self.record_checkpoint_to_stream_memory(pid, task_id, &format!("mem-stream-{task_id}"), title, content);
+                Some(ok(json!({ "committed": true, "projectId": pid, "layer": "stream" }).to_string()))
+            }
+            "memory.propose_approval" => {
+                let scope_str = call
+                    .arguments
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("project_memory");
+                let scope = match scope_str {
+                    "user_preference" => ha_types::MemoryTargetScope::UserPreference,
+                    "global_memory" => ha_types::MemoryTargetScope::GlobalMemory,
+                    _ => ha_types::MemoryTargetScope::ProjectMemory,
+                };
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                let title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("语义与记忆待审提案");
+                let content = call
+                    .arguments
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let conflict = call.arguments.get("conflict").and_then(|v| v.as_str());
+                let full_content = if let Some(c) = conflict {
+                    format!("{content}\n[冲突说明] {c}")
+                } else {
+                    content.to_string()
+                };
+                let entry = self.propose_memory_for_approval(scope, pid, Some(task_id), title, &full_content);
+                Some(ok(json!({ "proposed": true, "entry": entry }).to_string()))
+            }
+            "comm.send" => {
+                let to = call
+                    .arguments
+                    .get("toAgentKey")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("gp-mvp:ceo");
+                let subject = call
+                    .arguments
+                    .get("subject")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Agent 通知");
+                let body = call
+                    .arguments
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let auto_fix = call
+                    .arguments
+                    .get("autoFix")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                self.append_chat(
+                    "system",
+                    &format!("[来自 {holder} · {subject}] {body}"),
+                    Some(to),
+                    Some(task_id),
+                    &[],
+                );
+                let mut dispatched_task_id = None;
+                if auto_fix {
+                    let target_proj = to.split(':').next().map(ToString::to_string);
+                    let target_cwd = target_proj
+                        .as_deref()
+                        .and_then(|pid| self.find_project_cwd(pid));
+                    if let Ok(fix_task) = self.create_task(
+                        TaskCreateInput {
+                            title: format!("语义偏离自动修复：{subject}"),
+                            directive: format!("记忆审计发现代码与语义/Ontology 不一致，请立即核查并修复：\n{body}"),
+                            project_id: target_proj,
+                            parent_task_id: Some(task_id.to_string()),
+                            creator_id: Some(holder.to_string()),
+                            initial_owner: Some(to.to_string()),
+                            agent_key: Some(to.to_string()),
+                            workspace_cwd: target_cwd,
+                            ..Default::default()
+                        },
+                        true,
+                    ) {
+                        dispatched_task_id = Some(fix_task.snapshot.task_id);
+                    }
+                }
+                Some(ok(json!({ "sent": true, "to": to, "autoFixTaskId": dispatched_task_id }).to_string()))
+            }
             "plan.update" => {
                 let target_tid = call
                     .arguments

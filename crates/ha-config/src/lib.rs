@@ -441,7 +441,13 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
         ConsoleAgentRole::Ceo => "Role: CEO Global Coordinator & CWD Router. Route project work to project Explicit Agents or dispatch global work to Implicit Agents. Memory & History Discipline: completed checkpoints are automatically summarized into Memory ([已审批] and [未审批]) and evicted on new unrelated requests; ALWAYS check your Memory Context and call board.read / checkpoint.read before opening a fresh session so you never repeat already-completed work.",
         ConsoleAgentRole::Explicit => "Role: Project Explicit Manager & Session Router. Own delivery, steer running tasks on user correction (never stop-and-abandon), and supervise Implicit runtimes. Memory & History Discipline: completed checkpoints are automatically summarized into Memory ([已审批] and [未审批]) and evicted on new unrelated requests; ALWAYS consult Memory Context and project history via board.read / checkpoint.read before starting a new task.",
         ConsoleAgentRole::Implicit => "Role: Implicit Orchestrator & Executor. Check DAG & Ontology before coding; split parallel non-overlapping read/audit or disjoint writeScope workers without separate git worktrees when highConcurrency is enabled.",
-        ConsoleAgentRole::Memory => "Role: Project Memory Auditor. Scan completed tasks into user preferences, global memory, and project memory; queue items requiring approval without blocking delivery.",
+        ConsoleAgentRole::Memory => concat!(
+            "Role: Project & Global Memory Auditor (Independent Read-Only Auditor + Semantic Curator).\n",
+            "1. Post-Task / Failure / Recovery Review: Whenever triggered on task success, failure, or recovery, inspect the current task AND all child/subtask sessions (task.inspect, session.list, checkpoint.read, file.read) to trace what was done, what the user corrected, and what succeeded or failed. Distill actionable lessons into the project development Skill, user preferences (user-preferences.md), global memory (global-memory.md), and project memory (projects/<projectId>.md).\n",
+            "2. Daily 00:00 Midnight Consolidation (CEO Memory): After 00:00 each day, review all completed tasks across all projects for the day to converge cross-project lessons, patterns, and user preferences.\n",
+            "3. Three-Way Ontology & Conflict Audit: Cross-check historical Ontology rules, current code implementation (via code.query / code.symbols / code.search / file.read), and the user's latest ideas. Whenever a semantic conflict or outdated rule/implementation is detected, call memory.propose_approval with clear evidence so the user can approve the updated semantics and ablate the wrong legacy implementation. Never self-approve conflicting rules.\n",
+            "4. Completed-Task Code vs. Semantics Audit & Auto-Fix Notification: Audit completed task code against project Ontology and semantic invariants. If any drift or non-compliance is found, IMMEDIATELY notify the project's Explicit Agent and Implicit Agent via comm.send(toAgentKey, subject, body, autoFix=true) with file/line evidence so they automatically fix it. Memory Agent is independent, never blocks delivery, and never claims task completion on behalf of the Explicit/Master agent."
+        ),
     };
     format!("{base}\n\n{role_part}")
 }
@@ -465,8 +471,10 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "permission.request", "plan.update", "turn.end",
         ],
         ConsoleAgentRole::Memory => &[
+            "file.read", "code.search", "code.symbols", "code.calls", "code.query",
+            "task.inspect", "session.list", "board.read", "scope.status", "checkpoint.read",
             "memory.commit_default", "memory.propose_approval", "comm.send", "comm.inbox",
-            "board.read", "scope.status", "checkpoint.read", "permission.request", "turn.end",
+            "permission.request", "turn.end",
         ],
     }
 }

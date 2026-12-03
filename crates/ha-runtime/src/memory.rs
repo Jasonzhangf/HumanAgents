@@ -54,6 +54,118 @@ impl KernelRuntime {
             .append(&self.stream_memory_path(project_id), "memory.stream", m);
     }
 
+    /// Explicitly enqueue a curated memory or ontology-conflict proposal for user approval.
+    pub fn propose_memory_for_approval(
+        &self,
+        scope: MemoryTargetScope,
+        project_id: Option<&str>,
+        task_id: Option<&str>,
+        title: &str,
+        content: &str,
+    ) -> MemoryEntry {
+        let proj = project_id.unwrap_or("gp-mvp");
+        let target_path = self.memory_target_file(&scope, Some(proj));
+        let entry = MemoryEntry {
+            id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            scope,
+            project_id: Some(proj.to_string()),
+            task_id: task_id.map(ToString::to_string),
+            checkpoint_id: None,
+            title: title.to_string(),
+            content: content.chars().take(800).collect(),
+            target_file: target_path.display().to_string(),
+            status: MemoryApprovalStatus::Pending,
+            approved: false,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
+        if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
+            let mut m = BTreeMap::new();
+            for (k, v) in map {
+                m.insert(k, v);
+            }
+            let _ = self.store.append(&pending_path, "memory.pending", m);
+        }
+        entry
+    }
+
+    /// Run a daily cross-project consolidation summary (triggered after 00:00 midnight for CEO).
+    pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
+        let today_prefix = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let tasks = self.list_tasks_raw(None, true);
+        let summaries: Vec<String> = tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.snapshot.status,
+                    TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
+                )
+            })
+            .take(15)
+            .map(|t| {
+                let sum = t
+                    .snapshot
+                    .checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.as_str())
+                    .unwrap_or(&t.snapshot.title);
+                format!(
+                    "[{}] {} ({:?}): {}",
+                    t.snapshot.project_id.as_deref().unwrap_or("gp-mvp"),
+                    t.snapshot.title,
+                    t.snapshot.status,
+                    sum.chars().take(120).collect::<String>()
+                )
+            })
+            .collect();
+        if summaries.is_empty() {
+            return None;
+        }
+        let body = format!(
+            "每日 00:00 跨项目收敛总结（{today_prefix}，共 {} 项）：\n{}",
+            summaries.len(),
+            summaries.join("\n")
+        );
+        let entry = self.propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            Some("gp-mvp"),
+            None,
+            &format!("每日全项目复盘总结 ({today_prefix})"),
+            &body,
+        );
+        self.append_chat(
+            "system",
+            &format!("记忆 Agent 已完成每日 00:00 全项目复盘收敛（待审批：{}）", entry.id),
+            Some("gp-mvp:ceo"),
+            None,
+            &[],
+        );
+        Some(entry)
+    }
+
+    /// Spawn a zero-polling background timer that wakes once per day at local 00:00:05
+    /// to run CEO's cross-project daily memory consolidation.
+    pub(crate) fn spawn_midnight_memory_consolidator(self: &std::sync::Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                let now = chrono::Local::now();
+                let next_midnight = (now + chrono::Duration::days(1))
+                    .date_naive()
+                    .and_hms_opt(0, 0, 5)
+                    .and_then(|dt| dt.and_local_timezone(chrono::Local).single());
+                let wait_secs = next_midnight
+                    .map(|target| (target - now).num_seconds().max(60) as u64)
+                    .unwrap_or(86_400);
+                tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                let _ = rt.run_daily_midnight_consolidation();
+            }
+        });
+    }
+
     /// Memory Agent post-task scan:
     /// 1. Writes completed checkpoint into Layer 1 stream memory.
     /// 2. Classifies lessons/facts/preferences into user_preference / global_memory / project_memory

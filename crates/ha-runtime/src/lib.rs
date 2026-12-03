@@ -136,6 +136,9 @@ impl KernelRuntime {
             started_at: Instant::now(),
         });
         runtime.load_and_recover(skip_recovery);
+        if !skip_recovery {
+            runtime.spawn_midnight_memory_consolidator();
+        }
         runtime
     }
 
@@ -870,6 +873,23 @@ mod tests {
 
         let evicted = rt.evict_memorized_checkpoints_if_unrelated("gp-mvp:ceo", "帮我写一个全新模块");
         assert!(evicted.contains(&approve_task.snapshot.task_id));
+
+        // Memory Agent prompt, read-only audit tool boundaries, and 00:00 daily consolidation
+        let mem_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Memory);
+        assert!(mem_prompt.contains("00:00"));
+        assert!(mem_prompt.contains("memory.propose_approval"));
+        assert!(mem_prompt.contains("comm.send"));
+        let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
+        assert!(mem_tools.contains(&"file.read"));
+        assert!(mem_tools.contains(&"code.query"));
+        assert!(mem_tools.contains(&"task.inspect"));
+        assert!(mem_tools.contains(&"memory.propose_approval"));
+        assert!(mem_tools.contains(&"comm.send"));
+        assert!(!mem_tools.contains(&"file.write"));
+        assert!(!mem_tools.contains(&"shell"));
+        let daily = rt.run_daily_midnight_consolidation().expect("daily summary must be generated");
+        assert_eq!(daily.scope, ha_types::MemoryTargetScope::GlobalMemory);
+        assert!(!daily.approved);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
