@@ -1344,7 +1344,12 @@ async function renderTaskHistoryView(scope) {
     const projId = scope?.projId || state.projId;
     const ov = projId ? await fetch(`/api/projects/${encodeURIComponent(projId)}/overview`).then((r) => r.json()).catch(() => ({})) : {};
     allPool = Array.isArray(ov.tasks) ? ov.tasks : [];
-    const projName = ov.project?.name || projId || '项目';
+    const allProjs = [
+      ...(state.globalProjects || []),
+      ...(state.workspaces || []).flatMap((w) => w.projects || []),
+    ];
+    const matchedProj = allProjs.find((p) => p.id === projId);
+    const projName = matchedProj?.name || ov.project?.name || projId || '项目';
     titleText = `${projName} · 任务历史（任务与子任务）`;
   }
   const donePool = allPool.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status));
