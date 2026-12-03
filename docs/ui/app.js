@@ -231,7 +231,18 @@ function renderProjectCard(scopeType, p) {
 }
 
 function renderSidebar() {
-  globalProjListEl.innerHTML = state.globalProjects.map((p) => renderProjectCard('global', p)).join('');
+  const globalLiveCount = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
+  const globalBlockedCount = state.allTasks.filter((t) => ['blocked', 'waiting'].includes(t.status)).length;
+  const isDashSel = state.viewMode === 'global-dashboard';
+  const dashCard = `
+    <div class="proj-node ${isDashSel ? 'selected-proj' : ''}" style="margin-top:6px;">
+      <button type="button" class="history-row ${isDashSel ? 'active' : ''}" data-open-global-dashboard="1">
+        <span><strong>全局 Dashboard</strong></span>
+        <span class="muted">${globalLiveCount > 0 ? `运行 ${globalLiveCount}` : (globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '全项目总览')}</span>
+      </button>
+    </div>
+  `;
+  globalProjListEl.innerHTML = state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
   workspaceTreeEl.innerHTML = state.workspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">
@@ -1110,12 +1121,91 @@ async function renderMemoryApprovalsView(projectId) {
   projectOverviewEl.innerHTML = headerHtml + bodyHtml;
 }
 
+async function renderGlobalDashboardView() {
+  projectOverviewEl.innerHTML = '<div class="msg system">加载全局 Dashboard...</div>';
+  const [dashRes, approvalsRes] = await Promise.all([
+    fetch('/api/dashboard').then((r) => r.json()).catch(() => ({ tasks: [] })),
+    fetch('/api/approvals?agentKey=gp-mvp:ceo').then((r) => r.json()).catch(() => ({ approvals: [] })),
+  ]);
+  const allTasks = Array.isArray(dashRes.tasks) ? dashRes.tasks : state.allTasks;
+  const approvals = Array.isArray(approvalsRes.approvals) ? approvalsRes.approvals : [];
+  const liveTasks = allTasks.filter((t) => ['created', 'queued', 'running', 'ready_for_review'].includes(t.status));
+  const allProjects = [
+    ...state.globalProjects.map((p) => ({ scope: 'global', wsName: 'CEO 全局', p })),
+    ...state.workspaces.flatMap((w) => w.projects.map((p) => ({ scope: 'workspace', wsName: w.name, p }))),
+  ];
+  const projCards = allProjects.map(({ scope, wsName, p }) => {
+    const pLive = typeof p.liveTaskCount === 'number'
+      ? p.liveTaskCount
+      : allTasks.filter((t) => ['running', 'queued'].includes(t.status) && taskBelongsToProject(t, p, false)).length;
+    const defaultAgent = p.agents[0]?.key || '';
+    return `<div class="overview-card">
+      <div class="board-chain-head">
+        <strong>${esc(wsName)} / ${esc(p.name)}</strong>
+        <span class="muted">运行中 ${pLive} · Tickets ${(p.tickets || []).length}</span>
+      </div>
+      <div class="muted" style="font-size:11px;margin:4px 0;">${esc(p.cwd)}</div>
+      <div class="task-actions">
+        <button type="button" class="subtle-btn" data-select-agent="${esc(defaultAgent)}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">进入项目会话 →</button>
+      </div>
+    </div>`;
+  }).join('');
+  const approvalCards = approvals.length > 0
+    ? approvals.map((t) => {
+        const ap = t.pendingApproval;
+        const reason = ap?.reason || t.waitingQuestion || t.error?.message || '受阻待审批';
+        return `<div class="overview-card" data-approval-task="${esc(t.taskId)}">
+          <div class="board-chain-head"><strong>${esc(t.title)}</strong><span class="muted">${esc(t.semanticStage || t.status)}</span></div>
+          <div class="muted" style="font-size:12px;margin:4px 0;">${esc(reason)}</div>
+          <div class="approval-actions">
+            <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
+            <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
+            <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || 'gp-mvp:ceo')}" data-proj-id="${esc(t.projectId || 'gp-mvp')}">直达处理 →</button>
+          </div>
+        </div>`;
+      }).join('')
+    : '<div class="msg system">当前无跨项目受阻或待审批任务</div>';
+  const liveCards = liveTasks.length > 0
+    ? liveTasks.map((t) => renderTaskCardHtml(t, false)).join('')
+    : '<div class="msg system">当前无运行中的跨项目任务</div>';
+  projectOverviewEl.innerHTML = `
+    <div class="history-head">
+      <div>
+        <h3 style="margin:0;font-size:16px;">全局 Dashboard · 跨项目运行总览</h3>
+        <div class="task-meta">汇总全部工作区与 CEO 的在线任务、受阻审批与项目并发（与 CEO 自身 Board/Ticket 严格分离）</div>
+      </div>
+      <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
+    </div>
+    <div class="debug-section-title">一、跨项目受阻与待审批（${approvals.length}）</div>
+    <div class="history-list">${approvalCards}</div>
+    <div class="debug-section-title" style="margin-top:14px;">二、跨项目在线运行任务（${liveTasks.length}）</div>
+    <div class="history-list">${liveCards}</div>
+    <div class="debug-section-title" style="margin-top:14px;">三、各项目状态总览（${allProjects.length}）</div>
+    <div class="history-list">${projCards}</div>
+  `;
+}
+
 function renderView() {
   const { ws, proj, agent } = findCurrentSelection();
   if (proj && !state.projId) state.projId = proj.id;
   if (agent && !state.agentKey) state.agentKey = agent.key;
 
   const cwd = ws ? ws.cwd : (proj?.cwd || '');
+
+  if (state.viewMode === 'global-dashboard') {
+    headerTitleEl.textContent = '全局 Dashboard · 全项目运行总览';
+    livenessBadgeEl.textContent = '跨项目聚合视图';
+    headerCwdEl.textContent = '独立于 CEO 自身任务与项目 Board';
+    toggleRuntimeBtn.classList.add('hidden');
+    for (const b of document.querySelectorAll('.tool-tab')) b.classList.add('hidden');
+    debugBarEl.classList.add('hidden');
+    debugPaneEl?.classList.add('hidden');
+    agentSessionEl.classList.add('hidden');
+    projectOverviewEl.classList.remove('hidden');
+    if (taskPillBarEl) taskPillBarEl.innerHTML = '';
+    void renderGlobalDashboardView();
+    return;
+  }
 
   if (state.viewMode === 'memory-approvals') {
     headerTitleEl.textContent = state.memoryApprovalProjId ? `${proj?.name || state.memoryApprovalProjId} / 记忆审批` : '全局 / 记忆审批中心';
@@ -1894,17 +1984,14 @@ async function refreshAll() {
     if (agent && !state.agentKey) state.agentKey = agent.key;
 
     const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
-    const isCeoAgent = !state.agentKey || state.agentKey.endsWith(':ceo');
     const [historyRes, liveRes, allTasksRes] = await Promise.all([
       fetch(historyUrl).then((r) => r.json()),
       fetch('/api/liveness').then((r) => r.json()),
-      isCeoAgent ? Promise.resolve(null) : fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] })),
+      fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] })),
     ]);
     state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
     state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
-    state.allTasks = isCeoAgent
-      ? state.tasks
-      : (Array.isArray(allTasksRes?.tasks) ? allTasksRes.tasks : (Array.isArray(allTasksRes) ? allTasksRes : []));
+    state.allTasks = Array.isArray(allTasksRes?.tasks) ? allTasksRes.tasks : (Array.isArray(allTasksRes) ? allTasksRes : []);
     state.sandboxMode = liveRes.sandboxMode || 'turbo';
     if (turboModeBtn) {
       const isTurbo = state.sandboxMode === 'turbo' || state.sandboxMode === 'unrestricted';
@@ -2288,6 +2375,16 @@ document.addEventListener('click', async (e) => {
         await refreshAll();
       }
     }
+    return;
+  }
+  const openGlobalDashBtn = e.target.closest('[data-open-global-dashboard]');
+  if (openGlobalDashBtn) {
+    state.viewMode = 'global-dashboard';
+    state.selectedTaskId = null;
+    sidebarEl.classList.remove('open');
+    closePanel();
+    renderSidebar();
+    renderView();
     return;
   }
   const openMemBtn = e.target.closest('[data-open-memory-approvals]');

@@ -465,6 +465,31 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "ticket.create".into(),
+            description: "Create a structured internal ticket (bug, cross-project task delegation, or discussion) on a project and notify its Explicit Agent.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["bug", "task", "discussion"] },
+                    "description": { "type": "string" },
+                    "assigneeAgentKey": { "type": "string" }
+                },
+                "required": ["title", "kind", "description"]
+            }),
+        },
+        ToolDefinition {
+            name: "ticket.list".into(),
+            description: "List existing tickets for a project to avoid duplicate filings and inspect active issues/discussions.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" }
+                }
+            }),
+        },
+        ToolDefinition {
             name: "comm.send".into(),
             description: "Deliver a structured message to another agent (e.g. notify project explicit/implicit agent of semantic drift with autoFix=true).".into(),
             parameters: json!({

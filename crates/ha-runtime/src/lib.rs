@@ -326,7 +326,8 @@ impl KernelRuntime {
     }
 
     /// Agent-scoped task list (excludes archived tasks by default):
-    /// - Global CEO (`*:ceo` or None): full task list across all projects.
+    /// - CEO (`<proj>:ceo`, e.g. `gp-mvp:ceo`): strictly scoped to CEO's own global project (`gp-mvp`),
+    ///   parallel to workspace projects (cross-project aggregation lives in Global Dashboard `/api/dashboard`).
     /// - Project Explicit parent agent (`<proj>:explicit`): all tasks strictly belonging to `<proj>`.
     /// - Project Implicit / Memory agent (`<proj>:implicit` / `<proj>:memory`): only tasks in `<proj>` owned by that agent.
     pub fn list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
@@ -341,8 +342,8 @@ impl KernelRuntime {
         let Some(key) = agent_key.filter(|k| !k.trim().is_empty()) else {
             return self.list_tasks_raw(None, include_archived);
         };
-        if key.ends_with(":ceo") {
-            return self.list_tasks_raw(None, include_archived);
+        if let Some(proj_id) = key.strip_suffix(":ceo") {
+            return self.list_tasks_raw(Some(proj_id), include_archived);
         }
         if let Some(proj_id) = key.strip_suffix(":explicit") {
             return self.list_tasks_raw(Some(proj_id), include_archived);
@@ -703,8 +704,13 @@ mod tests {
         let p2_implicit = rt.list_tasks_for_agent(Some("p2:implicit"));
         assert_eq!(p2_implicit.len(), 1);
         assert_eq!(p2_implicit[0].snapshot.task_id, t_other.snapshot.task_id);
-        let ceo_all = rt.list_tasks_for_agent(Some("gp-mvp:ceo"));
-        assert_eq!(ceo_all.len(), 3);
+        // CEO (`gp-mvp:ceo`) own list is strictly isolated from other projects (p1/p2);
+        // Global Dashboard (`list_tasks(None)`) aggregates across all projects.
+        let ceo_own = rt.list_tasks_for_agent(Some("gp-mvp:ceo"));
+        assert!(!ceo_own.iter().any(|t| t.snapshot.project_id.as_deref() == Some("p1")));
+        assert!(!ceo_own.iter().any(|t| t.snapshot.project_id.as_deref() == Some("p2")));
+        let global_all = rt.list_tasks(None);
+        assert_eq!(global_all.len(), 3);
 
         // Escalation & Approval lifecycle: CEO-initiated child blocked -> escalates to CEO -> approve succeeds; reject fails & closes
         let ceo_root = rt
@@ -791,7 +797,7 @@ mod tests {
         let archived = rt.set_task_archived(&approve_task.snapshot.task_id, true).unwrap();
         assert!(archived.snapshot.archived);
         assert!(!rt.list_tasks(None).iter().any(|t| t.snapshot.task_id == approve_task.snapshot.task_id));
-        let found = rt.search_archived_tasks("need-approval", Some("gp-mvp:ceo"));
+        let found = rt.search_archived_tasks("need-approval", Some("p2:explicit"));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].snapshot.task_id, approve_task.snapshot.task_id);
         let restored = rt.set_task_archived(&approve_task.snapshot.task_id, false).unwrap();
@@ -871,7 +877,7 @@ mod tests {
         let target_md_after = std::fs::read_to_string(&mem.target_file).unwrap_or_default();
         assert!(!target_md_after.contains(&mem.id));
 
-        let evicted = rt.evict_memorized_checkpoints_if_unrelated("gp-mvp:ceo", "帮我写一个全新模块");
+        let evicted = rt.evict_memorized_checkpoints_if_unrelated("p2:explicit", "帮我写一个全新模块");
         assert!(evicted.contains(&approve_task.snapshot.task_id));
 
         // Memory Agent prompt, read-only audit tool boundaries, and 00:00 daily consolidation

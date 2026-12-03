@@ -26,11 +26,11 @@ impl KernelRuntime {
                     matches!(
                         t.snapshot.status,
                         ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                    )
+                    ) && self.task_belongs_to_project(&t.snapshot, &p.id)
                 })
                 .count();
             for a in &mut p.agents {
-                let cnt = agent_live_count(&a.key, &p.id, true);
+                let cnt = agent_live_count(&a.key, &p.id, false);
                 a.live_task_count = cnt;
                 a.runtime_status = Some(if !a.live {
                     AgentRuntimeStatus::Offline
@@ -151,6 +151,17 @@ impl KernelRuntime {
             .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
             .find(|p| p.id == project_id)
             .map(|p| p.cwd.clone())
+    }
+
+    pub fn list_project_tickets(&self, project_id: &str) -> Vec<String> {
+        let st = self.state.read().unwrap();
+        st.workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .find(|p| p.id == project_id)
+            .map(|p| p.tickets.clone())
+            .unwrap_or_default()
     }
 
     pub fn add_project_board_item(&self, agent_key: &str, item: &str, is_ticket: bool) -> bool {

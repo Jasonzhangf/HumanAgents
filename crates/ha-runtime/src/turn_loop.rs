@@ -682,6 +682,64 @@ impl KernelRuntime {
                 let entry = self.propose_memory_for_approval(scope, pid, Some(task_id), title, &full_content);
                 Some(ok(json!({ "proposed": true, "entry": entry }).to_string()))
             }
+            "ticket.create" => {
+                let target_proj = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref())
+                    .unwrap_or("gp-mvp");
+                let kind = call
+                    .arguments
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bug");
+                let title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未命名 Ticket");
+                let desc = call
+                    .arguments
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let assignee = call
+                    .arguments
+                    .get("assigneeAgentKey")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        if target_proj == "gp-mvp" {
+                            "gp-mvp:ceo".to_string()
+                        } else {
+                            format!("{target_proj}:explicit")
+                        }
+                    });
+                let ticket_text = format!("[{kind}] {title} — {desc} (from {holder})");
+                let added = self.add_project_board_item(&assignee, &ticket_text, true);
+                self.append_chat(
+                    "system",
+                    &format!("收到新 Ticket [{kind}]：{title}（发起人：{holder}）\n{desc}"),
+                    Some(&assignee),
+                    Some(task_id),
+                    &[],
+                );
+                Some(ok(
+                    json!({ "created": added, "projectId": target_proj, "assignee": assignee, "ticket": ticket_text })
+                        .to_string(),
+                ))
+            }
+            "ticket.list" => {
+                let target_proj = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref())
+                    .unwrap_or("gp-mvp");
+                let tickets = self.list_project_tickets(target_proj);
+                Some(ok(json!({ "projectId": target_proj, "tickets": tickets }).to_string()))
+            }
             "comm.send" => {
                 let to = call
                     .arguments
