@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest, SandboxConfig, SandboxMode, SubagentRole } from './types.js';
+import type { BrainRole, ModelEndpointConfig, ModelEvent, ModelRequest, ProjectConcurrencyConfig, SandboxConfig, SandboxMode, SubagentRole } from './types.js';
 import { ensureDefaultAgentsAndSkills } from './operators/context-loader.js';
+
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 262_144;
+export const DEFAULT_PROJECT_HIGH_CONCURRENCY = true;
+export const DEFAULT_PROJECT_MAX_CONCURRENCY = 8;
 
 export interface KernelRuntimeConfig {
   readonly dataRoot: string;
@@ -13,6 +17,10 @@ export interface KernelRuntimeConfig {
   readonly port: number;
   readonly host: string;
   readonly maxConcurrentTasks: number;
+  readonly contextWindowTokens: number;
+  readonly defaultProjectHighConcurrency: boolean;
+  readonly defaultProjectMaxConcurrency: number;
+  readonly projectConcurrency: Readonly<Record<string, ProjectConcurrencyConfig>>;
   readonly sandbox: SandboxConfig;
   readonly providerMode: 'rcc' | 'fake';
   readonly defaultEndpoint: ModelEndpointConfig;
@@ -96,6 +104,10 @@ export function resolveKernelConfig(overrides?: {
   let port = 10086;
   let host = '127.0.0.1';
   let maxConcurrentTasks = 32;
+  let contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS;
+  let defaultProjectHighConcurrency = DEFAULT_PROJECT_HIGH_CONCURRENCY;
+  let defaultProjectMaxConcurrency = DEFAULT_PROJECT_MAX_CONCURRENCY;
+  const projectConcurrency: Record<string, ProjectConcurrencyConfig> = {};
   let sandboxMode: SandboxMode = 'turbo';
   let sandboxNetwork = true;
   let sandboxAllowEnvKeys: string[] = [];
@@ -129,7 +141,20 @@ export function resolveKernelConfig(overrides?: {
       if (typeof serveSec?.host === 'string' && serveSec.host.trim()) host = serveSec.host.trim();
 
       const execSec = toml.execution as Record<string, unknown> | undefined;
-      if (typeof execSec?.maxConcurrentTasks === 'number' && execSec.maxConcurrentTasks > 0) maxConcurrentTasks = execSec.maxConcurrentTasks;
+      const rawGlobalConc = execSec?.max_concurrency ?? execSec?.maxConcurrentTasks ?? toml.max_concurrency;
+      if (typeof rawGlobalConc === 'number' && Number.isFinite(rawGlobalConc) && rawGlobalConc >= 1) {
+        maxConcurrentTasks = Math.floor(rawGlobalConc);
+      }
+      const rawCtxWin = execSec?.context_window_tokens ?? execSec?.contextWindowTokens ?? toml.context_window_tokens;
+      if (typeof rawCtxWin === 'number' && Number.isFinite(rawCtxWin) && rawCtxWin >= 16_384) {
+        contextWindowTokens = Math.floor(rawCtxWin);
+      }
+      const rawDefHigh = execSec?.default_high_concurrency ?? execSec?.high_concurrency;
+      if (typeof rawDefHigh === 'boolean') defaultProjectHighConcurrency = rawDefHigh;
+      const rawDefProjMax = execSec?.default_project_max_concurrency ?? execSec?.project_max_concurrency;
+      if (typeof rawDefProjMax === 'number' && Number.isFinite(rawDefProjMax) && rawDefProjMax >= 1) {
+        defaultProjectMaxConcurrency = Math.min(maxConcurrentTasks, Math.floor(rawDefProjMax));
+      }
 
       const sandboxSec = toml.sandbox as Record<string, unknown> | undefined;
       if (sandboxSec?.mode === 'turbo' || sandboxSec?.mode === 'workspace-write' || sandboxSec?.mode === 'read-only' || sandboxSec?.mode === 'unrestricted') {
@@ -169,6 +194,19 @@ export function resolveKernelConfig(overrides?: {
               ...(typeof sec.model === 'string' && sec.model.trim() ? { model: sec.model.trim() } : {}),
             };
           }
+        } else if (secName.startsWith('projects.')) {
+          const pKey = secName.slice('projects.'.length).trim();
+          if (!pKey) continue;
+          const pHigh = typeof sec.high_concurrency === 'boolean'
+            ? sec.high_concurrency
+            : typeof sec.highConcurrency === 'boolean'
+              ? sec.highConcurrency
+              : defaultProjectHighConcurrency;
+          const rawMax = sec.max_concurrency ?? sec.maxConcurrency;
+          const pMax = typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 1
+            ? Math.min(maxConcurrentTasks, Math.floor(rawMax))
+            : Math.min(maxConcurrentTasks, defaultProjectMaxConcurrency);
+          projectConcurrency[pKey] = { highConcurrency: pHigh, maxConcurrency: pMax };
         }
       }
     } catch {
@@ -227,6 +265,10 @@ export function resolveKernelConfig(overrides?: {
     port,
     host,
     maxConcurrentTasks,
+    contextWindowTokens,
+    defaultProjectHighConcurrency,
+    defaultProjectMaxConcurrency: Math.min(maxConcurrentTasks, defaultProjectMaxConcurrency),
+    projectConcurrency,
     sandbox: {
       mode: sandboxMode,
       network: sandboxNetwork,

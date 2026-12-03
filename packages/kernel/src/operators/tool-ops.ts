@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { OperatorContext, SandboxConfig, ToolCall, ToolDefinition, ToolResult } from '../types.js';
 import { buildLineDiff, resolveToolSemantic } from './tool-semantics.js';
@@ -250,6 +251,8 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         subagentRole: { type: 'string', enum: ['planner', 'reviewer', 'worker'], description: 'Optional independent subagent role: "planner" (read-only architecture/plan), "reviewer" (read-only independent review), or "worker" (implementation executor).' },
         provider: { type: 'string', description: 'Optional named provider ID from system config [providers.<id>] (e.g. "codex", "anthropic", "rcc", "reviewer").' },
         model: { type: 'string', description: 'Optional model override for this subagent (e.g. "gpt-5.4", "claude-sonnet-4-6").' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: 'Optional list of prerequisite taskIds in the task DAG that must finish before this subtask starts.' },
+        writeScope: { type: 'array', items: { type: 'string' }, description: 'Disjoint file/directory paths this parallel worker owns for writing (no git worktree needed when sibling workers have non-overlapping writeScope).' },
       },
       required: ['title', 'directive'],
     },
@@ -372,6 +375,56 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         projectId: { type: 'string', description: 'Optional projectId filter (defaults to current project).' },
         includeHistorical: { type: 'boolean', description: 'Whether to include stopped/completed historical sessions (default true).' },
         limit: { type: 'number', description: 'Maximum number of recent sessions to return (default 12).' },
+      },
+    },
+  },
+  {
+    name: 'scope.status',
+    description: '[Manager One-Shot Dashboard] Read all scope-level status in a single call instead of multiple tool calls: subordinate task counts and list, Manager own pending todos/escalations, concurrency budget (globalMaxConcurrency, projectMaxConcurrency, highConcurrency, availableSlots), runtime statuses (idle / busy / offline), and context/checkpoint index summary.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional projectId filter (defaults to caller scope; CEO sees global scope when omitted).' },
+        includeHistorical: { type: 'boolean', description: 'Include recent historical sessions in the snapshot (default true).' },
+      },
+    },
+  },
+  {
+    name: 'runtime.close',
+    description: '[Runtime Lifecycle] Close/unload an IDLE or finished agent runtime so it transitions to OFFLINE and releases its concurrency slot while preserving its session history on disk.',
+    parameters: {
+      type: 'object',
+      properties: {
+        targetId: { type: 'string', description: 'Target runtime agentKey (e.g. "<projectId>:explicit") or implicit taskId to close.' },
+        reason: { type: 'string', description: 'Reason for closing the runtime.' },
+      },
+      required: ['targetId'],
+    },
+  },
+  {
+    name: 'runtime.load_session',
+    description: '[Runtime Session Loader] Mount a historical session/task (mode="revive") or start a fresh empty session (mode="new") on an agent runtime. Explicit agents restore their primary session by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Target projectId (defaults to caller project).' },
+        mode: { type: 'string', enum: ['revive', 'new'], description: '"revive" mounts an existing historical session/task; "new" starts a fresh empty session.' },
+        sessionTaskId: { type: 'string', description: 'Historical taskId to revive when mode="revive".' },
+        title: { type: 'string', description: 'Short title when mode="new".' },
+        directive: { type: 'string', description: 'Directive to run on the loaded session.' },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'checkpoint.read',
+    description: '[Hierarchical Compression Drill-Down] Read original checkpoint details by checkpointId or expand all checkpoints referenced by a 100-checkpoint hierarchical index layer (indexId).',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Target taskId (defaults to active task).' },
+        checkpointId: { type: 'string', description: 'Specific checkpointId to inspect.' },
+        indexId: { type: 'string', description: 'Hierarchical checkpoint indexId to expand.' },
       },
     },
   },
@@ -567,23 +620,90 @@ function resolveCodeIntelBinary(): string | null {
   return null;
 }
 
+function writeCodeIntelLog(
+  ctx: OperatorContext,
+  entry: {
+    readonly tool: string;
+    readonly subcmd: string;
+    readonly repo: string;
+    readonly args: readonly string[];
+    readonly durationMs: number;
+    readonly ok: boolean;
+    readonly outputBytes: number;
+    readonly error?: string;
+  },
+): void {
+  try {
+    const logsDir = ctx.logsRoot ?? join(homedir(), '.humanagent', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const record = {
+      ts: new Date().toISOString(),
+      taskId: ctx.taskId,
+      agentKey: ctx.agentKey ?? null,
+      projectId: ctx.projectId ?? null,
+      ...entry,
+    };
+    appendFileSync(join(logsDir, 'code-intel.jsonl'), JSON.stringify(record) + '\n', 'utf8');
+  } catch {
+    // Logging must never break tool execution.
+  }
+}
+
 async function runCodeIntel(
   ctx: OperatorContext,
   subcmd: 'symbols' | 'calls' | 'value-flow' | 'query' | 'search',
   cliArgs: readonly string[],
 ): Promise<string> {
+  const started = Date.now();
+  const toolLabel = subcmd === 'value-flow' ? 'code.value_flow' : `code.${subcmd}`;
   const bin = resolveCodeIntelBinary();
-  if (!bin) {
-    throw new Error('humanagent-code-intel binary not found; run pnpm run build:kernel');
-  }
   const realRoot = existsSync(ctx.workspaceRoot) ? realpathSync(ctx.workspaceRoot) : resolve(ctx.workspaceRoot);
-  const res = await runExecFile(bin, [subcmd, '--repo', realRoot, ...cliArgs], {
-    cwd: realRoot,
-    env: sanitizeEnv(ctx.sandbox),
-    signal: ctx.signal,
-    maxBuffer: 2 * 1024 * 1024,
-  });
-  return res.stdout.trim() || '{}';
+  if (!bin) {
+    const errMsg = 'humanagent-code-intel binary not found; run pnpm run build:kernel';
+    writeCodeIntelLog(ctx, {
+      tool: toolLabel,
+      subcmd,
+      repo: realRoot,
+      args: cliArgs,
+      durationMs: Date.now() - started,
+      ok: false,
+      outputBytes: 0,
+      error: errMsg,
+    });
+    throw new Error(errMsg);
+  }
+  try {
+    const res = await runExecFile(bin, [subcmd, '--repo', realRoot, ...cliArgs], {
+      cwd: realRoot,
+      env: sanitizeEnv(ctx.sandbox),
+      signal: ctx.signal,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const out = res.stdout.trim() || '{}';
+    writeCodeIntelLog(ctx, {
+      tool: toolLabel,
+      subcmd,
+      repo: realRoot,
+      args: cliArgs,
+      durationMs: Date.now() - started,
+      ok: true,
+      outputBytes: Buffer.from(out, 'utf8').length,
+    });
+    return out;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    writeCodeIntelLog(ctx, {
+      tool: toolLabel,
+      subcmd,
+      repo: realRoot,
+      args: cliArgs,
+      durationMs: Date.now() - started,
+      ok: false,
+      outputBytes: 0,
+      error: errMsg.slice(0, 500),
+    });
+    throw err;
+  }
 }
 
 export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Promise<ToolResult> {

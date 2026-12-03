@@ -200,6 +200,8 @@ export interface TaskSnapshot {
   readonly subagentRole?: SubagentRole;
   readonly providerId?: string;
   readonly modelOverride?: string;
+  readonly dependsOn?: readonly string[];
+  readonly writeScope?: readonly string[];
   readonly agentKey?: string;
   readonly workspaceCwd?: string;
   readonly userMsgSeq?: number;
@@ -301,11 +303,30 @@ export interface SandboxConfig {
   readonly extraAllowedPaths?: readonly string[];
 }
 
+export interface ProjectConcurrencyConfig {
+  readonly highConcurrency: boolean;
+  readonly maxConcurrency: number;
+}
+
+export interface CheckpointIndexLayer {
+  readonly indexId: string;
+  readonly createdAt: string;
+  readonly trigger: 'checkpoint_100' | 'context_80pct';
+  readonly count: number;
+  readonly fromCheckpointId: string;
+  readonly toCheckpointId: string;
+  readonly checkpointIds: readonly string[];
+  readonly timeRange: { readonly start: string; readonly end: string };
+  readonly summary: string;
+  readonly sourcePath: string;
+}
+
 export interface OperatorContext {
   readonly taskId: string;
   readonly agentKey?: string;
   readonly projectId?: string;
   readonly workspaceRoot: string;
+  readonly logsRoot?: string;
   readonly sandbox?: SandboxConfig;
   readonly signal: AbortSignal;
   readonly emit: (kind: string, data: Record<string, unknown>) => void;

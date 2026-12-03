@@ -64,6 +64,8 @@ export interface ProjectNode {
   readonly cwd: string;
   readonly creatorId?: string;
   readonly managerId?: string;
+  highConcurrency?: boolean;
+  maxConcurrency?: number;
   readonly bugs: string[];
   readonly tickets: string[];
   readonly todos: string[];
@@ -308,6 +310,8 @@ export class WorkspaceStore {
         cwd: ceoCwd,
         creatorId: 'user',
         managerId: `${projId}:ceo`,
+        highConcurrency: true,
+        maxConcurrency: 8,
         bugs: ['暂无'],
         tickets: ['待建档'],
         todos: ['待拆解'],
@@ -325,6 +329,8 @@ export class WorkspaceStore {
       cwd: ws.cwd,
       creatorId: 'user',
       managerId: `${projId}:explicit`,
+      highConcurrency: true,
+      maxConcurrency: 8,
       bugs: ['暂无'],
       tickets: ['待建档'],
       todos: ['待拆解'],
@@ -348,6 +354,21 @@ export class WorkspaceStore {
       if (found) return found;
     }
     return undefined;
+  }
+
+  setProjectConcurrency(
+    projId: string,
+    patch: { readonly highConcurrency?: boolean; readonly maxConcurrency?: number },
+    globalMax = 32,
+  ): ProjectNode {
+    const proj = this.findProject(projId);
+    if (!proj) throw new Error(`unknown project: ${projId}`);
+    if (typeof patch.highConcurrency === 'boolean') proj.highConcurrency = patch.highConcurrency;
+    if (typeof patch.maxConcurrency === 'number' && Number.isFinite(patch.maxConcurrency)) {
+      proj.maxConcurrency = Math.max(1, Math.min(globalMax, Math.floor(patch.maxConcurrency)));
+    }
+    this.save();
+    return proj;
   }
 
   findAgent(agentKey: string): { project: ProjectNode; agent: AgentInstanceState } | undefined {

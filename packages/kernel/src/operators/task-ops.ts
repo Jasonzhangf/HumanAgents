@@ -51,6 +51,8 @@ export interface TaskCreateInput {
   readonly subagentRole?: TaskSnapshot['subagentRole'];
   readonly providerId?: string;
   readonly modelOverride?: string;
+  readonly dependsOn?: readonly string[];
+  readonly writeScope?: readonly string[];
 }
 
 export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSnapshot {
@@ -89,6 +91,8 @@ export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSna
     ...(input.subagentRole ? { subagentRole: input.subagentRole } : {}),
     ...(input.providerId ? { providerId: input.providerId } : {}),
     ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
+    ...(input.dependsOn && input.dependsOn.length > 0 ? { dependsOn: [...input.dependsOn] } : {}),
+    ...(input.writeScope && input.writeScope.length > 0 ? { writeScope: [...input.writeScope] } : {}),
     participants: [...participantMap.values()],
     ...(input.agentKey ?? currentOwner ? { agentKey: input.agentKey ?? currentOwner } : {}),
     ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),

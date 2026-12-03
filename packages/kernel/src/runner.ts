@@ -35,11 +35,17 @@ import {
 import { CORE_TOOL_DEFINITIONS, normalizeToolName, runToolOperator } from './operators/tool-ops.js';
 import { resolveToolSemantic } from './operators/tool-semantics.js';
 import { ResourceScope } from './resource-scope.js';
-import { WorkspaceStore } from './workspace-store.js';
+import { toProjectKey, WorkspaceStore } from './workspace-store.js';
+import {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  DEFAULT_PROJECT_HIGH_CONCURRENCY,
+  DEFAULT_PROJECT_MAX_CONCURRENCY,
+} from './config-loader.js';
 import type {
   AgentRuntimeStatus,
   BrainRole,
   CheckpointData,
+  CheckpointIndexLayer,
   DebugRequestDiff,
   ExplicitAgentState,
   ExplicitInterruptKind,
@@ -54,6 +60,7 @@ import type {
   OperatorContext,
   PendingAskOption,
   PendingAskQuestion,
+  ProjectConcurrencyConfig,
   ProjectMemoryRecord,
   SandboxConfig,
   TaskAuthorityRole,
@@ -72,11 +79,16 @@ export type ModelStreamer = (req: ModelRequest) => AsyncGenerator<ModelEvent>;
 
 export interface TaskRunnerOptions {
   readonly dataRoot: string;
+  readonly logsRoot?: string;
   readonly workspaceRoot: string;
   readonly endpoints: Readonly<Partial<Record<BrainRole, ModelEndpointConfig>>> & { readonly default: ModelEndpointConfig };
   readonly providers?: Readonly<Record<string, ModelEndpointConfig>>;
   readonly subagentDefaults?: Readonly<Partial<Record<TaskSnapshot['subagentRole'] & string, { readonly provider?: string; readonly model?: string }>>>;
   readonly maxConcurrent?: number;
+  readonly contextWindowTokens?: number;
+  readonly defaultProjectHighConcurrency?: boolean;
+  readonly defaultProjectMaxConcurrency?: number;
+  readonly projectConcurrency?: Readonly<Record<string, ProjectConcurrencyConfig>>;
   readonly retryBaseDelayMs?: number;
   readonly idleThresholdMs?: number;
   readonly sandbox?: SandboxConfig;
@@ -219,6 +231,11 @@ export class TaskRunner {
   private readonly patrolRunning = new Set<string>();
   private readonly memoryRunning = new Set<string>();
   private readonly maxConcurrent: number;
+  private readonly contextWindowTokens: number;
+  private readonly logsRoot: string;
+  private readonly defaultProjectHighConcurrency: boolean;
+  private readonly defaultProjectMaxConcurrency: number;
+  private readonly projectConcurrencyOverrides: Readonly<Record<string, ProjectConcurrencyConfig>>;
   private sandboxMode: SandboxConfig['mode'];
   private readonly autoCreatorReview: boolean;
   private readonly idleThresholdMs: number;
@@ -234,7 +251,12 @@ export class TaskRunner {
     ensureDefaultAgentsAndSkills(options.dataRoot);
     this.workspaces = new WorkspaceStore(options.dataRoot, options.workspaceRoot, this.store);
     this.chatFilePath = join(options.dataRoot, 'main-chat.jsonl');
+    this.logsRoot = options.logsRoot ?? join(options.dataRoot, 'logs');
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_IMPLICIT_SLOTS;
+    this.contextWindowTokens = options.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+    this.defaultProjectHighConcurrency = options.defaultProjectHighConcurrency ?? DEFAULT_PROJECT_HIGH_CONCURRENCY;
+    this.defaultProjectMaxConcurrency = Math.min(this.maxConcurrent, options.defaultProjectMaxConcurrency ?? DEFAULT_PROJECT_MAX_CONCURRENCY);
+    this.projectConcurrencyOverrides = options.projectConcurrency ?? {};
     this.sandboxMode = options.sandbox?.mode ?? 'turbo';
     this.autoCreatorReview = options.autoCreatorReview !== false;
     this.idleThresholdMs = options.idleThresholdMs ?? 120_000;
@@ -252,6 +274,10 @@ export class TaskRunner {
 
   private markAgentBusy(agentKey?: string): void {
     if (!agentKey) return;
+    const found = this.workspaces.findAgent(agentKey);
+    if (found && !found.agent.live) {
+      this.workspaces.setAgentRuntime(agentKey, 'activate');
+    }
     this.busyAgentCounts.set(agentKey, (this.busyAgentCounts.get(agentKey) ?? 0) + 1);
   }
 
@@ -733,7 +759,7 @@ export class TaskRunner {
     });
     const checkpointsTotalTokens = mappedCheckpoints.reduce((sum, c) => sum + c.tokens, 0);
     const liveTurnTokens = liveMsgs.reduce((sum, m) => sum + estTokens(`${m.role}:${m.content}`), 0);
-    const windowTokens = 200_000;
+    const windowTokens = this.contextWindowTokens;
     const usedTokens = systemPromptTokens + rolePromptTokens + agentsMdTokens + skillsTokens + toolsTokens + checkpointsTotalTokens + liveTurnTokens;
     const usedPercent = Number(((usedTokens / windowTokens) * 100).toFixed(1));
     return {
@@ -1675,6 +1701,8 @@ export class TaskRunner {
     readonly subagentRole?: TaskSnapshot['subagentRole'];
     readonly providerId?: string;
     readonly modelOverride?: string;
+    readonly dependsOn?: readonly string[];
+    readonly writeScope?: readonly string[];
     readonly autoDispatch?: boolean;
   }): TaskSnapshot {
     const agentInfo = input.agentKey ? this.workspaces.findAgent(input.agentKey) : undefined;
@@ -1695,6 +1723,8 @@ export class TaskRunner {
       subagentRole: input.subagentRole,
       providerId: input.providerId,
       modelOverride: input.modelOverride,
+      dependsOn: input.dependsOn,
+      writeScope: input.writeScope,
     });
     this.tasks.set(snap.taskId, snap);
     const createdEntry = this.store.replay(this.store.journalPath(snap.taskId)).at(-1);
@@ -1967,12 +1997,278 @@ export class TaskRunner {
     return this.tasks.get(taskId)!;
   }
 
+  getProjectConcurrency(projectId?: string): ProjectConcurrencyConfig {
+    const proj = projectId ? this.workspaces.findProject(projectId) : undefined;
+    const keyById = projectId ? this.projectConcurrencyOverrides[projectId] : undefined;
+    const keyByCwd = proj ? this.projectConcurrencyOverrides[toProjectKey(proj.cwd)] : undefined;
+    const keyByName = proj ? this.projectConcurrencyOverrides[proj.name] : undefined;
+    const tomlCfg = keyById ?? keyByCwd ?? keyByName;
+    const highConcurrency =
+      typeof proj?.highConcurrency === 'boolean'
+        ? proj.highConcurrency
+        : (tomlCfg?.highConcurrency ?? this.defaultProjectHighConcurrency);
+    const rawMax =
+      typeof proj?.maxConcurrency === 'number' && Number.isFinite(proj.maxConcurrency)
+        ? proj.maxConcurrency
+        : (tomlCfg?.maxConcurrency ?? this.defaultProjectMaxConcurrency);
+    return {
+      highConcurrency,
+      maxConcurrency: Math.max(1, Math.min(this.maxConcurrent, Math.floor(rawMax))),
+    };
+  }
+
+  getContextWindowTokens(): number {
+    return this.contextWindowTokens;
+  }
+
+  getMaxConcurrent(): number {
+    return this.maxConcurrent;
+  }
+
+  private checkpointIndexPath(taskId: string): string {
+    return join(this.options.dataRoot, 'index', `ckpt-index-${taskId.replace(/[^a-zA-Z0-9._-]/g, '_')}.jsonl`);
+  }
+
+  getCheckpointIndexLayers(taskId: string): CheckpointIndexLayer[] {
+    const entries = this.store.replay(this.checkpointIndexPath(taskId));
+    return entries
+      .filter((e) => e.kind === 'checkpoint.index')
+      .map((e) => e.data as unknown as CheckpointIndexLayer);
+  }
+
+  /**
+   * Hierarchical session/task checkpoint compression:
+   * - Every 100 unindexed checkpoints OR when context usage >= 80% of contextWindowTokens (256K default),
+   *   emits a chronological CheckpointIndexLayer summarizing those checkpoints and pointing to the raw
+   *   journal/checkpoint IDs so the agent can re-open any raw checkpoint via checkpoint.read.
+   */
+  ensureHierarchicalCheckpointIndex(taskId: string, estimatedContextTokens = 0): CheckpointIndexLayer[] {
+    const snap = this.tasks.get(taskId);
+    const allCkpts = snap?.checkpoints ?? [];
+    const existing = this.getCheckpointIndexLayers(taskId);
+    if (allCkpts.length === 0) return existing;
+
+    const indexedIds = new Set<string>();
+    for (const layer of existing) {
+      for (const cid of layer.checkpointIds) indexedIds.add(cid);
+    }
+    const unindexed = allCkpts.filter((c) => !indexedIds.has(c.checkpointId));
+    const journalPath = this.store.journalPath(taskId);
+    const createdLayers: CheckpointIndexLayer[] = [...existing];
+
+    const writeBatch = (batch: readonly CheckpointData[], trigger: 'checkpoint_100' | 'context_80pct'): void => {
+      if (batch.length === 0) return;
+      const first = batch[0]!;
+      const last = batch[batch.length - 1]!;
+      const highlights = batch
+        .slice(0, 6)
+        .map((c) => `[${c.checkpointId}/${c.outcome}] ${(c.compressed?.summary ?? c.summary).slice(0, 80)}`)
+        .join(' ; ');
+      const suffix = batch.length > 6 ? ` ... (共 ${batch.length} 条，末条 [${last.checkpointId}] ${(last.compressed?.summary ?? last.summary).slice(0, 80)})` : '';
+      const layer: CheckpointIndexLayer = {
+        indexId: `idx-${createdLayers.length + 1}-${randomUUID().slice(0, 6)}`,
+        createdAt: new Date().toISOString(),
+        trigger,
+        count: batch.length,
+        fromCheckpointId: first.checkpointId,
+        toCheckpointId: last.checkpointId,
+        checkpointIds: batch.map((c) => c.checkpointId),
+        timeRange: {
+          start: snap?.createdAt ?? new Date().toISOString(),
+          end: snap?.updatedAt ?? new Date().toISOString(),
+        },
+        summary: `按时间顺序归档 ${batch.length} 轮 Checkpoint（${first.checkpointId}..${last.checkpointId}）：${highlights}${suffix}。原始记录位于 ${journalPath}，可调用 checkpoint.read(taskId="${taskId}", indexId="...") 展开。`,
+        sourcePath: journalPath,
+      };
+      this.store.append(this.checkpointIndexPath(taskId), 'checkpoint.index', layer as unknown as Record<string, unknown>);
+      createdLayers.push(layer);
+    };
+
+    // Rule 1: Every 100 unindexed checkpoints -> compress a chronological 100-checkpoint index layer.
+    let cursor = 0;
+    while (unindexed.length - cursor >= 100) {
+      writeBatch(unindexed.slice(cursor, cursor + 100), 'checkpoint_100');
+      cursor += 100;
+    }
+
+    // Rule 2: Context usage >= 80% of windowTokens -> compress oldest unindexed batch while keeping latest 10 raw.
+    const remaining = unindexed.slice(cursor);
+    const threshold80 = Math.floor(this.contextWindowTokens * 0.8);
+    if (estimatedContextTokens >= threshold80 && remaining.length > 10) {
+      writeBatch(remaining.slice(0, remaining.length - 10), 'context_80pct');
+    }
+
+    return createdLayers;
+  }
+
+  readCheckpointOrIndex(taskId: string, checkpointId?: string, indexId?: string): Record<string, unknown> {
+    const snap = this.tasks.get(taskId);
+    if (!snap) throw new Error(`unknown task: ${taskId}`);
+    const layers = this.getCheckpointIndexLayers(taskId);
+    const ckpts = snap.checkpoints ?? [];
+    if (indexId) {
+      const layer = layers.find((l) => l.indexId === indexId);
+      if (!layer) throw new Error(`unknown indexId: ${indexId}`);
+      const idSet = new Set(layer.checkpointIds);
+      const matched = ckpts.filter((c) => idSet.has(c.checkpointId));
+      return { taskId, indexLayer: layer, checkpoints: matched };
+    }
+    if (checkpointId) {
+      const found = ckpts.find((c) => c.checkpointId === checkpointId);
+      if (!found) throw new Error(`unknown checkpointId: ${checkpointId}`);
+      return { taskId, checkpoint: found };
+    }
+    return { taskId, indexLayers: layers, checkpointCount: ckpts.length, latestCheckpoints: ckpts.slice(-10) };
+  }
+
+  getScopeStatus(callerAgentKey: string, projectId?: string, includeHistorical = true): Record<string, unknown> {
+    const isCeo = callerAgentKey.endsWith(':ceo') && !projectId;
+    const found = this.workspaces.findAgent(callerAgentKey);
+    const effectiveProjId = isCeo ? undefined : (projectId ?? found?.project.id);
+    const scopedTasks = this.listTasks(effectiveProjId);
+    const counts = {
+      total: scopedTasks.length,
+      running: 0,
+      queued: 0,
+      waiting_user: 0,
+      ready_for_review: 0,
+      blocked: 0,
+      succeeded: 0,
+      failed: 0,
+      stopped: 0,
+    };
+    for (const t of scopedTasks) {
+      if (t.status === 'running') counts.running += 1;
+      else if (t.status === 'queued' || t.status === 'created') counts.queued += 1;
+      else if (t.status === 'waiting' || t.stage === 'waiting_user') counts.waiting_user += 1;
+      else if (t.status === 'ready_for_review' || t.stage === 'ready_for_review') counts.ready_for_review += 1;
+      else if (t.status === 'blocked' || t.stage === 'blocked_escalated') counts.blocked += 1;
+      else if (t.status === 'succeeded') counts.succeeded += 1;
+      else if (t.status === 'failed') counts.failed += 1;
+      else if (t.status === 'stopped') counts.stopped += 1;
+    }
+
+    const ownTodos: Array<{ readonly kind: string; readonly taskId?: string; readonly title: string; readonly detail: string }> = [];
+    for (const t of scopedTasks) {
+      if (t.stage === 'ready_for_review' || t.status === 'ready_for_review') {
+        ownTodos.push({ kind: 'review', taskId: t.taskId, title: t.title, detail: '待验收并关闭或打回' });
+      } else if (t.status === 'waiting' || t.stage === 'waiting_user') {
+        ownTodos.push({ kind: 'waiting_user', taskId: t.taskId, title: t.title, detail: t.waitingQuestion ?? '等待用户回复' });
+      } else if (t.status === 'blocked' || t.stage === 'blocked_escalated') {
+        ownTodos.push({ kind: 'blocked', taskId: t.taskId, title: t.title, detail: t.blockerDiagnosis?.diagnosis ?? '受阻待协调' });
+      }
+    }
+    const proj = effectiveProjId ? this.workspaces.findProject(effectiveProjId) : undefined;
+    for (const todo of proj?.todos ?? []) {
+      if (todo && todo !== '待拆解') {
+        ownTodos.push({ kind: 'board_todo', title: todo, detail: '项目 Board 待办' });
+      }
+    }
+
+    const allProjects = isCeo
+      ? [...this.workspaces.list().globalProjects, ...this.workspaces.list().workspaces.flatMap((w) => w.projects)]
+      : proj
+        ? [proj]
+        : [];
+    const agentRuntimes = allProjects.flatMap((p) =>
+      p.agents.map((a) => ({
+        runtimeId: a.key,
+        projectId: p.id,
+        role: a.role,
+        name: a.name,
+        status: this.getAgentRuntimeStatus(a.key),
+        kind: 'agent' as const,
+      })),
+    );
+    const taskRuntimes = scopedTasks
+      .filter((t) => includeHistorical || !['succeeded', 'stopped', 'failed'].includes(t.status))
+      .slice(0, 32)
+      .map((t) => {
+        const isBusy = this.active.has(t.taskId) && t.status !== 'waiting';
+        const isTerminal = ['succeeded', 'stopped', 'failed'].includes(t.status) || t.stage === 'closed';
+        return {
+          runtimeId: t.taskId,
+          projectId: t.projectId ?? effectiveProjId ?? null,
+          role: t.subagentRole ?? 'implicit',
+          title: t.title,
+          status: (isBusy ? 'busy' : isTerminal ? 'offline' : 'idle') as AgentRuntimeStatus,
+          currentOwner: t.currentOwner ?? null,
+          ...(t.dependsOn?.length ? { dependsOn: t.dependsOn } : {}),
+          ...(t.writeScope?.length ? { writeScope: t.writeScope } : {}),
+          kind: 'task_runtime' as const,
+        };
+      });
+
+    const projConc = this.getProjectConcurrency(effectiveProjId);
+    const globalBusyCount = this.active.size;
+    let projectBusyCount = 0;
+    for (const activeId of this.active) {
+      const aSnap = this.tasks.get(activeId);
+      if (!effectiveProjId || aSnap?.projectId === effectiveProjId) projectBusyCount += 1;
+    }
+    const globalFree = Math.max(0, this.maxConcurrent - globalBusyCount);
+    const projectFree = effectiveProjId ? Math.max(0, projConc.maxConcurrency - projectBusyCount) : globalFree;
+    const availableSlots = Math.min(globalFree, projectFree);
+
+    const idleRuntimes = [...agentRuntimes, ...taskRuntimes].filter((r) => r.status === 'idle');
+    const busyRuntimes = [...agentRuntimes, ...taskRuntimes].filter((r) => r.status === 'busy');
+    const offlineRuntimes = [...agentRuntimes, ...taskRuntimes].filter((r) => r.status === 'offline');
+
+    return {
+      scope: isCeo ? 'global' : (effectiveProjId ?? 'workspace'),
+      callerAgentKey,
+      tasksSummary: counts,
+      tasks: scopedTasks.slice(0, 30).map((t) => ({
+        taskId: t.taskId,
+        title: t.title,
+        status: t.status,
+        stage: t.stage,
+        currentOwner: t.currentOwner,
+        ...(t.parentTaskId ? { parentTaskId: t.parentTaskId } : {}),
+        ...(t.subagentRole ? { subagentRole: t.subagentRole } : {}),
+        ...(t.dependsOn?.length ? { dependsOn: t.dependsOn } : {}),
+        ...(t.writeScope?.length ? { writeScope: t.writeScope } : {}),
+      })),
+      ownTodos,
+      resources: {
+        globalMaxConcurrency: this.maxConcurrent,
+        projectMaxConcurrency: projConc.maxConcurrency,
+        highConcurrency: projConc.highConcurrency,
+        globalBusyCount,
+        projectBusyCount,
+        availableSlots,
+        idleCount: idleRuntimes.length,
+        busyCount: busyRuntimes.length,
+        offlineCount: offlineRuntimes.length,
+        runtimes: [...agentRuntimes, ...taskRuntimes],
+      },
+      contextWindowTokens: this.contextWindowTokens,
+    };
+  }
+
   private drainQueue(): void {
     while (this.active.size < this.maxConcurrent && this.queue.length > 0) {
       const nextIdx = this.queue.findIndex((id) => {
         const snap = this.tasks.get(id);
+        // Respect DAG dependsOn: all prerequisite taskIds must be succeeded before starting.
+        if (snap?.dependsOn && snap.dependsOn.length > 0) {
+          for (const depId of snap.dependsOn) {
+            const depSnap = this.tasks.get(depId);
+            if (!depSnap || depSnap.status !== 'succeeded') return false;
+          }
+        }
+        // Respect per-project maxConcurrency cap.
+        if (snap?.projectId) {
+          const projCfg = this.getProjectConcurrency(snap.projectId);
+          let projBusy = 0;
+          for (const activeId of this.active) {
+            const aSnap = this.tasks.get(activeId);
+            if (aSnap?.projectId === snap.projectId && aSnap.status !== 'waiting') projBusy += 1;
+          }
+          if (projBusy >= projCfg.maxConcurrency) return false;
+        }
         const ownerKey = snap?.currentOwner && snap.currentOwner !== 'user' ? snap.currentOwner : snap?.agentKey;
-        // Implicit Agents support multiple concurrent runtimes per CWD (1 runtime = 1 task, bounded by maxConcurrent).
+        // Implicit Agents support multiple concurrent runtimes per CWD (1 runtime = 1 task, bounded by project & global concurrency).
         if (!ownerKey || ownerKey.endsWith(':implicit')) return true;
         for (const activeId of this.active) {
           const activeSnap = this.tasks.get(activeId);
@@ -2021,6 +2317,7 @@ export class TaskRunner {
       agentKey: opts.agentKey,
       projectId: opts.projectId,
       workspaceRoot: opts.workspaceRoot,
+      logsRoot: this.logsRoot,
       sandbox: {
         ...baseSandbox,
         extraAllowedPaths: this.workspaces.getAllowedPathsForAgent(opts.agentKey),
@@ -2198,9 +2495,21 @@ export class TaskRunner {
           : undefined;
       const providerId = typeof args.provider === 'string' && args.provider.trim() ? args.provider.trim() : undefined;
       const modelOverride = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
+      const dependsOn = Array.isArray(args.dependsOn) ? args.dependsOn.map(String).filter(Boolean) : undefined;
+      const writeScope = Array.isArray(args.writeScope) ? args.writeScope.map(String).filter(Boolean) : undefined;
+      let effectiveDirective = directive;
+      if (subagentRole === 'worker' && writeScope && writeScope.length > 0) {
+        effectiveDirective = [
+          directive,
+          '',
+          `[并发写入合同 / Parallel Write Scope]`,
+          `- 你与其他并发 Worker 共享同一工作区（不另建 git worktree），你的独占写入范围：${writeScope.join(', ')}。`,
+          `- 严禁随意改动不属于你的文件或他人正在修改的代码；如确需触碰重叠文件，只做最小增量添加并在 turn.end 说明重叠点以触发 Reviewer 复核。`,
+        ].join('\n');
+      }
       const created = this.createTask({
         title,
-        directive,
+        directive: effectiveDirective,
         projectId: effectiveProjId,
         parentTaskId,
         creatorId: callerAgentKey,
@@ -2212,6 +2521,8 @@ export class TaskRunner {
         subagentRole,
         providerId,
         modelOverride,
+        dependsOn,
+        writeScope,
         autoDispatch: true,
       });
       return {
@@ -2226,6 +2537,8 @@ export class TaskRunner {
           ...(created.subagentRole ? { subagentRole: created.subagentRole } : {}),
           ...(created.providerId ? { provider: created.providerId } : {}),
           ...(created.modelOverride ? { model: created.modelOverride } : {}),
+          ...(created.dependsOn?.length ? { dependsOn: created.dependsOn } : {}),
+          ...(created.writeScope?.length ? { writeScope: created.writeScope } : {}),
         }),
       };
     }
@@ -2423,6 +2736,93 @@ export class TaskRunner {
         name: toolName,
         ok: true,
         output: JSON.stringify({ projectId: projId, agents, sessions }),
+      };
+    }
+
+    if (toolName === 'scope.status') {
+      const projId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : undefined;
+      const includeHistorical = args.includeHistorical !== false;
+      const status = this.getScopeStatus(callerAgentKey, projId, includeHistorical);
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify(status),
+      };
+    }
+
+    if (toolName === 'runtime.close') {
+      const targetId = String(args.targetId ?? '').trim();
+      const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'manager-close';
+      if (!targetId) throw new Error('targetId is required for runtime.close');
+      if (this.tasks.has(targetId)) {
+        const stopped = await this.stop(targetId, reason);
+        return {
+          callId,
+          name: toolName,
+          ok: true,
+          output: JSON.stringify({ closed: true, kind: 'task_runtime', targetId, status: stopped.status, runtimeStatus: 'offline' }),
+        };
+      }
+      const agentFound = this.workspaces.findAgent(targetId);
+      if (!agentFound) throw new Error(`unknown runtime target: ${targetId}`);
+      this.workspaces.setAgentRuntime(targetId, 'sleep');
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ closed: true, kind: 'agent', targetId, runtimeStatus: 'offline', sessionPreserved: true }),
+      };
+    }
+
+    if (toolName === 'runtime.load_session') {
+      const projId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : effectiveProjId;
+      const mode = args.mode === 'revive' ? 'revive' : 'new';
+      const directive = typeof args.directive === 'string' ? args.directive.trim() : '';
+      if (mode === 'revive') {
+        const sessionTaskId = String(args.sessionTaskId ?? '').trim();
+        if (!sessionTaskId) throw new Error('sessionTaskId is required when mode="revive"');
+        const resumed = this.resumeTask(sessionTaskId, directive || '继续执行历史会话');
+        return {
+          callId,
+          name: toolName,
+          ok: true,
+          output: JSON.stringify({ loaded: true, mode: 'revive', taskId: resumed.taskId, status: resumed.status }),
+        };
+      }
+      const targetImplicit = projId ? `${projId}:implicit` : callerAgentKey;
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '新会话任务';
+      const created = this.createTask({
+        title,
+        directive: directive || title,
+        projectId: projId,
+        creatorId: callerAgentKey,
+        managerId: found?.project.managerId,
+        initialOwner: targetImplicit,
+        agentKey: targetImplicit,
+        workspaceCwd: input.workspaceRoot,
+        requiresCreatorClose: targetImplicit !== callerAgentKey,
+        autoDispatch: true,
+      });
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify({ loaded: true, mode: 'new', taskId: created.taskId, status: created.status }),
+      };
+    }
+
+    if (toolName === 'checkpoint.read') {
+      const targetTaskId = (typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : input.boundTaskId) ?? '';
+      if (!targetTaskId) throw new Error('taskId is required for checkpoint.read');
+      const checkpointId = typeof args.checkpointId === 'string' && args.checkpointId.trim() ? args.checkpointId.trim() : undefined;
+      const indexId = typeof args.indexId === 'string' && args.indexId.trim() ? args.indexId.trim() : undefined;
+      const res = this.readCheckpointOrIndex(targetTaskId, checkpointId, indexId);
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        output: JSON.stringify(res),
       };
     }
 
@@ -3106,13 +3506,31 @@ export class TaskRunner {
       `TaskBinding: taskId=${taskId} projectId=${snap.projectId ?? 'gp-mvp'} workspaceCwd=${bindingWsRoot} creator=${snap.creatorId ?? 'user'} currentOwner=${snap.currentOwner ?? snap.agentKey ?? 'implicit'} ownerEpoch=${snap.ownerEpoch ?? 1}`,
     );
     if (snap.checkpoints && snap.checkpoints.length > 0) {
-      checkpointLines.push('Committed Checkpoints:');
-      for (const c of snap.checkpoints) {
-        const comp = c.compressed?.summary ?? c.summary;
-        const purpose = c.compressed?.purpose ? ` purpose=${c.compressed.purpose}` : '';
-        const res = c.compressed?.result ? ` result=${c.compressed.result}` : '';
-        const ptr = c.detailRef ? ` [detail:${c.detailRef.detailId}]` : '';
-        checkpointLines.push(`- [${c.checkpointId}${c.nodeId ? `@${c.nodeId}` : ''}] (${c.outcome}): ${comp}${purpose}${res}${ptr}`);
+      const rawChars = snap.checkpoints.reduce(
+        (acc, c) => acc + (c.compressed?.summary ?? c.summary ?? '').length + (c.compressed?.purpose ?? '').length + (c.compressed?.result ?? '').length,
+        0,
+      );
+      const layers = this.ensureHierarchicalCheckpointIndex(taskId, Math.ceil(rawChars / 3.5));
+      const indexedIds = new Set<string>();
+      for (const layer of layers) {
+        for (const cid of layer.checkpointIds) indexedIds.add(cid);
+      }
+      if (layers.length > 0) {
+        checkpointLines.push('Hierarchical Checkpoint Index Layers (call checkpoint.read(taskId, indexId) to open raw checkpoints):');
+        for (const layer of layers) {
+          checkpointLines.push(`- [${layer.indexId} · ${layer.trigger} · ${layer.count} ckpts (${layer.fromCheckpointId}..${layer.toCheckpointId})]: ${layer.summary}`);
+        }
+      }
+      const recentUnindexed = snap.checkpoints.filter((c) => !indexedIds.has(c.checkpointId));
+      if (recentUnindexed.length > 0) {
+        checkpointLines.push('Committed Checkpoints:');
+        for (const c of recentUnindexed) {
+          const comp = c.compressed?.summary ?? c.summary;
+          const purpose = c.compressed?.purpose ? ` purpose=${c.compressed.purpose}` : '';
+          const res = c.compressed?.result ? ` result=${c.compressed.result}` : '';
+          const ptr = c.detailRef ? ` [detail:${c.detailRef.detailId}]` : '';
+          checkpointLines.push(`- [${c.checkpointId}${c.nodeId ? `@${c.nodeId}` : ''}] (${c.outcome}): ${comp}${purpose}${res}${ptr}`);
+        }
       }
     }
     if (snap.failedAttempts && snap.failedAttempts.length > 0) {

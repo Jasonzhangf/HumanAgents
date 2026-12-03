@@ -293,8 +293,36 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (path === '/api/auth/session' && method === 'GET') {
         return json(res, 200, { authenticated: true, local: true });
       }
+      const projConcMatch = /^\/api\/projects\/([^/]+)\/concurrency$/.exec(path);
+      if (projConcMatch && method === 'POST') {
+        const projId = decodeURIComponent(projConcMatch[1]!);
+        const body = await readBody(req);
+        const updated = runner.workspaces.setProjectConcurrency(
+          projId,
+          {
+            ...(typeof body.highConcurrency === 'boolean' ? { highConcurrency: body.highConcurrency } : {}),
+            ...(typeof body.maxConcurrency === 'number' ? { maxConcurrency: body.maxConcurrency } : {}),
+          },
+          runner.getMaxConcurrent(),
+        );
+        return json(res, 200, {
+          projectId: updated.id,
+          concurrency: runner.getProjectConcurrency(updated.id),
+          globalMaxConcurrency: runner.getMaxConcurrent(),
+        });
+      }
+      if (path === '/api/scope/status' && method === 'GET') {
+        const agentKey = url.searchParams.get('agentKey') || 'gp-mvp:ceo';
+        const projectId = url.searchParams.get('projectId') || undefined;
+        const includeHistorical = url.searchParams.get('includeHistorical') !== 'false';
+        return json(res, 200, runner.getScopeStatus(agentKey, projectId, includeHistorical));
+      }
       if ((path === '/api/runtime/status' || path === '/api/dashboard') && method === 'GET') {
-        return json(res, 200, runner.status());
+        return json(res, 200, {
+          ...runner.status(),
+          maxConcurrentTasks: runner.getMaxConcurrent(),
+          contextWindowTokens: runner.getContextWindowTokens(),
+        });
       }
       if (path === '/api/chat/history' && method === 'GET') {
         const agentKey = url.searchParams.get('agentKey') || undefined;

@@ -28,8 +28,13 @@ function createRunnerFromArgs(argv: readonly string[]): { runner: TaskRunner; ui
   const workspaceRoot = resolve(workspaceFlag ?? cfg.agentCwd);
   const runner = new TaskRunner({
     dataRoot: cfg.dataRoot,
+    logsRoot: cfg.logsRoot,
     workspaceRoot,
     maxConcurrent: cfg.maxConcurrentTasks,
+    contextWindowTokens: cfg.contextWindowTokens,
+    defaultProjectHighConcurrency: cfg.defaultProjectHighConcurrency,
+    defaultProjectMaxConcurrency: cfg.defaultProjectMaxConcurrency,
+    projectConcurrency: cfg.projectConcurrency,
     sandbox: cfg.sandbox,
     endpoints: { default: cfg.defaultEndpoint, ...cfg.endpoints },
     providers: cfg.providers,

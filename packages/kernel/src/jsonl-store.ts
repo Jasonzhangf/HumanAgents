@@ -239,6 +239,8 @@ export class JsonlStore {
     let subagentRole: TaskSnapshot['subagentRole'];
     let providerId: string | undefined;
     let modelOverride: string | undefined;
+    let dependsOn: string[] | undefined;
+    let writeScope: string[] | undefined;
 
     const addParticipant = (actorId: string | undefined, role: TaskAuthorityRole, ts: string): void => {
       if (!actorId) return;
@@ -273,6 +275,8 @@ export class JsonlStore {
         if (d.subagentRole === 'planner' || d.subagentRole === 'reviewer' || d.subagentRole === 'worker') subagentRole = d.subagentRole;
         if (typeof d.providerId === 'string' && d.providerId.trim()) providerId = d.providerId.trim();
         if (typeof d.modelOverride === 'string' && d.modelOverride.trim()) modelOverride = d.modelOverride.trim();
+        if (Array.isArray(d.dependsOn)) dependsOn = d.dependsOn.map(String).filter(Boolean);
+        if (Array.isArray(d.writeScope)) writeScope = d.writeScope.map(String).filter(Boolean);
         if (ownerEpoch === 0) ownerEpoch = 1;
         stage = (typeof d.stage === 'string' ? (d.stage as TaskStage) : undefined) ?? 'dispatching';
         status = 'created';
@@ -487,6 +491,8 @@ export class JsonlStore {
       ...(subagentRole ? { subagentRole } : {}),
       ...(providerId ? { providerId } : {}),
       ...(modelOverride ? { modelOverride } : {}),
+      ...(dependsOn && dependsOn.length > 0 ? { dependsOn } : {}),
+      ...(writeScope && writeScope.length > 0 ? { writeScope } : {}),
       ...(agentKey ? { agentKey } : {}),
       ...(workspaceCwd ? { workspaceCwd } : {}),
       ...(typeof userMsgSeq === 'number' ? { userMsgSeq } : {}),

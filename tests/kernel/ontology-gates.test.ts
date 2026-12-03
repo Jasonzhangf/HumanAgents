@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -7,8 +7,11 @@ import {
   AGENT_TEMPLATE_TABLE,
   TaskRunner,
   buildDebugRequestDiff,
+  commitCheckpoint,
   createFakeModelStreamer,
   intakeOp,
+  resolveKernelConfig,
+  runToolOperator,
 } from '../../packages/kernel/src/index.js';
 import type { ModelEvent, ModelRequest } from '../../packages/kernel/src/types.js';
 
@@ -635,6 +638,157 @@ test('Gate 10 (gate-subagent-provider-and-no-prompt-pollution): independent read
     assert.equal(reviewerReq!.toolNames.includes('shell'), false, 'Reviewer subagent must be read-only');
     assert.ok(AGENT_TEMPLATE_TABLE.implicit.rolePrompt.includes('DAG Integrity Check'));
     assert.ok(AGENT_TEMPLATE_TABLE.implicit.rolePrompt.includes('Ontology Semantic Check'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Gate 11 (gate-manager-scope-concurrency-compression-and-codeintel-log): 256K config.toml, scope.status dashboard, hierarchical 100-ckpt/80% index, DAG writeScope, and code-intel default logging', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-scope-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-gate-scope-ws-'));
+  try {
+    // 1. config.toml global + per-project concurrency and 256K context window
+    writeFileSync(
+      join(root, 'config.toml'),
+      [
+        '[execution]',
+        'max_concurrency = 24',
+        'context_window_tokens = 262144',
+        '',
+        '[projects.custom-proj]',
+        'high_concurrency = true',
+        'max_concurrency = 12',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const cfg = resolveKernelConfig({ dataRoot: root });
+    assert.equal(cfg.maxConcurrentTasks, 24);
+    assert.equal(cfg.contextWindowTokens, 262_144);
+    assert.equal(cfg.defaultProjectHighConcurrency, true);
+    assert.equal(cfg.defaultProjectMaxConcurrency, 8);
+    assert.deepEqual(cfg.projectConcurrency['custom-proj'], { highConcurrency: true, maxConcurrency: 12 });
+
+    // 2. Runner with default project highConcurrency=true, maxConcurrency=8 and one-shot scope.status
+    const runner = new TaskRunner({
+      dataRoot: root,
+      logsRoot: cfg.logsRoot,
+      workspaceRoot: wsDir,
+      maxConcurrent: cfg.maxConcurrentTasks,
+      contextWindowTokens: cfg.contextWindowTokens,
+      defaultProjectHighConcurrency: cfg.defaultProjectHighConcurrency,
+      defaultProjectMaxConcurrency: cfg.defaultProjectMaxConcurrency,
+      projectConcurrency: cfg.projectConcurrency,
+      endpoints: { default: FAKE_EP },
+      modelStreamer: createFakeModelStreamer(),
+    });
+    const ws = runner.workspaces.createWorkspace({ name: 'demo-ws', cwd: wsDir });
+    const proj = ws.projects[0]!;
+    const explicitKey = `${proj.id}:explicit`;
+    const implicitKey = `${proj.id}:implicit`;
+    assert.deepEqual(runner.getProjectConcurrency(proj.id), { highConcurrency: true, maxConcurrency: 8 });
+
+    const scopeView = runner.getScopeStatus(explicitKey, proj.id) as {
+      resources: {
+        globalMaxConcurrency: number;
+        projectMaxConcurrency: number;
+        highConcurrency: boolean;
+        availableSlots: number;
+        runtimes: Array<{ runtimeId: string; status: string }>;
+      };
+      contextWindowTokens: number;
+    };
+    assert.equal(scopeView.contextWindowTokens, 262_144);
+    assert.equal(scopeView.resources.globalMaxConcurrency, 24);
+    assert.equal(scopeView.resources.projectMaxConcurrency, 8);
+    assert.equal(scopeView.resources.highConcurrency, true);
+    assert.equal(scopeView.resources.availableSlots, 8);
+    assert.ok(AGENT_TEMPLATE_TABLE.explicit.allowedTools.includes('scope.status'));
+    assert.ok(AGENT_TEMPLATE_TABLE.explicit.allowedTools.includes('board.read'));
+    assert.ok(AGENT_TEMPLATE_TABLE.explicit.allowedTools.includes('session.list'));
+    assert.ok(AGENT_TEMPLATE_TABLE.explicit.allowedTools.includes('runtime.close'));
+    assert.ok(AGENT_TEMPLATE_TABLE.explicit.allowedTools.includes('checkpoint.read'));
+
+    // 3. Hierarchical 100-checkpoint compression + checkpoint.read drill-down
+    const bigTask = runner.createTask({
+      title: '长程压缩验证',
+      directive: '验证每100轮压缩为层级索引',
+      projectId: proj.id,
+      creatorId: explicitKey,
+      agentKey: implicitKey,
+      workspaceCwd: wsDir,
+      autoDispatch: false,
+    });
+    for (let i = 1; i <= 105; i += 1) {
+      commitCheckpoint(runner.store, bigTask.taskId, {
+        outcome: 'succeeded',
+        summary: `第 ${i} 轮阶段性交付`,
+        turnCount: i,
+        recoveryState: { lastSeq: i },
+      });
+    }
+    const refreshed = runner.store.rebuildTaskSnapshot(bigTask.taskId)!;
+    // Sync in-memory snapshot via getTask/list reload helper by triggering ensureHierarchicalCheckpointIndex after reload
+    (runner as unknown as { tasks: Map<string, unknown> }).tasks.set(bigTask.taskId, refreshed);
+    const layers = runner.ensureHierarchicalCheckpointIndex(bigTask.taskId, 1000);
+    assert.equal(layers.length, 1, '105 checkpoints must trigger 1 hierarchical 100-checkpoint index layer');
+    assert.equal(layers[0]!.trigger, 'checkpoint_100');
+    assert.equal(layers[0]!.count, 100);
+    assert.equal(layers[0]!.checkpointIds.length, 100);
+    const expanded = runner.readCheckpointOrIndex(bigTask.taskId, undefined, layers[0]!.indexId) as {
+      checkpoints: Array<{ checkpointId: string }>;
+    };
+    assert.equal(expanded.checkpoints.length, 100, 'checkpoint.read must expand all 100 raw checkpoints from indexId');
+
+    // 4. DAG dependsOn + writeScope stored on task snapshot
+    const depTask = runner.createTask({
+      title: '前置任务',
+      directive: '先完成前置',
+      projectId: proj.id,
+      creatorId: implicitKey,
+      agentKey: implicitKey,
+      workspaceCwd: wsDir,
+      writeScope: ['src/a.ts'],
+      autoDispatch: false,
+    });
+    const childTask = runner.createTask({
+      title: '并行子任务',
+      directive: '写入独立目录',
+      projectId: proj.id,
+      parentTaskId: depTask.taskId,
+      creatorId: implicitKey,
+      agentKey: implicitKey,
+      workspaceCwd: wsDir,
+      dependsOn: [depTask.taskId],
+      writeScope: ['src/b.ts'],
+      autoDispatch: false,
+    });
+    assert.deepEqual(childTask.dependsOn, [depTask.taskId]);
+    assert.deepEqual(childTask.writeScope, ['src/b.ts']);
+
+    // 5. Default code-intel tool logging to <logsRoot>/code-intel.jsonl
+    writeFileSync(join(wsDir, 'sample.ts'), 'export function helloWorld() { return 42; }\n', 'utf8');
+    const ac = new AbortController();
+    const res = await runToolOperator(
+      {
+        taskId: bigTask.taskId,
+        agentKey: implicitKey,
+        projectId: proj.id,
+        workspaceRoot: wsDir,
+        logsRoot: cfg.logsRoot,
+        signal: ac.signal,
+        emit: () => {},
+        trace: () => {},
+        registerCleanup: () => {},
+      },
+      { callId: 'call-ci-1', name: 'code.search', arguments: { query: 'helloWorld' } },
+    );
+    assert.equal(res.ok, true);
+    const ciLogPath = join(cfg.logsRoot, 'code-intel.jsonl');
+    assert.equal(existsSync(ciLogPath), true, 'code.search must write default log to logsRoot/code-intel.jsonl');
+    const logLines = readFileSync(ciLogPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { tool: string; ok: boolean });
+    assert.ok(logLines.some((l) => l.tool === 'code.search' && l.ok === true));
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
