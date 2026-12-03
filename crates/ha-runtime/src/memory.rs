@@ -1,34 +1,253 @@
 use crate::KernelRuntime;
+use ha_types::{MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 impl KernelRuntime {
-    pub fn list_pending_memories(&self) -> Vec<Value> {
-        let path = self.config.data_root.join("memory").join("pending.jsonl");
-        let entries = self.store.replay(&path);
-        let mut removed = HashSet::new();
-        let mut items: Vec<Value> = Vec::new();
-        for e in entries {
-            if matches!(e.kind.as_str(), "memory.approved" | "memory.removed") {
-                if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
-                    removed.insert(id.to_string());
-                }
-            } else if e.kind == "memory.pending" {
-                items.push(json!(e.data));
+    fn memory_target_file(&self, scope: &MemoryTargetScope, project_id: Option<&str>) -> PathBuf {
+        let root = self.config.data_root.join("memory");
+        match scope {
+            MemoryTargetScope::UserPreference => root.join("user-preferences.md"),
+            MemoryTargetScope::GlobalMemory => root.join("global-memory.md"),
+            MemoryTargetScope::ProjectMemory => {
+                let pid = project_id.unwrap_or("gp-mvp");
+                let safe: String = pid
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
+                    .collect();
+                root.join("projects").join(format!("{safe}.md"))
             }
         }
-        items
+    }
+
+    fn stream_memory_path(&self, project_id: &str) -> PathBuf {
+        let safe: String = project_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
+            .collect();
+        self.config
+            .data_root
+            .join("memory")
+            .join("stream")
+            .join(format!("{safe}.jsonl"))
+    }
+
+    /// Layer 1: Record a committed checkpoint into the project's stream memory (unapproved by default).
+    pub fn record_checkpoint_to_stream_memory(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        checkpoint_id: &str,
+        title: &str,
+        summary: &str,
+    ) {
+        let mut m = BTreeMap::new();
+        m.insert("projectId".into(), Value::String(project_id.to_string()));
+        m.insert("taskId".into(), Value::String(task_id.to_string()));
+        m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
+        m.insert("title".into(), Value::String(title.to_string()));
+        m.insert("summary".into(), Value::String(summary.chars().take(600).collect()));
+        m.insert("approved".into(), Value::Bool(false));
+        let _ = self
+            .store
+            .append(&self.stream_memory_path(project_id), "memory.stream", m);
+    }
+
+    /// Memory Agent post-task scan:
+    /// 1. Writes completed checkpoint into Layer 1 stream memory.
+    /// 2. Classifies lessons/facts/preferences into user_preference / global_memory / project_memory
+    ///    and enqueues a pending approval item (read by default as [未审批] until approved or removed).
+    pub fn scan_completed_task_for_memory(&self, task_id: &str) -> Option<MemoryEntry> {
+        let snap = self.state.read().unwrap().tasks.get(task_id).cloned()?;
+        if !matches!(
+            snap.status,
+            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
+        ) {
+            return None;
+        }
+        let proj_id = snap
+            .project_id
+            .clone()
+            .unwrap_or_else(|| "gp-mvp".to_string());
+        let ckpt_id = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.checkpoint_id.clone())
+            .unwrap_or_else(|| format!("ckpt-{}", snap.task_id));
+        let summary = snap
+            .checkpoint
+            .as_ref()
+            .and_then(|c| c.compressed.as_ref().and_then(|cp| cp.result.clone()))
+            .or_else(|| snap.checkpoint.as_ref().map(|c| c.summary.clone()))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| snap.output.clone());
+        let summary_trimmed = summary.trim();
+        if summary_trimmed.is_empty() {
+            return None;
+        }
+
+        // Layer 1: always enter stream memory first
+        self.record_checkpoint_to_stream_memory(
+            &proj_id,
+            task_id,
+            &ckpt_id,
+            &snap.title,
+            summary_trimmed,
+        );
+
+        let combined = format!("{} {} {}", snap.title, snap.directive, summary_trimmed);
+        let lower = combined.to_ascii_lowercase();
+        let scope = if combined.contains("偏好")
+            || combined.contains("喜好")
+            || combined.contains("习惯")
+            || lower.contains("preference")
+            || lower.contains("user style")
+        {
+            MemoryTargetScope::UserPreference
+        } else if proj_id == "gp-mvp"
+            || combined.contains("全局")
+            || combined.contains("AGENTS.md")
+        {
+            MemoryTargetScope::GlobalMemory
+        } else {
+            MemoryTargetScope::ProjectMemory
+        };
+
+        let target_path = self.memory_target_file(&scope, Some(&proj_id));
+        let entry = MemoryEntry {
+            id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            scope,
+            project_id: Some(proj_id),
+            task_id: Some(task_id.to_string()),
+            checkpoint_id: Some(ckpt_id),
+            title: snap.title.clone(),
+            content: summary_trimmed.chars().take(400).collect(),
+            target_file: target_path.display().to_string(),
+            status: MemoryApprovalStatus::Pending,
+            approved: false,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+
+        let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
+        if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
+            let mut m = BTreeMap::new();
+            for (k, v) in map {
+                m.insert(k, v);
+            }
+            let _ = self.store.append(&pending_path, "memory.pending", m);
+        }
+        Some(entry)
+    }
+
+    /// Reconstruct all non-removed memory entries (both approved and unapproved/pending).
+    pub fn list_active_memories(&self, project_id: Option<&str>) -> Vec<MemoryEntry> {
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let entries = self.store.replay(&path);
+        let mut approved_ids = HashSet::new();
+        let mut removed_ids = HashSet::new();
+        let mut raw_entries: Vec<MemoryEntry> = Vec::new();
+        for e in entries {
+            match e.kind.as_str() {
+                "memory.approved" => {
+                    if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                        approved_ids.insert(id.to_string());
+                    }
+                }
+                "memory.removed" => {
+                    if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                        removed_ids.insert(id.to_string());
+                    }
+                }
+                "memory.pending" => {
+                    if let Ok(item) = serde_json::from_value::<MemoryEntry>(json!(e.data)) {
+                        raw_entries.push(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+        raw_entries
             .into_iter()
-            .filter(|v| {
-                v.get("id")
-                    .and_then(|i| i.as_str())
-                    .map(|id| !removed.contains(id))
-                    .unwrap_or(true)
+            .filter(|m| !removed_ids.contains(&m.id))
+            .filter(|m| {
+                project_id.is_none()
+                    || m.scope != MemoryTargetScope::ProjectMemory
+                    || m.project_id.as_deref() == project_id
+            })
+            .map(|mut m| {
+                if approved_ids.contains(&m.id) {
+                    m.approved = true;
+                    m.status = MemoryApprovalStatus::Approved;
+                }
+                m
             })
             .collect()
     }
 
+    /// Build prompt section of active memories:
+    /// - Approved memories are tagged `[已审批]`.
+    /// - Unapproved pending memories are STILL read by default, explicitly tagged `[未审批]`.
+    /// - Removed memories are completely excluded.
+    pub fn build_memory_context_prompt(&self, project_id: Option<&str>) -> String {
+        let memories = self.list_active_memories(project_id);
+        if memories.is_empty() {
+            return String::new();
+        }
+        let mut lines = vec!["# Memory Context (Layer 1 Stream + Curated Memories)".to_string()];
+        for m in memories.iter().rev().take(24) {
+            let tag = if m.approved { "[已审批]" } else { "[未审批]" };
+            let scope_label = match m.scope {
+                MemoryTargetScope::UserPreference => "用户偏好",
+                MemoryTargetScope::GlobalMemory => "全局记忆",
+                MemoryTargetScope::ProjectMemory => "项目记忆",
+            };
+            lines.push(format!("- {tag}[{scope_label}] {}: {}", m.title, m.content));
+        }
+        lines.join("\n")
+    }
+
+    pub fn list_pending_memories(&self) -> Vec<Value> {
+        self.list_active_memories(None)
+            .into_iter()
+            .filter(|m| !m.approved && m.status == MemoryApprovalStatus::Pending)
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect()
+    }
+
+    pub fn list_pending_memories_grouped(&self, project_id: Option<&str>) -> Value {
+        let items: Vec<MemoryEntry> = self
+            .list_active_memories(project_id)
+            .into_iter()
+            .filter(|m| !m.approved && m.status == MemoryApprovalStatus::Pending)
+            .collect();
+        let mut by_scope: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+        for item in &items {
+            let key = match item.scope {
+                MemoryTargetScope::UserPreference => "用户喜好与偏好",
+                MemoryTargetScope::GlobalMemory => "全局记忆",
+                MemoryTargetScope::ProjectMemory => "项目记忆",
+            };
+            if let Ok(v) = serde_json::to_value(item) {
+                by_scope.entry(key).or_default().push(v);
+            }
+        }
+        let grouped: Vec<Value> = by_scope
+            .into_iter()
+            .map(|(group, entries)| json!({ "group": group, "items": entries }))
+            .collect();
+        let items_json: Vec<Value> = items
+            .into_iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
+        json!({ "items": items_json, "grouped": grouped })
+    }
+
     pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {
+        let entry_opt = self
+            .list_active_memories(None)
+            .into_iter()
+            .find(|m| m.id == id);
         let path = self.config.data_root.join("memory").join("pending.jsonl");
         let mut m = BTreeMap::new();
         m.insert("id".into(), Value::String(id.to_string()));
@@ -37,7 +256,99 @@ impl KernelRuntime {
         } else {
             "memory.removed"
         };
-        self.store.append(&path, kind, m).is_ok()
+        let ok = self.store.append(&path, kind, m).is_ok();
+        if let Some(entry) = entry_opt {
+            let target = PathBuf::from(&entry.target_file);
+            if approved {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let marker = format!("<!-- mem:{} -->", entry.id);
+                let existing = std::fs::read_to_string(&target).unwrap_or_default();
+                if !existing.contains(&marker) {
+                    let block = format!(
+                        "\n{marker}\n- [已审批] {}: {}\n<!-- /mem:{} -->\n",
+                        entry.title, entry.content, entry.id
+                    );
+                    let _ = std::fs::write(&target, format!("{existing}{block}"));
+                }
+            } else if let Ok(existing) = std::fs::read_to_string(&target) {
+                let start_tag = format!("<!-- mem:{} -->", entry.id);
+                let end_tag = format!("<!-- /mem:{} -->", entry.id);
+                if let (Some(s), Some(e)) = (existing.find(&start_tag), existing.find(&end_tag)) {
+                    let mut cleaned = String::new();
+                    cleaned.push_str(&existing[..s]);
+                    cleaned.push_str(&existing[e + end_tag.len()..]);
+                    let _ = std::fs::write(&target, cleaned);
+                }
+            }
+        }
+        ok
+    }
+
+    /// Returns whether a task's checkpoint has already been written to Layer 1 stream memory.
+    pub fn is_task_memorized(&self, project_id: &str, task_id: &str) -> bool {
+        let entries = self
+            .store
+            .replay_tail(&self.stream_memory_path(project_id), 200, 512 * 1024);
+        entries
+            .iter()
+            .any(|e| e.data.get("taskId").and_then(|v| v.as_str()) == Some(task_id))
+    }
+
+    /// When the user starts a new request unrelated to completed tasks whose checkpoints
+    /// have already entered memory, evict those stale checkpoints from active session context.
+    pub fn evict_memorized_checkpoints_if_unrelated(
+        &self,
+        agent_key: &str,
+        new_request_text: &str,
+    ) -> Vec<String> {
+        let req_lower = new_request_text.to_ascii_lowercase();
+        let req_tokens: HashSet<String> = req_lower
+            .split(|c: char| !c.is_alphanumeric() && !('\u{4e00}'..='\u{9fff}').contains(&c))
+            .filter(|w| w.chars().count() >= 2)
+            .map(ToString::to_string)
+            .collect();
+
+        let completed = self
+            .list_tasks_for_agent(Some(agent_key))
+            .into_iter()
+            .filter(|t| {
+                matches!(
+                    t.snapshot.status,
+                    TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
+                ) && !t.snapshot.archived
+            })
+            .collect::<Vec<_>>();
+
+        let mut evicted_ids = Vec::new();
+        for task in completed {
+            let pid = task
+                .snapshot
+                .project_id
+                .as_deref()
+                .unwrap_or("gp-mvp");
+            if !self.is_task_memorized(pid, &task.snapshot.task_id) {
+                continue;
+            }
+            let title_lower = task.snapshot.title.to_ascii_lowercase();
+            let related = !req_tokens.is_empty()
+                && req_tokens.iter().any(|tok| title_lower.contains(tok.as_str()));
+            if !related {
+                if self.set_task_archived(&task.snapshot.task_id, true).is_ok() {
+                    evicted_ids.push(task.snapshot.task_id.clone());
+                }
+            }
+        }
+        if !evicted_ids.is_empty() {
+            let mut m = BTreeMap::new();
+            m.insert("agentKey".into(), Value::String(agent_key.to_string()));
+            m.insert("evictedTaskIds".into(), json!(evicted_ids));
+            let _ = self
+                .store
+                .append(&self.chat_path(Some(agent_key)), "session.checkpoints_evicted", m);
+        }
+        evicted_ids
     }
 
     pub fn remove_task_entry(&self, task_id: &str) -> bool {

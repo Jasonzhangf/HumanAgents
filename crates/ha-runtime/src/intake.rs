@@ -163,6 +163,8 @@ impl KernelRuntime {
 
         // Real-RCC Two-Tier Intake Routing (CEO -> Project Explicit -> Live/Historical/New Implicit)
         if self.config.provider_mode != "fake" {
+            // Evict already-memorized completed checkpoints unrelated to this new request
+            let _ = self.evict_memorized_checkpoints_if_unrelated(eff_agent, text);
             let decision = self.run_real_intake(eff_agent, text, &images).await;
             match decision {
                 ExplicitIntakeDecision::Answer { answer } => {

@@ -129,10 +129,16 @@ impl KernelRuntime {
                 .filter(|t| allowed.contains(&t.name.as_str()))
                 .collect();
 
+            let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
+            let sys_prompt = if mem_ctx.is_empty() {
+                role_system_prompt(role)
+            } else {
+                format!("{}\n\n{mem_ctx}", role_system_prompt(role))
+            };
             let mut messages = vec![
                 ModelMessage {
                     role: MessageRole::System,
-                    content: role_system_prompt(role),
+                    content: sys_prompt,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
@@ -394,6 +400,8 @@ impl KernelRuntime {
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.state.write().unwrap().tasks.insert(task_id.to_string(), rebuilt);
         }
+        // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
+        let _ = self.scan_completed_task_for_memory(task_id);
         {
             let mut st = self.state.write().unwrap();
             st.active.remove(task_id);

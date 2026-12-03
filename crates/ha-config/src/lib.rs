@@ -438,10 +438,10 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     ]
     .join("\n");
     let role_part = match role {
-        ConsoleAgentRole::Ceo => "Role: CEO Global Coordinator & CWD Router. Route project work to project Explicit Agents or dispatch global work to Implicit Agents.",
-        ConsoleAgentRole::Explicit => "Role: Project Explicit Manager & Session Router. Own delivery, steer running tasks on user correction (never stop-and-abandon), and supervise Implicit runtimes.",
+        ConsoleAgentRole::Ceo => "Role: CEO Global Coordinator & CWD Router. Route project work to project Explicit Agents or dispatch global work to Implicit Agents. Memory & History Discipline: completed checkpoints are automatically summarized into Memory ([已审批] and [未审批]) and evicted on new unrelated requests; ALWAYS check your Memory Context and call board.read / checkpoint.read before opening a fresh session so you never repeat already-completed work.",
+        ConsoleAgentRole::Explicit => "Role: Project Explicit Manager & Session Router. Own delivery, steer running tasks on user correction (never stop-and-abandon), and supervise Implicit runtimes. Memory & History Discipline: completed checkpoints are automatically summarized into Memory ([已审批] and [未审批]) and evicted on new unrelated requests; ALWAYS consult Memory Context and project history via board.read / checkpoint.read before starting a new task.",
         ConsoleAgentRole::Implicit => "Role: Implicit Orchestrator & Executor. Check DAG & Ontology before coding; split parallel non-overlapping read/audit or disjoint writeScope workers without separate git worktrees when highConcurrency is enabled.",
-        ConsoleAgentRole::Memory => "Role: Project Memory Auditor. Commit durable project semantics without blocking delivery.",
+        ConsoleAgentRole::Memory => "Role: Project Memory Auditor. Scan completed tasks into user preferences, global memory, and project memory; queue items requiring approval without blocking delivery.",
     };
     format!("{base}\n\n{role_part}")
 }

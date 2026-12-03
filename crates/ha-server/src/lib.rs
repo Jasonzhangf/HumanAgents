@@ -526,9 +526,17 @@ async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeBody>
     Json(json!({ "ok": true, "sandboxMode": mode }))
 }
 
-async fn get_memory_pending(State(st): State<AppState>) -> Json<Value> {
-    let items = st.runtime.list_pending_memories();
-    Json(json!({ "items": items, "grouped": [] }))
+#[derive(Deserialize, Default)]
+struct MemoryPendingQuery {
+    #[serde(rename = "projectId")]
+    project_id: Option<String>,
+}
+
+async fn get_memory_pending(
+    State(st): State<AppState>,
+    Query(q): Query<MemoryPendingQuery>,
+) -> Json<Value> {
+    Json(st.runtime.list_pending_memories_grouped(q.project_id.as_deref()))
 }
 
 async fn post_memory_approve(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {

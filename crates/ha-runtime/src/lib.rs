@@ -847,6 +847,30 @@ mod tests {
         assert_eq!(steps[2].id, "s2");
         assert_eq!(steps[2].status, ha_types::PlanStepStatus::Removed);
 
+        // Two-layer memory lifecycle: scan -> read as [未审批] -> approve writes file as [已审批] -> remove deletes from memory & file -> unrelated request evicts memorized checkpoint
+        let mem = rt
+            .scan_completed_task_for_memory(&approve_task.snapshot.task_id)
+            .expect("completed task must produce pending memory");
+        assert!(!mem.approved);
+        let ctx_unapproved = rt.build_memory_context_prompt(Some("p2"));
+        assert!(ctx_unapproved.contains("[未审批]"));
+        assert!(ctx_unapproved.contains("need-approval"));
+
+        assert!(rt.resolve_pending_memory(&mem.id, true));
+        let ctx_approved = rt.build_memory_context_prompt(Some("p2"));
+        assert!(ctx_approved.contains("[已审批]"));
+        let target_md = std::fs::read_to_string(&mem.target_file).unwrap_or_default();
+        assert!(target_md.contains(&mem.id));
+
+        assert!(rt.resolve_pending_memory(&mem.id, false));
+        let ctx_removed = rt.build_memory_context_prompt(Some("p2"));
+        assert!(!ctx_removed.contains("need-approval"));
+        let target_md_after = std::fs::read_to_string(&mem.target_file).unwrap_or_default();
+        assert!(!target_md_after.contains(&mem.id));
+
+        let evicted = rt.evict_memorized_checkpoints_if_unrelated("gp-mvp:ceo", "帮我写一个全新模块");
+        assert!(evicted.contains(&approve_task.snapshot.task_id));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
