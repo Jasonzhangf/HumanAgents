@@ -130,11 +130,15 @@ impl KernelRuntime {
                 .collect();
 
             let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
-            let sys_prompt = if mem_ctx.is_empty() {
-                role_system_prompt(role)
-            } else {
-                format!("{}\n\n{mem_ctx}", role_system_prompt(role))
-            };
+            let ckpt_ctx = self.build_task_checkpoints_context(&snap);
+            let mut sys_parts = vec![role_system_prompt(role)];
+            if !mem_ctx.is_empty() {
+                sys_parts.push(mem_ctx);
+            }
+            if !ckpt_ctx.is_empty() {
+                sys_parts.push(ckpt_ctx);
+            }
+            let sys_prompt = sys_parts.join("\n\n");
             let mut messages = vec![
                 ModelMessage {
                     role: MessageRole::System,
@@ -465,6 +469,39 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref());
                 Some(ok(json!({ "projectId": pid, "tasks": self.list_tasks(pid) }).to_string()))
+            }
+            "checkpoint.search" => {
+                let kw = call.arguments.get("keyword").and_then(|v| v.as_str());
+                let before = call.arguments.get("before").and_then(|v| v.as_str());
+                let on_date = call.arguments.get("onDate").and_then(|v| v.as_str());
+                let sort_asc = call.arguments.get("sort").and_then(|v| v.as_str()) == Some("asc");
+                let results = self.search_checkpoints(Some(holder), kw, before, on_date, sort_asc);
+                Some(ok(json!({ "count": results.len(), "checkpoints": results }).to_string()))
+            }
+            "checkpoint.edit" => {
+                let tid = call.arguments.get("taskId").and_then(|v| v.as_str()).unwrap_or(task_id);
+                let cid = call.arguments.get("checkpointId").and_then(|v| v.as_str()).unwrap_or("");
+                let title = call.arguments.get("title").and_then(|v| v.as_str());
+                let summary = call.arguments.get("summary").and_then(|v| v.as_str());
+                let detail = call.arguments.get("detail").and_then(|v| v.as_str());
+                match self.edit_checkpoint(tid, cid, title, summary, detail) {
+                    Ok(t) => Some(ok(json!({ "edited": true, "taskId": t.snapshot.task_id }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "checkpoint.prune" => {
+                let ids: Vec<String> = call
+                    .arguments
+                    .get("checkpointIds")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+                    .unwrap_or_default();
+                let kw = call.arguments.get("keyword").and_then(|v| v.as_str());
+                let before = call.arguments.get("before").and_then(|v| v.as_str());
+                let on_date = call.arguments.get("onDate").and_then(|v| v.as_str());
+                let dry_run = call.arguments.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false);
+                let res = self.prune_checkpoints(Some(holder), &ids, kw, before, on_date, dry_run);
+                Some(ok(res.to_string()))
             }
             "checkpoint.read" => {
                 let tid = call

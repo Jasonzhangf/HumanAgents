@@ -48,6 +48,8 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/memory/{id}/approve", post(post_memory_approve))
         .route("/api/memory/{id}/remove", post(post_memory_remove))
         .route("/api/approvals", get(get_approvals))
+        .route("/api/checkpoints/search", get(get_checkpoints_search))
+        .route("/api/checkpoints/prune", post(post_checkpoints_prune))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route("/api/tasks/archived", get(get_archived_tasks))
         .route("/api/tasks/{id}", get(get_task))
@@ -61,6 +63,8 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/tasks/{id}/start", post(resume_task))
         .route("/api/tasks/{id}/steer", post(steer_task))
         .route("/api/tasks/{id}/checkpoints", get(get_checkpoints))
+        .route("/api/tasks/{id}/checkpoints/{ckpt_id}/edit", post(post_checkpoint_edit))
+        .route("/api/tasks/{id}/checkpoints/{ckpt_id}/remove", post(post_checkpoint_remove))
         .route("/api/tasks/{id}/journal", get(get_journal))
         .route("/api/tasks/{id}/trace", get(get_trace))
         .route("/api/chat", post(post_chat))
@@ -81,7 +85,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 fn compact_checkpoint(mut ckpt: ha_types::CheckpointData) -> ha_types::CheckpointData {
+    ckpt.title = truncate_chars(&ckpt.title, 50);
     ckpt.summary = truncate_chars(&ckpt.summary, 600);
+    ckpt.detail = truncate_chars(&ckpt.detail, 1_500);
     // Internal resume payload is never needed in UI list projections.
     ckpt.recovery_state = None;
     if let Some(ref mut comp) = ckpt.compressed {
@@ -646,6 +652,93 @@ async fn get_archived_tasks(
         .map(compact_projected_task)
         .collect();
     Json(json!({ "tasks": tasks }))
+}
+
+#[derive(Deserialize)]
+struct SearchCheckpointsQuery {
+    #[serde(rename = "agentKey")]
+    agent_key: Option<String>,
+    q: Option<String>,
+    before: Option<String>,
+    #[serde(rename = "onDate")]
+    on_date: Option<String>,
+    sort: Option<String>,
+}
+
+async fn get_checkpoints_search(
+    State(st): State<AppState>,
+    Query(query): Query<SearchCheckpointsQuery>,
+) -> Json<Value> {
+    let sort_asc = query.sort.as_deref() == Some("asc");
+    let items = st.runtime.search_checkpoints(
+        query.agent_key.as_deref(),
+        query.q.as_deref(),
+        query.before.as_deref(),
+        query.on_date.as_deref(),
+        sort_asc,
+    );
+    Json(json!({ "count": items.len(), "checkpoints": items }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PruneCheckpointsBody {
+    agent_key: Option<String>,
+    #[serde(default)]
+    checkpoint_ids: Vec<String>,
+    keyword: Option<String>,
+    before: Option<String>,
+    on_date: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_checkpoints_prune(
+    State(st): State<AppState>,
+    Json(body): Json<PruneCheckpointsBody>,
+) -> Json<Value> {
+    Json(st.runtime.prune_checkpoints(
+        body.agent_key.as_deref(),
+        &body.checkpoint_ids,
+        body.keyword.as_deref(),
+        body.before.as_deref(),
+        body.on_date.as_deref(),
+        body.dry_run,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct EditCheckpointBody {
+    title: Option<String>,
+    summary: Option<String>,
+    detail: Option<String>,
+}
+
+async fn post_checkpoint_edit(
+    State(st): State<AppState>,
+    AxumPath((task_id, ckpt_id)): AxumPath<(String, String)>,
+    Json(body): Json<EditCheckpointBody>,
+) -> Response {
+    match st.runtime.edit_checkpoint(
+        &task_id,
+        &ckpt_id,
+        body.title.as_deref(),
+        body.summary.as_deref(),
+        body.detail.as_deref(),
+    ) {
+        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+async fn post_checkpoint_remove(
+    State(st): State<AppState>,
+    AxumPath((task_id, ckpt_id)): AxumPath<(String, String)>,
+) -> Response {
+    match st.runtime.remove_checkpoint(&task_id, &ckpt_id) {
+        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

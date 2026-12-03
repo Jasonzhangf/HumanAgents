@@ -12,15 +12,44 @@ pub struct CommitCheckpointInput {
     pub recovery_state: Option<Value>,
 }
 
+fn derive_checkpoint_title(summary: &str, compressed: Option<&CompressedCheckpoint>) -> String {
+    let raw = compressed
+        .and_then(|c| c.purpose.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(summary)
+        .replace('\n', " ");
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= 50 {
+        trimmed.to_string()
+    } else {
+        let mut s: String = trimmed.chars().take(49).collect();
+        s.push('…');
+        s
+    }
+}
+
+fn derive_checkpoint_detail(summary: &str, compressed: Option<&CompressedCheckpoint>) -> String {
+    compressed
+        .and_then(|c| c.result.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(summary)
+        .to_string()
+}
+
 pub fn commit_checkpoint(
     store: &JsonlStore,
     task_id: &str,
     input: CommitCheckpointInput,
 ) -> Result<CheckpointData, KernelError> {
+    let title = derive_checkpoint_title(&input.summary, input.compressed.as_ref());
+    let detail = derive_checkpoint_detail(&input.summary, input.compressed.as_ref());
     let ckpt = CheckpointData {
         checkpoint_id: format!("ckpt-{}", Uuid::new_v4()),
         outcome: input.outcome,
+        title,
         summary: input.summary,
+        detail,
+        created_at: chrono::Utc::now().to_rfc3339(),
         turn_count: input.turn_count,
         compressed: input.compressed,
         recovery_state: input.recovery_state,

@@ -439,7 +439,8 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
         "- Delegating work to another project, reporting a bug in another project, filing a bug/issue found in your own project, or starting a structured internal discussion -> call ticket.create(projectId, title, kind='bug'|'task'|'discussion', description, assigneeAgentKey). Ticket is the canonical internal work & discussion carrier. Inspect existing tickets via ticket.list(projectId).",
         "- Blocked on permission or needing parent/human approval -> call permission.request(reason) to escalate up the chain; upper layers use approval.approve / approval.reject / approval.escalate.",
         "- Live task progress -> call plan.update(steps) to publish and update your checklist.",
-        "End every completed task with turn.end(outcome, summary, purpose, process, result, userSummary) delivering a self-contained Markdown conclusion.",
+        "- Checkpoint 3-layer contract & cleanup -> every checkpoint has title (<=50 chars), summary (goal/process/result), detail, and createdAt. When the user asks to clean up checkpoints by date or topic, ALWAYS call checkpoint.search first (or checkpoint.prune with dryRun=true) to list matching items and confirm with the user before deleting.",
+        "End every completed task with turn.end(outcome, title, summary, detail, purpose, process, result, userSummary) delivering a self-contained Markdown conclusion.",
     ]
     .join("\n");
     let role_part = match role {
@@ -466,7 +467,8 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
             "ticket.create", "ticket.list",
             "session.list", "scope.status", "runtime.close", "runtime.load_session",
-            "checkpoint.read", "patrol.status", "permission.request", "approval.approve",
+            "checkpoint.read", "checkpoint.search", "checkpoint.edit", "checkpoint.prune",
+            "patrol.status", "permission.request", "approval.approve",
             "approval.reject", "approval.escalate", "plan.update", "ask.user", "turn.end",
         ],
         ConsoleAgentRole::Implicit => &[

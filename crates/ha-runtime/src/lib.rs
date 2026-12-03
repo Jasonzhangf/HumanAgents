@@ -897,6 +897,36 @@ mod tests {
         assert_eq!(daily.scope, ha_types::MemoryTargetScope::GlobalMemory);
         assert!(!daily.approved);
 
+        // 3-layer Checkpoint (title/summary/detail/createdAt), edit, search, dry-run preview, and prune
+        let t_with_ckpt = rt.get_task(&approve_task.snapshot.task_id).unwrap();
+        let ckpt0 = t_with_ckpt.snapshot.checkpoints.first().expect("must have checkpoint");
+        assert!(!ckpt0.title.is_empty());
+        assert!(!ckpt0.summary.is_empty());
+        assert!(!ckpt0.detail.is_empty());
+        assert!(!ckpt0.created_at.is_empty());
+
+        let edited = rt
+            .edit_checkpoint(
+                &approve_task.snapshot.task_id,
+                &ckpt0.checkpoint_id,
+                Some("精炼标题：完成权限审批与交付"),
+                Some("目标：验证审批；过程：通过审批；结果：成功"),
+                Some("完整详情文本证据"),
+            )
+            .unwrap();
+        let ed_ckpt = edited.snapshot.checkpoints.iter().find(|c| c.checkpoint_id == ckpt0.checkpoint_id).unwrap();
+        assert_eq!(ed_ckpt.title, "精炼标题：完成权限审批与交付");
+        assert!(rt.build_task_checkpoints_context(&edited.snapshot).contains("精炼标题：完成权限审批与交付"));
+
+        let searched = rt.search_checkpoints(Some("p2:explicit"), Some("精炼标题"), None, None, false);
+        assert_eq!(searched.len(), 1);
+        let dry = rt.prune_checkpoints(Some("p2:explicit"), &[], Some("精炼标题"), None, None, true);
+        assert_eq!(dry["matchedCount"], 1);
+        let pruned = rt.prune_checkpoints(Some("p2:explicit"), &[], Some("精炼标题"), None, None, false);
+        assert_eq!(pruned["removedCount"], 1);
+        let after_prune = rt.get_task(&approve_task.snapshot.task_id).unwrap();
+        assert!(!after_prune.snapshot.checkpoints.iter().any(|c| c.checkpoint_id == ckpt0.checkpoint_id));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

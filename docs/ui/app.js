@@ -767,26 +767,46 @@ function renderEditedFilesCard(checkpoints) {
 }
 
 function renderCheckpointTree(t) {
-  const checkpoints = Array.isArray(t.checkpoints) ? t.checkpoints : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
+  const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
+    ? t.checkpoints
+    : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
   const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
   if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
   const renderedFailIds = new Set();
   const nodesHtml = checkpoints.map((c) => {
     const comp = c.compressed || {};
-    const detailBtn = c.detailRef?.detailId
-      ? `<button type="button" class="subtle-btn" data-detail-task="${esc(t.taskId)}" data-detail-id="${esc(c.detailRef.detailId)}">查看详情</button>`
-      : '';
+    const titleRaw = (c.title || comp.purpose || c.summary || '检查点').replace(/\s+/g, ' ').trim();
+    const title50 = titleRaw.length > 50 ? `${titleRaw.slice(0, 49)}…` : titleRaw;
+    const tsLabel = c.createdAt ? c.createdAt.slice(0, 16).replace('T', ' ') : '';
+    const detailText = c.detail || comp.result || c.summary || '';
+    const editBtn = `<button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">编辑</button>`;
     const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(t.taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
     const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
     for (const b of branches) renderedFailIds.add(b.checkpointId);
     const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
     return `
-      <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}">
-        <div class="ckpt-node-head"><span>检查点 · ${esc(c.outcome === 'succeeded' ? '已完成' : c.outcome)}</span><span style="display:flex;gap:4px;">${detailBtn}${removeCkptBtn}</span></div>
-        ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${renderExpandableMd(comp.purpose, 140)}</div>` : ''}
-        ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${renderExpandableMd(comp.process, 140)}</div>` : ''}
-        <div class="ckpt-field"><span class="ckpt-field-label">结果</span>${renderExpandableMd(comp.result || comp.summary || c.summary, 180)}</div>
-        ${c.detailRef?.detailId ? `<div class="ckpt-detail-box" data-detail-box="${esc(c.detailRef.detailId)}" hidden></div>` : ''}
+      <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(t.taskId)}">
+        <details class="ckpt-3layer">
+          <summary class="ckpt-node-head">
+            <span class="ckpt-title-50" title="${esc(titleRaw)}">${esc(title50)}</span>
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+              ${tsLabel ? `<span class="muted" style="font-size:10.5px;">${esc(tsLabel)}</span>` : ''}
+              ${editBtn}${removeCkptBtn}
+            </span>
+          </summary>
+          <div class="ckpt-layer-summary" style="margin-top:6px;">
+            ${comp.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目标</span>${renderExpandableMd(comp.purpose, 140)}</div>` : ''}
+            ${comp.process ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span>${renderExpandableMd(comp.process, 140)}</div>` : ''}
+            <div class="ckpt-field"><span class="ckpt-field-label">总结</span>${renderExpandableMd(c.summary || comp.summary || '', 220)}</div>
+            ${detailText ? `<details class="debug-ckpt-detail" style="margin-top:4px;"><summary>查看详情</summary><div class="md-body debug-ckpt-md">${renderMarkdown(detailText)}</div></details>` : ''}
+          </div>
+          <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(t.taskId)}" hidden style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+            <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
+            <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(c.summary || '')}</textarea>
+            <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailText)}</textarea>
+            <div style="display:flex;gap:6px;"><button type="submit" class="send-btn">保存修改</button><button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">取消</button></div>
+          </form>
+        </details>
       </div>
       ${branchesHtml}
     `;
@@ -2438,6 +2458,29 @@ document.addEventListener('click', async (e) => {
     renderView();
     return;
   }
+  const toggleEditCkptBtn = e.target.closest('button[data-toggle-edit-ckpt]');
+  if (toggleEditCkptBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const cid = toggleEditCkptBtn.getAttribute('data-toggle-edit-ckpt');
+    const node = toggleEditCkptBtn.closest('.ckpt-node');
+    const details = node?.querySelector('details.ckpt-3layer');
+    if (details) details.open = true;
+    const form = node?.querySelector(`form[data-edit-ckpt-form="${cid}"]`);
+    if (form) form.hidden = !form.hidden;
+    return;
+  }
+  const removeCkptDirectBtn = e.target.closest('button[data-remove-ckpt-task][data-remove-ckpt-id]');
+  if (removeCkptDirectBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const tid = removeCkptDirectBtn.getAttribute('data-remove-ckpt-task');
+    const cid = removeCkptDirectBtn.getAttribute('data-remove-ckpt-id');
+    removeCkptDirectBtn.disabled = true;
+    await fetch(`/api/tasks/${encodeURIComponent(tid)}/checkpoints/${encodeURIComponent(cid)}/remove`, { method: 'POST' });
+    await refreshAll();
+    return;
+  }
   const archiveTaskBtn = e.target.closest('button[data-archive-task]');
   if (archiveTaskBtn) {
     const tid = archiveTaskBtn.getAttribute('data-archive-task');
@@ -2805,6 +2848,23 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
+  const editCkptForm = e.target.closest('form[data-edit-ckpt-form]');
+  if (editCkptForm) {
+    e.preventDefault();
+    const tid = editCkptForm.getAttribute('data-edit-ckpt-task');
+    const cid = editCkptForm.getAttribute('data-edit-ckpt-form');
+    const title = editCkptForm.querySelector('[name="title"]')?.value?.trim() || '';
+    const summary = editCkptForm.querySelector('[name="summary"]')?.value?.trim() || '';
+    const detail = editCkptForm.querySelector('[name="detail"]')?.value?.trim() || '';
+    await fetch(`/api/tasks/${encodeURIComponent(tid)}/checkpoints/${encodeURIComponent(cid)}/edit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title, summary, detail }),
+    });
+    editCkptForm.hidden = true;
+    await refreshAll();
+    return;
+  }
   const form = e.target.closest('form[data-archive-search-form]');
   if (!form) return;
   e.preventDefault();

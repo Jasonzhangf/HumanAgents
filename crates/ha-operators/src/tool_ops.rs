@@ -527,9 +527,51 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "checkpoint.search".into(),
+            description: "Search and sort checkpoints by keyword, date (before / onDate), and time order (asc/desc) to locate records or preview candidates before pruning.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "keyword": { "type": "string" },
+                    "before": { "type": "string", "description": "ISO date prefix e.g. 2026-12-02" },
+                    "onDate": { "type": "string", "description": "ISO date prefix e.g. 2026-12-01" },
+                    "sort": { "type": "string", "enum": ["desc", "asc"] }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "checkpoint.edit".into(),
+            description: "Edit a checkpoint's title (<=50 chars), summary, or detail.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string" },
+                    "checkpointId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "detail": { "type": "string" }
+                },
+                "required": ["checkpointId"]
+            }),
+        },
+        ToolDefinition {
+            name: "checkpoint.prune".into(),
+            description: "Remove checkpoints by checkpointIds, keyword, or date (before/onDate). Pass dryRun=true first to preview and confirm with the user before deleting.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "checkpointIds": { "type": "array", "items": { "type": "string" } },
+                    "keyword": { "type": "string" },
+                    "before": { "type": "string" },
+                    "onDate": { "type": "string" },
+                    "dryRun": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolDefinition {
             name: "turn.end".into(),
-            description: "Commit a compressed checkpoint and deliver a clear Markdown userSummary to chat.".into(),
-            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "summary": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
+            description: "Commit a 3-layer checkpoint (title <=50 chars, summary, detail) and deliver a clear Markdown userSummary to chat.".into(),
+            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string" }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
         },
     ]
 }

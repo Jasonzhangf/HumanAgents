@@ -468,7 +468,36 @@ impl JsonlStore {
                 "checkpoint" => {
                     active_lease = None;
                     let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
-                    if let Ok(ckpt) = serde_json::from_value::<CheckpointData>(obj) {
+                    if let Ok(mut ckpt) = serde_json::from_value::<CheckpointData>(obj) {
+                        if ckpt.created_at.trim().is_empty() {
+                            ckpt.created_at = entry.ts.clone();
+                        }
+                        if ckpt.title.trim().is_empty() {
+                            let src = ckpt
+                                .compressed
+                                .as_ref()
+                                .and_then(|c| c.purpose.as_deref())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&ckpt.summary)
+                                .replace('\n', " ");
+                            let t = src.trim();
+                            ckpt.title = if t.chars().count() <= 50 {
+                                t.to_string()
+                            } else {
+                                let mut s: String = t.chars().take(49).collect();
+                                s.push('…');
+                                s
+                            };
+                        }
+                        if ckpt.detail.trim().is_empty() {
+                            ckpt.detail = ckpt
+                                .compressed
+                                .as_ref()
+                                .and_then(|c| c.result.as_deref())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&ckpt.summary)
+                                .to_string();
+                        }
                         if ckpt.outcome == "rollback" {
                             checkpoint = checkpoints.last().cloned();
                         } else {
@@ -485,6 +514,48 @@ impl JsonlStore {
                                 }
                                 _ => {}
                             }
+                        }
+                    }
+                }
+                "checkpoint.edited" => {
+                    if let Some(cid) = str_field(d, "checkpointId") {
+                        let new_title = str_field(d, "title");
+                        let new_summary = str_field(d, "summary");
+                        let new_detail = str_field(d, "detail");
+                        for ckpt in &mut checkpoints {
+                            if ckpt.checkpoint_id == cid {
+                                if let Some(ref t) = new_title {
+                                    ckpt.title = t.chars().take(50).collect();
+                                }
+                                if let Some(ref s) = new_summary {
+                                    ckpt.summary = s.clone();
+                                    if let Some(ref mut comp) = ckpt.compressed {
+                                        comp.summary = s.clone();
+                                    }
+                                }
+                                if let Some(ref det) = new_detail {
+                                    ckpt.detail = det.clone();
+                                    if let Some(ref mut comp) = ckpt.compressed {
+                                        comp.result = Some(det.clone());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(ref mut cur) = checkpoint {
+                            if cur.checkpoint_id == cid {
+                                if let Some(updated) = checkpoints.iter().find(|c| c.checkpoint_id == cid) {
+                                    *cur = updated.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                "checkpoint.removed" => {
+                    if let Some(cid) = str_field(d, "checkpointId") {
+                        checkpoints.retain(|c| c.checkpoint_id != cid);
+                        if checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()) == Some(cid.as_str()) {
+                            checkpoint = checkpoints.last().cloned();
+                            resume_checkpoint_id = checkpoint.as_ref().map(|c| c.checkpoint_id.clone());
                         }
                     }
                 }

@@ -320,7 +320,17 @@ pub struct CompressedCheckpoint {
 pub struct CheckpointData {
     pub checkpoint_id: String,
     pub outcome: String,
+    /// Concise <= 50-char semantic title summarizing the goal and what was done.
+    #[serde(default)]
+    pub title: String,
+    /// Condensed summary (goal / process / result).
     pub summary: String,
+    /// Full expandable detail (evidence, full output, diff context).
+    #[serde(default)]
+    pub detail: String,
+    /// ISO-8601 timestamp for timeline sorting and date-based pruning.
+    #[serde(default)]
+    pub created_at: String,
     #[serde(default)]
     pub turn_count: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
