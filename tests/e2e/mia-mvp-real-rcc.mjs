@@ -8,10 +8,9 @@ const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/ind
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-data-'));
 const workspaceRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-ws-'));
-const cliPath = join(process.cwd(), 'dist', 'app', 'app', 'src', 'cli.js');
+const binPath = process.env.HUMANAGENT_BIN || join(process.cwd(), 'target', 'release', 'humanagent-rs');
 
-const serve = spawn(process.execPath, [
-  cliPath,
+const serve = spawn(binPath, [
   'serve',
   '--rcc-url', 'http://127.0.0.1:4444',
   '--data-root', dataRoot,

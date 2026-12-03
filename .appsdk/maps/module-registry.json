@@ -3,7 +3,6 @@
     {
       "forbidden_paths": [
         "AGENTS.md",
-        "packages/**",
         "tests/**",
         "scripts/**",
         "docs/**"
@@ -31,7 +30,8 @@
       ],
       "module_id": "app",
       "owned_paths": [
-        "packages/app/**"
+        "crates/**",
+        "docs/ui/**"
       ],
       "owner": "app",
       "status": "active",
