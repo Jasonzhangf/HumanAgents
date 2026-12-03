@@ -503,12 +503,13 @@ function renderChat(agent) {
       .map((m) => m.data.taskId),
   );
   const isLiveTaskStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(s);
+  const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
   const timelineTasks = focusedTask
     ? visibleTasks
-    : visibleTasks.filter((t) => isLiveTaskStatus(t.status));
+    : visibleTasks.filter((t) => isLiveTaskStatus(t.status) && (!t.parentTaskId || !visibleIds.has(t.parentTaskId)));
   const historyTasks = focusedTask
     ? []
-    : visibleTasks.filter((t) => !isLiveTaskStatus(t.status));
+    : visibleTasks.filter((t) => !isLiveTaskStatus(t.status) && (!t.parentTaskId || !visibleIds.has(t.parentTaskId)));
   let latestHistoryTaskId = null;
   let latestHistoryTs = -1;
   for (const ht of historyTasks) {
@@ -945,27 +946,56 @@ function resolveRootTaskId(task, taskMap) {
   return curr?.taskId || task.taskId;
 }
 
-function getSubtasksForRoot(rootTaskId) {
-  const taskMap = new Map(state.tasks.map((item) => [item.taskId, item]));
-  return state.tasks.filter((item) => item.taskId !== rootTaskId && resolveRootTaskId(item, taskMap) === rootTaskId);
+function getSubtasksForRoot(rootTaskId, pool = null) {
+  const merged = new Map();
+  for (const item of (Array.isArray(pool) ? pool : [])) merged.set(item.taskId, item);
+  for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
+  for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
+  const all = Array.from(merged.values());
+  return all.filter((item) => item.taskId !== rootTaskId && resolveRootTaskId(item, merged) === rootTaskId);
 }
 
-function renderSubtasksHtml(subtasks) {
+function renderSubtasksHtml(subtasks, rootTaskId = null) {
   if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
-  const rows = subtasks.map((sub) => {
-    const isSubRunning = sub.status === 'running';
-    const dot = isSubRunning
-      ? '<span class="pulse-dot"></span>'
-      : (sub.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((sub.status === 'failed' || sub.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>'));
+  const subIds = new Set(subtasks.map((s) => s.taskId));
+  const byParent = new Map();
+  for (const s of subtasks) {
+    const pid = (s.parentTaskId && subIds.has(s.parentTaskId)) ? s.parentTaskId : '__root__';
+    const arr = byParent.get(pid) || [];
+    arr.push(s);
+    byParent.set(pid, arr);
+  }
+  const renderNode = (sub, seen = new Set()) => {
+    if (seen.has(sub.taskId)) return '';
+    const nextSeen = new Set(seen);
+    nextSeen.add(sub.taskId);
     const owner = formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
+    const roleTag = sub.subagentRole || owner;
+    const ckptTitleRaw = String(sub.checkpoint?.title || sub.checkpoint?.summary || '').replace(/\s+/g, ' ').trim();
+    const ckptTitle50 = ckptTitleRaw.length > 50 ? `${ckptTitleRaw.slice(0, 49)}…` : ckptTitleRaw;
+    const kids = byParent.get(sub.taskId) || [];
+    const kidsHtml = kids.length > 0 ? `<div class="board-tree-children">${kids.map((k) => renderNode(k, nextSeen)).join('')}</div>` : '';
     return `
-      <div class="subtask-row" data-subtask-id="${esc(sub.taskId)}">
-        <span class="subtask-main">${dot}<span class="subtask-title">${esc(sub.title)}</span><span class="muted">· ${esc(owner)} · ${esc(sub.semanticStage || sub.status)}</span></span>
-        <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
+      <div class="board-tree-child" data-subtask-id="${esc(sub.taskId)}">
+        <div class="board-tree-child-head">
+          <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+            <span class="muted">↳</span>
+            <span class="board-role-pill">${esc(roleTag)}</span>
+            <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(sub.title)}</strong>
+          </span>
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${formatTaskTrackingBadge(sub)}
+            <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
+            <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
+          </span>
+        </div>
+        ${ckptTitle50 ? `<div class="muted" style="font-size:11px;padding-left:16px;">${esc(ckptTitle50)}</div>` : ''}
+        ${kidsHtml}
       </div>
     `;
-  }).join('');
-  return `<div class="task-subtasks"><div class="task-subtasks-head">关联子任务（${subtasks.length}）</div>${rows}</div>`;
+  };
+  const topSubs = byParent.get('__root__') || subtasks;
+  return `<div class="task-subtasks"><div class="task-subtasks-head">派发子任务树（${subtasks.length}）</div><div class="board-tree-children" style="margin-left:0;">${topSubs.map((s) => renderNode(s)).join('')}</div></div>`;
 }
 
 function renderPlanChecklistHtml(planSteps) {
@@ -1064,7 +1094,7 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     ? '<span class="pulse-dot"></span>'
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
-  const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId));
+  const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId, opts.taskPool), t.taskId);
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
@@ -1083,7 +1113,7 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${editedFilesHtml}
       ${stepsHtml}
       ${ckptTreeHtml}
-      ${t.output && !isRunning && t.status !== 'waiting' && !hasSpokenConclusion && !conclusionHtml ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
+      ${t.output && !isRunning && t.status !== 'waiting' && !hasSpokenConclusion && !conclusionHtml && !hasCkpts ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
       ${!showApprovalCard ? errHtml : ''}
       ${approvalCardHtml}
       ${waitingHtml}
@@ -1141,27 +1171,50 @@ async function renderProjectOverview(proj) {
     failed: total > 0 ? failed : (stats.failed || 0),
     activeAgents: activeRuntime > 0 ? activeRuntime : (stats.activeAgents || 0),
   };
-  const trackingHtml = tasks.length === 0
+  const taskIdSet = new Set(tasks.map((t) => t.taskId));
+  const childrenByParent = new Map();
+  for (const tk of tasks) {
+    if (tk.parentTaskId && taskIdSet.has(tk.parentTaskId)) {
+      const list = childrenByParent.get(tk.parentTaskId) || [];
+      list.push(tk);
+      childrenByParent.set(tk.parentTaskId, list);
+    }
+  }
+  const rootTrackingTasks = tasks.filter((t) => !t.parentTaskId || !taskIdSet.has(t.parentTaskId));
+  const renderTrackingNode = (tk, depth = 0, seen = new Set()) => {
+    if (seen.has(tk.taskId)) return '';
+    const nextSeen = new Set(seen);
+    nextSeen.add(tk.taskId);
+    const kids = childrenByParent.get(tk.taskId) || [];
+    const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
+      ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
+      : '';
+    const kidsHtml = kids.length > 0
+      ? `<div class="board-tree-children">${kids.map((c) => renderTrackingNode(c, depth + 1, nextSeen)).join('')}</div>`
+      : '';
+    return `
+      <div class="list-row track-task-row" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" style="cursor:pointer;">
+        <div class="track-row-top">
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${depth > 0 ? '<span class="muted">↳</span>' : ''}
+            <strong>${esc(tk.title)}</strong>
+            ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
+          </span>
+          ${formatTaskTrackingBadge(tk)}
+        </div>
+        <div class="track-row-meta">
+          <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey))}</span>
+          <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
+          ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
+        </div>
+        ${blockerText ? `<div class="track-row-blocker">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
+        ${kidsHtml}
+      </div>
+    `;
+  };
+  const trackingHtml = rootTrackingTasks.length === 0
     ? '<div class="list-row">暂无任务</div>'
-    : tasks.slice(0, 12).map((tk) => {
-        const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
-          ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
-          : '';
-        return `
-          <div class="list-row track-task-row" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" style="cursor:pointer;">
-            <div class="track-row-top">
-              <strong>${esc(tk.title)}</strong>
-              ${formatTaskTrackingBadge(tk)}
-            </div>
-            <div class="track-row-meta">
-              <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey))}</span>
-              <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
-              ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
-            </div>
-            ${blockerText ? `<div class="track-row-blocker">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
-          </div>
-        `;
-      }).join('');
+    : rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingNode(tk, 0)).join('');
   projectOverviewEl.innerHTML = `
     <div class="stats-grid">
       <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
@@ -1183,19 +1236,22 @@ async function renderProjectOverview(proj) {
 async function renderTaskHistoryView(scope) {
   projectOverviewEl.innerHTML = '<div class="msg system">加载任务历史...</div>';
   const isCeo = scope?.kind === 'ceo';
+  let allPool = [];
   let tasks = [];
   let titleText = 'CEO 任务历史 · 总控汇报';
   if (isCeo) {
     const res = await fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] }));
-    const all = Array.isArray(res.tasks) ? res.tasks : state.tasks;
-    tasks = all.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status) && (!t.parentTaskId || !all.some((p) => p.taskId === t.parentTaskId)));
+    allPool = Array.isArray(res.tasks) ? res.tasks : state.tasks;
+    const allIds = new Set(allPool.map((p) => p.taskId));
+    tasks = allPool.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status) && (!t.parentTaskId || !allIds.has(t.parentTaskId)));
   } else {
     const projId = scope?.projId || state.projId;
     const ov = projId ? await fetch(`/api/projects/${encodeURIComponent(projId)}/overview`).then((r) => r.json()).catch(() => ({})) : {};
-    const all = Array.isArray(ov.tasks) ? ov.tasks : [];
+    allPool = Array.isArray(ov.tasks) ? ov.tasks : [];
     const projName = ov.project?.name || projId || '项目';
     titleText = `${projName} · 任务历史（已完成）`;
-    tasks = all.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status));
+    const allIds = new Set(allPool.map((p) => p.taskId));
+    tasks = allPool.filter((t) => ['succeeded', 'failed', 'stopped'].includes(t.status) && (!t.parentTaskId || !allIds.has(t.parentTaskId)));
   }
   let latestId = null;
   let latestTs = -1;
@@ -1207,14 +1263,14 @@ async function renderTaskHistoryView(scope) {
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
-        <div class="task-meta">共 ${tasks.length} 条已完结任务（历史默认收起为标题，最新完成展开概要）</div>
+        <div class="task-meta">共 ${tasks.length} 条主任务（子任务按父子层级嵌套展示；历史默认收起为标题，最新完成展开概要）</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
   `;
   const listHtml = tasks.length === 0
     ? '<div class="msg system">暂无已完成任务</div>'
-    : `<div class="history-list">${tasks.map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: t.taskId === latestId })).join('')}</div>`;
+    : `<div class="history-list">${tasks.map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: t.taskId === latestId, taskPool: allPool })).join('')}</div>`;
   projectOverviewEl.innerHTML = headerHtml + listHtml;
 }
 
