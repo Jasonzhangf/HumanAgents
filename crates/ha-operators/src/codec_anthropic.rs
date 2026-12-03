@@ -1,0 +1,334 @@
+use futures_util::StreamExt;
+use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ToolCall};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => map.into_iter().collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
+/// alternating tool_result merging, and base64 vision image support.
+pub async fn anthropic_codec_op(
+    client: &Client,
+    req: &ModelRequest,
+    mut on_event: impl FnMut(ModelEvent),
+) {
+    let url = format!("{}/v1/messages", req.endpoint.base_url.trim_end_matches('/'));
+    let system_text = req
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::System)
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let mut non_system: Vec<Value> = Vec::new();
+    for m in &req.messages {
+        match m.role {
+            MessageRole::System => continue,
+            MessageRole::Tool => {
+                let block = json!({
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id.as_deref().unwrap_or("tool"),
+                    "content": m.content,
+                });
+                let can_merge = non_system.last().and_then(|prev| {
+                    let is_user = prev.get("role").and_then(|r| r.as_str()) == Some("user");
+                    let all_tool = prev
+                        .get("content")
+                        .and_then(|c| c.as_array())
+                        .map(|arr| !arr.is_empty() && arr.iter().all(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result")))
+                        .unwrap_or(false);
+                    Some(is_user && all_tool)
+                }).unwrap_or(false);
+                if can_merge {
+                    if let Some(arr) = non_system.last_mut().and_then(|p| p.get_mut("content")).and_then(|c| c.as_array_mut()) {
+                        arr.push(block);
+                    }
+                } else {
+                    non_system.push(json!({ "role": "user", "content": [block] }));
+                }
+            }
+            MessageRole::Assistant if !m.tool_calls.is_empty() => {
+                let mut blocks: Vec<Value> = Vec::new();
+                if !m.content.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": m.content }));
+                }
+                for tc in &m.tool_calls {
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": tc.call_id,
+                        "name": tc.name,
+                        "input": tc.arguments,
+                    }));
+                }
+                non_system.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            MessageRole::User if !m.images.is_empty() => {
+                let mut blocks: Vec<Value> = Vec::new();
+                for img in &m.images {
+                    if img.data_url.is_empty() {
+                        continue;
+                    }
+                    let base64 = img
+                        .data_url
+                        .split_once(',')
+                        .map(|(_, b)| b)
+                        .unwrap_or(img.data_url.as_str());
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": if img.mime_type.is_empty() { "image/png" } else { img.mime_type.as_str() },
+                            "data": base64,
+                        }
+                    }));
+                }
+                if !m.content.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": m.content }));
+                }
+                non_system.push(json!({ "role": "user", "content": blocks }));
+            }
+            _ => {
+                let role_str = if m.role == MessageRole::Assistant { "assistant" } else { "user" };
+                non_system.push(json!({ "role": role_str, "content": m.content }));
+            }
+        }
+    }
+
+    let mut body = json!({
+        "model": req.endpoint.model,
+        "max_tokens": 4096,
+        "stream": req.stream,
+        "messages": non_system,
+    });
+    if !system_text.is_empty() {
+        body["system"] = json!([{
+            "type": "text",
+            "text": system_text,
+            "cache_control": { "type": "ephemeral" },
+        }]);
+    }
+    if !req.tools.is_empty() {
+        let last_idx = req.tools.len() - 1;
+        let tools_json: Vec<Value> = req
+            .tools
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let mut obj = json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.parameters,
+                });
+                if idx == last_idx {
+                    obj["cache_control"] = json!({ "type": "ephemeral" });
+                }
+                obj
+            })
+            .collect();
+        body["tools"] = Value::Array(tools_json);
+    }
+
+    let mut builder = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .timeout(Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000)));
+    if let Some(key) = &req.endpoint.api_key {
+        builder = builder.header("x-api-key", key);
+    }
+
+    let resp = match builder.json(&body).send().await {
+        Ok(r) => r,
+        Err(err) => {
+            on_event(ModelEvent::Error {
+                code: "provider.network".into(),
+                message: err.to_string(),
+                retryable: true,
+            });
+            return;
+        }
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        let code = status.as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        on_event(ModelEvent::Error {
+            code: format!("provider.{code}"),
+            message: if text.is_empty() { format!("Anthropic HTTP {code}") } else { text },
+            retryable: code == 429 || code >= 500,
+        });
+        return;
+    }
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if !content_type.contains("text/event-stream") {
+        let Ok(data) = resp.json::<Value>().await else {
+            on_event(ModelEvent::Error {
+                code: "provider.parse".into(),
+                message: "invalid JSON from /v1/messages".into(),
+                retryable: true,
+            });
+            return;
+        };
+        let mut full_text = String::new();
+        let mut tool_calls = Vec::new();
+        if let Some(blocks) = data.get("content").and_then(|v| v.as_array()) {
+            for b in blocks {
+                match b.get("type").and_then(|v| v.as_str()) {
+                    Some("text") => {
+                        if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
+                            full_text.push_str(t);
+                            on_event(ModelEvent::TextDelta { delta: t.to_string() });
+                        }
+                    }
+                    Some("tool_use") => {
+                        let call = ToolCall {
+                            call_id: b.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string(),
+                            name: b.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            arguments: b
+                                .get("input")
+                                .and_then(|v| v.as_object())
+                                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                                .unwrap_or_default(),
+                        };
+                        tool_calls.push(call.clone());
+                        on_event(ModelEvent::ToolCall { call });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let usage = parse_anthropic_usage(data.get("usage"));
+        on_event(ModelEvent::Completed {
+            text: full_text,
+            tool_calls,
+            usage,
+        });
+        return;
+    }
+
+    let mut full_text = String::new();
+    let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut current_tool: Option<(String, String, String)> = None;
+    let mut usage: Option<ModelUsage> = None;
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk) = stream.next().await {
+        let Ok(bytes) = chunk else { continue };
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].trim().to_string();
+            buf = buf[pos + 1..].to_string();
+            let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if raw.is_empty() || raw == "[DONE]" {
+                continue;
+            }
+            let Ok(evt) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            match evt.get("type").and_then(|v| v.as_str()) {
+                Some("message_start") => {
+                    if let Some(u) = evt.get("message").and_then(|m| m.get("usage")) {
+                        usage = parse_anthropic_usage(Some(u));
+                    }
+                }
+                Some("content_block_start") => {
+                    if let Some(cb) = evt.get("content_block") {
+                        if cb.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                            let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
+                            let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            current_tool = Some((id, name, String::new()));
+                        }
+                    }
+                }
+                Some("content_block_delta") => {
+                    if let Some(delta) = evt.get("delta") {
+                        match delta.get("type").and_then(|v| v.as_str()) {
+                            Some("text_delta") => {
+                                if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
+                                    full_text.push_str(t);
+                                    on_event(ModelEvent::TextDelta { delta: t.to_string() });
+                                }
+                            }
+                            Some("input_json_delta") => {
+                                if let (Some(ct), Some(part)) = (
+                                    current_tool.as_mut(),
+                                    delta.get("partial_json").and_then(|v| v.as_str()),
+                                ) {
+                                    ct.2.push_str(part);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some("content_block_stop") => {
+                    if let Some((id, name, raw_args)) = current_tool.take() {
+                        let call = ToolCall {
+                            call_id: id,
+                            name,
+                            arguments: safe_json_args(&raw_args),
+                        };
+                        tool_calls.push(call.clone());
+                        on_event(ModelEvent::ToolCall { call });
+                    }
+                }
+                Some("message_delta") => {
+                    if let Some(out) = evt.get("usage").and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64()) {
+                        let u = usage.get_or_insert(ModelUsage {
+                            input_tokens: None,
+                            output_tokens: None,
+                            cached_input_tokens: None,
+                            total_tokens: None,
+                        });
+                        u.output_tokens = Some(out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    on_event(ModelEvent::Completed {
+        text: full_text,
+        tool_calls,
+        usage,
+    });
+}
+
+fn parse_anthropic_usage(u: Option<&Value>) -> Option<ModelUsage> {
+    let obj = u?.as_object()?;
+    let input_tokens = obj.get("input_tokens").and_then(|v| v.as_u64());
+    let output_tokens = obj.get("output_tokens").and_then(|v| v.as_u64());
+    let cached_input_tokens = obj.get("cache_read_input_tokens").and_then(|v| v.as_u64());
+    if input_tokens.is_none() && output_tokens.is_none() {
+        return None;
+    }
+    Some(ModelUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        total_tokens: match (input_tokens, output_tokens) {
+            (Some(i), Some(o)) => Some(i + o),
+            _ => None,
+        },
+    })
+}

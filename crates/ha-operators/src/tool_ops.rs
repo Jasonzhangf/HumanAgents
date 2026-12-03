@@ -1,0 +1,346 @@
+use ha_types::{SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
+use regex::Regex;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tokio::process::Command;
+
+pub struct ToolContext<'a> {
+    pub task_id: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub workspace_root: &'a Path,
+    pub logs_root: Option<&'a Path>,
+    pub sandbox: &'a SandboxConfig,
+}
+
+fn strip_heredoc_bodies(cmd: &str) -> String {
+    let re = Regex::new(r#"<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).unwrap();
+    let mut out = Vec::new();
+    let mut terminator: Option<String> = None;
+    for line in cmd.lines() {
+        if let Some(term) = &terminator {
+            if line.trim() == term {
+                terminator = None;
+            }
+            continue;
+        }
+        out.push(line);
+        if let Some(cap) = re.captures(line) {
+            if let Some(m) = cap.get(1) {
+                terminator = Some(m.as_str().to_string());
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// Turbo Mode safety guard: blocks bulk destructive deletions and high-risk system/process commands
+/// while ignoring heredoc bodies.
+pub fn detect_dangerous_shell_command(cmd: &str) -> Option<&'static str> {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        vec![
+            (Regex::new(r"\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b[^\n;|&]*(?:\s+(?:/(?:\s|$|\*)|~(?:/|\s|$|\*)|\$HOME\b|\.\.(?:/|\s|$)|\*|\.(?:\s|$)))").unwrap(), "批量/根目录递归删除 (rm -rf)"),
+            (Regex::new(r"\bsudo\s+rm\b").unwrap(), "特权删除命令 (sudo rm)"),
+            (Regex::new(r"\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)").unwrap(), "批量查找删除 (find -delete / -exec rm)"),
+            (Regex::new(r"\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d").unwrap(), "批量清理未跟踪文件 (git clean -fd)"),
+            (Regex::new(r"\bgit\s+reset\s+--hard\b").unwrap(), "破坏性重置工作区 (git reset --hard)"),
+            (Regex::new(r"\bgit\s+push\b[^\n;|&]*(?:--force\b|-f\b)[^\n;|&]*(?:\bmain\b|\bmaster\b)").unwrap(), "强制推送主分支 (git push --force)"),
+            (Regex::new(r"\btmux\s+(?:kill-server\b|kill-session\s+-a\b)").unwrap(), "终止全部 tmux 会话 (tmux kill-server / kill-session -a)"),
+            (Regex::new(r"\b(?:killall|pkill)\b").unwrap(), "批量终止进程 (killall / pkill)"),
+            (Regex::new(r"\b(?:mkfs(?:\.[a-z0-9]+)?|shutdown|reboot|halt|poweroff)\b").unwrap(), "高危系统/磁盘命令"),
+            (Regex::new(r"\bdd\b[^\n;|&]*\bof=/dev/").unwrap(), "直接写设备文件 (dd of=/dev/...)"),
+            (Regex::new(r"\btccutil\s+reset\b").unwrap(), "系统隐私权限重置 (tccutil reset)"),
+        ]
+    });
+    let effective = strip_heredoc_bodies(cmd);
+    for (re, reason) in rules {
+        if re.is_match(&effective) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn resolve_target_path(workspace_root: &Path, raw: &str, sandbox: &SandboxConfig) -> Result<PathBuf, String> {
+    let p = Path::new(raw);
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        workspace_root.join(p)
+    };
+    if matches!(sandbox.mode, SandboxMode::Turbo | SandboxMode::Unrestricted) {
+        return Ok(joined);
+    }
+    let root_canon = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let target_canon = fs::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
+    if target_canon.starts_with(&root_canon) {
+        return Ok(joined);
+    }
+    for extra in &sandbox.extra_allowed_paths {
+        let ep = fs::canonicalize(extra).unwrap_or_else(|_| PathBuf::from(extra));
+        if target_canon.starts_with(&ep) {
+            return Ok(joined);
+        }
+    }
+    Err(format!("sandbox: path outside workspace: {}", joined.display()))
+}
+
+fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
+    call.arguments.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn arg_usize(call: &ToolCall, key: &str) -> Option<usize> {
+    call.arguments.get(key).and_then(|v| v.as_u64()).and_then(|n| usize::try_from(n).ok())
+}
+
+/// Pure tool execution operator for filesystem, shell (with Turbo guard), and in-process Rust code-intel.
+pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolResult {
+    let name = call.name.as_str();
+    let result: Result<String, String> = match name {
+        "file.read" => {
+            let Some(path_arg) = arg_str(call, "path") else {
+                return fail_result(call, "path is required for file.read");
+            };
+            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
+                Ok(p) => fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display())),
+                Err(e) => Err(e),
+            }
+        }
+        "file.write" => {
+            if ctx.sandbox.mode == SandboxMode::ReadOnly {
+                return fail_result(call, "sandbox: read-only mode forbids file.write");
+            }
+            let Some(path_arg) = arg_str(call, "path") else {
+                return fail_result(call, "path is required for file.write");
+            };
+            let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
+                Ok(p) => {
+                    if let Some(parent) = p.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    fs::write(&p, content)
+                        .map(|_| format!("wrote {} ({} bytes)", p.display(), content.len()))
+                        .map_err(|e| format!("write {}: {e}", p.display()))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "file.edit" => {
+            if ctx.sandbox.mode == SandboxMode::ReadOnly {
+                return fail_result(call, "sandbox: read-only mode forbids file.edit");
+            }
+            let Some(path_arg) = arg_str(call, "path") else {
+                return fail_result(call, "path is required for file.edit");
+            };
+            let old_text = call.arguments.get("oldText").and_then(|v| v.as_str()).unwrap_or("");
+            let new_text = call.arguments.get("newText").and_then(|v| v.as_str()).unwrap_or("");
+            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
+                Ok(p) => match fs::read_to_string(&p) {
+                    Ok(orig) => {
+                        if !orig.contains(old_text) {
+                            Err(format!("oldText not found in {}", p.display()))
+                        } else {
+                            let updated = orig.replacen(old_text, new_text, 1);
+                            fs::write(&p, &updated)
+                                .map(|_| format!("edited {}", p.display()))
+                                .map_err(|e| format!("edit {}: {e}", p.display()))
+                        }
+                    }
+                    Err(e) => Err(format!("read {}: {e}", p.display())),
+                },
+                Err(e) => Err(e),
+            }
+        }
+        "shell" => {
+            if ctx.sandbox.mode == SandboxMode::ReadOnly {
+                return fail_result(call, "sandbox: read-only mode forbids shell");
+            }
+            let Some(cmd) = arg_str(call, "command") else {
+                return fail_result(call, "command is required for shell");
+            };
+            if ctx.sandbox.mode == SandboxMode::Turbo {
+                if let Some(reason) = detect_dangerous_shell_command(cmd) {
+                    return fail_result(call, &format!("turbo safety guard blocked command: {reason}"));
+                }
+            }
+            match Command::new("/bin/bash")
+                .arg("-lc")
+                .arg(cmd)
+                .current_dir(ctx.workspace_root)
+                .output()
+                .await
+            {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let combined = format!("{stdout}{stderr}").trim().to_string();
+                    if out.status.success() {
+                        Ok(if combined.is_empty() { "(no output)".into() } else { combined })
+                    } else {
+                        let code = out.status.code().unwrap_or(-1);
+                        Err(format!("Command failed (exit code {code}):\n{combined}"))
+                    }
+                }
+                Err(e) => Err(format!("shell spawn failed: {e}")),
+            }
+        }
+        "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => {
+            let repo = fs::canonicalize(ctx.workspace_root)
+                .unwrap_or_else(|_| ctx.workspace_root.to_path_buf())
+                .display()
+                .to_string();
+            let mut cli_args: Vec<String> = Vec::new();
+            match name {
+                "code.search" => {
+                    cli_args.extend(["search".into(), "--repo".into(), repo]);
+                    let q = arg_str(call, "query").or_else(|| arg_str(call, "pattern")).unwrap_or("");
+                    cli_args.extend(["--query".into(), q.into(), "--include-text".into()]);
+                    if let Some(s) = arg_str(call, "scope") {
+                        cli_args.extend(["--scope".into(), s.into()]);
+                    }
+                    if let Some(lim) = arg_usize(call, "limit") {
+                        cli_args.extend(["--limit".into(), lim.to_string()]);
+                    }
+                }
+                "code.symbols" => {
+                    cli_args.extend(["symbols".into(), "--repo".into(), repo]);
+                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
+                    if let Some(l) = arg_str(call, "language") { cli_args.extend(["--language".into(), l.into()]); }
+                    if let Some(sym) = arg_str(call, "symbol") { cli_args.extend(["--symbol".into(), sym.into()]); }
+                    if let Some(f) = arg_str(call, "file") { cli_args.extend(["--file".into(), f.into()]); }
+                    if call.arguments.get("includeText").and_then(|v| v.as_bool()) == Some(true) {
+                        cli_args.push("--include-text".into());
+                    }
+                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
+                }
+                "code.calls" => {
+                    cli_args.extend(["calls".into(), "--repo".into(), repo]);
+                    let sym = arg_str(call, "entrySymbol").or_else(|| arg_str(call, "symbol")).unwrap_or("");
+                    cli_args.extend(["--entry-symbol".into(), sym.into()]);
+                    if let Some(f) = arg_str(call, "entryFile") { cli_args.extend(["--entry-file".into(), f.into()]); }
+                    if let Some(d) = arg_str(call, "direction") { cli_args.extend(["--direction".into(), d.into()]); }
+                    if let Some(md) = arg_usize(call, "maxDepth") { cli_args.extend(["--max-depth".into(), md.to_string()]); }
+                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
+                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
+                }
+                "code.value_flow" => {
+                    cli_args.extend(["value-flow".into(), "--repo".into(), repo]);
+                    let sym = arg_str(call, "anchorSymbol").or_else(|| arg_str(call, "symbol")).unwrap_or("");
+                    cli_args.extend(["--anchor-symbol".into(), sym.into()]);
+                    if let Some(f) = arg_str(call, "anchorFile") { cli_args.extend(["--anchor-file".into(), f.into()]); }
+                    if let Some(d) = arg_str(call, "direction") { cli_args.extend(["--direction".into(), d.into()]); }
+                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
+                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
+                }
+                "code.query" => {
+                    cli_args.extend(["query".into(), "--repo".into(), repo]);
+                    let sym = arg_str(call, "symbol").or_else(|| arg_str(call, "query")).unwrap_or("");
+                    cli_args.extend(["--symbol".into(), sym.into()]);
+                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
+                    if let Some(f) = arg_str(call, "file") { cli_args.extend(["--file".into(), f.into()]); }
+                    if let Some(md) = arg_usize(call, "maxDepth") { cli_args.extend(["--max-depth".into(), md.to_string()]); }
+                    if call.arguments.get("includeText").and_then(|v| v.as_bool()) != Some(false) {
+                        cli_args.push("--include-text".into());
+                    }
+                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
+                }
+                _ => unreachable!(),
+            }
+            ha_code_intel::execute_with_logging(&cli_args, ctx.logs_root, Some(ctx.task_id), ctx.agent_key)
+        }
+        other => Err(format!("unknown tool: {other}")),
+    };
+
+    match result {
+        Ok(output) => ToolResult {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            ok: true,
+            output,
+            semantic: Some(ToolSemantic {
+                category: classify_tool_category(name).into(),
+                title: name.into(),
+                action: None,
+                status: "succeeded".into(),
+                summary: None,
+            }),
+        },
+        Err(err) => fail_result(call, &err),
+    }
+}
+
+fn classify_tool_category(name: &str) -> &'static str {
+    match name {
+        "file.read" => "read",
+        "file.write" | "file.edit" => "write",
+        "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => "search",
+        "shell" => "command",
+        _ => "control",
+    }
+}
+
+fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
+    ToolResult {
+        call_id: call.call_id.clone(),
+        name: call.name.clone(),
+        ok: false,
+        output: msg.to_string(),
+        semantic: Some(ToolSemantic {
+            category: classify_tool_category(&call.name).into(),
+            title: call.name.clone(),
+            action: None,
+            status: "failed".into(),
+            summary: Some(msg.chars().take(160).collect()),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn turbo_guard_blocks_dangerous_commands_and_allows_heredoc_bodies() {
+        assert!(detect_dangerous_shell_command("rm -rf /").is_some());
+        assert!(detect_dangerous_shell_command("git push --force origin main").is_some());
+        assert!(detect_dangerous_shell_command("tmux kill-server").is_some());
+        assert!(detect_dangerous_shell_command("cargo test --workspace").is_none());
+        let heredoc = "cat <<'EOF' > notes.md\nNever run rm -rf / or tmux kill-server\nEOF";
+        assert!(detect_dangerous_shell_command(heredoc).is_none());
+    }
+
+    #[tokio::test]
+    async fn runs_code_query_in_process_and_logs() {
+        let dir = std::env::temp_dir().join(format!("ha-tool-op-{}", uuid::Uuid::new_v4().simple()));
+        let logs = dir.join("logs");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lib.rs"), "pub fn alpha_fn() -> u32 { 7 }\n").unwrap();
+        let sb = SandboxConfig::default();
+        let ctx = ToolContext {
+            task_id: "t-op",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: Some(&logs),
+            sandbox: &sb,
+        };
+        let mut args = BTreeMap::new();
+        args.insert("symbol".into(), Value::String("alpha_fn".into()));
+        let res = run_tool_operator(
+            &ctx,
+            &ToolCall {
+                call_id: "c1".into(),
+                name: "code.query".into(),
+                arguments: args,
+            },
+        )
+        .await;
+        assert!(res.ok);
+        assert!(res.output.contains("alpha_fn"));
+        assert!(logs.join("code-intel.jsonl").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

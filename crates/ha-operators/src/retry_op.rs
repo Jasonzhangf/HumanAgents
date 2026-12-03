@@ -1,0 +1,100 @@
+use std::future::Future;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct RetryError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl std::fmt::Display for RetryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for RetryError {}
+
+/// Retries transient/retryable errors up to `max_retries` (default 10) with capped exponential backoff.
+pub async fn run_with_retry<T, F, Fut, OnRetry>(
+    max_retries: usize,
+    base_delay_ms: u64,
+    mut op: F,
+    mut on_retry: OnRetry,
+) -> Result<T, RetryError>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: Future<Output = Result<T, RetryError>>,
+    OnRetry: FnMut(usize, u64, &RetryError),
+{
+    let mut attempt = 0usize;
+    loop {
+        match op(attempt).await {
+            Ok(val) => return Ok(val),
+            Err(err) => {
+                if !err.retryable || attempt >= max_retries {
+                    return Err(err);
+                }
+                attempt += 1;
+                let shift = (attempt - 1).min(5) as u32;
+                let delay_ms = (base_delay_ms.saturating_mul(1u64 << shift)).min(15_000);
+                on_retry(attempt, delay_ms, &err);
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn retries_transient_errors_up_to_limit_and_succeeds() {
+        let calls = AtomicUsize::new(0);
+        let res = run_with_retry(
+            10,
+            1,
+            |_| async {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n < 3 {
+                    Err(RetryError {
+                        code: "provider.429".into(),
+                        message: "rate limited".into(),
+                        retryable: true,
+                    })
+                } else {
+                    Ok("ok")
+                }
+            },
+            |_, _, _| {},
+        )
+        .await;
+        assert_eq!(res.unwrap(), "ok");
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn halts_immediately_on_non_retryable_error() {
+        let calls = AtomicUsize::new(0);
+        let err = run_with_retry(
+            10,
+            1,
+            |_| async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err::<(), _>(RetryError {
+                    code: "provider.400".into(),
+                    message: "bad request".into(),
+                    retryable: false,
+                })
+            },
+            |_, _, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "provider.400");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}

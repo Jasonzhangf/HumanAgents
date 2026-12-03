@@ -945,3 +945,18 @@ test('Gate 13 (gate-single-runner-serve-no-duplicate-recovery): cli serve must i
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Gate 14 (gate-intake-pseudo-toolcall-dispatches): intakeOp never leaks raw <tool_call> text as an answer and falls back to dispatch', async () => {
+  const decision = await intakeOp({
+    text: '现在你要做一次审计，我们当前还有哪一些可以算子化没有算子化的地方？',
+    endpoint: FAKE_EP,
+    modelStreamer: async function* () {
+      yield {
+        type: 'completed',
+        text: '我来审计当前工作流。<tool_call>file.read(paths=["/Users/fanzhang/.humanagent/AGENTS.md"]) as $r { fail: throw $r } $r',
+        toolCalls: [],
+      };
+    },
+  });
+  assert.equal(decision.kind, 'dispatch', 'pseudo tool_call text in intake must dispatch to execution loop instead of returning answer');
+});

@@ -1,0 +1,260 @@
+use ha_store::JsonlStore;
+use ha_types::{
+    ImageAttachment, KernelError, SubagentRole, TaskAuthorityRole, TaskSnapshot, TaskStage,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// Three-tier closure authority check:
+/// - Task creator, project manager, or admin/CEO may close a task.
+/// - Pure executors/workers can NEVER self-close a parent task they did not create.
+pub fn can_actor_close_task(
+    snap: &TaskSnapshot,
+    caller_id: &str,
+    caller_roles: &[TaskAuthorityRole],
+) -> bool {
+    if caller_id.is_empty() {
+        return false;
+    }
+    if snap.creator_id.as_deref() == Some(caller_id) {
+        return true;
+    }
+    if snap.manager_id.as_deref() == Some(caller_id) {
+        return true;
+    }
+    if matches!(caller_id, "admin" | "project_creator" | "manager") || caller_id.ends_with(":ceo") {
+        return true;
+    }
+    if caller_roles.iter().any(|r| {
+        matches!(
+            r,
+            TaskAuthorityRole::Creator
+                | TaskAuthorityRole::ProjectCreator
+                | TaskAuthorityRole::Manager
+                | TaskAuthorityRole::Admin
+        )
+    }) {
+        return true;
+    }
+    snap.participants.iter().any(|p| {
+        p.actor_id == caller_id
+            && matches!(
+                p.role,
+                TaskAuthorityRole::Creator
+                    | TaskAuthorityRole::ProjectCreator
+                    | TaskAuthorityRole::Manager
+                    | TaskAuthorityRole::Admin
+            )
+    })
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct TaskCreateInput {
+    pub task_id: Option<String>,
+    pub title: String,
+    pub directive: String,
+    pub project_id: Option<String>,
+    pub parent_task_id: Option<String>,
+    pub creator_id: Option<String>,
+    pub manager_id: Option<String>,
+    pub initial_owner: Option<String>,
+    pub agent_key: Option<String>,
+    pub workspace_cwd: Option<String>,
+    pub subagent_role: Option<SubagentRole>,
+    pub provider_id: Option<String>,
+    pub model_override: Option<String>,
+    pub depends_on: Vec<String>,
+    pub write_scope: Vec<String>,
+    pub images: Vec<ImageAttachment>,
+}
+
+pub fn task_create_op(store: &JsonlStore, input: TaskCreateInput) -> Result<TaskSnapshot, KernelError> {
+    let task_id = input
+        .task_id
+        .unwrap_or_else(|| format!("task-{}", &Uuid::new_v4().simple().to_string()[..8]));
+    let creator_id = input
+        .creator_id
+        .or_else(|| input.agent_key.clone())
+        .unwrap_or_else(|| "user".to_string());
+    let current_owner = input
+        .initial_owner
+        .or_else(|| input.agent_key.clone())
+        .unwrap_or_else(|| creator_id.clone());
+    let manager_id = input
+        .manager_id
+        .or_else(|| input.project_id.as_ref().map(|p| format!("{p}:explicit")));
+    let requires_creator_close = creator_id != current_owner;
+
+    let (_, snap) = store.cas_task_transition(&task_id, 0, "task.created", |_, _| {
+        let mut m = BTreeMap::new();
+        m.insert("title".into(), Value::String(input.title.clone()));
+        m.insert("directive".into(), Value::String(input.directive.clone()));
+        if let Some(v) = &input.project_id {
+            m.insert("projectId".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &input.parent_task_id {
+            m.insert("parentTaskId".into(), Value::String(v.clone()));
+        }
+        m.insert("creatorId".into(), Value::String(creator_id.clone()));
+        if let Some(v) = &manager_id {
+            m.insert("managerId".into(), Value::String(v.clone()));
+        }
+        m.insert("currentOwner".into(), Value::String(current_owner.clone()));
+        m.insert("stage".into(), Value::String("dispatching".into()));
+        m.insert("requiresCreatorClose".into(), Value::Bool(requires_creator_close));
+        if let Some(r) = input.subagent_role {
+            if let Ok(v) = serde_json::to_value(r) {
+                m.insert("subagentRole".into(), v);
+            }
+        }
+        if let Some(v) = &input.provider_id {
+            m.insert("providerId".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &input.model_override {
+            m.insert("modelOverride".into(), Value::String(v.clone()));
+        }
+        if !input.depends_on.is_empty() {
+            m.insert("dependsOn".into(), Value::Array(input.depends_on.iter().cloned().map(Value::String).collect()));
+        }
+        if !input.write_scope.is_empty() {
+            m.insert("writeScope".into(), Value::Array(input.write_scope.iter().cloned().map(Value::String).collect()));
+        }
+        if !input.images.is_empty() {
+            if let Ok(v) = serde_json::to_value(&input.images) {
+                m.insert("images".into(), v);
+            }
+        }
+        let eff_agent = input.agent_key.clone().unwrap_or_else(|| current_owner.clone());
+        m.insert("agentKey".into(), Value::String(eff_agent));
+        if let Some(v) = &input.workspace_cwd {
+            m.insert("workspaceCwd".into(), Value::String(v.clone()));
+        }
+        m
+    })?;
+    Ok(snap)
+}
+
+pub fn task_acquire_lease_op(
+    store: &JsonlStore,
+    task_id: &str,
+    holder: &str,
+    expected_epoch: u64,
+    recovered: bool,
+) -> Result<TaskSnapshot, KernelError> {
+    let kind = if recovered { "task.lease_recovered" } else { "task.lease_acquired" };
+    let run_id = format!("run-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_, snap) = store.cas_task_transition(task_id, expected_epoch, kind, |_, _| {
+        let mut m = BTreeMap::new();
+        m.insert("runId".into(), Value::String(run_id));
+        m.insert("holder".into(), Value::String(holder.to_string()));
+        m.insert("pid".into(), Value::from(std::process::id()));
+        m
+    })?;
+    Ok(snap)
+}
+
+pub fn task_handoff_op(
+    store: &JsonlStore,
+    task_id: &str,
+    from_actor_id: &str,
+    to_owner: &str,
+    expected_epoch: u64,
+    stage: TaskStage,
+    reason: Option<&str>,
+    progress_note: Option<&str>,
+) -> Result<TaskSnapshot, KernelError> {
+    let stage_val = serde_json::to_value(stage)?;
+    let (_, snap) = store.cas_task_transition(task_id, expected_epoch, "task.handoff", |_, _| {
+        let mut m = BTreeMap::new();
+        m.insert("fromOwner".into(), Value::String(from_actor_id.to_string()));
+        m.insert("byActorId".into(), Value::String(from_actor_id.to_string()));
+        m.insert("toOwner".into(), Value::String(to_owner.to_string()));
+        m.insert("stage".into(), stage_val);
+        if let Some(r) = reason {
+            m.insert("reason".into(), Value::String(r.to_string()));
+        }
+        if let Some(n) = progress_note {
+            m.insert("progressNote".into(), Value::String(n.to_string()));
+        }
+        m
+    })?;
+    Ok(snap)
+}
+
+pub fn task_close_op(
+    store: &JsonlStore,
+    task_id: &str,
+    caller_id: &str,
+    caller_roles: &[TaskAuthorityRole],
+    outcome: &str,
+    summary: Option<&str>,
+) -> Result<TaskSnapshot, KernelError> {
+    let existing = store
+        .rebuild_task_snapshot(task_id)
+        .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+    if !can_actor_close_task(&existing, caller_id, caller_roles) {
+        return Err(KernelError::Invalid(format!(
+            "actor {caller_id} is not authorized to close task {task_id}"
+        )));
+    }
+    let (_, snap) = store.cas_task_transition(task_id, existing.owner_epoch, "task.closed", |_, _| {
+        let mut m = BTreeMap::new();
+        m.insert("closedBy".into(), Value::String(caller_id.to_string()));
+        m.insert("outcome".into(), Value::String(outcome.to_string()));
+        if let Some(s) = summary {
+            m.insert("summary".into(), Value::String(s.to_string()));
+        }
+        m
+    })?;
+    Ok(snap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_three_tier_close_authority_and_cas_handoff() {
+        let dir = std::env::temp_dir().join(format!("ha-task-ops-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let created = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Build module".into(),
+                directive: "Implement X".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                write_scope: vec!["src/a.rs".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(created.owner_epoch, 1);
+        assert_eq!(created.write_scope, vec!["src/a.rs"]);
+
+        // Executor cannot self-close
+        let err = task_close_op(&store, &created.task_id, "p1:implicit", &[], "succeeded", None);
+        assert!(err.is_err());
+
+        // Handoff to creator then creator closes
+        let handed = task_handoff_op(
+            &store,
+            &created.task_id,
+            "p1:implicit",
+            "p1:explicit",
+            created.owner_epoch,
+            TaskStage::ReadyForReview,
+            Some("done"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(handed.owner_epoch, 2);
+
+        let closed = task_close_op(&store, &created.task_id, "p1:explicit", &[], "succeeded", Some("verified")).unwrap();
+        assert_eq!(closed.stage, Some(TaskStage::Closed));
+        assert_eq!(closed.owner_epoch, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

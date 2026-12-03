@@ -1,0 +1,306 @@
+use futures_util::StreamExt;
+use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ToolCall};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => map.into_iter().collect(),
+        _ => {
+            let mut m = BTreeMap::new();
+            m.insert("raw".to_string(), Value::String(raw.to_string()));
+            m
+        }
+    }
+}
+
+/// Independent OpenAI Responses API (`/v1/responses`) codec with sticky cache headers and vision image input.
+pub async fn responses_codec_op(
+    client: &Client,
+    req: &ModelRequest,
+    mut on_event: impl FnMut(ModelEvent),
+) {
+    let url = format!("{}/v1/responses", req.endpoint.base_url.trim_end_matches('/'));
+    let mut input: Vec<Value> = Vec::new();
+    for m in &req.messages {
+        match m.role {
+            MessageRole::Tool => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": m.tool_call_id.as_deref().unwrap_or(""),
+                    "output": m.content,
+                }));
+            }
+            MessageRole::Assistant if !m.tool_calls.is_empty() => {
+                if !m.content.is_empty() {
+                    input.push(json!({ "role": "assistant", "content": m.content }));
+                }
+                for c in &m.tool_calls {
+                    let args_str = serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
+                    input.push(json!({
+                        "type": "function_call",
+                        "call_id": c.call_id,
+                        "name": c.name,
+                        "arguments": args_str,
+                    }));
+                }
+            }
+            MessageRole::User if !m.images.is_empty() => {
+                let mut parts: Vec<Value> = Vec::new();
+                if !m.content.is_empty() {
+                    parts.push(json!({ "type": "input_text", "text": m.content }));
+                }
+                for img in &m.images {
+                    if !img.data_url.is_empty() {
+                        parts.push(json!({ "type": "input_image", "image_url": img.data_url }));
+                    }
+                }
+                input.push(json!({ "role": "user", "content": parts }));
+            }
+            _ => {
+                let role_str = match m.role {
+                    MessageRole::System => "developer",
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                    MessageRole::Tool => "user",
+                };
+                input.push(json!({ "role": role_str, "content": m.content }));
+            }
+        }
+    }
+
+    let mut body = json!({
+        "model": req.endpoint.model,
+        "stream": req.stream,
+        "input": input,
+    });
+    if let Some(ck) = &req.cache_key {
+        body["prompt_cache_key"] = Value::String(ck.clone());
+    }
+    if !req.tools.is_empty() {
+        let tools_json: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(tools_json);
+    }
+
+    let mut builder = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .timeout(Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000)));
+    if let Some(key) = &req.endpoint.api_key {
+        builder = builder.header("authorization", format!("Bearer {key}"));
+    }
+    if let Some(ck) = &req.cache_key {
+        builder = builder
+            .header("x-session-id", ck)
+            .header("x-routecodex-session-id", ck);
+    }
+
+    let resp = match builder.json(&body).send().await {
+        Ok(r) => r,
+        Err(err) => {
+            on_event(ModelEvent::Error {
+                code: "provider.network".into(),
+                message: err.to_string(),
+                retryable: true,
+            });
+            return;
+        }
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        let code = status.as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        on_event(ModelEvent::Error {
+            code: format!("provider.{code}"),
+            message: if text.is_empty() { format!("Responses HTTP {code}") } else { text },
+            retryable: code == 429 || code >= 500,
+        });
+        return;
+    }
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if content_type.contains("application/json") {
+        let Ok(json_body) = resp.json::<Value>().await else {
+            on_event(ModelEvent::Error {
+                code: "provider.parse".into(),
+                message: "invalid JSON from /v1/responses".into(),
+                retryable: true,
+            });
+            return;
+        };
+        let mut full_text = String::new();
+        let mut tool_calls = Vec::new();
+        if let Some(outputs) = json_body.get("output").and_then(|v| v.as_array()) {
+            for item in outputs {
+                match item.get("type").and_then(|v| v.as_str()) {
+                    Some("message") => {
+                        if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
+                            for p in parts {
+                                if p.get("type").and_then(|v| v.as_str()) == Some("output_text") {
+                                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                        full_text.push_str(t);
+                                        on_event(ModelEvent::TextDelta { delta: t.to_string() });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some("function_call") => {
+                        if let (Some(call_id), Some(name)) = (
+                            item.get("call_id").and_then(|v| v.as_str()),
+                            item.get("name").and_then(|v| v.as_str()),
+                        ) {
+                            let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
+                            let call = ToolCall {
+                                call_id: call_id.to_string(),
+                                name: name.to_string(),
+                                arguments: safe_json_args(args_raw),
+                            };
+                            tool_calls.push(call.clone());
+                            on_event(ModelEvent::ToolCall { call });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let usage = parse_responses_usage(json_body.get("usage"));
+        on_event(ModelEvent::Completed {
+            text: full_text,
+            tool_calls,
+            usage,
+        });
+        return;
+    }
+
+    let mut full_text = String::new();
+    let mut pending_args: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut usage: Option<ModelUsage> = None;
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk) = stream.next().await {
+        let Ok(bytes) = chunk else { continue };
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].trim().to_string();
+            buf = buf[pos + 1..].to_string();
+            let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if raw.is_empty() || raw == "[DONE]" {
+                continue;
+            }
+            let Ok(evt) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            match evt.get("type").and_then(|v| v.as_str()) {
+                Some("response.output_text.delta") => {
+                    if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
+                        full_text.push_str(delta);
+                        on_event(ModelEvent::TextDelta { delta: delta.to_string() });
+                    }
+                }
+                Some("response.output_item.added") => {
+                    if let Some(item) = evt.get("item") {
+                        if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
+                            if let (Some(cid), Some(name)) = (
+                                item.get("call_id").and_then(|v| v.as_str()),
+                                item.get("name").and_then(|v| v.as_str()),
+                            ) {
+                                pending_args.insert(cid.to_string(), (name.to_string(), String::new()));
+                            }
+                        }
+                    }
+                }
+                Some("response.function_call_arguments.delta") => {
+                    if let (Some(cid), Some(delta)) = (
+                        evt.get("call_id").and_then(|v| v.as_str()),
+                        evt.get("delta").and_then(|v| v.as_str()),
+                    ) {
+                        if let Some(entry) = pending_args.get_mut(cid) {
+                            entry.1.push_str(delta);
+                        }
+                    }
+                }
+                Some("response.function_call_arguments.done") => {
+                    if let Some(cid) = evt.get("call_id").and_then(|v| v.as_str()) {
+                        let entry = pending_args.remove(cid);
+                        let name = evt
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                            .or_else(|| entry.as_ref().map(|e| e.0.clone()))
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let args_raw = evt
+                            .get("arguments")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                            .or_else(|| entry.map(|e| e.1))
+                            .unwrap_or_else(|| "{}".to_string());
+                        let call = ToolCall {
+                            call_id: cid.to_string(),
+                            name,
+                            arguments: safe_json_args(&args_raw),
+                        };
+                        tool_calls.push(call.clone());
+                        on_event(ModelEvent::ToolCall { call });
+                    }
+                }
+                Some("response.completed") => {
+                    if let Some(resp_obj) = evt.get("response") {
+                        usage = parse_responses_usage(resp_obj.get("usage"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    on_event(ModelEvent::Completed {
+        text: full_text,
+        tool_calls,
+        usage,
+    });
+}
+
+fn parse_responses_usage(u: Option<&Value>) -> Option<ModelUsage> {
+    let obj = u?.as_object()?;
+    let input_tokens = obj.get("input_tokens").and_then(|v| v.as_u64());
+    let output_tokens = obj.get("output_tokens").and_then(|v| v.as_u64());
+    let total_tokens = obj.get("total_tokens").and_then(|v| v.as_u64());
+    let cached_input_tokens = obj
+        .get("input_tokens_details")
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(|v| v.as_u64());
+    if input_tokens.is_none() && output_tokens.is_none() {
+        return None;
+    }
+    Some(ModelUsage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        total_tokens,
+    })
+}

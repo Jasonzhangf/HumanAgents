@@ -146,6 +146,9 @@ export async function intakeOp(input: {
   const parsed = extractFirstJsonObject(trimmed);
   if (parsed) {
     if (parsed.kind === 'answer' && typeof parsed.answer === 'string') {
+      if (looksLikePseudoToolCall(parsed.answer)) {
+        return { kind: 'dispatch', title: input.text.trim().slice(0, 60) || 'Task', directive: input.text.trim() };
+      }
       return { kind: 'answer', answer: parsed.answer };
     }
     if (parsed.kind === 'relay' && typeof parsed.question === 'string') {
@@ -192,10 +195,16 @@ export async function intakeOp(input: {
       };
     }
   }
-  if (trimmed.length > 0 && (input.text.includes('?') || input.text.includes('？'))) {
+  if (trimmed.length > 0 && !looksLikePseudoToolCall(trimmed) && (input.text.includes('?') || input.text.includes('？'))) {
     return { kind: 'answer', answer: trimmed };
   }
   return { kind: 'dispatch', title: input.text.trim().slice(0, 60) || 'Task', directive: input.text.trim() };
+}
+
+export function looksLikePseudoToolCall(text: string): boolean {
+  return /<tool_call>|<\/tool_call>|<function_call>|\bas\s+\$r\s*\{|\b(?:file\.read|file\.write|file\.edit|code\.search|code\.query|code\.symbols|code\.calls|scope\.status|board\.read|shell)\s*\(/i.test(
+    text,
+  );
 }
 
 export function extractFirstJsonObject(text: string): Record<string, unknown> | undefined {
