@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const graphDir = join(projectRoot, 'docs', 'dagpipe');
-const ownerRoots = ['packages/', 'docs/', 'scripts/', 'tests/'];
+const ownerRoots = ['crates/', 'packages/', 'docs/', 'scripts/', 'tests/'];
 const semverMajor1 = /^1(\.|$)/;
 
 function readJson(path) {

@@ -1,0 +1,398 @@
+use crate::KernelRuntime;
+use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
+use ha_operators::intake_op::{parse_intake_decision, ExplicitIntakeDecision};
+use ha_operators::invoke_model_codec;
+use ha_operators::task_ops::{task_close_op, TaskCreateInput};
+use ha_types::{
+    CompressedCheckpoint, ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage,
+    ModelRequest, ModelUsage, TaskStatus,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+impl KernelRuntime {
+    pub(crate) fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {
+        let key = agent_key.unwrap_or("gp-mvp:ceo");
+        let safe: String = key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.config.data_root.join("chat").join(format!("{safe}.jsonl"))
+    }
+
+    pub fn append_chat(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+    ) {
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String(role.to_string()));
+        m.insert("content".into(), Value::String(content.to_string()));
+        if let Some(tid) = task_id {
+            m.insert("taskId".into(), Value::String(tid.to_string()));
+        }
+        if !images.is_empty() {
+            if let Ok(v) = serde_json::to_value(images) {
+                m.insert("images".into(), v);
+            }
+        }
+        let _ = self.store.append(&self.chat_path(agent_key), "chat.message", m);
+        self.broadcast_update(
+            "chat.message",
+            json!({ "role": role, "agentKey": agent_key, "taskId": task_id }),
+        );
+    }
+
+    pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
+        self.store.replay(&self.chat_path(agent_key))
+    }
+
+    pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
+        let path = self.chat_path(Some(agent_key));
+        let kept: Vec<_> = self
+            .store
+            .replay(&path)
+            .into_iter()
+            .filter(|e| e.seq != seq)
+            .collect();
+        let content = kept
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(
+            &path,
+            if content.is_empty() {
+                String::new()
+            } else {
+                format!("{content}\n")
+            },
+        )
+        .is_ok()
+    }
+
+    pub async fn receive_chat(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+    ) -> Result<Value, KernelError> {
+        let eff_agent = agent_key.unwrap_or("gp-mvp:ceo");
+        let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
+            self.list_tasks(None)
+                .into_iter()
+                .find(|t| t.snapshot.status == TaskStatus::Waiting)
+                .map(|t| t.snapshot.task_id)
+        });
+        if let Some(wtid) = waiting_tid {
+            if self
+                .get_task(&wtid)
+                .map(|t| t.snapshot.status == TaskStatus::Waiting)
+                .unwrap_or(false)
+            {
+                self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);
+                if self.config.provider_mode == "fake" {
+                    let summary = format!("已根据补充信息完成任务：{text}");
+                    let mut inp = BTreeMap::new();
+                    inp.insert("text".into(), Value::String(text.to_string()));
+                    let _ = self.store.append(&self.store.journal_path(&wtid), "task.input", inp);
+                    let _ = commit_checkpoint(
+                        &self.store,
+                        &wtid,
+                        CommitCheckpointInput {
+                            outcome: "succeeded".into(),
+                            summary: summary.clone(),
+                            turn_count: 2,
+                            compressed: Some(CompressedCheckpoint {
+                                summary: summary.clone(),
+                                purpose: Some("补充确认".into()),
+                                process: Some("收到用户补充后继续执行".into()),
+                                result: Some(summary.clone()),
+                                key_facts: Vec::new(),
+                                artifacts: Vec::new(),
+                                file_changes: Vec::new(),
+                            }),
+                            recovery_state: None,
+                        },
+                    );
+                    let _ = task_close_op(&self.store, &wtid, "admin", &[], "succeeded", Some(&summary));
+                    if let Some(r) = self.store.rebuild_task_snapshot(&wtid) {
+                        self.state.write().unwrap().tasks.insert(wtid.clone(), r);
+                    }
+                    self.broadcast_update("task.updated", json!({ "taskId": wtid }));
+                    let t = self.get_task(&wtid).unwrap();
+                    return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
+                }
+                let t = self.steer_task(&wtid, text, images).await?;
+                return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
+            }
+        }
+
+        self.append_chat("user", text, Some(eff_agent), task_id, &images);
+
+        if self.config.provider_mode == "fake" {
+            let is_simple_qa = (text.contains('?') || text.contains('？'))
+                && !text.contains("[retry]")
+                && !text.contains("[ask]");
+            if is_simple_qa {
+                let ans = format!("已直接回答：{text}");
+                self.append_chat("assistant", &ans, Some(eff_agent), None, &[]);
+                return Ok(json!({ "decision": { "kind": "answer", "answer": ans } }));
+            }
+        }
+
+        if let Some(tid) = task_id {
+            if self.get_task(tid).is_some() {
+                let t = self.steer_task(tid, text, images).await?;
+                return Ok(json!({ "decision": { "kind": "steered", "taskId": tid }, "task": t }));
+            }
+        }
+
+        // Real-RCC Two-Tier Intake Routing (CEO -> Project Explicit -> Live/Historical/New Implicit)
+        if self.config.provider_mode != "fake" {
+            let decision = self.run_real_intake(eff_agent, text, &images).await;
+            match decision {
+                ExplicitIntakeDecision::Answer { answer } => {
+                    self.append_chat("assistant", &answer, Some(eff_agent), None, &[]);
+                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer } }));
+                }
+                ExplicitIntakeDecision::RouteProject {
+                    project_id,
+                    directive,
+                    ..
+                } => {
+                    let target_explicit = format!("{project_id}:explicit");
+                    let target_implicit = format!("{project_id}:implicit");
+                    let proj_cwd = self.find_project_cwd(&project_id);
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title: directive.chars().take(60).collect(),
+                            directive: directive.clone(),
+                            project_id: Some(project_id.clone()),
+                            creator_id: Some(target_explicit.clone()),
+                            initial_owner: Some(target_implicit.clone()),
+                            agent_key: Some(target_implicit),
+                            workspace_cwd: proj_cwd,
+                            images,
+                            ..Default::default()
+                        },
+                        true,
+                    )?;
+                    self.append_chat(
+                        "system",
+                        &format!(
+                            "已按项目/CWD 路由转交项目「{project_id}」执行 → 任务 {}",
+                            created.snapshot.task_id
+                        ),
+                        Some(eff_agent),
+                        Some(&created.snapshot.task_id),
+                        &[],
+                    );
+                    return Ok(
+                        json!({ "decision": { "kind": "route_project", "projectId": project_id }, "task": created }),
+                    );
+                }
+                ExplicitIntakeDecision::RouteTask {
+                    task_id: target_tid,
+                    directive,
+                    ..
+                } => {
+                    if self.get_task(&target_tid).is_some() {
+                        let t = self.steer_task(&target_tid, &directive, images).await?;
+                        return Ok(
+                            json!({ "decision": { "kind": "steered", "taskId": target_tid }, "task": t }),
+                        );
+                    }
+                }
+                ExplicitIntakeDecision::Relay { question } => {
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title: text.chars().take(60).collect(),
+                            directive: text.to_string(),
+                            agent_key: Some(eff_agent.to_string()),
+                            images,
+                            ..Default::default()
+                        },
+                        false,
+                    )?;
+                    let mut m = BTreeMap::new();
+                    m.insert("question".into(), Value::String(question.clone()));
+                    m.insert("proxyAgent".into(), Value::String(eff_agent.to_string()));
+                    let _ = self.store.append(
+                        &self.store.journal_path(&created.snapshot.task_id),
+                        "task.waiting",
+                        m,
+                    );
+                    if let Some(r) = self.store.rebuild_task_snapshot(&created.snapshot.task_id) {
+                        self.state
+                            .write()
+                            .unwrap()
+                            .tasks
+                            .insert(created.snapshot.task_id.clone(), r);
+                    }
+                    self.append_chat(
+                        "assistant",
+                        &question,
+                        Some(eff_agent),
+                        Some(&created.snapshot.task_id),
+                        &[],
+                    );
+                    return Ok(json!({
+                        "decision": { "kind": "relay", "question": question },
+                        "task": self.get_task(&created.snapshot.task_id)
+                    }));
+                }
+                ExplicitIntakeDecision::Dispatch {
+                    title,
+                    directive,
+                    target_agent_key,
+                } => {
+                    let eff_target = target_agent_key.unwrap_or_else(|| {
+                        if eff_agent.ends_with(":explicit") {
+                            eff_agent.replace(":explicit", ":implicit")
+                        } else {
+                            eff_agent.to_string()
+                        }
+                    });
+                    let proj_id = eff_target.split(':').next().map(ToString::to_string);
+                    let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title,
+                            directive,
+                            project_id: proj_id,
+                            creator_id: Some(eff_agent.to_string()),
+                            initial_owner: Some(eff_target.clone()),
+                            agent_key: Some(eff_target),
+                            workspace_cwd: proj_cwd,
+                            images,
+                            ..Default::default()
+                        },
+                        true,
+                    )?;
+                    return Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }));
+                }
+            }
+        }
+
+        let created = self.create_task(
+            TaskCreateInput {
+                title: text.chars().take(60).collect(),
+                directive: text.to_string(),
+                agent_key: Some(eff_agent.to_string()),
+                images,
+                ..Default::default()
+            },
+            true,
+        )?;
+        Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
+    }
+
+    async fn run_real_intake(
+        &self,
+        agent_key: &str,
+        text: &str,
+        images: &[ImageAttachment],
+    ) -> ExplicitIntakeDecision {
+        let reg = self.list_workspaces();
+        let proj_lines: Vec<String> = reg
+            .workspaces
+            .iter()
+            .flat_map(|w| w.projects.iter())
+            .map(|p| format!("- projectId={} name={} cwd={}", p.id, p.name, p.cwd))
+            .collect();
+        let task_lines: Vec<String> = self
+            .list_tasks(None)
+            .into_iter()
+            .take(12)
+            .map(|t| {
+                format!(
+                    "- {} [{:?}] {}",
+                    t.snapshot.task_id, t.snapshot.status, t.snapshot.title
+                )
+            })
+            .collect();
+        let sys = format!(
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>):\n\
+             - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\"}}\n\
+             - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\"}}\n\
+             - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\"}}\n\
+             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\"}}\n\
+             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\"}}\n\n\
+             Available Projects:\n{}\n\nRecent Tasks:\n{}",
+            if proj_lines.is_empty() {
+                "(none)".into()
+            } else {
+                proj_lines.join("\n")
+            },
+            if task_lines.is_empty() {
+                "(none)".into()
+            } else {
+                task_lines.join("\n")
+            },
+        );
+        let req = ModelRequest {
+            endpoint: self.config.default_endpoint.clone(),
+            messages: vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: sys,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: text.to_string(),
+                    images: images.to_vec(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+            ],
+            tools: Vec::new(),
+            stream: false,
+            cache_key: Some(format!("ha-intake-{agent_key}")),
+        };
+        let mut raw_text = String::new();
+        let mut usage: Option<ModelUsage> = None;
+        invoke_model_codec(&self.client, &req, |evt| {
+            if let ModelEvent::Completed { text: t, usage: u, .. } = evt {
+                raw_text = t;
+                usage = u;
+            }
+        })
+        .await;
+        let decision = parse_intake_decision(&raw_text, text);
+        let mut dbg = BTreeMap::new();
+        dbg.insert(
+            "requestId".into(),
+            Value::String(format!(
+                "req-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            )),
+        );
+        dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
+        dbg.insert("phase".into(), Value::String("intake".into()));
+        dbg.insert(
+            "model".into(),
+            Value::String(self.config.default_endpoint.model.clone()),
+        );
+        dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
+        let _ = self
+            .store
+            .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        decision
+    }
+}

@@ -1,0 +1,269 @@
+use crate::{AgentNode, KernelRuntime, ProjectNode, WorkspaceNode, WorkspaceRegistry};
+use ha_config::KernelRuntimeConfig;
+use ha_types::{AgentRuntimeStatus, KernelError, ProjectConcurrencyConfig, SandboxMode};
+
+impl KernelRuntime {
+    pub fn list_workspaces(&self) -> WorkspaceRegistry {
+        let mut reg = self.state.read().unwrap().workspaces.clone();
+        let active_count = self.state.read().unwrap().active.len();
+        for p in &mut reg.global_projects {
+            for a in &mut p.agents {
+                a.runtime_status = Some(if !a.live {
+                    AgentRuntimeStatus::Offline
+                } else if active_count > 0 && a.role == "implicit" {
+                    AgentRuntimeStatus::Busy
+                } else {
+                    AgentRuntimeStatus::Idle
+                });
+            }
+        }
+        for w in &mut reg.workspaces {
+            for p in &mut w.projects {
+                for a in &mut p.agents {
+                    a.runtime_status = Some(if !a.live {
+                        AgentRuntimeStatus::Offline
+                    } else {
+                        AgentRuntimeStatus::Idle
+                    });
+                }
+            }
+        }
+        reg
+    }
+
+    pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
+        let ws_id = format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let ws = WorkspaceNode {
+            id: ws_id,
+            name: name.to_string(),
+            cwd: cwd.to_string(),
+            projects: vec![make_project(&proj_id, &format!("{name} 项目"), cwd, false)],
+        };
+        let mut st = self.state.write().unwrap();
+        st.workspaces.workspaces.push(ws.clone());
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        ws
+    }
+
+    pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
+        let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let mut st = self.state.write().unwrap();
+        if ws_id == "global" {
+            let p = make_project(
+                &proj_id,
+                name,
+                &self.config.data_root.display().to_string(),
+                true,
+            );
+            st.workspaces.global_projects.push(p.clone());
+            save_workspaces(&self.config.data_root, &st.workspaces);
+            return Ok(p);
+        }
+        let ws = st
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == ws_id)
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let p = make_project(&proj_id, name, &ws.cwd, false);
+        ws.projects.push(p.clone());
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(p)
+    }
+
+    pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
+        let mut st = self.state.write().unwrap();
+        let mut changed = false;
+        {
+            let ws = &mut st.workspaces;
+            for p in ws
+                .global_projects
+                .iter_mut()
+                .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
+            {
+                if let Some(a) = p.agents.iter_mut().find(|a| a.key == agent_key) {
+                    a.live = live;
+                    a.runtime_status = Some(if live {
+                        AgentRuntimeStatus::Idle
+                    } else {
+                        AgentRuntimeStatus::Offline
+                    });
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            save_workspaces(&self.config.data_root, &st.workspaces);
+        }
+        changed
+    }
+
+    pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
+        let mut st = self.state.write().unwrap();
+        st.sandbox_mode = mode;
+        mode
+    }
+
+    pub(crate) fn find_project_cwd(&self, project_id: &str) -> Option<String> {
+        let st = self.state.read().unwrap();
+        st.workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .find(|p| p.id == project_id)
+            .map(|p| p.cwd.clone())
+    }
+
+    pub fn add_project_board_item(&self, agent_key: &str, item: &str, is_ticket: bool) -> bool {
+        let proj_id = agent_key.split(':').next().unwrap_or("gp-mvp");
+        let mut st = self.state.write().unwrap();
+        let mut changed = false;
+        {
+            let ws = &mut st.workspaces;
+            for p in ws
+                .global_projects
+                .iter_mut()
+                .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
+            {
+                if p.id == proj_id {
+                    if is_ticket {
+                        p.tickets.push(item.to_string());
+                    } else {
+                        p.todos.push(item.to_string());
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            save_workspaces(&self.config.data_root, &st.workspaces);
+        }
+        changed
+    }
+
+    pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {
+        let global_max = self.config.max_concurrent_tasks.max(1);
+        if let Some(pid) = project_id {
+            if let Some(ov) = self.state.read().unwrap().project_overrides.get(pid) {
+                return ProjectConcurrencyConfig {
+                    high_concurrency: ov.high_concurrency,
+                    max_concurrency: ov.max_concurrency.clamp(1, global_max),
+                };
+            }
+            if let Some(cfg) = self.config.project_concurrency.get(pid) {
+                return ProjectConcurrencyConfig {
+                    high_concurrency: cfg.high_concurrency,
+                    max_concurrency: cfg.max_concurrency.clamp(1, global_max),
+                };
+            }
+        }
+        ProjectConcurrencyConfig {
+            high_concurrency: self.config.default_project_high_concurrency,
+            max_concurrency: self.config.default_project_max_concurrency.clamp(1, global_max),
+        }
+    }
+
+    pub fn set_project_concurrency(
+        &self,
+        project_id: &str,
+        high_concurrency: Option<bool>,
+        max_concurrency: Option<usize>,
+    ) -> ProjectConcurrencyConfig {
+        let mut cur = self.get_project_concurrency(Some(project_id));
+        if let Some(h) = high_concurrency {
+            cur.high_concurrency = h;
+        }
+        if let Some(m) = max_concurrency {
+            cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
+        }
+        self.state
+            .write()
+            .unwrap()
+            .project_overrides
+            .insert(project_id.to_string(), cur.clone());
+        cur
+    }
+}
+
+pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
+    let agents = if is_global {
+        vec![AgentNode {
+            key: format!("{id}:ceo"),
+            role: "ceo".into(),
+            name: "CEO".into(),
+            live: true,
+            runtime_status: Some(AgentRuntimeStatus::Idle),
+            report_channel: "全局控制台".into(),
+        }]
+    } else {
+        vec![
+            AgentNode {
+                key: format!("{id}:explicit"),
+                role: "explicit".into(),
+                name: "显式 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                report_channel: "工作区主会话".into(),
+            },
+            AgentNode {
+                key: format!("{id}:implicit"),
+                role: "implicit".into(),
+                name: "隐式 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                report_channel: "内部执行队列".into(),
+            },
+            AgentNode {
+                key: format!("{id}:memory"),
+                role: "memory".into(),
+                name: "记忆 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                report_channel: "独立记忆通道".into(),
+            },
+        ]
+    };
+    ProjectNode {
+        id: id.into(),
+        name: name.into(),
+        cwd: cwd.into(),
+        high_concurrency: true,
+        max_concurrency: 8,
+        todos: vec!["待拆解".into()],
+        tickets: vec!["待建档".into()],
+        bugs: vec!["暂无".into()],
+        agents,
+    }
+}
+
+pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
+    let path = cfg.data_root.join("workspaces.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
+            if !reg.global_projects.is_empty() {
+                return reg;
+            }
+        }
+    }
+    let reg = WorkspaceRegistry {
+        global_projects: vec![make_project(
+            "gp-mvp",
+            "全局 MVP 总控",
+            &cfg.data_root.display().to_string(),
+            true,
+        )],
+        workspaces: Vec::new(),
+    };
+    save_workspaces(&cfg.data_root, &reg);
+    reg
+}
+
+pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
+    let _ = std::fs::create_dir_all(data_root);
+    if let Ok(json) = serde_json::to_string_pretty(reg) {
+        let _ = std::fs::write(data_root.join("workspaces.json"), json);
+    }
+}
