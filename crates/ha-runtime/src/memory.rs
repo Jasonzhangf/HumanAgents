@@ -465,339 +465,52 @@ impl KernelRuntime {
         }
         evicted_ids
     }
+}
 
-    pub fn remove_task_entry(&self, task_id: &str) -> bool {
-        let mut st = self.state.write().unwrap();
-        st.queue.retain(|id| id != task_id);
-        st.active.remove(task_id);
-        let existed = st.tasks.remove(task_id).is_some();
-        let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
-        existed
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
 
-    /// Persist archive/unarchive state into the task's Organ Journal.
-    pub fn set_task_archived(
-        &self,
-        task_id: &str,
-        archived: bool,
-    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.state.read().unwrap().tasks.contains_key(task_id) {
-            return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
-        }
-        let kind = if archived {
-            "task.archived"
-        } else {
-            "task.unarchived"
-        };
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), kind, BTreeMap::new())?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "archived": archived }),
+    #[test]
+    fn gate_memory_two_layer_approval() {
+        let dir = std::env::temp_dir().join(format!("ha-mem-gate-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        // 1. Proposed memory defaults to [未审批] and is readable in prompt
+        let e1 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t1"),
+            "架构规则",
+            "UI 与推理必须分层",
         );
-        Ok(self.get_task(task_id).unwrap())
-    }
+        let prompt_before = rt.build_memory_context_prompt(Some("p1"));
+        assert!(prompt_before.contains("[未审批]"), "Pending memory must be tagged [未审批]");
+        assert!(prompt_before.contains("UI 与推理必须分层"));
 
-    /// Search archived tasks by keyword (case-insensitive match on title, taskId, directive, or summary).
-    pub fn search_archived_tasks(
-        &self,
-        query: &str,
-        agent_key: Option<&str>,
-    ) -> Vec<crate::ProjectedTask> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return Vec::new();
-        }
-        self.list_tasks_for_agent_raw(agent_key, true)
-            .into_iter()
-            .filter(|t| t.snapshot.archived)
-            .filter(|t| {
-                t.snapshot.task_id.to_ascii_lowercase().contains(&q)
-                    || t.snapshot.title.to_ascii_lowercase().contains(&q)
-                    || t.snapshot.directive.to_ascii_lowercase().contains(&q)
-                    || t.snapshot
-                        .checkpoint
-                        .as_ref()
-                        .map(|c| c.summary.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-            })
-            .collect()
-    }
+        // 2. Approving turns it into [已审批]
+        assert!(rt.resolve_pending_memory(&e1.id, true));
+        let prompt_approved = rt.build_memory_context_prompt(Some("p1"));
+        assert!(prompt_approved.contains("[已审批]"), "Approved memory must be tagged [已审批]");
 
-    /// Update live task checklist steps, preserving edited history (`previous_title`)
-    /// and keeping dropped steps visibly marked as `removed`.
-    pub fn update_task_plan_steps(
-        &self,
-        task_id: &str,
-        incoming: Vec<ha_types::PlanStep>,
-    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        let prev_steps = {
-            let st = self.state.read().unwrap();
-            let snap = st
-                .tasks
-                .get(task_id)
-                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?;
-            snap.plan_steps.clone()
-        };
-
-        let mut merged: Vec<ha_types::PlanStep> = Vec::with_capacity(incoming.len() + prev_steps.len());
-        let mut seen_ids = HashSet::new();
-
-        for (idx, mut step) in incoming.into_iter().enumerate() {
-            if step.id.trim().is_empty() {
-                step.id = format!("step-{}", idx + 1);
-            }
-            seen_ids.insert(step.id.clone());
-            if let Some(old) = prev_steps.iter().find(|p| p.id == step.id) {
-                if old.title != step.title && step.previous_title.is_none() {
-                    step.previous_title = Some(old.title.clone());
-                    if step.status == ha_types::PlanStepStatus::Pending {
-                        step.status = ha_types::PlanStepStatus::Edited;
-                    }
-                } else if step.previous_title.is_none() {
-                    step.previous_title = old.previous_title.clone();
-                }
-            }
-            merged.push(step);
-        }
-
-        for old in prev_steps {
-            if !seen_ids.contains(&old.id) {
-                merged.push(ha_types::PlanStep {
-                    id: old.id,
-                    title: old.title,
-                    status: ha_types::PlanStepStatus::Removed,
-                    previous_title: old.previous_title,
-                });
-            }
-        }
-
-        let mut data = BTreeMap::new();
-        if let Ok(v) = serde_json::to_value(&merged) {
-            data.insert("steps".into(), v);
-        }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.plan_updated", data)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update("task.updated", json!({ "taskId": task_id, "planUpdated": true }));
-        Ok(self.get_task(task_id).unwrap())
-    }
-
-    /// Manually edit a checkpoint's title (<=50 chars), summary, or detail.
-    pub fn edit_checkpoint(
-        &self,
-        task_id: &str,
-        checkpoint_id: &str,
-        title: Option<&str>,
-        summary: Option<&str>,
-        detail: Option<&str>,
-    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.state.read().unwrap().tasks.contains_key(task_id) {
-            return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
-        }
-        let mut m = BTreeMap::new();
-        m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
-        if let Some(t) = title {
-            m.insert("title".into(), Value::String(t.chars().take(50).collect()));
-        }
-        if let Some(s) = summary {
-            m.insert("summary".into(), Value::String(s.to_string()));
-        }
-        if let Some(d) = detail {
-            m.insert("detail".into(), Value::String(d.to_string()));
-        }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "checkpointId": checkpoint_id, "edited": true }),
+        // 3. Proposing & removing removes it completely from memory context
+        let e2 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t2"),
+            "错误经验",
+            "这条错误记忆应被移除",
         );
-        Ok(self.get_task(task_id).unwrap())
-    }
+        assert!(rt.resolve_pending_memory(&e2.id, false));
+        let prompt_after_remove = rt.build_memory_context_prompt(Some("p1"));
+        assert!(!prompt_after_remove.contains("这条错误记忆应被移除"), "Removed memory must not remain in prompt");
 
-    /// Remove a single checkpoint by ID from a task's timeline & future model context.
-    pub fn remove_checkpoint(
-        &self,
-        task_id: &str,
-        checkpoint_id: &str,
-    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.state.read().unwrap().tasks.contains_key(task_id) {
-            return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
-        }
-        let mut m = BTreeMap::new();
-        m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "checkpoint.removed", m)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "checkpointId": checkpoint_id, "removed": true }),
-        );
-        Ok(self.get_task(task_id).unwrap())
-    }
-
-    /// Search checkpoints across tasks by keyword, date (`before` / `onDate`), and timeline sort order.
-    pub fn search_checkpoints(
-        &self,
-        agent_key: Option<&str>,
-        keyword: Option<&str>,
-        before: Option<&str>,
-        on_date: Option<&str>,
-        sort_asc: bool,
-    ) -> Vec<Value> {
-        let kw = keyword.map(|k| k.trim().to_ascii_lowercase()).filter(|k| !k.is_empty());
-        let before_str = before.map(str::trim).filter(|s| !s.is_empty());
-        let on_date_str = on_date.map(str::trim).filter(|s| !s.is_empty());
-        let tasks = self.list_tasks_for_agent_raw(agent_key, true);
-        let mut matches: Vec<(String, Value)> = Vec::new();
-        for t in tasks {
-            for c in &t.snapshot.checkpoints {
-                let ts = if c.created_at.is_empty() {
-                    t.snapshot.updated_at.as_str()
-                } else {
-                    c.created_at.as_str()
-                };
-                if let Some(b) = before_str {
-                    let cmp_len = b.len().min(ts.len());
-                    if &ts[..cmp_len] >= b {
-                        continue;
-                    }
-                }
-                if let Some(od) = on_date_str {
-                    if !ts.starts_with(od) {
-                        continue;
-                    }
-                }
-                if let Some(ref k) = kw {
-                    let hay = format!(
-                        "{} {} {} {} {}",
-                        t.snapshot.title, c.title, c.summary, c.detail, c.checkpoint_id
-                    )
-                    .to_ascii_lowercase();
-                    if !hay.contains(k.as_str()) {
-                        continue;
-                    }
-                }
-                matches.push((
-                    ts.to_string(),
-                    json!({
-                        "taskId": t.snapshot.task_id,
-                        "taskTitle": t.snapshot.title,
-                        "checkpointId": c.checkpoint_id,
-                        "title": c.title,
-                        "summary": c.summary,
-                        "createdAt": ts,
-                        "outcome": c.outcome,
-                    }),
-                ));
-            }
-        }
-        if sort_asc {
-            matches.sort_by(|a, b| a.0.cmp(&b.0));
-        } else {
-            matches.sort_by(|a, b| b.0.cmp(&a.0));
-        }
-        matches.into_iter().map(|(_, v)| v).collect()
-    }
-
-    /// Prune checkpoints matching explicit IDs or search filters (supports `dry_run: true` preview before deletion).
-    pub fn prune_checkpoints(
-        &self,
-        agent_key: Option<&str>,
-        checkpoint_ids: &[String],
-        keyword: Option<&str>,
-        before: Option<&str>,
-        on_date: Option<&str>,
-        dry_run: bool,
-    ) -> Value {
-        let id_filter: HashSet<&str> = checkpoint_ids.iter().map(String::as_str).collect();
-        let candidates = if !id_filter.is_empty() {
-            self.search_checkpoints(agent_key, None, None, None, false)
-                .into_iter()
-                .filter(|v| {
-                    v.get("checkpointId")
-                        .and_then(|x| x.as_str())
-                        .map(|cid| id_filter.contains(cid))
-                        .unwrap_or(false)
-                })
-                .collect::<Vec<_>>()
-        } else {
-            self.search_checkpoints(agent_key, keyword, before, on_date, false)
-        };
-        if dry_run {
-            return json!({
-                "dryRun": true,
-                "matchedCount": candidates.len(),
-                "matches": candidates,
-            });
-        }
-        let mut removed = 0usize;
-        let mut affected_tasks = HashSet::new();
-        for item in &candidates {
-            if let (Some(tid), Some(cid)) = (
-                item.get("taskId").and_then(|v| v.as_str()),
-                item.get("checkpointId").and_then(|v| v.as_str()),
-            ) {
-                if self.remove_checkpoint(tid, cid).is_ok() {
-                    removed += 1;
-                    affected_tasks.insert(tid.to_string());
-                }
-            }
-        }
-        json!({
-            "dryRun": false,
-            "removedCount": removed,
-            "affectedTasks": affected_tasks.into_iter().collect::<Vec<_>>(),
-            "removed": candidates,
-        })
-    }
-
-    /// Build compact 3-layer checkpoint context for model prompts (reflecting all edits and removals).
-    pub fn build_task_checkpoints_context(&self, snap: &ha_types::TaskSnapshot) -> String {
-        if snap.checkpoints.is_empty() {
-            return String::new();
-        }
-        let mut lines = vec!["# Committed Checkpoints (Timeline)".to_string()];
-        let total = snap.checkpoints.len();
-        for (idx, c) in snap.checkpoints.iter().enumerate() {
-            let ts = if c.created_at.is_empty() { "" } else { c.created_at.as_str() };
-            let title = if c.title.is_empty() { c.summary.chars().take(50).collect() } else { c.title.clone() };
-            if idx + 2 < total {
-                lines.push(format!("- [{} {}] {}", c.checkpoint_id, ts, title));
-            } else {
-                lines.push(format!("- [{} {}] {} — {}", c.checkpoint_id, ts, title, c.summary));
-            }
-        }
-        lines.join("\n")
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -61,3 +61,42 @@ pub fn commit_checkpoint(
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_checkpoint_3layer_contract() {
+        let dir = std::env::temp_dir().join(format!("ha-ckpt-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = JsonlStore::new(&dir);
+        let long_purpose = "这是一个超过五十个字的长目标描述用于验证三层检查点标题自动截断与语义摘要生成逻辑是否严格生效并保留完整详情";
+        let ckpt = commit_checkpoint(
+            &store,
+            "t-ckpt",
+            CommitCheckpointInput {
+                turn_count: 1,
+                outcome: "succeeded".into(),
+                summary: "目标/过程/结果完整总结".into(),
+                compressed: Some(CompressedCheckpoint {
+                    summary: "目标/过程/结果完整总结".into(),
+                    purpose: Some(long_purpose.into()),
+                    process: Some("step1 -> step2".into()),
+                    result: Some("全部验证通过".into()),
+                    key_facts: vec![],
+                    artifacts: vec![],
+                    file_changes: vec![],
+                }),
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        assert!(!ckpt.title.is_empty());
+        assert!(ckpt.title.chars().count() <= 50, "title must be <= 50 chars, got {}", ckpt.title.chars().count());
+        assert_eq!(ckpt.summary, "目标/过程/结果完整总结");
+        assert!(ckpt.detail.contains("全部验证通过"));
+        assert!(!ckpt.created_at.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

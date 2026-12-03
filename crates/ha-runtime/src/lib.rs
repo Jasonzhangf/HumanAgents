@@ -1,6 +1,9 @@
+mod checkpoint_mgmt;
 mod escalation;
 mod intake;
+mod kernel_tool_dispatch;
 mod memory;
+mod task_archive;
 mod turn_loop;
 mod workspace;
 

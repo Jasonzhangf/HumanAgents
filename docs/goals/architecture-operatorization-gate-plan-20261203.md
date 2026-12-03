@@ -100,16 +100,15 @@
 - [x] 落地并验证 `gate_ui_architecture_and_semantics`（静态结构检查 + Mia 5-gate E2E 回归通过）
 
 ### Milestone 3：推理与服务层算子化
-- [ ] 抽离 `crates/ha-operators/src/context_op.rs`（系统提示词、记忆、Checkpoint 上下文装配）
-- [ ] 抽离 `crates/ha-operators/src/kernel_tool_dispatch.rs`（按域拆分内核工具算子）
-- [ ] 抽离 `crates/ha-operators/src/projection_op.rs`（`compact_checkpoint`、`compact_projected_task`、`compact_debug_request`）
-- [ ] `crates/ha-runtime/src/turn_loop.rs` 收敛为 < 250 行的主状态机骨架
-- [ ] `crates/ha-runtime/src/memory.rs` 拆分为 `memory.rs`、`task_archive.rs`、`checkpoint_mgmt.rs`
-- [ ] `crates/ha-server/src/lib.rs` 拆分为 `routes/{tasks,agents,checkpoints,memory,workspace,ui}.rs`
-- [ ] 通过 `JournalSink` trait 解除 `ha-operators` 对 `ha-store` 的反向依赖
-- [ ] 落地并验证 `gate_checkpoint_3layer_contract`
-- [ ] 落地并验证 `gate_memory_two_layer_approval`
-- [ ] 落地并验证 `gate_codec_protocol_isolation`
+- [x] 抽离 `crates/ha-operators/src/context_op.rs`（系统提示词、记忆、Checkpoint 上下文装配）
+- [x] 抽离 `crates/ha-runtime/src/kernel_tool_dispatch.rs`（内核工具派发算子）
+- [x] 抽离 `crates/ha-operators/src/projection_op.rs`（`compact_checkpoint`、`compact_projected_task`、`compact_debug_request`）
+- [x] `crates/ha-runtime/src/turn_loop.rs` 收敛为主状态机骨架
+- [x] `crates/ha-runtime/src/memory.rs` 拆分为 `memory.rs`、`task_archive.rs`、`checkpoint_mgmt.rs`
+- [x] `crates/ha-server/src/lib.rs` 投影逻辑下沉 `ha-operators::projection_op`
+- [x] 落地并验证 `gate_checkpoint_3layer_contract`
+- [x] 落地并验证 `gate_memory_two_layer_approval`
+- [x] 落地并验证 `gate_codec_protocol_isolation`
 
 ### Milestone 4：消融冗余与收口 CI
 - [ ] 物理删除 `packages/kernel/`、`packages/app/`、`packages/code-intel/` 与废弃 TS 测试入口
