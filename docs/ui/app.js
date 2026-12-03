@@ -974,28 +974,49 @@ function renderSubtasksHtml(subtasks, rootTaskId = null) {
     const ckptTitleRaw = String(sub.checkpoint?.title || sub.checkpoint?.summary || '').replace(/\s+/g, ' ').trim();
     const ckptTitle50 = ckptTitleRaw.length > 50 ? `${ckptTitleRaw.slice(0, 49)}…` : ckptTitleRaw;
     const kids = byParent.get(sub.taskId) || [];
-    const kidsHtml = kids.length > 0 ? `<div class="board-tree-children">${kids.map((k) => renderNode(k, nextSeen)).join('')}</div>` : '';
+    const headContent = `
+      <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+        <span class="board-role-pill">${esc(roleTag)}</span>
+        <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(sub.title)}</strong>
+      </span>
+      <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+        ${formatTaskTrackingBadge(sub)}
+        <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
+        <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
+      </span>
+    `;
+    const bodyMeta = ckptTitle50 ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(ckptTitle50)}</div>` : '';
+    if (kids.length > 0) {
+      return `
+        <li class="win-tree-item" data-subtask-id="${esc(sub.taskId)}">
+          <div class="board-tree-child">
+            <details class="win-tree-fold" open>
+              <summary class="win-tree-summary">${headContent}</summary>
+              ${bodyMeta}
+              <ul class="win-tree-children">${kids.map((k) => renderNode(k, nextSeen)).join('')}</ul>
+            </details>
+          </div>
+        </li>
+      `;
+    }
     return `
-      <div class="board-tree-child" data-subtask-id="${esc(sub.taskId)}">
-        <div class="board-tree-child-head">
-          <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
-            <span class="muted">↳</span>
-            <span class="board-role-pill">${esc(roleTag)}</span>
-            <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(sub.title)}</strong>
-          </span>
-          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
-            ${formatTaskTrackingBadge(sub)}
-            <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
-            <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
-          </span>
+      <li class="win-tree-item" data-subtask-id="${esc(sub.taskId)}">
+        <div class="board-tree-child">
+          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headContent}</div>
+          ${bodyMeta}
         </div>
-        ${ckptTitle50 ? `<div class="muted" style="font-size:11px;padding-left:16px;">${esc(ckptTitle50)}</div>` : ''}
-        ${kidsHtml}
-      </div>
+      </li>
     `;
   };
   const topSubs = byParent.get('__root__') || subtasks;
-  return `<div class="task-subtasks"><div class="task-subtasks-head">派发子任务树（${subtasks.length}）</div><div class="board-tree-children" style="margin-left:0;">${topSubs.map((s) => renderNode(s)).join('')}</div></div>`;
+  return `
+    <div class="task-subtasks">
+      <details class="win-tree-fold" open>
+        <summary class="win-tree-summary task-subtasks-head">派发子任务树（${subtasks.length}）</summary>
+        <ul class="win-tree-children">${topSubs.map((s) => renderNode(s)).join('')}</ul>
+      </details>
+    </div>
+  `;
 }
 
 function renderPlanChecklistHtml(planSteps) {
@@ -1189,32 +1210,46 @@ async function renderProjectOverview(proj) {
     const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
       ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
       : '';
-    const kidsHtml = kids.length > 0
-      ? `<div class="board-tree-children">${kids.map((c) => renderTrackingNode(c, depth + 1, nextSeen)).join('')}</div>`
-      : '';
-    return `
-      <div class="list-row track-task-row" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" style="cursor:pointer;">
-        <div class="track-row-top">
-          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            ${depth > 0 ? '<span class="muted">↳</span>' : ''}
-            <strong>${esc(tk.title)}</strong>
-            ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
-          </span>
-          ${formatTaskTrackingBadge(tk)}
-        </div>
-        <div class="track-row-meta">
-          <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey))}</span>
-          <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
-          ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
-        </div>
-        ${blockerText ? `<div class="track-row-blocker">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
-        ${kidsHtml}
+    const headerRow = `
+      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" title="点击进入该任务">
+        <strong>${esc(tk.title)}</strong>
+        ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
+      </span>
+      ${formatTaskTrackingBadge(tk)}
+    `;
+    const metaAndBlocker = `
+      <div class="track-row-meta" style="padding-left:22px;">
+        <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey))}</span>
+        <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
+        ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
       </div>
+      ${blockerText ? `<div class="track-row-blocker" style="margin-left:22px;">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
+    `;
+    if (kids.length > 0) {
+      return `
+        <li class="win-tree-item">
+          <div class="list-row track-task-row">
+            <details class="win-tree-fold" open>
+              <summary class="win-tree-summary">${headerRow}</summary>
+              ${metaAndBlocker}
+              <ul class="win-tree-children">${kids.map((c) => renderTrackingNode(c, depth + 1, nextSeen)).join('')}</ul>
+            </details>
+          </div>
+        </li>
+      `;
+    }
+    return `
+      <li class="win-tree-item">
+        <div class="list-row track-task-row">
+          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headerRow}</div>
+          ${metaAndBlocker}
+        </div>
+      </li>
     `;
   };
   const trackingHtml = rootTrackingTasks.length === 0
     ? '<div class="list-row">暂无任务</div>'
-    : rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingNode(tk, 0)).join('');
+    : `<ul class="win-tree">${rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingNode(tk, 0)).join('')}</ul>`;
   projectOverviewEl.innerHTML = `
     <div class="stats-grid">
       <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
@@ -1251,35 +1286,49 @@ function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen = new Se
   const outcomeBrief = outcomeRaw.length > 90 ? `${outcomeRaw.slice(0, 89)}…` : outcomeRaw;
   const targetAgentKey = t.agentKey || (t.projectId ? `${t.projectId}:implicit` : state.agentKey || '');
   const targetProjId = t.projectId || state.projId || '';
-  const kidsHtml = kids.length > 0
-    ? `<div class="board-tree-children">${kids.map((c) => renderTaskHistoryTreeNode(c, childrenByParent, depth + 1, nextSeen)).join('')}</div>`
-    : '';
   const cardCls = depth === 0 ? 'sub-card board-chain-card' : 'board-tree-child';
-  return `
-    <div class="${cardCls}" data-history-task-id="${esc(t.taskId)}">
-      <div class="${depth === 0 ? 'board-chain-head' : 'board-tree-child-head'}">
-        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
-          ${depth > 0 ? '<span class="muted">↳</span>' : ''}
-          <strong>${esc(t.title)}</strong>
-          <span class="board-role-pill">${esc(t.subagentRole || ownerLabel)}</span>
-          ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
-        </span>
-        ${formatTaskTrackingBadge(t)}
-      </div>
-      <div class="track-row-meta">
-        <span>派发：${esc(creatorLabel)} → 责任人：${esc(ownerLabel)}</span>
-        ${tsStart ? `<span>· ${esc(tsStart)}</span>` : ''}
-        ${elapsedText ? `<span>· 用时 ${esc(elapsedText)}</span>` : ''}
-      </div>
-      ${outcomeBrief ? `<div class="${(t.status === 'blocked' || t.status === 'failed') ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;">${esc(outcomeBrief)}</div>` : ''}
-      <div class="task-actions" style="margin-top:4px;">
-        <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>
-        <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
-        <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
-        <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
-      </div>
-      ${kidsHtml}
+  const headRow = `
+    <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+      <strong>${esc(t.title)}</strong>
+      <span class="board-role-pill">${esc(t.subagentRole || ownerLabel)}</span>
+      ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
+    </span>
+    ${formatTaskTrackingBadge(t)}
+  `;
+  const bodyHtml = `
+    <div class="track-row-meta" style="padding-left:22px;">
+      <span>派发：${esc(creatorLabel)} → 责任人：${esc(ownerLabel)}</span>
+      ${tsStart ? `<span>· ${esc(tsStart)}</span>` : ''}
+      ${elapsedText ? `<span>· 用时 ${esc(elapsedText)}</span>` : ''}
     </div>
+    ${outcomeBrief ? `<div class="${(t.status === 'blocked' || t.status === 'failed') ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
+    <div class="task-actions" style="margin-top:4px;padding-left:22px;">
+      <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>
+      <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+      <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
+      <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
+    </div>
+  `;
+  if (kids.length > 0) {
+    return `
+      <li class="win-tree-item" data-history-task-id="${esc(t.taskId)}">
+        <div class="${cardCls}">
+          <details class="win-tree-fold" open>
+            <summary class="win-tree-summary">${headRow}</summary>
+            ${bodyHtml}
+            <ul class="win-tree-children">${kids.map((c) => renderTaskHistoryTreeNode(c, childrenByParent, depth + 1, nextSeen)).join('')}</ul>
+          </details>
+        </div>
+      </li>
+    `;
+  }
+  return `
+    <li class="win-tree-item" data-history-task-id="${esc(t.taskId)}">
+      <div class="${cardCls}">
+        <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headRow}</div>
+        ${bodyHtml}
+      </div>
+    </li>
   `;
 }
 
@@ -1321,7 +1370,7 @@ async function renderTaskHistoryView(scope) {
   `;
   const listHtml = rootTasks.length === 0
     ? '<div class="msg system">暂无已完结任务</div>'
-    : `<div class="history-list">${rootTasks.map((t) => renderTaskHistoryTreeNode(t, childrenByParent, 0)).join('')}</div>`;
+    : `<ul class="win-tree history-list">${rootTasks.map((t) => renderTaskHistoryTreeNode(t, childrenByParent, 0)).join('')}</ul>`;
   projectOverviewEl.innerHTML = headerHtml + listHtml;
 }
 
@@ -2094,58 +2143,78 @@ async function openPanel(kind, taskId) {
       const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
       const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : agent.key);
       const isLiveNode = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
-      const childrenHtml = children.length > 0
-        ? `<div class="board-tree-children">${children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('')}</div>`
-        : '';
 
       if (depth > 0) {
         const roleLabel = t.subagentRole || formatOwnerLabel(t.currentOwner || t.agentKey);
         const modelBadge = t.providerId || t.modelOverride ? ` · ${t.providerId || 'default'}${t.modelOverride ? `/${t.modelOverride}` : ''}` : '';
-        return `<div class="board-tree-child">
-          <div class="board-tree-child-head">
-            <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
-              <span class="muted">↳</span>
-              <span class="board-role-pill">${esc(roleLabel)}</span>
-              <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
-              ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
-            </span>
-            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
-              ${formatTaskTrackingBadge(t)}
-              <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
-            </span>
-          </div>
-          ${brief ? `<div class="muted" style="font-size:11px;padding-left:16px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
+        const headRow = `
+          <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+            <span class="board-role-pill">${esc(roleLabel)}</span>
+            <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
+            ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
+          </span>
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${formatTaskTrackingBadge(t)}
+            <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
+          </span>
+        `;
+        const childBody = `
+          ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
           ${renderPlanChecklistHtml(t.planSteps)}
-          ${childrenHtml}
-        </div>`;
+        `;
+        if (children.length > 0) {
+          return `<li class="win-tree-item"><div class="board-tree-child">
+            <details class="win-tree-fold" open>
+              <summary class="win-tree-summary">${headRow}</summary>
+              ${childBody}
+              <ul class="win-tree-children">${children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('')}</ul>
+            </details>
+          </div></li>`;
+        }
+        return `<li class="win-tree-item"><div class="board-tree-child">
+          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headRow}</div>
+          ${childBody}
+        </div></li>`;
       }
 
       const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey);
-      return `<div class="sub-card board-chain-card">
-        <div class="board-chain-head">
-          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <strong>${esc(t.title)}</strong>
-            <span class="board-role-pill">${esc(ownerRole)}</span>
-            ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
-          </span>
-          ${formatTaskTrackingBadge(t)}
-        </div>
-        ${brief ? `<div class="muted" style="font-size:11.5px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
-        <div class="board-chain-flow">
+      const rootHead = `
+        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+          <strong>${esc(t.title)}</strong>
+          <span class="board-role-pill">${esc(ownerRole)}</span>
+          ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
+        </span>
+        ${formatTaskTrackingBadge(t)}
+      `;
+      const rootBody = `
+        ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
+        <div class="board-chain-flow" style="padding-left:22px;">
           <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
           ${isLiveNode
             ? `<button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime →</button>`
             : `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>`}
         </div>
         ${renderPlanChecklistHtml(t.planSteps)}
-        ${childrenHtml}
-      </div>`;
+      `;
+      if (children.length > 0) {
+        return `<li class="win-tree-item"><div class="sub-card board-chain-card">
+          <details class="win-tree-fold" open>
+            <summary class="win-tree-summary">${rootHead}</summary>
+            ${rootBody}
+            <ul class="win-tree-children">${children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('')}</ul>
+          </details>
+        </div></li>`;
+      }
+      return `<li class="win-tree-item"><div class="sub-card board-chain-card">
+        <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${rootHead}</div>
+        ${rootBody}
+      </div></li>`;
     };
     const renderBoardTaskChain = (t) => renderBoardTreeNode(t, 0);
     const historyBoardHtml = `
       <div class="debug-section-title" style="margin-top:12px;">二、历史记录（按父子任务树分层 · ${completedTasks.length}）</div>
       ${completedTasks.length > 0
-        ? completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')
+        ? `<ul class="win-tree">${completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')}</ul>`
         : '<div class="muted">暂无未归档历史记录</div>'}
       <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
       <form class="waiting-form archive-search-form" data-archive-search-form="board">
@@ -2184,9 +2253,9 @@ async function openPanel(kind, taskId) {
       sessionHeader,
       ...approvalsSectionHtml,
       `<div class="debug-section-title">一、在线任务 · 进行中的任务树（${inProgressTasks.length}）</div>`,
-      ...(inProgressTasks.length > 0 ? inProgressTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无进行中的任务</div>']),
+      inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map(renderBoardTaskChain).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
       `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
-      ...(pendingTasks.length > 0 ? pendingTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无待进行任务</div>']),
+      pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map(renderBoardTaskChain).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
       historyBoardHtml,
       `<div class="debug-section-title">Board 待办清单</div>`,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,

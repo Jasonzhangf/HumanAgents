@@ -898,3 +898,166 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .track-failed { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
 .track-running { background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); }
 .track-muted { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); }
+
+/* Unified Windows Registry-style Tree: orthogonal right-angle lines + [+]/[-] toggle boxes */
+.win-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.win-tree-children {
+  list-style: none;
+  margin: 6px 0 0 0;
+  padding: 4px 0 2px 24px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.win-tree-item {
+  position: relative;
+  list-style: none;
+}
+.win-tree-children > .win-tree-item::before {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: -6px;
+  bottom: -6px;
+  width: 0;
+  border-left: 1px solid rgba(148, 163, 184, 0.55);
+}
+.win-tree-children > .win-tree-item:last-child::before {
+  bottom: auto;
+  height: 24px;
+}
+.win-tree-children > .win-tree-item::after {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: 18px;
+  width: 16px;
+  height: 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.55);
+}
+.win-tree-fold {
+  display: block;
+}
+.win-tree-fold > summary.win-tree-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+}
+.win-tree-fold > summary.win-tree-summary::-webkit-details-marker {
+  display: none;
+}
+.win-tree-fold > summary.win-tree-summary::before,
+.ckpt-3layer > summary.ckpt-node-head::before,
+.debug-ckpt-detail > summary::before,
+.debug-fold > summary::before,
+.mem-detail-fold > summary::before {
+  content: '+';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.72);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.win-tree-fold[open] > summary.win-tree-summary::before,
+.ckpt-3layer[open] > summary.ckpt-node-head::before,
+.debug-ckpt-detail[open] > summary::before,
+.debug-fold[open] > summary::before,
+.mem-detail-fold[open] > summary::before {
+  content: '−';
+  border-color: #7dd3fc;
+  color: #7dd3fc;
+}
+.ckpt-title-50::before { content: none !important; }
+.ckpt-3layer[open] > summary .ckpt-title-50::before { content: none !important; }
+.debug-ckpt-detail > summary,
+.debug-fold > summary,
+.mem-detail-fold > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.debug-ckpt-detail > summary::-webkit-details-marker,
+.debug-fold > summary::-webkit-details-marker,
+.mem-detail-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.ckpt-layer-summary {
+  margin-left: 7px;
+  padding-left: 14px;
+  border-left: 1px solid rgba(148, 163, 184, 0.45);
+  border-top: none;
+}
+.win-tree-leaf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.win-tree-leaf-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 2px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+/* Upgrade Debug reg-tree to orthogonal lines too */
+.reg-children {
+  padding-left: 18px;
+  border-left: none;
+  margin-left: 6px;
+  position: relative;
+}
+.reg-children > .reg-row,
+.reg-children > .reg-node {
+  position: relative;
+}
+.reg-children > .reg-row::before,
+.reg-children > .reg-node::before {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: -2px;
+  bottom: -2px;
+  border-left: 1px solid rgba(148, 163, 184, 0.45);
+}
+.reg-children > .reg-row:last-child::before,
+.reg-children > .reg-node:last-child::before {
+  bottom: auto;
+  height: 11px;
+}
+.reg-children > .reg-row::after,
+.reg-children > .reg-node::after {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: 9px;
+  width: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.45);
+}
