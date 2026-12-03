@@ -231,6 +231,8 @@ async fn get_agent_debug_context(State(st): State<AppState>, AxumPath(key): Axum
     let tasks = st.runtime.list_tasks(None);
     let latest = tasks.first();
     let ckpt_count = latest.map(|t| t.snapshot.checkpoints.len()).unwrap_or(0);
+    let debug_entries = st.runtime.store.replay(&st.runtime.agent_debug_trace_path(&key));
+    let recent_reqs: Vec<_> = debug_entries.into_iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
     let task_layers = json!([
         { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
         { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": 96, "summary": format!("agent={key}"), "content": format!("Role context for {key}") },
@@ -240,7 +242,7 @@ async fn get_agent_debug_context(State(st): State<AppState>, AxumPath(key): Axum
     ]);
     Json(json!({
         "agentKey": key,
-        "requests": [],
+        "requests": recent_reqs,
         "taskLayers": task_layers,
         "view": {
             "contextBudget": {
@@ -248,7 +250,7 @@ async fn get_agent_debug_context(State(st): State<AppState>, AxumPath(key): Axum
                 "usedTokens": 0,
                 "usedPercent": 0,
             },
-            "checkpoints": [],
+            "checkpoints": latest.map(|t| t.snapshot.checkpoints.clone()).unwrap_or_default(),
             "liveTurn": [],
         }
     }))

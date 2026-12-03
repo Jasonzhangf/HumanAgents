@@ -1,5 +1,6 @@
-use ha_types::{SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
+use ha_types::{SandboxConfig, SandboxMode, ToolCall, ToolDefinition, ToolResult, ToolSemantic};
 use regex::Regex;
+use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -269,6 +270,107 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
         },
         Err(err) => fail_result(call, &err),
     }
+}
+
+/// Canonical tool schema table shared across all HumanAgent organ roles.
+pub fn core_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: "file.read".into(),
+            description: "Read a text file in the workspace.".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }),
+        },
+        ToolDefinition {
+            name: "file.write".into(),
+            description: "Create or overwrite a file in the workspace.".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] }),
+        },
+        ToolDefinition {
+            name: "file.edit".into(),
+            description: "Replace an exact substring in a file.".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "oldText": { "type": "string" }, "newText": { "type": "string" } }, "required": ["path", "oldText", "newText"] }),
+        },
+        ToolDefinition {
+            name: "shell".into(),
+            description: "Run a shell command in the workspace (git, build, test, runtime). Prefer code.* and file.read for code/text search.".into(),
+            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] }),
+        },
+        ToolDefinition {
+            name: "code.search".into(),
+            description: "Fast in-process Rust text & non-code locator (.md, .toml, .json, logs, code).".into(),
+            parameters: json!({ "type": "object", "properties": { "query": { "type": "string" }, "scope": { "type": "string" }, "limit": { "type": "number" } }, "required": ["query"] }),
+        },
+        ToolDefinition {
+            name: "code.symbols".into(),
+            description: "In-process Rust symbol declarations, imports, and cross-file references (TS/JS, Rust, Python, C++).".into(),
+            parameters: json!({ "type": "object", "properties": { "symbol": { "type": "string" }, "scope": { "type": "string" }, "language": { "type": "string" }, "file": { "type": "string" }, "limit": { "type": "number" } } }),
+        },
+        ToolDefinition {
+            name: "code.calls".into(),
+            description: "In-process Rust call-graph / DAG tracer returning known and unresolved edges.".into(),
+            parameters: json!({ "type": "object", "properties": { "entrySymbol": { "type": "string" }, "entryFile": { "type": "string" }, "direction": { "type": "string" }, "maxDepth": { "type": "number" }, "scope": { "type": "string" } }, "required": ["entrySymbol"] }),
+        },
+        ToolDefinition {
+            name: "code.value_flow".into(),
+            description: "In-process Rust value-flow tracer (write, mutate, param, return, read).".into(),
+            parameters: json!({ "type": "object", "properties": { "anchorSymbol": { "type": "string" }, "anchorFile": { "type": "string" }, "direction": { "type": "string" }, "scope": { "type": "string" } }, "required": ["anchorSymbol"] }),
+        },
+        ToolDefinition {
+            name: "code.query".into(),
+            description: "1-shot in-process Rust composite locator returning declarations, refs, callers/callees, value-flow, and Markdown/text matches.".into(),
+            parameters: json!({ "type": "object", "properties": { "symbol": { "type": "string" }, "scope": { "type": "string" }, "file": { "type": "string" }, "maxDepth": { "type": "number" }, "limit": { "type": "number" } }, "required": ["symbol"] }),
+        },
+        ToolDefinition {
+            name: "scope.status".into(),
+            description: "One-shot Manager Dashboard: subordinate tasks, concurrency budget (global/project/highConcurrency/availableSlots), and runtime statuses.".into(),
+            parameters: json!({ "type": "object", "properties": { "projectId": { "type": "string" } } }),
+        },
+        ToolDefinition {
+            name: "board.read".into(),
+            description: "Read tasks and todos for a project.".into(),
+            parameters: json!({ "type": "object", "properties": { "projectId": { "type": "string" } } }),
+        },
+        ToolDefinition {
+            name: "session.list".into(),
+            description: "List live and historical sessions/tasks for a project.".into(),
+            parameters: json!({ "type": "object", "properties": { "projectId": { "type": "string" }, "limit": { "type": "number" } } }),
+        },
+        ToolDefinition {
+            name: "checkpoint.read".into(),
+            description: "Expand a 100-checkpoint hierarchical index layer or inspect a raw checkpoint.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "checkpointId": { "type": "string" }, "indexId": { "type": "string" } } }),
+        },
+        ToolDefinition {
+            name: "task.create".into(),
+            description: "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into(),
+            parameters: json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } } }, "required": ["title", "directive"] }),
+        },
+        ToolDefinition {
+            name: "task.inspect".into(),
+            description: "Inspect live status, ownerEpoch, and checkpoints of a task.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
+            name: "task.handoff".into(),
+            description: "Atomically transfer task ownership via CAS ownerEpoch.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "toOwner": { "type": "string" }, "stage": { "type": "string" }, "reason": { "type": "string" } }, "required": ["toOwner", "stage"] }),
+        },
+        ToolDefinition {
+            name: "task.close".into(),
+            description: "Close a task (permitted only for creator/manager/admin).".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
+            name: "ask.user".into(),
+            description: "Ask the user a clarifying question (Explicit/CEO only).".into(),
+            parameters: json!({ "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"] }),
+        },
+        ToolDefinition {
+            name: "turn.end".into(),
+            description: "Commit a compressed checkpoint and deliver a clear Markdown userSummary to chat.".into(),
+            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "summary": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
+        },
+    ]
 }
 
 fn classify_tool_category(name: &str) -> &'static str {

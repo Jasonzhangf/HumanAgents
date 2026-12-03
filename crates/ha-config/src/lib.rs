@@ -428,6 +428,24 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     }
 }
 
+pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
+    let base = [
+        "# HumanAgent Rust Skeleton+Operators+Config Runtime",
+        "You are HumanAgent — an always-on organ agent running on the native Rust Skeleton+Operators+Config runtime (NOT Antigravity, NOT Codex CLI, NOT DSH).",
+        "Use in-process Rust code.query / code.symbols / code.calls / code.value_flow / code.search and file.read instead of shelling out to rg/sed/cat. Reserve shell for git, build, test, and runtime commands.",
+        "Call scope.status to view subordinate tasks, concurrency budget (highConcurrency, projectMaxConcurrency, availableSlots), and runtime statuses in 1 call.",
+        "End every completed task with turn.end(outcome, summary, purpose, process, result, userSummary) delivering a self-contained Markdown conclusion.",
+    ]
+    .join("\n");
+    let role_part = match role {
+        ConsoleAgentRole::Ceo => "Role: CEO Global Coordinator & CWD Router. Route project work to project Explicit Agents or dispatch global work to Implicit Agents.",
+        ConsoleAgentRole::Explicit => "Role: Project Explicit Manager & Session Router. Own delivery, steer running tasks on user correction (never stop-and-abandon), and supervise Implicit runtimes.",
+        ConsoleAgentRole::Implicit => "Role: Implicit Orchestrator & Executor. Check DAG & Ontology before coding; split parallel non-overlapping read/audit or disjoint writeScope workers without separate git worktrees when highConcurrency is enabled.",
+        ConsoleAgentRole::Memory => "Role: Project Memory Auditor. Commit durable project semantics without blocking delivery.",
+    };
+    format!("{base}\n\n{role_part}")
+}
+
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
         ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => &[

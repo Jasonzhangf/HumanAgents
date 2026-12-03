@@ -38,7 +38,17 @@ async fn main() {
     let ui_root = read_arg(&args, "--ui-root")
         .or_else(|| std::env::var("HUMANAGENT_UI_ROOT").ok())
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("docs").join("ui"));
+        .unwrap_or_else(|| {
+            let local_ui = std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("docs")
+                .join("ui");
+            if local_ui.join("index.html").exists() {
+                local_ui
+            } else {
+                cfg.data_root.join("ui")
+            }
+        });
 
     // Strictly ONE KernelRuntime instance per serve process.
     let runtime = KernelRuntime::new(cfg.clone(), false);
