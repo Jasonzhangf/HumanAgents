@@ -4,10 +4,12 @@
 
 HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指令、执行轮次、操作、checkpoint、错误策略和恢复责任；DSH 只是可替换的执行后端。
 
-当前项目处于 `MVP-IMPLEMENTATION`：用户已批准 MVP；Wave 0/1/2 fixed Harness Runtime 已完成并进入 main。DSH 仍只是可替换执行后端；MVP 不接 DSH provider。
+当前项目处于 `MVP-IMPLEMENTATION`：用户已批准 MVP；生产推理与运行时内核已切换为原生 Rust 工作区 `crates/ha-*`（`humanagent-rs`），`docs/ui/` 保留为纯前端呈现层，`packages/` 保留为历史过渡兼容层与 TS 契约回归基线。DSH 仍只是可替换执行后端；MVP 不接 DSH provider。
 
 ## 唯一 owner
 
+- Rust 原生运行时唯一真源（`crates/`）：领域类型与错误契约（含 `TASK_CLOSE_FORBIDDEN`）在 `crates/ha-types`；配置解析与角色工具白名单在 `crates/ha-config`；权威 Organ Journal 与分层 Checkpoint 索引在 `crates/ha-store`；代码智能检索在 `crates/ha-code-intel`；任务/工具/审批/重试/Checkpoint 算子在 `crates/ha-operators`；核心状态机、DAG 并发调度、逐层受阻上报与审批流在 `crates/ha-runtime`；HTTP/SSE 入口与 WebUI 静态托管在 `crates/ha-server`（二进制 `humanagent-rs`）。
+- 以下 `packages/` 映射为历史 TS 过渡兼容层与回归对照基线：
 - 高层领域状态、生命周期、错误策略、steer 和恢复：`packages/core`。
 - Brain/需求队列规则和健康状态分类：`packages/core`；显式输入整理、隐式分类/准入和 Pipeline 编排：`packages/runtime`。
 - 调度、checkpoint 编排、窗口装配和恢复流程：`packages/runtime`。

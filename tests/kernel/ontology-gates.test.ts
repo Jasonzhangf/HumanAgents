@@ -298,7 +298,7 @@ test('Gate 6 (gate-request-debug-inspector): debug.exchange records unique reque
     const r2 = reqs[1]!.data as Record<string, unknown>;
     assert.equal(typeof r1.requestId, 'string');
     assert.equal(typeof r2.requestId, 'string');
-    assert.notEqual(r1.requestId, r2.requestId);
+    assert.ok(r1.requestId !== r2.requestId);
     assert.ok(r1.request && typeof r1.request === 'object', 'expected structured request object');
     assert.ok(r1.response && typeof r1.response === 'object', 'expected structured response object');
 
@@ -522,7 +522,7 @@ test('Gate 9 (gate-implicit-multi-runtime-and-followup): same-CWD implicit tasks
     ]);
     const t1 = r1.task!.taskId;
     const t2 = r2.task!.taskId;
-    assert.notEqual(t1, t2);
+    assert.ok(t1 !== t2);
     for (let i = 0; i < 60; i += 1) {
       if (runner.getTask(t1)?.status === 'succeeded' && runner.getTask(t2)?.status === 'succeeded') break;
       await new Promise((r) => setTimeout(r, 20));
@@ -959,4 +959,38 @@ test('Gate 14 (gate-intake-pseudo-toolcall-dispatches): intakeOp never leaks raw
     },
   });
   assert.equal(decision.kind, 'dispatch', 'pseudo tool_call text in intake must dispatch to execution loop instead of returning answer');
+});
+
+test('Gate 15 (ontology_task_lifecycle_ownership): enforces three-tier close authority and prevents checkpoint outcome from directly closing task', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-gate-lifecycle-'));
+  try {
+    const { JsonlStore, taskCreateOp, taskCloseOp, commitCheckpoint } = await import('../../packages/kernel/src/index.js');
+    const store = new JsonlStore(root);
+    const created = taskCreateOp(store, {
+      title: 'Lifecycle ownership gate',
+      directive: 'Verify close authority',
+      projectId: 'p1',
+      creatorId: 'p1:explicit',
+      initialOwner: 'p1:implicit',
+    });
+    // Negative assertion 1: pure executor cannot self-close (TASK_CLOSE_FORBIDDEN)
+    assert.throws(
+      () => taskCloseOp(store, { taskId: created.taskId, callerId: 'p1:implicit', outcome: 'succeeded', summary: 'self close' }),
+      /TASK_CLOSE_FORBIDDEN/,
+    );
+    // Negative assertion 2 (H2): committing a checkpoint terminal outcome must NOT directly close task stage
+    commitCheckpoint(store, created.taskId, {
+      outcome: 'succeeded',
+      summary: 'executor checkpoint',
+      turnCount: 1,
+      recoveryState: { lastSeq: 1 },
+    });
+    const afterCkpt = store.rebuildTaskSnapshot(created.taskId);
+    assert.ok(afterCkpt && afterCkpt.stage !== 'closed', 'checkpoint outcome must not directly close task stage');
+    // Positive assertion: authorized creator closes task
+    const closed = taskCloseOp(store, { taskId: created.taskId, callerId: 'p1:explicit', outcome: 'succeeded', summary: 'creator verified' });
+    assert.equal(closed.stage, 'closed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -318,8 +318,8 @@ impl KernelRuntime {
                                 &holder,
                                 call,
                                 &turn_file_changes,
-                            ) {
-                                if call.name == "turn.end" || call.name == "ask.user" {
+                            ).await {
+                                if matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request") {
                                     turn_ended = true;
                                 }
                                 kernel_tr
@@ -419,7 +419,7 @@ impl KernelRuntime {
             .join(format!("{safe}.trace.jsonl"))
     }
 
-    fn handle_kernel_tool(
+    async fn handle_kernel_tool(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -580,6 +580,42 @@ impl KernelRuntime {
                 let summary = call.arguments.get("summary").and_then(|v| v.as_str());
                 match task_close_op(&self.store, tid, holder, &[], outcome, summary) {
                     Ok(s) => Some(ok(json!(s).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "permission.request" => {
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("需要权限审批");
+                match self.escalate_task_blocked(
+                    task_id,
+                    ha_types::ApprovalKind::Permission,
+                    reason,
+                    holder,
+                ) {
+                    Ok(t) => Some(ok(json!({ "escalated": true, "task": t }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "approval.approve" | "approval.reject" | "approval.escalate" => {
+                let target_tid = call
+                    .arguments
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(task_id);
+                let note = call.arguments.get("note").and_then(|v| v.as_str());
+                let decision = match call.name.as_str() {
+                    "approval.approve" => "approve",
+                    "approval.reject" => "reject",
+                    _ => "escalate",
+                };
+                match self
+                    .resolve_task_approval(target_tid, decision, holder, note)
+                    .await
+                {
+                    Ok(t) => Some(ok(json!({ "ok": true, "decision": decision, "task": t }).to_string())),
                     Err(e) => Some(err(e.to_string())),
                 }
             }

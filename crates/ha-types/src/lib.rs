@@ -479,6 +479,11 @@ pub enum KernelError {
         expected: u64,
         actual: u64,
     },
+    #[error("TASK_CLOSE_FORBIDDEN: actor {caller_id} is not authorized to close task {task_id}")]
+    TaskCloseForbidden {
+        task_id: String,
+        caller_id: String,
+    },
     #[error("unknown task: {0}")]
     UnknownTask(String),
     #[error("unknown project: {0}")]

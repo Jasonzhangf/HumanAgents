@@ -156,9 +156,11 @@ function renderProjectCard(scopeType, p) {
   const isExpanded = isGlobal || state.expandedProjIds.has(p.id);
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
   const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
-  const projLiveCount = state.allTasks.filter((t) =>
-    ['running', 'queued'].includes(t.status) && taskBelongsToProject(t, p, isGlobal),
-  ).length;
+  const projLiveCount = typeof p.liveTaskCount === 'number'
+    ? p.liveTaskCount
+    : state.allTasks.filter((t) =>
+        ['running', 'queued'].includes(t.status) && taskBelongsToProject(t, p, isGlobal),
+      ).length;
   const historyBtn = isGlobal
     ? `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="ceo" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">总控汇报</span></button>`
     : `<button type="button" class="history-row ${isHistorySel ? 'active' : ''}" data-open-history="project" data-proj-id="${esc(p.id)}"><span>任务历史</span><span class="muted">已完成</span></button>`;
@@ -186,7 +188,9 @@ function renderProjectCard(scopeType, p) {
               if (xBusy !== yBusy) return xBusy - yBusy;
               return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
             });
-          const liveRtCount = agentOwnedTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
+          const liveRtCount = typeof a.liveTaskCount === 'number'
+            ? a.liveTaskCount
+            : agentOwnedTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
           const baseRtStatus = a.runtimeStatus || (a.live ? 'idle' : 'offline');
           const rtStatus = baseRtStatus === 'offline'

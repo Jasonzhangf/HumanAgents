@@ -6,20 +6,35 @@ impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
         let mut reg = self.state.read().unwrap().workspaces.clone();
         let projected_tasks = self.list_tasks(None);
-        let agent_is_busy = |agent_key: &str| -> bool {
-            projected_tasks.iter().any(|t| {
-                matches!(
-                    t.snapshot.status,
-                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                ) && (t.snapshot.agent_key.as_deref() == Some(agent_key)
-                    || t.snapshot.current_owner.as_deref() == Some(agent_key))
-            })
+        let agent_live_count = |agent_key: &str, proj_id: &str, is_global: bool| -> usize {
+            projected_tasks
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.snapshot.status,
+                        ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+                    ) && (t.snapshot.agent_key.as_deref() == Some(agent_key)
+                        || t.snapshot.current_owner.as_deref() == Some(agent_key))
+                        && (is_global || self.task_belongs_to_project(&t.snapshot, proj_id))
+                })
+                .count()
         };
         for p in &mut reg.global_projects {
+            p.live_task_count = projected_tasks
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.snapshot.status,
+                        ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+                    )
+                })
+                .count();
             for a in &mut p.agents {
+                let cnt = agent_live_count(&a.key, &p.id, true);
+                a.live_task_count = cnt;
                 a.runtime_status = Some(if !a.live {
                     AgentRuntimeStatus::Offline
-                } else if agent_is_busy(&a.key) {
+                } else if cnt > 0 {
                     AgentRuntimeStatus::Busy
                 } else {
                     AgentRuntimeStatus::Idle
@@ -28,10 +43,21 @@ impl KernelRuntime {
         }
         for w in &mut reg.workspaces {
             for p in &mut w.projects {
+                p.live_task_count = projected_tasks
+                    .iter()
+                    .filter(|t| {
+                        matches!(
+                            t.snapshot.status,
+                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+                        ) && self.task_belongs_to_project(&t.snapshot, &p.id)
+                    })
+                    .count();
                 for a in &mut p.agents {
+                    let cnt = agent_live_count(&a.key, &p.id, false);
+                    a.live_task_count = cnt;
                     a.runtime_status = Some(if !a.live {
                         AgentRuntimeStatus::Offline
-                    } else if agent_is_busy(&a.key) {
+                    } else if cnt > 0 {
                         AgentRuntimeStatus::Busy
                     } else {
                         AgentRuntimeStatus::Idle
@@ -207,6 +233,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
             name: "CEO".into(),
             live: true,
             runtime_status: Some(AgentRuntimeStatus::Idle),
+            live_task_count: 0,
             report_channel: "全局控制台".into(),
         }]
     } else {
@@ -217,6 +244,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 name: "显式 Agent".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
                 report_channel: "工作区主会话".into(),
             },
             AgentNode {
@@ -225,6 +253,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 name: "隐式 Agent".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
                 report_channel: "内部执行队列".into(),
             },
             AgentNode {
@@ -233,6 +262,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 name: "记忆 Agent".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
                 report_channel: "独立记忆通道".into(),
             },
         ]
@@ -241,6 +271,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
         id: id.into(),
         name: name.into(),
         cwd: cwd.into(),
+        live_task_count: 0,
         high_concurrency: true,
         max_concurrency: 8,
         todos: vec!["待拆解".into()],

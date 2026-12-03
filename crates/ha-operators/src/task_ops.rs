@@ -194,9 +194,10 @@ pub fn task_close_op(
         .rebuild_task_snapshot(task_id)
         .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
     if !can_actor_close_task(&existing, caller_id, caller_roles) {
-        return Err(KernelError::Invalid(format!(
-            "actor {caller_id} is not authorized to close task {task_id}"
-        )));
+        return Err(KernelError::TaskCloseForbidden {
+            task_id: task_id.to_string(),
+            caller_id: caller_id.to_string(),
+        });
     }
     let (_, snap) = store.cas_task_transition(task_id, existing.owner_epoch, "task.closed", |_, _| {
         let mut m = BTreeMap::new();
@@ -234,9 +235,28 @@ mod tests {
         assert_eq!(created.owner_epoch, 1);
         assert_eq!(created.write_scope, vec!["src/a.rs"]);
 
-        // Executor cannot self-close
+        // Executor cannot self-close (must return structured TASK_CLOSE_FORBIDDEN)
         let err = task_close_op(&store, &created.task_id, "p1:implicit", &[], "succeeded", None);
-        assert!(err.is_err());
+        assert!(matches!(
+            err,
+            Err(KernelError::TaskCloseForbidden { ref caller_id, .. }) if caller_id == "p1:implicit"
+        ));
+
+        // H2 negative invariant: committing a checkpoint outcome must NOT close the task or overwrite stage=Closed
+        let _ = crate::checkpoint_op::commit_checkpoint(
+            &store,
+            &created.task_id,
+            crate::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "executor checkpoint".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        let after_ckpt = store.rebuild_task_snapshot(&created.task_id).unwrap();
+        assert_ne!(after_ckpt.stage, Some(TaskStage::Closed));
 
         // Handoff to creator then creator closes
         let handed = task_handoff_op(

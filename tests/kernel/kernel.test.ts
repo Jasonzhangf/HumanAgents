@@ -612,7 +612,7 @@ test('Shared AgentTemplate prompt composition and session/board/ticket local per
       const prompt = composeAgentSystemPrompt(role, 'execution');
       assert.ok(prompt.includes(SHARED_AGENT_BASE_PROMPT));
     }
-    assert.notEqual(composeAgentSystemPrompt('explicit', 'execution'), composeAgentSystemPrompt('implicit', 'execution'));
+    assert.ok(composeAgentSystemPrompt('explicit', 'execution') !== composeAgentSystemPrompt('implicit', 'execution'));
 
     const runner1 = new TaskRunner({
       dataRoot: root,
@@ -842,7 +842,7 @@ test('Session history + checkpoint context continuity, resume/start after stop, 
 
     // Restart creates a fresh taskId
     const restarted = runner.restartTask(d3.task!.taskId);
-    assert.notEqual(restarted.taskId, d3.task!.taskId);
+    assert.ok(restarted.taskId !== d3.task!.taskId);
     for (let i = 0; i < 60; i++) {
       if (runner.getTask(restarted.taskId)?.status === 'succeeded') break;
       await new Promise((r) => setTimeout(r, 15));

@@ -454,7 +454,8 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "web.search", "task.create", "task.update", "task.handoff", "task.close",
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
             "session.list", "scope.status", "runtime.close", "runtime.load_session",
-            "checkpoint.read", "patrol.status", "permission.request", "ask.user", "turn.end",
+            "checkpoint.read", "patrol.status", "permission.request", "approval.approve",
+            "approval.reject", "approval.escalate", "ask.user", "turn.end",
         ],
         ConsoleAgentRole::Implicit => &[
             "file.read", "file.write", "file.edit", "shell",

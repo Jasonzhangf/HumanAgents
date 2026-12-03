@@ -417,6 +417,26 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             parameters: json!({ "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"] }),
         },
         ToolDefinition {
+            name: "permission.request".into(),
+            description: "Escalate a permission block to the parent layer / initiator / human for approval.".into(),
+            parameters: json!({ "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] }),
+        },
+        ToolDefinition {
+            name: "approval.approve".into(),
+            description: "Approve a blocked or waiting child task if within this agent's authority and resume execution.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "note": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
+            name: "approval.reject".into(),
+            description: "Explicitly reject a blocked/waiting task approval, marking the task failed and closed.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "note": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
+            name: "approval.escalate".into(),
+            description: "Escalate a pending approval to the next upper layer (parent/CEO/human) when lacking authority.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "note": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
             name: "turn.end".into(),
             description: "Commit a compressed checkpoint and deliver a clear Markdown userSummary to chat.".into(),
             parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "summary": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),

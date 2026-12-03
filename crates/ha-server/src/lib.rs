@@ -238,30 +238,109 @@ async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<Str
     }))
 }
 
-async fn get_agent_debug_context(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+#[derive(Deserialize, Default)]
+struct DebugContextQuery {
+    #[serde(rename = "taskId")]
+    task_id: Option<String>,
+}
+
+async fn get_agent_debug_context(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Query(q): Query<DebugContextQuery>,
+) -> Json<Value> {
     let tasks = st.runtime.list_tasks_for_agent(Some(&key));
-    let latest = tasks.first();
-    let ckpt_count = latest.map(|t| t.snapshot.checkpoints.len()).unwrap_or(0);
-    let debug_entries = st.runtime.store.replay(&st.runtime.agent_debug_trace_path(&key));
-    let recent_reqs: Vec<_> = debug_entries.into_iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+    let latest = q
+        .task_id
+        .as_deref()
+        .and_then(|tid| st.runtime.get_task(tid))
+        .or_else(|| tasks.first().cloned());
+    let role = if key.ends_with(":ceo") {
+        ha_types::ConsoleAgentRole::Ceo
+    } else if key.ends_with(":explicit") {
+        ha_types::ConsoleAgentRole::Explicit
+    } else if key.ends_with(":memory") {
+        ha_types::ConsoleAgentRole::Memory
+    } else {
+        ha_types::ConsoleAgentRole::Implicit
+    };
+    let role_prompt = ha_config::role_system_prompt(role);
+    let allowed = ha_config::default_allowed_tools(role);
+    let tools: Vec<Value> = ha_operators::tool_ops::core_tool_definitions()
+        .into_iter()
+        .filter(|t| allowed.contains(&t.name.as_str()))
+        .map(|t| json!({ "name": t.name, "description": t.description }))
+        .collect();
+    let ckpts = latest
+        .as_ref()
+        .map(|t| t.snapshot.checkpoints.clone())
+        .unwrap_or_default();
+    let ckpt_count = ckpts.len();
+    let debug_entries = st
+        .runtime
+        .store
+        .replay(&st.runtime.agent_debug_trace_path(&key));
+    let recent_reqs: Vec<_> = debug_entries
+        .into_iter()
+        .rev()
+        .take(30)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let sys_tokens = 256usize;
+    let role_tokens = (role_prompt.len() / 4).max(32);
+    let tools_tokens = tools.len() * 48;
+    let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
+    let live_turn_tokens = recent_reqs
+        .last()
+        .and_then(|r| r.data.get("response"))
+        .and_then(|resp| resp.get("usage"))
+        .and_then(|u| u.get("inputTokens"))
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(0);
+    let window_tokens = st.runtime.config.context_window_tokens.max(1);
+    let used_tokens = if live_turn_tokens > 0 {
+        live_turn_tokens
+    } else {
+        sys_tokens + role_tokens + tools_tokens + ckpt_tokens
+    };
+    let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
+
     let task_layers = json!([
         { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
-        { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": 96, "summary": format!("agent={key}"), "content": format!("Role context for {key}") },
-        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": 128, "summary": "scope.status, code.query, file.*, shell", "content": "Built-in Rust tools" },
-        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": 64, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
-        { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
+        { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
+        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
+        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": ckpt_tokens * 4, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
+        { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.as_ref().map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.as_ref().map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
     ]);
     Json(json!({
         "agentKey": key,
         "requests": recent_reqs,
         "taskLayers": task_layers,
         "view": {
-            "contextBudget": {
-                "windowTokens": st.runtime.config.context_window_tokens,
-                "usedTokens": 0,
-                "usedPercent": 0,
+            "staticSections": {
+                "systemPrompt": "HumanAgent Rust Skeleton + Operators + Config Runtime",
+                "rolePrompt": role_prompt,
+                "agentsMd": [],
+                "skills": [],
+                "tools": tools,
             },
-            "checkpoints": latest.map(|t| t.snapshot.checkpoints.clone()).unwrap_or_default(),
+            "contextBudget": {
+                "windowTokens": window_tokens,
+                "usedTokens": used_tokens,
+                "usedPercent": used_percent,
+                "systemPromptTokens": sys_tokens,
+                "rolePromptTokens": role_tokens,
+                "agentsMdTokens": 0,
+                "skillsTokens": 0,
+                "toolsTokens": tools_tokens,
+                "checkpointsTotalTokens": ckpt_tokens,
+                "liveTurnTokens": live_turn_tokens,
+            },
+            "checkpoints": ckpts,
+            "failedAttempts": [],
             "liveTurn": [],
         }
     }))

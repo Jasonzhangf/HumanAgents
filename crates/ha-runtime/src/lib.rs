@@ -41,6 +41,8 @@ pub struct AgentNode {
     pub live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_status: Option<AgentRuntimeStatus>,
+    #[serde(default)]
+    pub live_task_count: usize,
     pub report_channel: String,
 }
 
@@ -50,6 +52,8 @@ pub struct ProjectNode {
     pub id: String,
     pub name: String,
     pub cwd: String,
+    #[serde(default)]
+    pub live_task_count: usize,
     #[serde(default = "default_true_bool")]
     pub high_concurrency: bool,
     #[serde(default = "default_proj_max")]
