@@ -11,7 +11,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "dagpipe:validate": "node scripts/dagpipe-validate-graphs.mjs",
-    "build:kernel": "tsc -p packages/kernel/tsconfig.json",
+    "build:kernel": "tsc -p packages/kernel/tsconfig.json && node scripts/build-code-intel.mjs",
     "build:app": "tsc -p packages/app/tsconfig.json && node scripts/copy-ui-assets.mjs",
     "build:tests": "tsc -p tests/kernel/tsconfig.json",
     "build:raw": "node scripts/clean-build.mjs && pnpm build:kernel && pnpm build:app && pnpm build:tests",

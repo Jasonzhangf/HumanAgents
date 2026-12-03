@@ -1761,3 +1761,139 @@ test('MVP default Turbo mode allows normal file/shell work while blocking bulk d
     rmSync(extDir, { recursive: true, force: true });
   }
 });
+
+test('Rust code-intel tools (code.symbols, code.calls, code.value_flow, code.query) and code.search cover TS/JS, Rust, Python, C++, and Markdown/text', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-code-intel-'));
+  try {
+    mkdirSync(join(wsDir, 'src'), { recursive: true });
+    mkdirSync(join(wsDir, 'docs'), { recursive: true });
+
+    // TS/JS
+    writeFileSync(
+      join(wsDir, 'src', 'engine.ts'),
+      [
+        'export function computeScore(base: number): number {',
+        '  let total = base + 1;',
+        '  total += helperBonus(total);',
+        '  return total;',
+        '}',
+        'function helperBonus(v: number): number {',
+        '  return externalAdjust(v);',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    // Rust
+    writeFileSync(
+      join(wsDir, 'src', 'lib.rs'),
+      [
+        'pub fn run_step(mut count: i32) -> i32 {',
+        '    count += 1;',
+        '    count',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    // Python
+    writeFileSync(
+      join(wsDir, 'src', 'worker.py'),
+      [
+        'class Pipeline:',
+        '    def execute(self, payload):',
+        '        state = payload',
+        '        return state',
+      ].join('\n'),
+      'utf8',
+    );
+    // C++
+    writeFileSync(
+      join(wsDir, 'src', 'solver.cpp'),
+      [
+        '#include "solver.hpp"',
+        'class Solver {',
+        'public:',
+        '  int step(int x) { return x + 1; }',
+        '};',
+        'int runSolver(int x) {',
+        '  return x * 2;',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    // Non-code Markdown & TOML
+    writeFileSync(
+      join(wsDir, 'docs', 'design.md'),
+      '# Architecture\n\n`computeScore` drives the scoring pipeline and `runSolver` handles C++ math.\n',
+      'utf8',
+    );
+    writeFileSync(join(wsDir, 'config.toml'), 'feature_flag = "computeScore"\n', 'utf8');
+
+    const ctx = {
+      taskId: 't-ci',
+      workspaceRoot: wsDir,
+      sandbox: { mode: 'turbo' as const, network: true, allowEnvKeys: [] },
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      trace: () => undefined,
+      registerCleanup: () => undefined,
+    };
+
+    // 1. code.symbols across all 4 languages
+    const symRes = await runToolOperator(ctx, { callId: 'ci-1', name: 'code.symbols', arguments: { scope: 'src' } });
+    assert.equal(symRes.ok, true, symRes.output);
+    const symJson = JSON.parse(symRes.output);
+    const names = new Set((symJson.declarations as Array<{ name: string }>).map((d) => d.name));
+    assert.ok(names.has('computeScore'));
+    assert.ok(names.has('run_step'));
+    assert.ok(names.has('Pipeline'));
+    assert.ok(names.has('Solver'));
+    assert.ok(names.has('runSolver'));
+
+    // 2. code.calls (known + unresolved dynamic/external edge)
+    const callRes = await runToolOperator(ctx, {
+      callId: 'ci-2',
+      name: 'code.calls',
+      arguments: { entryFile: 'src/engine.ts', entrySymbol: 'computeScore', direction: 'callees', maxDepth: 2, scope: 'src' },
+    });
+    assert.equal(callRes.ok, true, callRes.output);
+    const callJson = JSON.parse(callRes.output);
+    assert.ok(callJson.known.some((e: { toSymbol: string }) => e.toSymbol === 'helperBonus'));
+    assert.ok(callJson.unresolved.some((e: { toSymbol: string }) => e.toSymbol === 'externalAdjust'));
+
+    // 3. code.value_flow (write + read)
+    const vfRes = await runToolOperator(ctx, {
+      callId: 'ci-3',
+      name: 'code.value_flow',
+      arguments: { anchorFile: 'src/engine.ts', anchorSymbol: 'total', direction: 'both', scope: 'src' },
+    });
+    assert.equal(vfRes.ok, true, vfRes.output);
+    const vfJson = JSON.parse(vfRes.output);
+    assert.ok(vfJson.counts.write >= 2);
+    assert.ok(vfJson.counts.return >= 1);
+
+    // 4. code.query (1-shot composite + Markdown textMatches)
+    const qRes = await runToolOperator(ctx, {
+      callId: 'ci-4',
+      name: 'code.query',
+      arguments: { symbol: 'computeScore', includeText: true, maxDepth: 2 },
+    });
+    assert.equal(qRes.ok, true, qRes.output);
+    const qJson = JSON.parse(qRes.output);
+    assert.ok(qJson.declarations.length >= 1);
+    assert.ok(qJson.callees.length >= 1);
+    assert.ok(qJson.textMatches.some((h: { file: string; kind: string }) => h.file === 'docs/design.md' && h.kind === 'markdown'));
+    assert.ok(qJson.textMatches.some((h: { file: string }) => h.file === 'config.toml'));
+
+    // 5. code.search on non-code Markdown heading
+    const sRes = await runToolOperator(ctx, {
+      callId: 'ci-5',
+      name: 'code.search',
+      arguments: { query: 'Architecture' },
+    });
+    assert.equal(sRes.ok, true, sRes.output);
+    const sJson = JSON.parse(sRes.output);
+    assert.ok(sJson.hits.some((h: { file: string; kind: string }) => h.file === 'docs/design.md' && h.kind === 'markdown-heading'));
+  } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

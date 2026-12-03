@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { OperatorContext, SandboxConfig, ToolCall, ToolDefinition, ToolResult } from '../types.js';
 import { buildLineDiff, resolveToolSemantic } from './tool-semantics.js';
 
@@ -152,13 +153,77 @@ export const CORE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'code.search',
-    description: 'Search workspace files with ripgrep for symbols, identifiers, or text patterns before reading or editing code.',
+    description: '[Text & Non-Code Locator] Fast full-text search across BOTH code and non-code text files (.md, .mdx, .toml, .json, .yaml, .txt, logs). Trigger for error logs, Chinese/English prose, Markdown headings/docs, config keys, or regex patterns. For symbol declarations/calls/value-flow in code, prefer code.symbols / code.calls / code.value_flow / code.query.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Literal text or ripgrep regex pattern to search across the workspace.' },
+        query: { type: 'string', description: 'Literal text or search pattern across code, Markdown (.md), and config files.' },
+        scope: { type: 'string', description: 'Optional relative directory or file prefix (comma-separated) to narrow search.' },
+        limit: { type: 'number', description: 'Maximum hits to return (default 60).' },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'code.symbols',
+    description: '[Ontology Code Intel 1: Symbol Table & Cross-File References] Pure Rust batch symbol declaration, import, and exact word-boundary reference lookup across TS/JS, Rust, Python, C++ (and Markdown headings when includeText=true). Replaces multiple rg + file.read round-trips when locating definitions or impact references.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', description: 'Relative directory or file prefix (comma-separated, e.g. "packages/kernel/src").' },
+        language: { type: 'string', enum: ['all', 'ts', 'js', 'rust', 'python', 'cpp', 'markdown'], description: 'Language filter (default "all").' },
+        symbol: { type: 'string', description: 'Exact symbol name (or comma-separated names) to filter declarations and cross-file references.' },
+        file: { type: 'string', description: 'Optional relative file path filter.' },
+        includeText: { type: 'boolean', description: 'Set true to also scan Markdown (.md) headings and text references.' },
+        limit: { type: 'number', description: 'Maximum results to return (default 80).' },
+      },
+    },
+  },
+  {
+    name: 'code.calls',
+    description: '[Ontology Code Intel 2: Call Graph & DAG Depth] Pure Rust call-chain and DAG integrity tracer for TS/JS, Rust, Python, C++. Trigger BEFORE coding a new feature or debugging to inspect single-entry/single-exit call depth (callees or callers). Explicitly separates static "known" edges from "unresolved" dynamic edges.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entryFile: { type: 'string', description: 'Relative path to the entry file (optional for direction="callers").' },
+        entrySymbol: { type: 'string', description: 'Entry function or method symbol name.' },
+        direction: { type: 'string', enum: ['callees', 'callers'], description: 'Expand downstream callees or trace upstream callers (default "callees").' },
+        maxDepth: { type: 'number', description: 'Maximum call graph traversal depth (default 2).' },
+        scope: { type: 'string', description: 'Relative directory prefix to scan.' },
+        limit: { type: 'number', description: 'Maximum edges to return (default 80).' },
+      },
+      required: ['entrySymbol'],
+    },
+  },
+  {
+    name: 'code.value_flow',
+    description: '[Ontology Code Intel 3: Value Change & State Mutation Flow] Pure Rust exact-boundary value-flow tracer for TS/JS, Rust, Python, C++. Trigger during debugging or refactoring to locate every write, mutate, param, return, and read site of a variable/state symbol.',
+    parameters: {
+      type: 'object',
+      properties: {
+        anchorFile: { type: 'string', description: 'Relative path to the anchor file where the symbol originates or is inspected.' },
+        anchorSymbol: { type: 'string', description: 'Exact variable, field, or state symbol name to trace.' },
+        direction: { type: 'string', enum: ['origin', 'impact', 'both'], description: '"origin" (writes/mutations/params), "impact" (reads/returns/mutations), or "both" (default).' },
+        scope: { type: 'string', description: 'Relative directory prefix to scan.' },
+        limit: { type: 'number', description: 'Maximum events to return (default 80).' },
+      },
+      required: ['anchorSymbol'],
+    },
+  },
+  {
+    name: 'code.query',
+    description: '[Ontology Code Intel 4: Composite Single-Shot Locator] Pure Rust composite query returning declarations + cross-file references + callers/callees DAG + value-flow + non-code (.md/config) textMatches in ONE call, with explicit "unresolved" edges for targeted file.read verification.',
+    parameters: {
+      type: 'object',
+      properties: {
+        symbol: { type: 'string', description: 'Target symbol or identifier to locate across code and Markdown/text.' },
+        scope: { type: 'string', description: 'Relative directory prefix to narrow scan.' },
+        file: { type: 'string', description: 'Optional primary file hint for call-graph anchoring.' },
+        maxDepth: { type: 'number', description: 'Call graph depth (default 2).' },
+        includeText: { type: 'boolean', description: 'Include non-code Markdown (.md) and config text matches (default true).' },
+        limit: { type: 'number', description: 'Maximum items per section (default 50).' },
+      },
+      required: ['symbol'],
     },
   },
   {
@@ -486,6 +551,41 @@ export function normalizeToolName(name: string): string {
   }
 }
 
+function resolveCodeIntelBinary(): string | null {
+  const binName = process.platform === 'win32' ? 'humanagent-code-intel.exe' : 'humanagent-code-intel';
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, '..', 'bin', binName),
+    resolve(here, '..', '..', 'bin', binName),
+    resolve(here, '..', '..', '..', 'code-intel', 'target', 'release', binName),
+    resolve(process.cwd(), 'packages', 'kernel', 'dist', 'bin', binName),
+    resolve(process.cwd(), 'packages', 'code-intel', 'target', 'release', binName),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return null;
+}
+
+async function runCodeIntel(
+  ctx: OperatorContext,
+  subcmd: 'symbols' | 'calls' | 'value-flow' | 'query' | 'search',
+  cliArgs: readonly string[],
+): Promise<string> {
+  const bin = resolveCodeIntelBinary();
+  if (!bin) {
+    throw new Error('humanagent-code-intel binary not found; run pnpm run build:kernel');
+  }
+  const realRoot = existsSync(ctx.workspaceRoot) ? realpathSync(ctx.workspaceRoot) : resolve(ctx.workspaceRoot);
+  const res = await runExecFile(bin, [subcmd, '--repo', realRoot, ...cliArgs], {
+    cwd: realRoot,
+    env: sanitizeEnv(ctx.sandbox),
+    signal: ctx.signal,
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  return res.stdout.trim() || '{}';
+}
+
 export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Promise<ToolResult> {
   const toolName = normalizeToolName(call.name);
   const args = call.arguments;
@@ -570,14 +670,54 @@ export async function runToolOperator(ctx: OperatorContext, call: ToolCall): Pro
       output = `${res.stdout}${res.stderr}`.trim() || '(no output)';
     } else if (toolName === 'code.search') {
       const query = String(args.query ?? args.pattern ?? '');
-      const { realRoot } = resolveWorkspacePath(ctx.workspaceRoot, '.');
-      const res = await runExecFile('rg', ['--line-number', '--max-count', '50', query, '.'], {
-        cwd: realRoot,
-        env: sanitizeEnv(ctx.sandbox),
-        signal: ctx.signal,
-        maxBuffer: 1024 * 1024,
-      }).catch(() => ({ stdout: '(no matches)', stderr: '' }));
-      output = res.stdout.trim() || '(no matches)';
+      const scope = typeof args.scope === 'string' && args.scope.trim() ? args.scope.trim() : undefined;
+      const limit = typeof args.limit === 'number' && args.limit > 0 ? String(Math.floor(args.limit)) : '60';
+      const bin = resolveCodeIntelBinary();
+      if (bin) {
+        const cliArgs = ['--query', query, '--limit', limit, '--include-text', ...(scope ? ['--scope', scope] : [])];
+        output = await runCodeIntel(ctx, 'search', cliArgs);
+      } else {
+        const { realRoot } = resolveWorkspacePath(ctx.workspaceRoot, '.');
+        const res = await runExecFile('rg', ['--line-number', '--max-count', '50', query, '.'], {
+          cwd: realRoot,
+          env: sanitizeEnv(ctx.sandbox),
+          signal: ctx.signal,
+          maxBuffer: 1024 * 1024,
+        }).catch(() => ({ stdout: '(no matches)', stderr: '' }));
+        output = res.stdout.trim() || '(no matches)';
+      }
+    } else if (toolName === 'code.symbols') {
+      const cliArgs: string[] = [];
+      if (typeof args.scope === 'string' && args.scope.trim()) cliArgs.push('--scope', args.scope.trim());
+      if (typeof args.language === 'string' && args.language.trim()) cliArgs.push('--language', args.language.trim());
+      if (typeof args.symbol === 'string' && args.symbol.trim()) cliArgs.push('--symbol', args.symbol.trim());
+      if (typeof args.file === 'string' && args.file.trim()) cliArgs.push('--file', args.file.trim());
+      if (args.includeText === true) cliArgs.push('--include-text');
+      if (typeof args.limit === 'number' && args.limit > 0) cliArgs.push('--limit', String(Math.floor(args.limit)));
+      output = await runCodeIntel(ctx, 'symbols', cliArgs);
+    } else if (toolName === 'code.calls') {
+      const cliArgs: string[] = ['--entry-symbol', String(args.entrySymbol ?? args.symbol ?? '')];
+      if (typeof args.entryFile === 'string' && args.entryFile.trim()) cliArgs.push('--entry-file', args.entryFile.trim());
+      if (typeof args.direction === 'string' && args.direction.trim()) cliArgs.push('--direction', args.direction.trim());
+      if (typeof args.maxDepth === 'number' && args.maxDepth > 0) cliArgs.push('--max-depth', String(Math.floor(args.maxDepth)));
+      if (typeof args.scope === 'string' && args.scope.trim()) cliArgs.push('--scope', args.scope.trim());
+      if (typeof args.limit === 'number' && args.limit > 0) cliArgs.push('--limit', String(Math.floor(args.limit)));
+      output = await runCodeIntel(ctx, 'calls', cliArgs);
+    } else if (toolName === 'code.value_flow') {
+      const cliArgs: string[] = ['--anchor-symbol', String(args.anchorSymbol ?? args.symbol ?? '')];
+      if (typeof args.anchorFile === 'string' && args.anchorFile.trim()) cliArgs.push('--anchor-file', args.anchorFile.trim());
+      if (typeof args.direction === 'string' && args.direction.trim()) cliArgs.push('--direction', args.direction.trim());
+      if (typeof args.scope === 'string' && args.scope.trim()) cliArgs.push('--scope', args.scope.trim());
+      if (typeof args.limit === 'number' && args.limit > 0) cliArgs.push('--limit', String(Math.floor(args.limit)));
+      output = await runCodeIntel(ctx, 'value-flow', cliArgs);
+    } else if (toolName === 'code.query') {
+      const cliArgs: string[] = ['--symbol', String(args.symbol ?? args.query ?? '')];
+      if (typeof args.scope === 'string' && args.scope.trim()) cliArgs.push('--scope', args.scope.trim());
+      if (typeof args.file === 'string' && args.file.trim()) cliArgs.push('--file', args.file.trim());
+      if (typeof args.maxDepth === 'number' && args.maxDepth > 0) cliArgs.push('--max-depth', String(Math.floor(args.maxDepth)));
+      if (args.includeText !== false) cliArgs.push('--include-text');
+      if (typeof args.limit === 'number' && args.limit > 0) cliArgs.push('--limit', String(Math.floor(args.limit)));
+      output = await runCodeIntel(ctx, 'query', cliArgs);
     } else if (toolName === 'web.search') {
       if (ctx.sandbox && !ctx.sandbox.network) throw new Error('sandbox: network access disabled');
       const q = String(args.query ?? '').trim();

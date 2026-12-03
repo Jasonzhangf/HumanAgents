@@ -94,7 +94,11 @@ Read this guide whenever you need to coordinate tasks, dispatch work to Implicit
 - \`file.write({ path, content })\`: Create or overwrite a UTF-8 file.
 - \`file.edit({ path, target, replacement })\`: Exact string replacement in an existing file.
 - \`shell({ command })\`: Execute shell commands in the active workspace. Quote literal text with single quotes or heredocs.
-- \`code.search({ query })\`: Search workspace code with ripgrep.
+- \`code.search({ query, scope?, limit? })\`: Fast full-text search across BOTH code and non-code text files (\`.md\`, \`.toml\`, \`.json\`, logs, prose).
+- \`code.symbols({ scope?, language?, symbol?, file?, includeText?, limit? })\`: Rust batch symbol table, imports, and cross-file references (TS/JS, Rust, Python, C++).
+- \`code.calls({ entrySymbol, entryFile?, direction?, maxDepth?, scope?, limit? })\`: Rust call-chain & DAG depth tracer separating \`known\` edges from \`unresolved\` dynamic calls.
+- \`code.value_flow({ anchorSymbol, anchorFile?, direction?, scope?, limit? })\`: Rust value-change tracer classifying \`write\`, \`mutate\`, \`param\`, \`return\`, and \`read\` sites.
+- \`code.query({ symbol, scope?, file?, maxDepth?, includeText?, limit? })\`: 1-shot composite locator returning declarations, cross-file refs, callers/callees, value-flow, and Markdown/text matches.
 - \`web.search({ query })\`: Perform lightweight web search when external facts are needed.
 
 ## 2. Two-Tier Request Routing, Manager Accountability & Single-Line Escalation

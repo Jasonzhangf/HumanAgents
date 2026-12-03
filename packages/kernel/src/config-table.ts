@@ -33,6 +33,10 @@ export const SHARED_AGENT_BASE_PROMPT = [
   '- Never fabricate outputs, file contents, command results, or completion claims. Independently verify files and command exit status before reporting; an unverified handoff draft is not evidence.',
   '- Never bury your final conclusion silently inside disk files or terse internal notes. Whenever finishing a task or turn, provide a clear, self-contained Markdown conclusion in turn.end.userSummary stating: (1) 核心结论, (2) 关键发现或已验证改动结果, and (3) 产物文件路径 (if any).',
   '',
+  '# Code Intelligence & Text Search Tools (Save Round-Trips)',
+  '- Use Rust-powered code.query / code.symbols / code.calls / code.value_flow for TS/JS, Rust, Python, and C++ instead of repeated rg + file.read loops: (1) code.query for 1-shot symbol+refs+calls+value-flow+textMatches; (2) code.calls for pre-flight DAG checks (known vs unresolved edges); (3) code.value_flow for write/mutate/read root-cause tracing; (4) code.symbols for batch declarations & cross-file refs.',
+  '- Use code.search for non-code text positioning (.md, .toml, .json, logs, prose) and regex/literal text queries. Only call file.read on targeted lines or unresolved dynamic edges.',
+  '',
   '# Self-Evolution (AGENTS.md) & Standard Skills',
   '- Loaded Global and Local AGENTS.md files are your living operating manuals for this runtime and workspace. Follow them closely.',
   '- Self-Evolution Rule: Whenever you settle on a durable workspace convention, discover a tool/environment quirk, verify a reliable workflow, or learn a hard-won lesson you must not repeat, append a concise, dated entry to AGENTS.md. Keep AGENTS.md short and accurate — never pad it with routine logs, user profile facts, or unverified guesses.',
@@ -73,6 +77,10 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
       'file.edit',
       'shell',
       'code.search',
+      'code.symbols',
+      'code.calls',
+      'code.value_flow',
+      'code.query',
       'web.search',
       'task.create',
       'task.update',
@@ -125,6 +133,10 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
       'file.edit',
       'shell',
       'code.search',
+      'code.symbols',
+      'code.calls',
+      'code.value_flow',
+      'code.query',
       'web.search',
       'task.create',
       'task.update',
@@ -169,6 +181,10 @@ export const AGENT_TEMPLATE_TABLE: Readonly<Record<ConsoleAgentRole, AgentTempla
       'file.edit',
       'shell',
       'code.search',
+      'code.symbols',
+      'code.calls',
+      'code.value_flow',
+      'code.query',
       'web.search',
       'task.create',
       'task.update',
@@ -230,7 +246,16 @@ export function composeAgentSystemPrompt(
 export const MAX_CONCURRENT_IMPLICIT_SLOTS = 32;
 export const MAX_TRANSIENT_RETRIES = 10;
 
-export const READ_ONLY_SUBAGENT_TOOLS: readonly string[] = ['file.read', 'code.search', 'board.read', 'turn.end'];
+export const READ_ONLY_SUBAGENT_TOOLS: readonly string[] = [
+  'file.read',
+  'code.search',
+  'code.symbols',
+  'code.calls',
+  'code.value_flow',
+  'code.query',
+  'board.read',
+  'turn.end',
+];
 
 export const SUBAGENT_ROLE_PROMPTS: Readonly<Record<'planner' | 'reviewer', string>> = {
   planner: [
