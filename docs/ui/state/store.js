@@ -36,11 +36,20 @@ export function findCurrentSelection() {
     ...state.globalProjects.map((p) => ({ scopeType: 'global', ws: null, p })),
     ...state.workspaces.flatMap((w) => w.projects.map((p) => ({ scopeType: 'workspace', ws: w, p }))),
   ];
-  const ceoEntry = allProjects.find((x) => x.scopeType === 'global' && x.p.agents.some((a) => a.role === 'ceo' || a.key.endsWith(':ceo')));
+  const ceoEntry = allProjects.find((x) => x.scopeType === 'global' && x.p.agents.some((a) => a.role === 'ceo'));
   const entry = allProjects.find((x) => x.p.id === state.projId) || ceoEntry || allProjects[0];
   if (!entry) return { scopeType: 'global', ws: null, proj: null, agent: null };
-  const agent = entry.p.agents.find((a) => a.key === state.agentKey) || entry.p.agents.find((a) => a.role === 'ceo' || a.key.endsWith(':ceo')) || entry.p.agents[0] || null;
+  const agent = entry.p.agents.find((a) => a.key === state.agentKey) || entry.p.agents.find((a) => a.role === 'ceo') || entry.p.agents[0] || null;
   return { scopeType: entry.scopeType, ws: entry.ws, proj: entry.p, agent };
+}
+
+export function resolveProjectAgentKey(projectId, role) {
+  const allProjects = [
+    ...(state.globalProjects || []),
+    ...(state.workspaces || []).flatMap((w) => w.projects || []),
+  ];
+  const proj = allProjects.find((p) => p.id === projectId);
+  return proj?.agents?.find((a) => a.role === role)?.key || null;
 }
 
 export function resolveProjectName(projectId, fallbackName = null) {

@@ -18,8 +18,9 @@ export async function renderProjectOverview(containerEl, proj) {
     const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
       ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
       : '';
+    const defaultExplicitKey = proj.agents?.find((a) => a.role === 'explicit')?.key || '';
     const headHtml = `
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;cursor:pointer;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" title="点击进入该任务">
+      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;cursor:pointer;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || defaultExplicitKey)}" data-proj-id="${esc(proj.id)}" title="点击进入该任务">
         <strong>${esc(tk.title)}</strong>
         ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
       </span>

@@ -1,5 +1,5 @@
 import { apiClient } from '../api/client.js';
-import { state } from '../state/store.js';
+import { state, resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, isLiveTaskStatus } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
@@ -8,7 +8,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   targetTitleEl.textContent = `Board · ${agent.name}`;
   const projId = state.projId;
   const isImplicitFocused = Boolean(
-    (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId,
+    agent.role === 'implicit' && state.selectedTaskId,
   );
   const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
   const allKnown = Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped;
@@ -53,7 +53,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     nextVisited.add(t.taskId);
     const children = childrenByParent.get(t.taskId) || [];
     const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
-    const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : agent.key);
+    const targetImplicitKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || agent.key;
     const isLiveNode = isLiveTaskStatus(t);
     const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('');
 

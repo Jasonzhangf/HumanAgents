@@ -115,6 +115,10 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
   assert.equal(await page.locator('.agent-stack .agent-row').count(), 1, 'default workspace must start with CEO only');
   await page.click('#add-ws-btn');
+  await page.waitForSelector('#ws-modal:not(.hidden) #ws-modal-form', { timeout: 5000 });
+  await page.fill('#ws-modal-name', 'E2E Workspace');
+  await page.fill('#ws-modal-cwd', dataRoot);
+  await page.click('#ws-modal-form button[type="submit"]');
   await page.waitForFunction(() => document.querySelectorAll('.agent-stack .agent-row').length >= 4, null, { timeout: 10000 });
   await page.locator('#open-context-btn').click();
   await page.waitForSelector('#side-panel:not(.hidden) .ctx-layer', { timeout: 10000 });

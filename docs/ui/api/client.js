@@ -17,10 +17,26 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name, cwd }),
   }),
+  updateWorkspace: (wsId, payload) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  deleteWorkspace: (wsId) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
+    method: 'DELETE',
+  }),
   createProject: (wsId, name) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name }),
+  }),
+  updateProject: (projId, payload) => requestJson(`/api/projects/${encodeURIComponent(projId)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  deleteProject: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}`, {
+    method: 'DELETE',
   }),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
   getChatHistory: (agentKey) => requestJson(
@@ -57,7 +73,39 @@ export const apiClient = {
   archiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' }),
   unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
   removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
-  searchArchivedTasks: (q) => requestJson(`/api/tasks/archived?q=${encodeURIComponent(q || '')}`).catch(() => ({ tasks: [] })),
+  stopTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
+  resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  }),
+  startTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' }),
+  getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
+  searchArchivedTasks: (q, agentKey) => {
+    const qs = new URLSearchParams({ q: q || '' });
+    if (agentKey) qs.set('agentKey', agentKey);
+    return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
+  },
+  setAgentRuntime: (agentKey, live) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ live }),
+  }),
+  rerunSession: (agentKey, fromSeq, directive, images) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ fromSeq, directive, images }),
+  }),
+  removeSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/remove`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ seq }),
+  }),
+  forkSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/fork`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ seq }),
+  }),
   approveTask: (taskId, decision, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

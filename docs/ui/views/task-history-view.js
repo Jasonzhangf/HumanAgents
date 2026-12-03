@@ -1,5 +1,5 @@
 import { apiClient } from '../api/client.js';
-import { state, resolveProjectName } from '../state/store.js';
+import { state, resolveProjectName, resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, isTerminalTaskStatus } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode } from '../components/win-tree.js';
@@ -20,7 +20,7 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
       : (t.checkpoint?.title || t.directive || ''),
   ).replace(/\s+/g, ' ').trim();
   const outcomeBrief = outcomeRaw.length > 90 ? `${outcomeRaw.slice(0, 89)}…` : outcomeRaw;
-  const targetAgentKey = t.agentKey || (t.projectId ? `${t.projectId}:implicit` : state.agentKey || '');
+  const targetAgentKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || state.agentKey || '';
   const targetProjId = t.projectId || state.projId || '';
   const headHtml = `
     <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">

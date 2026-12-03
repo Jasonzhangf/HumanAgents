@@ -1,0 +1,333 @@
+import { state, findCurrentSelection } from '../state/store.js';
+import { esc, formatOwnerLabel } from '../operators/task-tree.js';
+import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
+import { renderTaskCardHtml } from '../components/task-card.js';
+
+export function currentNavLabel() {
+  const { proj, agent } = findCurrentSelection();
+  if (state.selectedTaskId) {
+    const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
+      || state.allTasks.find((x) => x.taskId === state.selectedTaskId);
+    if (t) return `${(t.title || t.taskId).slice(0, 16)}${(t.title || '').length > 16 ? '…' : ''}`;
+  }
+  if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
+  if (proj) return proj.name;
+  return 'CEO';
+}
+
+export function pushNavSnapshot() {
+  const snap = {
+    label: currentNavLabel(),
+    viewMode: state.viewMode,
+    scopeType: state.scopeType,
+    projId: state.projId,
+    agentKey: state.agentKey,
+    selectedTaskId: state.selectedTaskId,
+    historyScope: state.historyScope,
+  };
+  const last = state.navStack[state.navStack.length - 1];
+  if (
+    last
+    && last.viewMode === snap.viewMode
+    && last.agentKey === snap.agentKey
+    && last.selectedTaskId === snap.selectedTaskId
+    && last.projId === snap.projId
+  ) {
+    return;
+  }
+  state.navStack.push(snap);
+  if (state.navStack.length > 24) state.navStack.shift();
+}
+
+export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
+  if (state.navStack.length === 0) {
+    state.selectedTaskId = null;
+    void refreshAll();
+    return;
+  }
+  const idx = typeof targetIndex === 'number'
+    ? Math.max(0, Math.min(targetIndex, state.navStack.length - 1))
+    : state.navStack.length - 1;
+  const snap = state.navStack[idx];
+  state.navStack = state.navStack.slice(0, idx);
+  state.viewMode = snap.viewMode || 'agent';
+  state.scopeType = snap.scopeType || 'workspace';
+  state.projId = snap.projId;
+  state.agentKey = snap.agentKey;
+  state.selectedTaskId = snap.selectedTaskId;
+  state.historyScope = snap.historyScope || null;
+  state.openPillTaskId = null;
+  state.debugLocked = false;
+  closePanel();
+  void refreshAll();
+}
+
+export function renderNavBreadcrumbBar() {
+  if (state.navStack.length === 0 && !state.selectedTaskId) return '';
+  const prev = state.navStack[state.navStack.length - 1];
+  const backLabel = prev ? `← 返回上一级（${prev.label}）` : '← 返回上一级';
+  const crumbs = state.navStack.map((item, idx) =>
+    `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
+  ).join('');
+  return `<div class="nav-breadcrumb-bar">
+    <button type="button" class="nav-back-btn" data-nav-back="1">${esc(backLabel)}</button>
+    <div class="nav-crumb-trail">${crumbs}<span class="nav-crumb current">${esc(currentNavLabel())}</span></div>
+  </div>`;
+}
+
+export function renderMessageHtml(m) {
+  const role = m.data?.role || 'system';
+  const content = m.data?.content || '';
+  const seq = m.seq;
+  const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
+  const actionsHtml = canAct
+    ? `<div class="msg-actions">
+        <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
+        <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
+        ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
+        <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
+      </div>`
+    : '';
+  const taskAttr = m.data?.taskId ? ` data-task-id="${esc(m.data.taskId)}"` : '';
+  const userSeq = role === 'user' && typeof seq === 'number'
+    ? seq
+    : (typeof m.data?.userMsgSeq === 'number' ? m.data.userMsgSeq : null);
+  const seqAttr = typeof seq === 'number' ? ` data-msg-seq="${seq}"` : '';
+  const userSeqAttr = userSeq !== null ? ` data-user-seq="${userSeq}"` : '';
+  const reqIdAttr = typeof m.data?.requestId === 'string' && m.data.requestId
+    ? ` data-request-id="${esc(m.data.requestId)}"`
+    : '';
+  const isBoundMsg = Boolean(
+    state.debugLocked && (
+      (state.selectedRequestId && m.data?.requestId === state.selectedRequestId) ||
+      (state.selectedUserSeq !== null && userSeq === state.selectedUserSeq) ||
+      (state.selectedTaskId && !state.selectedUserSeq && m.data?.taskId === state.selectedTaskId)
+    ),
+  );
+  const focusClass = isBoundMsg ? ' selected-focus' : '';
+  const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
+  const conclusionBadge = linkedTask
+    ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}（${esc(linkedTask.taskId)}）</div>`
+    : '';
+  const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
+  const imagesHtml = msgImages.length > 0
+    ? `<div class="msg-images">${msgImages.map((img) => `<a class="msg-image-link" href="${esc(img.dataUrl || '')}" target="_blank" rel="noopener"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></a>`).join('')}</div>`
+    : '';
+  return `<div class="msg ${esc(role)}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+}
+
+export function captureWaitingInputFocus(container) {
+  if (!container) return null;
+  const active = document.activeElement;
+  if (!active || active.tagName !== 'INPUT' || !container.contains(active)) return null;
+  const form = active.closest('form[data-waiting-task]');
+  const taskId = form?.getAttribute('data-waiting-task') || null;
+  const approvalCard = active.closest('.task-approval-card[data-approval-task]');
+  const approvalTaskId = approvalCard?.getAttribute('data-approval-task') || null;
+  if (!taskId && !approvalTaskId) return null;
+  return {
+    taskId,
+    approvalTaskId,
+    selectionStart: typeof active.selectionStart === 'number' ? active.selectionStart : active.value.length,
+    selectionEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : active.value.length,
+  };
+}
+
+export function restoreWaitingInputFocus(container, focusInfo) {
+  if (!container || !focusInfo) return;
+  const target = focusInfo.taskId
+    ? container.querySelector(`form[data-waiting-task="${CSS.escape(focusInfo.taskId)}"] input`)
+    : (focusInfo.approvalTaskId
+      ? container.querySelector(`.task-approval-card[data-approval-task="${CSS.escape(focusInfo.approvalTaskId)}"] .approval-note-input`)
+      : null);
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  try {
+    target.setSelectionRange(focusInfo.selectionStart, focusInfo.selectionEnd);
+  } catch {
+    // ignore selection error on non-selectable input
+  }
+}
+
+export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
+  const scrollEl = document.getElementById('session-scroll');
+  if (scrollEl && !scrollEl.dataset.scrollBound) {
+    scrollEl.dataset.scrollBound = '1';
+    scrollEl.addEventListener('scroll', () => {
+      state.sessionStickToBottom = (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 80;
+    });
+  }
+  const nearBottom = state.sessionStickToBottom;
+  if (state.messages.length === 0 && state.tasks.length === 0 && !state.pendingIntakeStartedAt) {
+    const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
+      ? `${agent.name} 当前处于离线（OFFLINE）状态。点击右上角「启动 Runtime」或发送消息即可恢复至空闲（IDLE）。`
+      : '空闲就绪（IDLE）：可直接提问，或下达复杂任务自动建档执行。';
+    chatFeedEl.innerHTML = `<div class="msg system">${esc(emptyMsg)}</div>`;
+    if (activeTasksEl) activeTasksEl.innerHTML = '';
+    return;
+  }
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  if (isImplicitView && !state.selectedTaskId && state.tasks.length > 0) {
+    state.selectedTaskId = state.tasks[0].taskId;
+  }
+  const focusedTask = state.selectedTaskId
+    ? (state.tasks.find((t) => t.taskId === state.selectedTaskId)
+      || state.allTasks.find((t) => t.taskId === state.selectedTaskId)
+      || null)
+    : null;
+  const navBarHtml = renderNavBreadcrumbBar();
+  const visibleTasks = focusedTask ? [focusedTask] : state.tasks.slice(0, 12);
+  const visibleMessages = focusedTask
+    ? state.messages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
+    : state.messages;
+  const { proj } = findCurrentSelection();
+  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
+  const implicitRtBarHtml = isImplicitView
+    ? `<div class="implicit-rt-bar">
+        <span class="muted">隐式 Runtime（1 Runtime = 1 任务）：</span>
+        ${state.tasks.slice(0, 8).map((rt) => `
+          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
+            ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
+          </button>
+        `).join('')}
+        ${explicitSibling ? `<button type="button" class="subtle-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">← 返回显式 Agent</button>` : ''}
+      </div>`
+    : '';
+  const taskById = new Map(visibleTasks.map((t) => [t.taskId, t]));
+  const tasksWithSpokenConclusion = new Set(
+    visibleMessages
+      .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
+      .map((m) => m.data.taskId),
+  );
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(s);
+  const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
+  const timelineTasks = focusedTask
+    ? visibleTasks
+    : visibleTasks.filter((t) => isLiveStatus(t.status) && (!t.parentTaskId || !visibleIds.has(t.parentTaskId)));
+  const historyTasks = focusedTask
+    ? []
+    : visibleTasks.filter((t) => !isLiveStatus(t.status) && (!t.parentTaskId || !visibleIds.has(t.parentTaskId)));
+  let latestHistoryTaskId = null;
+  let latestHistoryTs = -1;
+  for (const ht of historyTasks) {
+    const ts = Date.parse(ht.updatedAt || ht.createdAt || '') || 0;
+    if (ts >= latestHistoryTs) {
+      latestHistoryTs = ts;
+      latestHistoryTaskId = ht.taskId;
+    }
+  }
+  const timeline = [
+    ...visibleMessages.map((m, idx) => {
+      let sortMs = Date.parse(m.ts || '') || 0;
+      const linkedTask = m.data?.taskId ? taskById.get(m.data.taskId) : null;
+      if (linkedTask) {
+        const createdMs = Date.parse(linkedTask.createdAt || '') || 0;
+        const updatedMs = Date.parse(linkedTask.updatedAt || linkedTask.createdAt || '') || createdMs;
+        if (m.data?.role === 'system' && String(m.data?.content || '').startsWith('已建档任务合同')) {
+          sortMs = Math.min(sortMs, createdMs - 1);
+        } else if (m.data?.role === 'assistant' && m.data?.isTaskConclusion) {
+          sortMs = Math.max(sortMs, updatedMs + 1);
+        }
+      }
+      return { kind: 'message', sortMs, order: idx, html: renderMessageHtml(m) };
+    }),
+    ...timelineTasks.map((t, idx) => ({
+      kind: 'task',
+      sortMs: Date.parse(t.createdAt || '') || 0,
+      order: idx,
+      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: Boolean(focusedTask) }),
+    })),
+  ].sort((a, b) => {
+    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+    if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
+    return a.order - b.order;
+  });
+  const historyTierHtml = !focusedTask
+    ? `<section class="history-tier-section">
+        <div class="history-tier-head">
+          <span>历史会话（Session History · ${historyTasks.length}）</span>
+          <form class="archive-search-form" data-archive-search-form="session">
+            <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
+            <button type="submit" class="subtle-btn">搜归档</button>
+          </form>
+        </div>
+        <div class="archive-search-results" data-archive-results="session"></div>
+        ${historyTasks.length > 0
+          ? `<div class="history-tier-list">${historyTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: t.taskId === latestHistoryTaskId })).join('')}</div>`
+          : '<div class="muted" style="font-size:11.5px;">暂无已结束的历史会话</div>'}
+      </section>`
+    : '';
+  const itemsHtml = navBarHtml + implicitRtBarHtml + timeline.map((item) => item.html).join('') + historyTierHtml;
+  const alreadyPersisted = Boolean(
+    state.pendingText && state.messages.some(
+      (m) => m.data?.role === 'user'
+        && String(m.data?.content || '').trim() === state.pendingText.trim()
+        && Date.parse(m.ts || '') >= (state.pendingIntakeStartedAt - 5000),
+    ),
+  );
+  const pendingHtml = state.pendingIntakeStartedAt
+    ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
+       <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
+    : '';
+  const chatFocus = captureWaitingInputFocus(chatFeedEl);
+  chatFeedEl.innerHTML = itemsHtml + pendingHtml;
+  restoreWaitingInputFocus(chatFeedEl, chatFocus);
+  if (activeTasksEl) activeTasksEl.innerHTML = '';
+  if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
+}
+
+export function renderTaskPills(taskPillBarEl) {
+  if (!taskPillBarEl) return;
+  const { agent } = findCurrentSelection();
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  let scopedTasks = state.tasks;
+  if (state.viewMode === 'agent' && isImplicitView && state.selectedTaskId) {
+    scopedTasks = state.tasks.filter(
+      (t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId,
+    );
+  }
+  const liveAgents = scopedTasks.filter((t) => isLiveStatus(t.status)).slice(0, 6);
+  if (liveAgents.length === 0) {
+    taskPillBarEl.innerHTML = '';
+    return;
+  }
+  const pillsHtml = liveAgents.map((t) => {
+    const isRunningNow = t.status === 'running';
+    const dot = isRunningNow
+      ? '<span class="pulse-dot"></span>'
+      : (t.status === 'blocked' ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
+    const timer = isRunningNow ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+    const ownerLabel = formatOwnerLabel(t.currentOwner || t.agentKey);
+    const roleTag = t.subagentRole ? `[${t.subagentRole}] ` : `[${ownerLabel}] `;
+    const shortTitle = t.title.length > 14 ? `${t.title.slice(0, 14)}…` : t.title;
+    return `<button type="button" class="task-pill ${esc(t.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span><span class="muted">${esc(t.semanticStage || t.status)}</span>${timer}</button>`;
+  }).join('');
+  const openTask = state.openPillTaskId ? scopedTasks.find((t) => t.taskId === state.openPillTaskId) : null;
+  const prevPopover = taskPillBarEl.querySelector('.task-pill-popover');
+  const isSameOpen = Boolean(openTask && prevPopover && prevPopover.getAttribute('data-popover-task') === openTask.taskId);
+  const prevScrollTop = prevPopover ? prevPopover.scrollTop : 0;
+  if (!isSameOpen) state.pillStickToBottom = true;
+  const popoverHtml = openTask
+    ? `<div class="task-pill-popover" data-popover-task="${esc(openTask.taskId)}">
+        ${renderTaskCardHtml(openTask, false)}
+        <button type="button" class="send-btn" data-open-drawer-task="${esc(openTask.taskId)}">查看执行详情与会话 ›</button>
+      </div>`
+    : '';
+  const pillFocus = captureWaitingInputFocus(taskPillBarEl);
+  taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
+  restoreWaitingInputFocus(taskPillBarEl, pillFocus);
+  const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
+  if (newPopover) {
+    if ((isSameOpen && !state.pillStickToBottom) || pillFocus) {
+      newPopover.scrollTop = prevScrollTop;
+    } else {
+      newPopover.scrollTop = newPopover.scrollHeight;
+    }
+    newPopover.addEventListener('scroll', () => {
+      state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
+    });
+  }
+}
