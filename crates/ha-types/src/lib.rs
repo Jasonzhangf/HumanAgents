@@ -376,6 +376,29 @@ pub struct TaskErrorInfo {
     pub retryable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    Permission,
+    Feedback,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApproval {
+    pub approval_id: String,
+    pub kind: ApprovalKind,
+    pub reason: String,
+    pub requested_by: String,
+    pub origin_initiator: String,
+    pub current_approver: String,
+    #[serde(default)]
+    pub escalation_chain: Vec<String>,
+    #[serde(default)]
+    pub requires_human: bool,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
@@ -444,6 +467,8 @@ pub struct TaskSnapshot {
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<PendingApproval>,
 }
 
 #[derive(Debug, thiserror::Error)]

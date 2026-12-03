@@ -47,9 +47,12 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/memory/pending", get(get_memory_pending))
         .route("/api/memory/{id}/approve", post(post_memory_approve))
         .route("/api/memory/{id}/remove", post(post_memory_remove))
+        .route("/api/approvals", get(get_approvals))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route("/api/tasks/{id}", get(get_task))
         .route("/api/tasks/{id}/remove", post(post_task_remove))
+        .route("/api/tasks/{id}/approval", post(post_task_approval))
+        .route("/api/tasks/{id}/escalate", post(post_task_escalate))
         .route("/api/tasks/{id}/stop", post(stop_task))
         .route("/api/tasks/{id}/resume", post(resume_task))
         .route("/api/tasks/{id}/start", post(resume_task))
@@ -231,6 +234,7 @@ async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<Str
         "tickets": [],
         "inbox": [],
         "tasks": st.runtime.list_tasks_for_agent(Some(&key)),
+        "approvals": st.runtime.list_pending_approvals_for_agent(Some(&key)),
     }))
 }
 
@@ -366,6 +370,82 @@ async fn post_session_rerun(
 async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.remove_task_entry(&id);
     Json(json!({ "ok": ok, "taskId": id }))
+}
+
+#[derive(Deserialize)]
+struct ApprovalsQuery {
+    #[serde(rename = "agentKey")]
+    agent_key: Option<String>,
+}
+
+async fn get_approvals(
+    State(st): State<AppState>,
+    Query(q): Query<ApprovalsQuery>,
+) -> Json<Value> {
+    let approvals = st
+        .runtime
+        .list_pending_approvals_for_agent(q.agent_key.as_deref());
+    Json(json!({ "approvals": approvals }))
+}
+
+#[derive(Deserialize)]
+struct ApprovalDecisionBody {
+    decision: String,
+    actor: Option<String>,
+    note: Option<String>,
+}
+
+async fn post_task_approval(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<ApprovalDecisionBody>,
+) -> Response {
+    match st
+        .runtime
+        .resolve_task_approval(
+            &id,
+            &body.decision,
+            body.actor.as_deref().unwrap_or("human"),
+            body.note.as_deref(),
+        )
+        .await
+    {
+        Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EscalateBody {
+    kind: Option<ha_types::ApprovalKind>,
+    reason: String,
+    requested_by: Option<String>,
+}
+
+async fn post_task_escalate(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<EscalateBody>,
+) -> Response {
+    let kind = body.kind.unwrap_or(ha_types::ApprovalKind::Permission);
+    match st.runtime.escalate_task_blocked(
+        &id,
+        kind,
+        &body.reason,
+        body.requested_by.as_deref().unwrap_or("gp-mvp:ceo"),
+    ) {
+        Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]

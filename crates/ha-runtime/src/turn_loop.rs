@@ -63,11 +63,20 @@ impl KernelRuntime {
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
         if self.config.provider_mode == "fake" {
-            if snap.directive.contains("[ask]") {
-                let mut m = BTreeMap::new();
-                m.insert("question".into(), Value::String("请确认输出格式".into()));
-                m.insert("proxyAgent".into(), Value::String(holder.clone()));
-                let _ = self.store.append(&self.store.journal_path(task_id), "task.waiting", m);
+            if snap.directive.contains("[block]") {
+                let _ = self.escalate_task_blocked(
+                    task_id,
+                    ha_types::ApprovalKind::Permission,
+                    "需要权限审批：执行受限操作需上级或发起人批准",
+                    &holder,
+                );
+            } else if snap.directive.contains("[ask]") {
+                let _ = self.escalate_task_blocked(
+                    task_id,
+                    ha_types::ApprovalKind::Feedback,
+                    "请确认输出格式",
+                    &holder,
+                );
             } else {
                 if snap.directive.contains("[retry]") {
                     for attempt in 1..=2u64 {
@@ -321,6 +330,15 @@ impl KernelRuntime {
                                 {
                                     turn_file_changes.push(fc);
                                 }
+                                if !res.ok && is_permission_block_error(&res.output) {
+                                    let _ = self.escalate_task_blocked(
+                                        task_id,
+                                        ha_types::ApprovalKind::Permission,
+                                        &format!("工具 {} 权限受阻：{}", call.name, res.output.chars().take(240).collect::<String>()),
+                                        &holder,
+                                    );
+                                    turn_ended = true;
+                                }
                                 res
                             };
 
@@ -571,12 +589,12 @@ impl KernelRuntime {
                     .get("question")
                     .and_then(|v| v.as_str())
                     .unwrap_or("请补充信息");
-                let mut m = BTreeMap::new();
-                m.insert("question".into(), Value::String(q.to_string()));
-                m.insert("proxyAgent".into(), Value::String(holder.to_string()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "task.waiting", m);
+                let _ = self.escalate_task_blocked(
+                    task_id,
+                    ha_types::ApprovalKind::Feedback,
+                    q,
+                    holder,
+                );
                 Some(ok(json!({ "waiting": true, "question": q }).to_string()))
             }
             "turn.end" => {
@@ -639,4 +657,15 @@ impl KernelRuntime {
             _ => None,
         }
     }
+}
+
+fn is_permission_block_error(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("outside workspace")
+        || lower.contains("not allowed")
+        || lower.contains("requires approval")
+        || output.contains("权限")
+        || output.contains("需要授权")
+        || output.contains("拒绝访问")
 }

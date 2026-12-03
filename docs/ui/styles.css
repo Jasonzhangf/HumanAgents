@@ -570,3 +570,95 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .attachment-remove:hover { color: var(--fail-border); }
 .msg-images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .msg-image-thumb { max-width: 200px; max-height: 160px; object-fit: contain; border-radius: 6px; border: 1px solid var(--divider); background: var(--bg, #0d1017); display: block; }
+
+.nav-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: var(--surface-2);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+}
+.nav-back-btn {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nav-back-btn:hover { background: rgba(56, 189, 248, 0.28); }
+.nav-crumb-trail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.nav-crumb {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11.5px;
+}
+.nav-crumb:hover { color: var(--text); background: var(--surface); }
+.nav-crumb.current { color: var(--text); font-weight: 600; cursor: default; }
+.nav-sep { color: var(--muted); opacity: 0.6; }
+
+.task-approval-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.approval-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #fbbf24;
+}
+.approval-reason { font-size: 12.5px; color: var(--text); line-height: 1.45; }
+.approval-chain { font-size: 11px; color: var(--muted); }
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.approval-note-input {
+  flex: 1;
+  min-width: 160px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.danger-btn {
+  color: #f87171 !important;
+  border-color: rgba(248, 113, 113, 0.45) !important;
+}
+.danger-btn:hover { background: rgba(248, 113, 113, 0.14) !important; }
+.enter-hint {
+  font-size: 11px;
+  color: #7dd3fc;
+  margin-left: 6px;
+  font-weight: 600;
+}

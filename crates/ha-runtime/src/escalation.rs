@@ -1,0 +1,464 @@
+use crate::{KernelRuntime, ProjectedTask};
+use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
+use ha_operators::task_ops::task_close_op;
+use ha_types::{
+    ApprovalKind, CompressedCheckpoint, KernelError, PendingApproval, TaskSnapshot, TaskStatus,
+};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+impl KernelRuntime {
+    /// Walk up `parent_task_id` chain to find the original initiating agent (e.g. `gp-mvp:ceo` or `<proj>:explicit`).
+    pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
+        let st = self.state.read().unwrap();
+        let mut cur = snap;
+        let mut visited = HashSet::new();
+        visited.insert(cur.task_id.clone());
+        while let Some(pid) = cur.parent_task_id.as_deref() {
+            if !visited.insert(pid.to_string()) {
+                break;
+            }
+            if let Some(parent) = st.tasks.get(pid) {
+                cur = parent;
+            } else {
+                break;
+            }
+        }
+        for candidate in [
+            cur.creator_id.as_deref(),
+            cur.manager_id.as_deref(),
+            cur.agent_key.as_deref(),
+            cur.current_owner.as_deref(),
+        ] {
+            if let Some(c) = candidate {
+                let c = c.trim();
+                if !c.is_empty() && c != "user" {
+                    if let Some(proj) = c.strip_suffix(":implicit") {
+                        return format!("{proj}:explicit");
+                    }
+                    return c.to_string();
+                }
+            }
+        }
+        if let Some(proj) = cur.project_id.as_deref() {
+            if proj == "gp-mvp" {
+                return "gp-mvp:ceo".to_string();
+            }
+            return format!("{proj}:explicit");
+        }
+        "gp-mvp:ceo".to_string()
+    }
+
+    /// Build layered upward escalation chain from requester -> parent layer(s) -> origin initiator -> human.
+    pub fn build_escalation_chain(
+        &self,
+        snap: &TaskSnapshot,
+        requested_by: &str,
+        kind: &ApprovalKind,
+    ) -> (Vec<String>, String, String, bool) {
+        let origin = self.resolve_origin_initiator(snap);
+        let mut chain: Vec<String> = Vec::new();
+        let mut push_uniq = |s: String| {
+            if !s.is_empty() && !chain.contains(&s) {
+                chain.push(s);
+            }
+        };
+
+        push_uniq(requested_by.to_string());
+        if let Some(proj) = requested_by.strip_suffix(":implicit") {
+            push_uniq(format!("{proj}:explicit"));
+        } else if let Some(proj) = snap.project_id.as_deref() {
+            if proj != "gp-mvp" {
+                push_uniq(format!("{proj}:explicit"));
+            }
+        }
+        push_uniq(origin.clone());
+        if origin != "gp-mvp:ceo" {
+            push_uniq("gp-mvp:ceo".to_string());
+        }
+        push_uniq("human".to_string());
+
+        // Permission/Feedback escalations route to the origin initiator (e.g. CEO if CEO initiated,
+        // or project explicit agent) and surface directly to human approval when upper layers lack permission.
+        let (current_approver, requires_human) = match kind {
+            ApprovalKind::Permission => {
+                if origin == "gp-mvp:ceo" {
+                    ("gp-mvp:ceo".to_string(), true)
+                } else {
+                    (origin.clone(), true)
+                }
+            }
+            ApprovalKind::Feedback => (origin.clone(), true),
+        };
+        (chain, origin, current_approver, requires_human)
+    }
+
+    /// Escalate a blocked or waiting task up the initiation chain so the initiator & human can see and act on it.
+    pub fn escalate_task_blocked(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        requested_by: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .state
+            .read()
+            .unwrap()
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+
+        let (chain, origin_initiator, current_approver, requires_human) =
+            self.build_escalation_chain(&snap, requested_by, &kind);
+
+        let approval = PendingApproval {
+            approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            kind: kind.clone(),
+            reason: reason.to_string(),
+            requested_by: requested_by.to_string(),
+            origin_initiator: origin_initiator.clone(),
+            current_approver: current_approver.clone(),
+            escalation_chain: chain,
+            requires_human,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+
+        let mut m = BTreeMap::new();
+        m.insert("reason".into(), Value::String(reason.to_string()));
+        m.insert("question".into(), Value::String(reason.to_string()));
+        m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
+        if let Ok(v) = serde_json::to_value(&approval) {
+            m.insert("approval".into(), v);
+        }
+
+        let event_kind = match kind {
+            ApprovalKind::Permission => "task.blocked",
+            ApprovalKind::Feedback => "task.waiting",
+        };
+        self.store
+            .append(&self.store.journal_path(task_id), event_kind, m)?;
+
+        let tx_opt = {
+            let mut st = self.state.write().unwrap();
+            st.active.remove(task_id);
+            st.queue.retain(|id| id != task_id);
+            st.abort_txs.remove(task_id)
+        };
+        if let Some(tx) = tx_opt {
+            let _ = tx.send(true);
+        }
+
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.state
+                .write()
+                .unwrap()
+                .tasks
+                .insert(task_id.to_string(), rebuilt);
+        }
+
+        let notice = match kind {
+            ApprovalKind::Permission => {
+                format!("任务「{}」({task_id}) 权限受阻待审批：{reason}", snap.title)
+            }
+            ApprovalKind::Feedback => {
+                format!("任务「{}」({task_id}) 等待补充反馈：{reason}", snap.title)
+            }
+        };
+        self.append_chat("system", &notice, Some(&origin_initiator), Some(task_id), &[]);
+        self.broadcast_update(
+            "task.escalation",
+            json!({
+                "taskId": task_id,
+                "originInitiator": origin_initiator,
+                "currentApprover": current_approver,
+                "approval": approval,
+            }),
+        );
+        Ok(self.get_task(task_id).unwrap())
+    }
+
+    /// Resolve a pending approval or escalation:
+    /// - `approve`: grant permission / feedback and resume execution on the same taskId.
+    /// - `reject`: mark task as `failed` and close it (`stage = closed`), releasing any lease.
+    /// - `escalate`: bump `current_approver` to the next layer in `escalation_chain` (up to `human`).
+    pub async fn resolve_task_approval(
+        self: &Arc<Self>,
+        task_id: &str,
+        decision: &str,
+        actor: &str,
+        note: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .state
+            .read()
+            .unwrap()
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+
+        let norm = decision.trim().to_ascii_lowercase();
+        let actor_label = if actor.trim().is_empty() {
+            "human"
+        } else {
+            actor.trim()
+        };
+
+        if norm == "escalate" {
+            let existing = snap.pending_approval.clone();
+            let reason = note
+                .filter(|n| !n.trim().is_empty())
+                .map(ToString::to_string)
+                .or_else(|| existing.as_ref().map(|a| a.reason.clone()))
+                .or_else(|| snap.waiting_question.clone())
+                .unwrap_or_else(|| "上一层无审批权限，继续上报人类审批".to_string());
+            let mut next_approval = existing.unwrap_or_else(|| {
+                let (chain, origin, approver, req_human) =
+                    self.build_escalation_chain(&snap, actor_label, &ApprovalKind::Permission);
+                PendingApproval {
+                    approval_id: format!(
+                        "apr-{}",
+                        &uuid::Uuid::new_v4().simple().to_string()[..8]
+                    ),
+                    kind: ApprovalKind::Permission,
+                    reason: reason.clone(),
+                    requested_by: snap
+                        .current_owner
+                        .clone()
+                        .unwrap_or_else(|| actor_label.to_string()),
+                    origin_initiator: origin,
+                    current_approver: approver,
+                    escalation_chain: chain,
+                    requires_human: req_human,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                }
+            });
+            if let Some(pos) = next_approval
+                .escalation_chain
+                .iter()
+                .position(|x| x == &next_approval.current_approver)
+            {
+                if let Some(next_layer) = next_approval.escalation_chain.get(pos + 1) {
+                    next_approval.current_approver = next_layer.clone();
+                } else {
+                    next_approval.current_approver = "human".to_string();
+                }
+            } else {
+                next_approval.current_approver = "human".to_string();
+            }
+            next_approval.requires_human = next_approval.current_approver == "human"
+                || next_approval.current_approver == "gp-mvp:ceo";
+
+            let mut m = BTreeMap::new();
+            m.insert("reason".into(), Value::String(reason));
+            m.insert(
+                "proxyAgent".into(),
+                Value::String(next_approval.current_approver.clone()),
+            );
+            if let Ok(v) = serde_json::to_value(&next_approval) {
+                m.insert("approval".into(), v);
+            }
+            self.store
+                .append(&self.store.journal_path(task_id), "task.blocked", m)?;
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.state
+                    .write()
+                    .unwrap()
+                    .tasks
+                    .insert(task_id.to_string(), rebuilt);
+            }
+            self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
+            return Ok(self.get_task(task_id).unwrap());
+        }
+
+        if norm == "reject" || norm == "rejected" {
+            let reject_reason = note
+                .filter(|n| !n.trim().is_empty())
+                .map(|n| format!("审批被 {actor_label} 明确拒绝：{n}"))
+                .unwrap_or_else(|| format!("审批被 {actor_label} 明确拒绝，任务执行失败并关闭"));
+
+            let tx_opt = {
+                let mut st = self.state.write().unwrap();
+                st.active.remove(task_id);
+                st.queue.retain(|id| id != task_id);
+                st.abort_txs.remove(task_id)
+            };
+            if let Some(tx) = tx_opt {
+                let _ = tx.send(true);
+            }
+
+            let mut rm = BTreeMap::new();
+            rm.insert("decision".into(), Value::String("rejected".into()));
+            rm.insert("actor".into(), Value::String(actor_label.to_string()));
+            rm.insert("note".into(), Value::String(reject_reason.clone()));
+            self.store
+                .append(&self.store.journal_path(task_id), "task.approval_resolved", rm)?;
+
+            let _ = commit_checkpoint(
+                &self.store,
+                task_id,
+                CommitCheckpointInput {
+                    outcome: "failed".into(),
+                    summary: reject_reason.clone(),
+                    turn_count: snap.turn_count,
+                    compressed: Some(CompressedCheckpoint {
+                        summary: reject_reason.clone(),
+                        purpose: Some(snap.title.clone()),
+                        process: Some("审批被明确拒绝".into()),
+                        result: Some(reject_reason.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
+                    }),
+                    recovery_state: None,
+                },
+            );
+            let _ = task_close_op(
+                &self.store,
+                task_id,
+                "admin",
+                &[],
+                "failed",
+                Some(&reject_reason),
+            );
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.state
+                    .write()
+                    .unwrap()
+                    .tasks
+                    .insert(task_id.to_string(), rebuilt);
+            }
+            let origin = snap
+                .pending_approval
+                .as_ref()
+                .map(|a| a.origin_initiator.clone())
+                .unwrap_or_else(|| self.resolve_origin_initiator(&snap));
+            self.append_chat(
+                "system",
+                &format!("任务「{}」({task_id}) 已关闭：{reject_reason}", snap.title),
+                Some(&origin),
+                Some(task_id),
+                &[],
+            );
+            self.broadcast_update(
+                "task.updated",
+                json!({ "taskId": task_id, "decision": "rejected" }),
+            );
+            return Ok(self.get_task(task_id).unwrap());
+        }
+
+        if norm == "approve" || norm == "approved" {
+            let approve_note = note
+                .filter(|n| !n.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("已由 {actor_label} 审批通过，继续执行"));
+
+            let mut am = BTreeMap::new();
+            am.insert("decision".into(), Value::String("approved".into()));
+            am.insert("actor".into(), Value::String(actor_label.to_string()));
+            am.insert("note".into(), Value::String(approve_note.clone()));
+            self.store
+                .append(&self.store.journal_path(task_id), "task.approval_resolved", am)?;
+
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(approve_note.clone()));
+            self.store
+                .append(&self.store.journal_path(task_id), "task.input", inp)?;
+
+            if self.config.provider_mode == "fake" {
+                let summary = format!("审批通过后已完成任务：{approve_note}");
+                let _ = commit_checkpoint(
+                    &self.store,
+                    task_id,
+                    CommitCheckpointInput {
+                        outcome: "succeeded".into(),
+                        summary: summary.clone(),
+                        turn_count: snap.turn_count + 1,
+                        compressed: Some(CompressedCheckpoint {
+                            summary: summary.clone(),
+                            purpose: Some(snap.title.clone()),
+                            process: Some(format!("经 {actor_label} 审批放行后完成")),
+                            result: Some(summary.clone()),
+                            key_facts: Vec::new(),
+                            artifacts: Vec::new(),
+                            file_changes: Vec::new(),
+                        }),
+                        recovery_state: None,
+                    },
+                );
+                let _ = task_close_op(
+                    &self.store,
+                    task_id,
+                    "admin",
+                    &[],
+                    "succeeded",
+                    Some(&summary),
+                );
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    self.state
+                        .write()
+                        .unwrap()
+                        .tasks
+                        .insert(task_id.to_string(), rebuilt);
+                }
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": task_id, "decision": "approved" }),
+                );
+                return Ok(self.get_task(task_id).unwrap());
+            }
+
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.state
+                    .write()
+                    .unwrap()
+                    .tasks
+                    .insert(task_id.to_string(), rebuilt);
+            }
+            self.enqueue(task_id)?;
+            self.broadcast_update(
+                "task.updated",
+                json!({ "taskId": task_id, "decision": "approved" }),
+            );
+            return Ok(self.get_task(task_id).unwrap());
+        }
+
+        Err(KernelError::Invalid(format!(
+            "unsupported approval decision: {decision} (expected approve, reject, or escalate)"
+        )))
+    }
+
+    /// List all blocked/waiting tasks awaiting approval or feedback visible to `agent_key`
+    /// (including tasks initiated by `agent_key` even if delegated to a child agent/project).
+    pub fn list_pending_approvals_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
+        let all = self.list_tasks(None);
+        let key = agent_key.unwrap_or("gp-mvp:ceo");
+        let is_ceo = key.ends_with(":ceo");
+        let proj_prefix = key.split(':').next().unwrap_or("");
+        all.into_iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            .filter(|t| {
+                if is_ceo {
+                    return true;
+                }
+                if let Some(ap) = t.snapshot.pending_approval.as_ref() {
+                    if ap.origin_initiator == key
+                        || ap.current_approver == key
+                        || ap.escalation_chain.iter().any(|layer| layer == key)
+                    {
+                        return true;
+                    }
+                }
+                if key.ends_with(":explicit") && !proj_prefix.is_empty() {
+                    return self.task_belongs_to_project(&t.snapshot, proj_prefix);
+                }
+                t.snapshot.agent_key.as_deref() == Some(key)
+                    || t.snapshot.current_owner.as_deref() == Some(key)
+                    || t.snapshot.creator_id.as_deref() == Some(key)
+            })
+            .collect()
+    }
+}

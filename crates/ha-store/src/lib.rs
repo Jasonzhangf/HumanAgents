@@ -176,6 +176,7 @@ impl JsonlStore {
         let mut workspace_cwd: Option<String> = None;
         let mut error: Option<TaskErrorInfo> = None;
         let mut waiting_question: Option<String> = None;
+        let mut pending_approval: Option<ha_types::PendingApproval> = None;
 
         let str_field = |d: &BTreeMap<String, Value>, k: &str| -> Option<String> {
             d.get(k)
@@ -332,6 +333,7 @@ impl JsonlStore {
                     stage = Some(TaskStage::Executing);
                     error = None;
                     waiting_question = None;
+                    pending_approval = None;
                 }
                 "model.text" => {
                     if let Some(t) = str_field(d, "text") {
@@ -342,16 +344,58 @@ impl JsonlStore {
                 "task.retry" => {
                     retry_count = d.get("attempt").and_then(|v| v.as_u64()).unwrap_or(retry_count + 1);
                 }
+                "task.blocked" | "task.approval_requested" => {
+                    status = TaskStatus::Blocked;
+                    stage = Some(TaskStage::BlockedEscalated);
+                    let reason = str_field(d, "reason")
+                        .or_else(|| str_field(d, "question"))
+                        .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string());
+                    waiting_question = Some(reason.clone());
+                    if let Some(ap_val) = d.get("approval") {
+                        if let Ok(ap) = serde_json::from_value::<ha_types::PendingApproval>(ap_val.clone()) {
+                            pending_approval = Some(ap);
+                        }
+                    }
+                    proxy_agent = str_field(d, "proxyAgent").or_else(|| creator_id.clone());
+                    active_lease = None;
+                }
                 "task.waiting" => {
                     status = TaskStatus::Waiting;
                     stage = Some(TaskStage::WaitingUser);
                     waiting_question = str_field(d, "question");
+                    if let Some(ap_val) = d.get("approval") {
+                        if let Ok(ap) = serde_json::from_value::<ha_types::PendingApproval>(ap_val.clone()) {
+                            pending_approval = Some(ap);
+                        }
+                    }
                     current_owner = Some("user".to_string());
                     proxy_agent = str_field(d, "proxyAgent").or_else(|| creator_id.clone());
                     active_lease = None;
                 }
+                "task.approval_resolved" => {
+                    waiting_question = None;
+                    pending_approval = None;
+                    let dec = str_field(d, "decision").unwrap_or_default();
+                    if dec == "rejected" || dec == "reject" {
+                        status = TaskStatus::Failed;
+                        stage = Some(TaskStage::Closed);
+                        active_lease = None;
+                        error = Some(TaskErrorInfo {
+                            code: "approval_rejected".to_string(),
+                            message: str_field(d, "note")
+                                .or_else(|| str_field(d, "reason"))
+                                .unwrap_or_else(|| "审批被明确拒绝，任务已失败并关闭".to_string()),
+                            retryable: false,
+                        });
+                    } else if dec == "approved" || dec == "approve" {
+                        status = TaskStatus::Queued;
+                        stage = Some(TaskStage::Executing);
+                        error = None;
+                    }
+                }
                 "task.input" => {
                     waiting_question = None;
+                    pending_approval = None;
                     if current_owner.as_deref() == Some("user") {
                         current_owner = agent_key.clone().or_else(|| proxy_agent.clone()).or_else(|| creator_id.clone());
                         proxy_agent = None;
@@ -444,6 +488,7 @@ impl JsonlStore {
             checkpoints,
             error,
             waiting_question,
+            pending_approval,
         })
     }
 

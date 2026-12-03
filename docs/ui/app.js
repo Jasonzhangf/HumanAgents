@@ -50,7 +50,80 @@ const state = {
   rerunFromSeq: null,
   pendingIntakeStartedAt: null,
   pendingText: null,
+  navStack: [],
 };
+
+function currentNavLabel() {
+  const { proj, agent } = findCurrentSelection();
+  if (state.selectedTaskId) {
+    const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
+      || state.allTasks.find((x) => x.taskId === state.selectedTaskId);
+    if (t) return `${(t.title || t.taskId).slice(0, 16)}${(t.title || '').length > 16 ? '…' : ''}`;
+  }
+  if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
+  if (proj) return proj.name;
+  return 'CEO';
+}
+
+function pushNavSnapshot() {
+  const snap = {
+    label: currentNavLabel(),
+    viewMode: state.viewMode,
+    scopeType: state.scopeType,
+    projId: state.projId,
+    agentKey: state.agentKey,
+    selectedTaskId: state.selectedTaskId,
+    historyScope: state.historyScope,
+  };
+  const last = state.navStack[state.navStack.length - 1];
+  if (
+    last
+    && last.viewMode === snap.viewMode
+    && last.agentKey === snap.agentKey
+    && last.selectedTaskId === snap.selectedTaskId
+    && last.projId === snap.projId
+  ) {
+    return;
+  }
+  state.navStack.push(snap);
+  if (state.navStack.length > 24) state.navStack.shift();
+}
+
+function restoreNavSnapshot(targetIndex) {
+  if (state.navStack.length === 0) {
+    state.selectedTaskId = null;
+    void refreshAll();
+    return;
+  }
+  const idx = typeof targetIndex === 'number'
+    ? Math.max(0, Math.min(targetIndex, state.navStack.length - 1))
+    : state.navStack.length - 1;
+  const snap = state.navStack[idx];
+  state.navStack = state.navStack.slice(0, idx);
+  state.viewMode = snap.viewMode || 'agent';
+  state.scopeType = snap.scopeType || 'workspace';
+  state.projId = snap.projId;
+  state.agentKey = snap.agentKey;
+  state.selectedTaskId = snap.selectedTaskId;
+  state.historyScope = snap.historyScope || null;
+  state.openPillTaskId = null;
+  state.debugLocked = false;
+  closePanel();
+  void refreshAll();
+}
+
+function renderNavBreadcrumbBar() {
+  if (state.navStack.length === 0 && !state.selectedTaskId) return '';
+  const prev = state.navStack[state.navStack.length - 1];
+  const backLabel = prev ? `← 返回上一级（${prev.label}）` : '← 返回上一级';
+  const crumbs = state.navStack.map((item, idx) =>
+    `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
+  ).join('');
+  return `<div class="nav-breadcrumb-bar">
+    <button type="button" class="nav-back-btn" data-nav-back="1">${esc(backLabel)}</button>
+    <div class="nav-crumb-trail">${crumbs}<span class="nav-crumb current">${esc(currentNavLabel())}</span></div>
+  </div>`;
+}
 
 function esc(v) {
   return String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -381,12 +454,17 @@ function renderChat(agent) {
   if (isImplicitView && !state.selectedTaskId && state.tasks.length > 0) {
     state.selectedTaskId = state.tasks[0].taskId;
   }
-  const focusedImplicitTask = isImplicitView && state.selectedTaskId
-    ? state.tasks.find((t) => t.taskId === state.selectedTaskId)
+  const focusedTask = state.selectedTaskId
+    ? (state.tasks.find((t) => t.taskId === state.selectedTaskId)
+      || state.allTasks.find((t) => t.taskId === state.selectedTaskId)
+      || null)
     : null;
-  const visibleTasks = focusedImplicitTask ? [focusedImplicitTask] : state.tasks.slice(0, 12);
-  const visibleMessages = focusedImplicitTask
-    ? state.messages.filter((m) => !m.data?.taskId || m.data.taskId === focusedImplicitTask.taskId)
+  const navBarHtml = renderNavBreadcrumbBar();
+  const visibleTasks = focusedTask
+    ? [focusedTask]
+    : state.tasks.slice(0, 12);
+  const visibleMessages = focusedTask
+    ? state.messages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
     : state.messages;
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
@@ -436,7 +514,7 @@ function renderChat(agent) {
     if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
     return a.order - b.order;
   });
-  const itemsHtml = implicitRtBarHtml + timeline.map((item) => item.html).join('');
+  const itemsHtml = navBarHtml + implicitRtBarHtml + timeline.map((item) => item.html).join('');
   const alreadyPersisted = Boolean(
     state.pendingText && state.messages.some(
       (m) => m.data?.role === 'user'
@@ -822,13 +900,35 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
   const askOptsHtml = askOpts.length > 0
     ? `<div class="ask-options">${askOpts.map((o) => `<button type="button" class="subtle-btn ask-opt-chip" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`
     : '';
+  const approval = t.pendingApproval || null;
+  const showApprovalCard = t.status === 'blocked' || (approval && approval.kind === 'permission');
+  const approvalChainText = approval && Array.isArray(approval.escalationChain) && approval.escalationChain.length > 0
+    ? approval.escalationChain.map((layer) => (layer === 'human' ? '人类审批' : formatOwnerLabel(layer))).join(' → ')
+    : '';
+  const approvalCardHtml = showApprovalCard
+    ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
+        <div class="approval-head">
+          <strong>${approval?.kind === 'permission' ? '权限受阻 · 待审批' : '任务受阻 · 待审批'}</strong>
+          <span class="muted">发起人：${esc(formatOwnerLabel(approval?.originInitiator || t.creatorId || 'gp-mvp:ceo'))}</span>
+        </div>
+        <div class="approval-reason">${esc(approval?.reason || normalizedReason || t.waitingQuestion || '需要上级或人类审批后才能继续执行')}</div>
+        ${approvalChainText ? `<div class="approval-chain">上报链路：${esc(approvalChainText)}</div>` : ''}
+        <div class="approval-actions">
+          <input type="text" class="approval-note-input" placeholder="审批说明或拒绝原因（可选）..." />
+          <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
+          <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
+        </div>
+      </div>`
+    : '';
   const waitingHtml = t.status === 'waiting'
     ? `<div class="task-waiting">
         <div>需要补充信息：${esc(t.waitingQuestion || t.pendingAsk?.question || '请补充信息')}</div>
+        ${approvalChainText ? `<div class="approval-chain">发起人：${esc(formatOwnerLabel(approval?.originInitiator || t.creatorId || 'gp-mvp:ceo'))} · 上报链路：${esc(approvalChainText)}</div>` : ''}
         ${askOptsHtml}
         <form class="waiting-form" data-waiting-task="${esc(t.taskId)}">
           <input type="text" placeholder="选择上方选项或直接输入回答继续执行..." required />
           <button type="submit" class="send-btn">提交</button>
+          <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
         </form>
       </div>`
     : '';
@@ -840,11 +940,12 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId));
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
+  const canEnterDirect = state.selectedTaskId !== t.taskId;
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
-      <div class="task-head">
+      <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
         <span class="task-title">${esc(t.title)}</span>
-        <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}</span>
+        <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}${canEnterDirect && isRunning ? '<span class="enter-hint">进入 ›</span>' : ''}</span>
       </div>
       ${ownerMetaHtml}
       ${retryHtml}
@@ -854,10 +955,11 @@ function renderTaskCardHtml(t, hasSpokenConclusion = false) {
       ${stepsHtml}
       ${ckptTreeHtml}
       ${t.output && !isRunning && t.status !== 'waiting' && !hasSpokenConclusion && !conclusionHtml ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
-      ${errHtml}
+      ${!showApprovalCard ? errHtml : ''}
+      ${approvalCardHtml}
       ${waitingHtml}
       <div class="task-actions">
-        ${t.agentKey && t.agentKey.endsWith(':implicit') && state.agentKey !== t.agentKey ? `<button type="button" class="send-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey)}" data-proj-id="${esc(t.projectId || '')}">进入隐式 Runtime →</button>` : ''}
+        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : '进入任务 →'}</button>` : ''}
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
         ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
@@ -1565,8 +1667,35 @@ async function openPanel(kind, taskId) {
           </div>
         </details>`
       : '';
+    const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
+    const approvalsSectionHtml = [
+      `<div class="debug-section-title">受阻与待审批（需处理）（${pendingApprovals.length}）</div>`,
+      ...(pendingApprovals.length > 0
+        ? pendingApprovals.map((apTask) => {
+            const ap = apTask.pendingApproval;
+            const reason = ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
+            const chain = ap && Array.isArray(ap.escalationChain)
+              ? ap.escalationChain.map((l) => (l === 'human' ? '人类审批' : formatOwnerLabel(l))).join(' → ')
+              : '';
+            return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
+              <div class="board-chain-head">
+                <strong>${esc(apTask.title)}</strong>
+                <span class="muted">${esc(apTask.semanticStage || apTask.status)}</span>
+              </div>
+              <div class="muted" style="font-size:11.5px;">${esc(reason)}</div>
+              ${chain ? `<div class="approval-chain">上报链路：${esc(chain)}</div>` : ''}
+              <div class="approval-actions" style="margin-top:4px;">
+                <button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
+                <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
+                <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">直达审批 / 反馈 →</button>
+              </div>
+            </div>`;
+          })
+        : ['<div class="muted">当前无待审批或受阻项</div>']),
+    ];
     panelContentEl.innerHTML = [
       sessionHeader,
+      ...approvalsSectionHtml,
       `<div class="debug-section-title">进行中的任务链（${inProgressTasks.length}）</div>`,
       ...(inProgressTasks.length > 0 ? inProgressTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无进行中的任务</div>']),
       `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
@@ -2057,9 +2186,15 @@ document.addEventListener('click', async (e) => {
   const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
   if (openDrawerBtn) {
     const tid = openDrawerBtn.getAttribute('data-open-drawer-task');
+    const target = state.tasks.find((t) => t.taskId === tid) || state.allTasks.find((t) => t.taskId === tid);
+    pushNavSnapshot();
     state.openPillTaskId = null;
-    renderTaskPills();
-    await openPanel('trace', tid);
+    state.viewMode = 'agent';
+    state.selectedTaskId = tid;
+    if (target?.agentKey) state.agentKey = target.agentKey;
+    if (target?.projectId) state.projId = target.projectId;
+    closePanel();
+    void refreshAll();
     return;
   }
   const approveMemBtn = e.target.closest('button[data-approve-mem]');
@@ -2142,8 +2277,69 @@ document.addEventListener('click', async (e) => {
     renderView();
     return;
   }
+  const navBackBtn = e.target.closest('button[data-nav-back]');
+  if (navBackBtn) {
+    restoreNavSnapshot();
+    return;
+  }
+  const navCrumbBtn = e.target.closest('button[data-nav-index]');
+  if (navCrumbBtn) {
+    restoreNavSnapshot(Number(navCrumbBtn.getAttribute('data-nav-index')));
+    return;
+  }
+  const approveTaskBtn = e.target.closest('button[data-approve-task]');
+  if (approveTaskBtn) {
+    const tid = approveTaskBtn.getAttribute('data-approve-task');
+    const card = approveTaskBtn.closest('[data-approval-task]');
+    const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
+    approveTaskBtn.disabled = true;
+    await fetch(`/api/tasks/${encodeURIComponent(tid)}/approval`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'approve', actor: state.agentKey || 'human', note }),
+    });
+    await refreshAll();
+    return;
+  }
+  const rejectTaskBtn = e.target.closest('button[data-reject-task]');
+  if (rejectTaskBtn) {
+    const tid = rejectTaskBtn.getAttribute('data-reject-task');
+    const card = rejectTaskBtn.closest('[data-approval-task], .task-card');
+    const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
+    rejectTaskBtn.disabled = true;
+    await fetch(`/api/tasks/${encodeURIComponent(tid)}/approval`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'reject', actor: state.agentKey || 'human', note }),
+    });
+    await refreshAll();
+    return;
+  }
+  const enterTaskBtn = e.target.closest('[data-enter-task]');
+  if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
+    const targetTaskId = enterTaskBtn.getAttribute('data-enter-task');
+    const targetAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
+    const targetProjId = enterTaskBtn.getAttribute('data-proj-id') || state.projId;
+    pushNavSnapshot();
+    state.viewMode = 'agent';
+    state.historyScope = null;
+    state.sessionStickToBottom = true;
+    state.debugStickToBottom = true;
+    if (targetAgentKey) state.agentKey = targetAgentKey;
+    if (targetProjId) {
+      state.projId = targetProjId;
+      state.expandedProjIds.add(targetProjId);
+    }
+    state.selectedTaskId = targetTaskId;
+    state.openPillTaskId = null;
+    state.debugLocked = false;
+    closePanel();
+    void refreshAll();
+    return;
+  }
   const jumpImplicitBtn = e.target.closest('[data-jump-implicit-runtime]');
   if (jumpImplicitBtn) {
+    pushNavSnapshot();
     const targetTaskId = jumpImplicitBtn.getAttribute('data-jump-implicit-runtime');
     const targetAgentKey = jumpImplicitBtn.getAttribute('data-agent-key');
     let targetProjId = jumpImplicitBtn.getAttribute('data-proj-id') || '';

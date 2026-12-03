@@ -1,3 +1,4 @@
+mod escalation;
 mod intake;
 mod memory;
 mod turn_loop;
@@ -207,6 +208,39 @@ impl KernelRuntime {
                 .or_else(|| effective.agent_key.clone())
                 .or_else(|| effective.creator_id.clone())
                 .or_else(|| Some("gp-mvp:ceo".to_string()));
+        }
+        if effective.pending_approval.is_none()
+            && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
+        {
+            let kind = if effective.status == TaskStatus::Blocked {
+                ha_types::ApprovalKind::Permission
+            } else {
+                ha_types::ApprovalKind::Feedback
+            };
+            let req_by = effective
+                .current_owner
+                .clone()
+                .or_else(|| effective.agent_key.clone())
+                .unwrap_or_else(|| "gp-mvp:ceo".to_string());
+            let (chain, origin, approver, req_human) =
+                self.build_escalation_chain(&effective, &req_by, &kind);
+            let reason = effective
+                .waiting_question
+                .clone()
+                .or_else(|| effective.error.as_ref().map(|e| e.message.clone()))
+                .or_else(|| effective.checkpoint.as_ref().map(|c| c.summary.clone()))
+                .unwrap_or_else(|| "任务受阻或等待反馈，请审批或补充信息".to_string());
+            effective.pending_approval = Some(ha_types::PendingApproval {
+                approval_id: format!("apr-{}", effective.task_id),
+                kind,
+                reason,
+                requested_by: req_by,
+                origin_initiator: origin,
+                current_approver: approver,
+                escalation_chain: chain,
+                requires_human: req_human,
+                created_at: effective.updated_at.clone(),
+            });
         }
         let runtime_status = if is_active {
             AgentRuntimeStatus::Busy
@@ -647,6 +681,87 @@ mod tests {
         assert_eq!(p2_implicit[0].snapshot.task_id, t_other.snapshot.task_id);
         let ceo_all = rt.list_tasks_for_agent(Some("gp-mvp:ceo"));
         assert_eq!(ceo_all.len(), 3);
+
+        // Escalation & Approval lifecycle: CEO-initiated child blocked -> escalates to CEO -> approve succeeds; reject fails & closes
+        let ceo_root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "ceo-root".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some("p2".into()),
+                    creator_id: Some("gp-mvp:ceo".into()),
+                    agent_key: Some("p2:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let blocked = rt
+            .escalate_task_blocked(
+                &ceo_root.snapshot.task_id,
+                ha_types::ApprovalKind::Permission,
+                "需要访问工作区外路径",
+                "p2:implicit",
+            )
+            .unwrap();
+        assert_eq!(blocked.snapshot.status, TaskStatus::Blocked);
+        let ap = blocked.snapshot.pending_approval.as_ref().unwrap();
+        assert_eq!(ap.origin_initiator, "gp-mvp:ceo");
+        assert_eq!(ap.current_approver, "gp-mvp:ceo");
+        assert!(ap.requires_human);
+        assert!(rt
+            .list_pending_approvals_for_agent(Some("gp-mvp:ceo"))
+            .iter()
+            .any(|t| t.snapshot.task_id == ceo_root.snapshot.task_id));
+
+        // Rejecting an approval MUST mark task Failed and Closed
+        let rejected = rt
+            .resolve_task_approval(
+                &ceo_root.snapshot.task_id,
+                "reject",
+                "human",
+                Some("不允许跨目录写入"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.snapshot.status, TaskStatus::Failed);
+        assert_eq!(rejected.snapshot.stage, Some(TaskStage::Closed));
+        assert!(rejected.snapshot.pending_approval.is_none());
+        assert!(rejected.snapshot.active_lease.is_none());
+
+        // Approving a blocked task resumes & succeeds on the same taskId
+        let approve_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "need-approval".into(),
+                    directive: "run [block]".into(),
+                    project_id: Some("p2".into()),
+                    creator_id: Some("p2:explicit".into()),
+                    agent_key: Some("p2:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let _ = rt
+            .escalate_task_blocked(
+                &approve_task.snapshot.task_id,
+                ha_types::ApprovalKind::Permission,
+                "需要执行权限",
+                "p2:implicit",
+            )
+            .unwrap();
+        let approved = rt
+            .resolve_task_approval(
+                &approve_task.snapshot.task_id,
+                "approve",
+                "p2:explicit",
+                Some("同意执行"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(approved.snapshot.status, TaskStatus::Succeeded);
+        assert_eq!(approved.snapshot.task_id, approve_task.snapshot.task_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
