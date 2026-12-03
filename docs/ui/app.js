@@ -501,6 +501,98 @@ function renderFailedBranch(taskId, f) {
   `;
 }
 
+function renderDiffWithLineNumbers(diff) {
+  if (!diff) return '<div class="changes-empty">暂无具体行级变更内容</div>';
+  let oldLine = 1;
+  let newLine = 1;
+  return String(diff).split('\n').map((line) => {
+    const hunkMatch = line.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+    if (hunkMatch) {
+      oldLine = Number(hunkMatch[1]);
+      newLine = Number(hunkMatch[2]);
+      return `<div class="changes-diff-row diff-hunk"><span class="changes-ln">…</span><span class="changes-ln">…</span><span class="changes-code">${esc(line)}</span></div>`;
+    }
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) {
+      return `<div class="changes-diff-row diff-meta"><span class="changes-ln"></span><span class="changes-ln"></span><span class="changes-code">${esc(line)}</span></div>`;
+    }
+    if (line.startsWith('+')) {
+      const ln = newLine++;
+      return `<div class="changes-diff-row diff-add"><span class="changes-ln"></span><span class="changes-ln">${ln}</span><span class="changes-code">${esc(line)}</span></div>`;
+    }
+    if (line.startsWith('-')) {
+      const ln = oldLine++;
+      return `<div class="changes-diff-row diff-del"><span class="changes-ln">${ln}</span><span class="changes-ln"></span><span class="changes-code">${esc(line)}</span></div>`;
+    }
+    const oLn = oldLine++;
+    const nLn = newLine++;
+    return `<div class="changes-diff-row diff-ctx"><span class="changes-ln">${oLn}</span><span class="changes-ln">${nLn}</span><span class="changes-code">${esc(line)}</span></div>`;
+  }).join('');
+}
+
+let activeChangesModalState = null;
+
+function renderChangesModalContent() {
+  const modal = document.getElementById('changes-modal');
+  if (!modal || !activeChangesModalState) return;
+  const { files, selectedPath } = activeChangesModalState;
+  const totalAdd = files.reduce((acc, f) => acc + Number(f.added || 0), 0);
+  const totalDel = files.reduce((acc, f) => acc + Number(f.removed || 0), 0);
+  const selected = files.find((f) => f.path === selectedPath) || files[0];
+  const fileListHtml = files.map((f) => {
+    const isActive = selected && f.path === selected.path;
+    const base = f.path.split('/').pop() || f.path;
+    return `
+      <button type="button" class="changes-file-item ${isActive ? 'active' : ''}" data-select-change-path="${esc(f.path)}" title="${esc(f.path)}">
+        <span class="changes-file-name">${esc(base)}</span>
+        <span class="changes-file-path">${esc(f.path)}</span>
+        <span class="changes-file-stats"><span class="stat-add">+${f.added}</span><span class="stat-del">-${f.removed}</span></span>
+      </button>
+    `;
+  }).join('');
+  modal.innerHTML = `
+    <div class="changes-modal-backdrop" data-close-changes-modal></div>
+    <div class="changes-modal-dialog">
+      <div class="changes-modal-header">
+        <div class="changes-modal-title">
+          <span>文件变更详情</span>
+          <span class="changes-modal-summary">${files.length} 个文件 <span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span>
+        </div>
+        <button type="button" class="subtle-btn" data-close-changes-modal>关闭</button>
+      </div>
+      <div class="changes-modal-body">
+        <div class="changes-file-list">${fileListHtml}</div>
+        <div class="changes-diff-pane">
+          <div class="changes-diff-filehead">
+            <span class="changes-diff-filepath">${esc(selected?.path || '')}</span>
+            <span><span class="stat-add">+${selected?.added ?? 0}</span><span class="stat-del">-${selected?.removed ?? 0}</span></span>
+          </div>
+          <div class="changes-diff-scroll">${renderDiffWithLineNumbers(selected?.diff || '')}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function openChangesModal(files, selectedPath) {
+  const modal = document.getElementById('changes-modal');
+  if (!modal || !Array.isArray(files) || files.length === 0) return;
+  activeChangesModalState = {
+    files,
+    selectedPath: selectedPath && files.some((f) => f.path === selectedPath) ? selectedPath : files[0].path,
+  };
+  renderChangesModalContent();
+  modal.classList.remove('hidden');
+}
+
+function closeChangesModal() {
+  const modal = document.getElementById('changes-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.innerHTML = '';
+  }
+  activeChangesModalState = null;
+}
+
 function renderEditedFilesCard(checkpoints) {
   const map = new Map();
   for (const c of checkpoints) {
@@ -515,20 +607,24 @@ function renderEditedFilesCard(checkpoints) {
   if (map.size === 0) return '';
   let totalAdd = 0;
   let totalDel = 0;
-  const rows = [...map.entries()].map(([path, s]) => {
+  const files = [...map.entries()].map(([path, s]) => {
     totalAdd += s.added;
     totalDel += s.removed;
-    return `<div class="edited-files-row"><span>${esc(path)}</span><span><span class="stat-add">+${s.added}</span><span class="stat-del">-${s.removed}</span></span></div>`;
+    return { path, added: s.added, removed: s.removed, diff: s.diffs.filter(Boolean).join('\n') };
+  });
+  const rows = files.map((f) => {
+    return `<div class="edited-files-row clickable" data-open-change-path="${esc(f.path)}"><span>${esc(f.path)}</span><span><span class="stat-add">+${f.added}</span><span class="stat-del">-${f.removed}</span></span></div>`;
   }).join('');
-  const allDiffs = [...map.values()].flatMap((s) => s.diffs).filter(Boolean).join('\n');
+  const allDiffs = files.map((f) => f.diff).filter(Boolean).join('\n');
   const viewChangesBtn = allDiffs
     ? `<button type="button" class="subtle-btn" data-toggle-changes>View changes</button>`
     : '';
   const diffsBox = allDiffs
     ? `<div class="edited-files-diffs" hidden><div class="diff-block">${renderDiffLines(allDiffs)}</div></div>`
     : '';
+  const payload = encodeURIComponent(JSON.stringify(files));
   return `
-    <div class="edited-files-card">
+    <div class="edited-files-card" data-changes-payload="${payload}">
       <div class="edited-files-head"><span>修改了 ${map.size} 个文件 <span class="stat-add">+${totalAdd}</span><span class="stat-del">-${totalDel}</span></span>${viewChangesBtn}</div>
       ${rows}
       ${diffsBox}
@@ -2023,11 +2119,41 @@ document.addEventListener('click', async (e) => {
     await openPanel('checkpoints', ckptBtn.getAttribute('data-ckpt-task'));
     return;
   }
+  const closeChangesBtn = e.target.closest('[data-close-changes-modal]');
+  if (closeChangesBtn) {
+    closeChangesModal();
+    return;
+  }
+  const selectChangeFileBtn = e.target.closest('button[data-select-change-path]');
+  if (selectChangeFileBtn && activeChangesModalState) {
+    activeChangesModalState.selectedPath = selectChangeFileBtn.getAttribute('data-select-change-path');
+    renderChangesModalContent();
+    return;
+  }
   const toggleChangesBtn = e.target.closest('button[data-toggle-changes]');
   if (toggleChangesBtn) {
     const card = toggleChangesBtn.closest('.edited-files-card');
     const diffsEl = card?.querySelector('.edited-files-diffs');
     if (diffsEl) diffsEl.hidden = !diffsEl.hidden;
+    const raw = card?.getAttribute('data-changes-payload');
+    if (raw) {
+      try {
+        const files = JSON.parse(decodeURIComponent(raw));
+        openChangesModal(files, files[0]?.path);
+      } catch {}
+    }
+    return;
+  }
+  const openChangeRow = e.target.closest('.edited-files-row[data-open-change-path]');
+  if (openChangeRow) {
+    const card = openChangeRow.closest('.edited-files-card');
+    const raw = card?.getAttribute('data-changes-payload');
+    if (raw) {
+      try {
+        const files = JSON.parse(decodeURIComponent(raw));
+        openChangesModal(files, openChangeRow.getAttribute('data-open-change-path'));
+      } catch {}
+    }
     return;
   }
   const removeCkptBtn = e.target.closest('button[data-remove-ckpt-id]');
@@ -2180,5 +2306,11 @@ setInterval(() => {
     void refreshAll();
   }
 }, 2000);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && activeChangesModalState) {
+    closeChangesModal();
+  }
+});
 
 void refreshAll();

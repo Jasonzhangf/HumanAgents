@@ -160,6 +160,10 @@ try {
   assert.ok((await viewChangesBtn.count()) >= 1, 'expected View changes button on .edited-files-card');
   await viewChangesBtn.click();
   await page.waitForFunction(() => !document.querySelector('.edited-files-diffs')?.hidden, { timeout: 5000 });
+  await page.waitForSelector('#changes-modal:not(.hidden) .changes-file-item', { timeout: 5000 });
+  await page.waitForSelector('#changes-modal .changes-diff-row.diff-add', { timeout: 5000 });
+  await page.locator('#changes-modal button[data-close-changes-modal]').click();
+  await page.waitForSelector('#changes-modal.hidden', { state: 'attached', timeout: 5000 });
   await page.waitForSelector('#debug-pane details.debug-fold', { timeout: 5000 });
 
   const domReport = await page.evaluate(() => {
