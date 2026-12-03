@@ -45,6 +45,7 @@ export interface TaskCreateInput {
   readonly initialOwner?: string;
   readonly agentKey?: string;
   readonly workspaceCwd?: string;
+  readonly userMsgSeq?: number;
   readonly participants?: readonly TaskParticipant[];
   readonly requiresCreatorClose?: boolean;
   readonly subagentRole?: TaskSnapshot['subagentRole'];
@@ -91,6 +92,7 @@ export function taskCreateOp(store: JsonlStore, input: TaskCreateInput): TaskSna
     participants: [...participantMap.values()],
     ...(input.agentKey ?? currentOwner ? { agentKey: input.agentKey ?? currentOwner } : {}),
     ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+    ...(typeof input.userMsgSeq === 'number' ? { userMsgSeq: input.userMsgSeq } : {}),
   }));
   return snapshot;
 }

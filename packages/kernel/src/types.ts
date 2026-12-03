@@ -202,6 +202,7 @@ export interface TaskSnapshot {
   readonly modelOverride?: string;
   readonly agentKey?: string;
   readonly workspaceCwd?: string;
+  readonly userMsgSeq?: number;
   readonly autoRecoveryCount?: number;
   readonly status: TaskStatus;
   readonly output: string;
@@ -342,4 +343,8 @@ export interface DebugRequestDiff {
   readonly added: readonly string[];
   readonly removed: readonly string[];
   readonly changed: readonly string[];
+  readonly requestAdded?: readonly string[];
+  readonly requestRemoved?: readonly string[];
+  readonly requestChanged?: readonly string[];
+  readonly responseChanged?: readonly string[];
 }

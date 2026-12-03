@@ -216,6 +216,7 @@ export class JsonlStore {
     let activeNodeId: string | undefined;
     let agentKey: string | undefined;
     let workspaceCwd: string | undefined;
+    let userMsgSeq: number | undefined;
     let projectId: string | undefined;
     let parentTaskId: string | undefined;
     let creatorId: string | undefined;
@@ -261,6 +262,7 @@ export class JsonlStore {
         if (typeof d.directive === 'string') directive = d.directive;
         if (typeof d.agentKey === 'string') agentKey = d.agentKey;
         if (typeof d.workspaceCwd === 'string') workspaceCwd = d.workspaceCwd;
+        if (typeof d.userMsgSeq === 'number') userMsgSeq = d.userMsgSeq;
         if (typeof d.projectId === 'string') projectId = d.projectId;
         if (typeof d.parentTaskId === 'string') parentTaskId = d.parentTaskId;
         if (typeof d.creatorId === 'string') creatorId = d.creatorId;
@@ -487,6 +489,7 @@ export class JsonlStore {
       ...(modelOverride ? { modelOverride } : {}),
       ...(agentKey ? { agentKey } : {}),
       ...(workspaceCwd ? { workspaceCwd } : {}),
+      ...(typeof userMsgSeq === 'number' ? { userMsgSeq } : {}),
       ...(autoRecoveryCount > 0 ? { autoRecoveryCount } : {}),
       status,
       output,

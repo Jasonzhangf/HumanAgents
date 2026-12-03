@@ -1897,3 +1897,99 @@ test('Rust code-intel tools (code.symbols, code.calls, code.value_flow, code.que
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('Debug context API binds 1:1 to clicked userSeq/requestId, isolates Q&A from old task checkpoints, and computes structured Request/Response diff across turns', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ha-debug-bind-'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'ha-debug-bind-ws-'));
+  let server: ReturnType<typeof createKernelHttpServer> | undefined;
+  try {
+    let callNum = 0;
+    const runner = new TaskRunner({
+      dataRoot: root,
+      workspaceRoot: wsDir,
+      endpoints: { default: { protocol: 'anthropic', baseUrl: 'http://127.0.0.1:1', model: 'fake-model' } },
+      async *modelStreamer() {
+        callNum += 1;
+        if (callNum === 1) {
+          yield {
+            type: 'tool_call',
+            call: {
+              callId: 'c-old-end',
+              name: 'turn.end',
+              arguments: { outcome: 'succeeded', purpose: 'Old task', process: 'run', result: 'Old task checkpoint must not leak' },
+            },
+          };
+          yield { type: 'completed', text: '', toolCalls: [] };
+          return;
+        }
+        if (callNum === 2) {
+          const txt = JSON.stringify({ kind: 'answer', answer: 'First QA answer: 2' });
+          yield { type: 'text_delta', delta: txt };
+          yield { type: 'completed', text: txt, toolCalls: [] };
+          return;
+        }
+        const txt = JSON.stringify({ kind: 'answer', answer: 'Second QA answer: 4' });
+        yield { type: 'text_delta', delta: txt };
+        yield { type: 'completed', text: txt, toolCalls: [] };
+      },
+    });
+
+    // Seed an existing task with a checkpoint on gp-mvp:ceo to ensure Q&A binding does not leak it
+    const oldTask = runner.createTask({
+      title: 'Old Task With Checkpoint',
+      directive: 'old directive',
+      projectId: 'gp-mvp',
+      agentKey: 'gp-mvp:ceo',
+    });
+    for (let i = 0; i < 50; i += 1) {
+      if (runner.getTask(oldTask.taskId)?.status === 'succeeded') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(runner.getLatestCheckpoint(oldTask.taskId), 'old task must have a committed checkpoint');
+
+    await runner.receiveExplicitInput('What is 1+1?', { agentKey: 'gp-mvp:ceo' });
+    await runner.receiveExplicitInput('What is 2+2?', { agentKey: 'gp-mvp:ceo' });
+
+    const history = runner.readChatHistory(50, 'gp-mvp:ceo');
+    const userMsgs = history.filter((m) => m.data.role === 'user');
+    const assistantMsgs = history.filter((m) => m.data.role === 'assistant');
+    assert.equal(userMsgs.length, 2);
+    assert.equal(assistantMsgs.length, 2);
+    assert.equal(assistantMsgs[0]!.data.userMsgSeq, userMsgs[0]!.seq);
+    assert.equal(assistantMsgs[1]!.data.userMsgSeq, userMsgs[1]!.seq);
+    assert.ok(typeof assistantMsgs[0]!.data.requestId === 'string');
+
+    server = createKernelHttpServer(runner);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    // Query bound to first Q&A userSeq
+    const r1 = await fetch(`http://127.0.0.1:${port}/api/agents/${encodeURIComponent('gp-mvp:ceo')}/debug-context?userSeq=${userMsgs[0]!.seq}`).then((r) => r.json()) as {
+      selectedIndex: number;
+      binding: { boundType: string; userSeq: number | null; selectedRequestId: string | null };
+      requests: Array<{ data: { requestId?: string; userMsgSeq?: number; request?: unknown; response?: unknown }; diffWithPrev: { requestAdded?: string[]; responseChanged?: string[] } | null }>;
+      view: { checkpoints: unknown[]; liveTurn: unknown[] };
+    };
+    assert.equal(r1.binding.boundType, 'qa_request');
+    assert.equal(r1.binding.userSeq, userMsgs[0]!.seq);
+    assert.equal(r1.requests.length, 3);
+    assert.equal(r1.selectedIndex, 1);
+    assert.equal(r1.view.checkpoints.length, 0, 'Q&A debug view must not leak unrelated old task checkpoints');
+    assert.ok(r1.requests[1]!.data.request);
+    assert.ok(r1.requests[1]!.data.response);
+    assert.equal(r1.requests[0]!.diffWithPrev, null);
+
+    // Query bound to second Q&A userSeq -> selectedIndex=2 with structured Request & Response diff
+    const r2 = await fetch(`http://127.0.0.1:${port}/api/agents/${encodeURIComponent('gp-mvp:ceo')}/debug-context?userSeq=${userMsgs[1]!.seq}`).then((r) => r.json()) as typeof r1;
+    assert.equal(r2.binding.boundType, 'qa_request');
+    assert.equal(r2.selectedIndex, 2);
+    assert.ok(r2.requests[2]!.diffWithPrev, 'second Q&A turn must include diffWithPrev');
+    assert.ok((r2.requests[2]!.diffWithPrev!.requestAdded?.length ?? 0) > 0, 'diff must highlight added request context');
+    assert.ok((r2.requests[2]!.diffWithPrev!.responseChanged?.length ?? 0) > 0, 'diff must highlight response change');
+  } finally {
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

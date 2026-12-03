@@ -37,8 +37,11 @@ const state = {
   pillStickToBottom: true,
   sessionStickToBottom: true,
   debugStickToBottom: true,
+  debugLocked: false,
+  selectedUserSeq: null,
+  selectedRequestId: null,
   debugReqIndex: null,
-  debugShowDiff: false,
+  debugShowDiff: true,
   waitingDrafts: new Map(),
   debug: true,
   activePanel: null,
@@ -281,11 +284,27 @@ function renderMessageHtml(m) {
       </div>`
     : '';
   const taskAttr = m.data?.taskId ? ` data-task-id="${esc(m.data.taskId)}"` : '';
+  const userSeq = role === 'user' && typeof seq === 'number'
+    ? seq
+    : (typeof m.data?.userMsgSeq === 'number' ? m.data.userMsgSeq : null);
+  const seqAttr = typeof seq === 'number' ? ` data-msg-seq="${seq}"` : '';
+  const userSeqAttr = userSeq !== null ? ` data-user-seq="${userSeq}"` : '';
+  const reqIdAttr = typeof m.data?.requestId === 'string' && m.data.requestId
+    ? ` data-request-id="${esc(m.data.requestId)}"`
+    : '';
+  const isBoundMsg = Boolean(
+    state.debugLocked && (
+      (state.selectedRequestId && m.data?.requestId === state.selectedRequestId) ||
+      (state.selectedUserSeq !== null && userSeq === state.selectedUserSeq) ||
+      (state.selectedTaskId && !state.selectedUserSeq && m.data?.taskId === state.selectedTaskId)
+    ),
+  );
+  const focusClass = isBoundMsg ? ' selected-focus' : '';
   const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
   const conclusionBadge = linkedTask
     ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}（${esc(linkedTask.taskId)}）</div>`
     : '';
-  return `<div class="msg ${esc(role)}"${taskAttr}>${conclusionBadge}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  return `<div class="msg ${esc(role)}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 function captureWaitingInputFocus(container) {
@@ -908,13 +927,17 @@ function renderView() {
   const ownTasks = agent
     ? state.tasks.filter((t) => t.agentKey === agent.key || t.currentOwner === agent.key)
     : state.tasks;
-  const focusTask = (state.selectedTaskId ? state.tasks.find((t) => t.taskId === state.selectedTaskId) : null)
-    || ownTasks.find((t) => ['running', 'queued', 'waiting'].includes(t.status))
-    || ownTasks[0];
-  const latestTaskId = focusTask?.taskId;
-  debugSummaryEl.textContent = latestTaskId
-    ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
-    : `Debug · ${agent?.name || '当前会话'} 上下文分层就绪`;
+  const focusTask = state.debugLocked
+    ? (state.selectedTaskId ? state.tasks.find((t) => t.taskId === state.selectedTaskId) : null)
+    : ((state.selectedTaskId ? state.tasks.find((t) => t.taskId === state.selectedTaskId) : null)
+      || ownTasks.find((t) => ['running', 'queued', 'waiting'].includes(t.status))
+      || ownTasks[0]);
+  const latestTaskId = focusTask?.taskId || null;
+  debugSummaryEl.textContent = state.debugLocked
+    ? `Debug · 已锁定${state.selectedUserSeq !== null ? `请求 #${state.selectedUserSeq}` : (latestTaskId ? `任务 ${latestTaskId}` : '当前轮次')}`
+    : (latestTaskId
+      ? `Debug · 当前焦点任务 ${latestTaskId} 上下文分层就绪`
+      : `Debug · ${agent?.name || '当前会话'} 上下文分层就绪`);
   renderChat(agent);
   renderTaskPills();
   const hasRunning = state.tasks.some((t) => t.status === 'running');
@@ -1013,7 +1036,9 @@ async function renderDebugPane(agent, taskId) {
         ev.preventDefault();
         const total = Number(debugPaneEl.dataset.reqTotal || '0');
         if (total <= 0) return;
-        const cur = state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1);
+        const curRaw = Number(debugPaneEl.dataset.reqIdx ?? '-1');
+        const cur = curRaw >= 0 ? curRaw : (state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1));
+        state.debugLocked = true;
         state.debugReqIndex = ev.key === 'ArrowUp' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
         const sel = findCurrentSelection();
         if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
@@ -1021,12 +1046,18 @@ async function renderDebugPane(agent, taskId) {
     });
   }
   const prevDebugScroll = debugPaneEl.scrollTop;
-  const taskObj = taskId ? state.tasks.find((t) => t.taskId === taskId) : null;
+  const effTaskId = state.debugLocked ? state.selectedTaskId : taskId;
+  const taskObj = effTaskId ? state.tasks.find((t) => t.taskId === effTaskId) : null;
   const ctxAgentKey = (taskObj?.agentKey && taskObj.agentKey !== 'user') ? taskObj.agentKey : agent.key;
-  const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
+  const params = new URLSearchParams();
+  if (effTaskId) params.set('taskId', effTaskId);
+  if (state.debugLocked && state.selectedUserSeq !== null) params.set('userSeq', String(state.selectedUserSeq));
+  if (state.debugLocked && state.selectedRequestId) params.set('requestId', state.selectedRequestId);
+  const qs = params.toString() ? `?${params.toString()}` : '';
   const data = await fetch(`/api/agents/${encodeURIComponent(ctxAgentKey)}/debug-context${qs}`).then((r) => r.json()).catch(() => null);
   if (!data?.view) return;
   const { staticSections, checkpoints, failedAttempts, liveTurn, contextBudget } = data.view;
+  const binding = data.binding || null;
   const fmtTokens = (n) => {
     const v = Number(n || 0);
     if (v >= 1000) return `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}K`;
@@ -1035,32 +1066,100 @@ async function renderDebugPane(agent, taskId) {
   const budget = contextBudget || null;
   const reqList = Array.isArray(data.requests) ? data.requests : [];
   debugPaneEl.dataset.reqTotal = String(reqList.length);
+  const serverSelectedIdx = typeof data.selectedIndex === 'number' && data.selectedIndex >= 0
+    ? Math.min(data.selectedIndex, Math.max(0, reqList.length - 1))
+    : reqList.length - 1;
   const reqIdx = reqList.length > 0
-    ? (state.debugReqIndex === null ? reqList.length - 1 : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
+    ? (state.debugReqIndex === null ? serverSelectedIdx : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
     : -1;
+  debugPaneEl.dataset.reqIdx = String(reqIdx);
   const activeReqItem = reqIdx >= 0 ? reqList[reqIdx] : null;
   const activeReqData = activeReqItem?.data || null;
   const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '无请求');
+  const reqPhase = activeReqData?.phase === 'intake' ? '理解/路由' : (activeReqData?.phase === 'execution' ? '执行轮次' : (activeReqData?.phase || '会话'));
   const reqStruct = activeReqData?.request || null;
   const respStruct = activeReqData?.response || null;
   const respUsage = (respStruct && typeof respStruct === 'object' && respStruct.usage) ? respStruct.usage : null;
   const cacheHitRate = (respStruct && typeof respStruct === 'object' && typeof respStruct.cacheHitRate === 'number')
     ? respStruct.cacheHitRate
     : null;
-  const respText = typeof respStruct === 'string'
+  const respToolCalls = (respStruct && typeof respStruct === 'object' && Array.isArray(respStruct.toolCalls)) ? respStruct.toolCalls : [];
+  const respTextOnly = typeof respStruct === 'string'
     ? respStruct
-    : [respStruct?.text || '', ...(Array.isArray(respStruct?.toolCalls) && respStruct.toolCalls.length > 0 ? [`toolCalls: ${JSON.stringify(respStruct.toolCalls, null, 2)}`] : [])].filter(Boolean).join('\n');
+    : (respStruct?.text || respStruct?.summary || '');
+  const reqMessages = (reqStruct && Array.isArray(reqStruct.messages)) ? reqStruct.messages : [];
+  const reqMessagesPreview = reqMessages.length > 0
+    ? reqMessages.map((m, idx) => `[#${idx + 1} ${m.role || 'msg'}] ${String(m.content || (m.toolCalls ? JSON.stringify(m.toolCalls) : '')).slice(0, 600)}`).join('\n\n')
+    : (Array.isArray(activeReqData?.layers)
+      ? activeReqData.layers.map((l) => `[${l.layer || l.role}] ${String(l.content || '').slice(0, 600)}`).join('\n\n')
+      : '暂无发送给模型的消息记录');
+
   const diffObj = activeReqItem?.diffWithPrev || null;
-  const diffHtml = state.debugShowDiff && diffObj
-    ? `<div class="debug-entry">
-        <div><strong>上下文 Diff (${esc(diffObj.prevRequestId)} → ${esc(diffObj.currRequestId)})</strong></div>
-        <div class="diff-block">${[
-          ...(diffObj.added || []).map((l) => `<span class="diff-add">+ ${esc(l)}</span>`),
-          ...(diffObj.removed || []).map((l) => `<span class="diff-del">- ${esc(l)}</span>`),
-          ...(diffObj.changed || []).map((l) => `<span class="diff-ctx">~ ${esc(l)}</span>`),
-        ].join('') || '<span class="diff-ctx">无上下文变化</span>'}</div>
-      </div>`
+  const reqDiffAdded = diffObj?.requestAdded ?? diffObj?.added ?? [];
+  const reqDiffRemoved = diffObj?.requestRemoved ?? diffObj?.removed ?? [];
+  const reqDiffChanged = diffObj?.requestChanged ?? [];
+  const respDiffChanged = diffObj?.responseChanged ?? (diffObj?.changed ?? []).filter((l) => l.startsWith('response'));
+  const totalDiffCount = reqDiffAdded.length + reqDiffRemoved.length + reqDiffChanged.length + respDiffChanged.length;
+  const diffBadge = diffObj
+    ? (totalDiffCount > 0 ? ` (+${reqDiffAdded.length} -${reqDiffRemoved.length} ~${reqDiffChanged.length + respDiffChanged.length})` : ' (无变化)')
     : '';
+  const diffHtml = state.debugShowDiff && reqList.length > 0
+    ? (diffObj
+      ? `<div class="debug-diff-card">
+          <div class="debug-diff-head">
+            <span><strong>轮次 Diff</strong> · <code>${esc(diffObj.prevRequestId)}</code> → <code>${esc(diffObj.currRequestId)}</code></span>
+            <span class="debug-diff-stats">
+              <span class="diff-pill add">+${reqDiffAdded.length}</span>
+              <span class="diff-pill del">-${reqDiffRemoved.length}</span>
+              <span class="diff-pill chg">~${reqDiffChanged.length + respDiffChanged.length}</span>
+            </span>
+          </div>
+          <div class="debug-diff-group">
+            <div class="debug-diff-sub">请求上下文变化（Request Diff）</div>
+            <div class="diff-block debug-diff-lines">${[
+              ...reqDiffAdded.map((l) => `<div class="diff-line add"><span class="diff-sig">+</span><span>${esc(l)}</span></div>`),
+              ...reqDiffRemoved.map((l) => `<div class="diff-line del"><span class="diff-sig">-</span><span>${esc(l)}</span></div>`),
+              ...reqDiffChanged.map((l) => `<div class="diff-line chg"><span class="diff-sig">~</span><span>${esc(l)}</span></div>`),
+            ].join('') || '<div class="diff-line ctx">请求上下文与上一轮一致</div>'}</div>
+          </div>
+          <div class="debug-diff-group">
+            <div class="debug-diff-sub">模型响应变化（Response Diff）</div>
+            <div class="diff-block debug-diff-lines">${[
+              ...respDiffChanged.map((l) => `<div class="diff-line chg"><span class="diff-sig">~</span><span>${esc(l)}</span></div>`),
+            ].join('') || '<div class="diff-line ctx">模型响应与上一轮一致</div>'}</div>
+          </div>
+        </div>`
+      : `<div class="debug-diff-card"><div class="muted">当前为会话首轮（#1），无上一轮可做 Diff 对比</div></div>`)
+    : '';
+
+  const turnStripHtml = reqList.length > 0
+    ? `<div class="debug-turn-strip" role="tablist" aria-label="会话轮次切换">${reqList.map((r, i) => {
+        const rd = r.data || {};
+        const ph = rd.phase === 'intake' ? '理解' : '执行';
+        const dPrev = r.diffWithPrev;
+        const hasDiff = Boolean(dPrev && ((dPrev.added?.length || 0) + (dPrev.removed?.length || 0) + (dPrev.changed?.length || 0) > 0));
+        const tip = [rd.requestId || `#${i + 1}`, rd.taskId ? `任务 ${rd.taskId}` : 'Q&A', rd.userPreview || ''].filter(Boolean).join(' · ');
+        return `<button type="button" class="debug-turn-pill${i === reqIdx ? ' active' : ''}" data-debug-turn-idx="${i}" title="${esc(tip)}">#${i + 1} ${ph}${hasDiff ? '<span class="diff-dot"></span>' : ''}</button>`;
+      }).join('')}</div>`
+    : '';
+
+  const boundSeq = activeReqData?.userMsgSeq ?? binding?.userSeq ?? state.selectedUserSeq;
+  const boundPreview = activeReqData?.userPreview ?? binding?.userPreview ?? '';
+  const boundTask = activeReqData?.taskId ?? binding?.taskId ?? effTaskId;
+  const boundTypeLabel = binding?.boundType === 'qa_request' || (!boundTask && activeReqData?.phase === 'intake')
+    ? '直接问答'
+    : (boundTask ? `任务 ${boundTask}` : '会话最新');
+  const bindBannerHtml = `
+    <div class="debug-bind-banner${state.debugLocked ? ' locked' : ''}">
+      <div class="debug-bind-info">
+        <span class="debug-bind-tag">${state.debugLocked ? '已锁定请求' : '自动跟随'}</span>
+        <span>${boundSeq !== null && boundSeq !== undefined ? `#${boundSeq} · ` : ''}${esc(boundTypeLabel)}</span>
+        ${boundPreview ? `<span class="debug-bind-preview" title="${esc(boundPreview)}">${esc(boundPreview)}</span>` : ''}
+      </div>
+      ${state.debugLocked ? '<button type="button" class="subtle-btn" data-debug-follow-latest="1">跟随最新</button>' : ''}
+    </div>
+  `;
+
   const budgetHtml = budget
     ? `<div class="debug-budget-card">
         <div class="debug-budget-head">
@@ -1123,49 +1222,57 @@ async function renderDebugPane(agent, taskId) {
       <div>${esc(f.summary)}</div>
     </div>
   `).join('');
-  const liveText = liveTurn.length > 0
-    ? liveTurn.map((m) => `[${m.role}] ${m.content}`).join('\n')
-    : '当前轮次尚未产生中间消息';
-  const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${taskId})` : agent.name;
+  const toolCallsHtml = respToolCalls.length > 0
+    ? `<div class="debug-resp-tools">
+        <div class="debug-sub-label">工具调用（${respToolCalls.length}）</div>
+        ${respToolCalls.map((tc) => `<div class="debug-tool-call-item"><code>${esc(tc.name || 'tool')}</code><pre>${esc(typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2))}</pre></div>`).join('')}
+      </div>`
+    : '';
+  const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${effTaskId})` : agent.name;
   debugPaneEl.innerHTML = `
-    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(taskId || '')}">${esc(focusLabel)}</span></div>
-    ${budgetHtml}
+    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(effTaskId || '')}">${esc(focusLabel)}</span></div>
+    ${bindBannerHtml}
     ${reqList.length > 0 ? `
-      <div class="debug-nav-bar" style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;margin-bottom:4px;">
-        <span>请求 ${reqIdx + 1}/${reqList.length} · <code>${esc(reqIdLabel)}</code></span>
-        <span style="display:flex;gap:4px;">
-          <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一条</button>
-          <button type="button" class="subtle-btn" data-debug-nav="next" ${reqIdx >= reqList.length - 1 ? 'disabled' : ''}>↓ 下一条</button>
-          <button type="button" class="subtle-btn" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}</button>
+      <div class="debug-nav-bar">
+        <span>轮次 <strong>${reqIdx + 1}/${reqList.length}</strong> · <code>${esc(reqIdLabel)}</code> · ${esc(reqPhase)}</span>
+        <span class="debug-nav-actions">
+          <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一轮</button>
+          <button type="button" class="subtle-btn" data-debug-nav="next" ${reqIdx >= reqList.length - 1 ? 'disabled' : ''}>↓ 下一轮</button>
+          <button type="button" class="subtle-btn${state.debugShowDiff ? ' active-toggle' : ''}" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}${esc(diffBadge)}</button>
         </span>
       </div>
-      ${reqSummaryHtml}
-    ` : ''}
+      ${turnStripHtml}
+    ` : '<div class="muted">当前会话暂无模型请求记录（发送消息或点击左侧请求后显示）</div>'}
     ${diffHtml}
-    <div class="debug-section-title">固定提示词与工具（默认折叠）</div>
-    <details class="debug-fold"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(staticSections.systemPrompt || '')}</pre></details>
-    <details class="debug-fold"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(staticSections.rolePrompt || '')}</pre></details>
-    <details class="debug-fold"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
-    <details class="debug-fold"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
-    <details class="debug-fold"><summary>工具列表（${(staticSections.tools || []).length}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
-    <div class="debug-section-title">Checkpoints（${checkpoints.length}）${budget ? ` · 共 ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</div>
-    ${ckptHtml}
-    ${failHtml}
-    <div class="debug-section-title">Lifetime / Live Turn${budget ? `（${esc(fmtTokens(budget.liveTurnTokens))} tokens）` : ''}</div>
-    <div class="debug-entry live">
-      <div><strong>当前活动轮次（${liveTurn.length} 条）</strong></div>
-      <pre style="margin:4px 0 0 0;white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:200px;overflow-y:auto;">${esc(liveText)}</pre>
+    <section class="debug-part-card debug-part-req">
+      <div class="debug-part-head"><span>第一部分 · 请求与上下文（Request）</span><span class="muted">${activeReqData?.model ? esc(activeReqData.model) : ''}</span></div>
+      ${budgetHtml}
+      <details class="debug-fold"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.systemPrompt || staticSections.systemPrompt || '')}</pre></details>
+      <details class="debug-fold"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre></details>
+      <details class="debug-fold"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
+      <details class="debug-fold"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
+      <details class="debug-fold"><summary>工具列表（${(reqStruct?.tools?.length ?? staticSections.tools?.length ?? 0)}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
+      <details class="debug-fold"><summary>Checkpoints（${checkpoints.length}）${budget ? ` · ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${ckptHtml}${failHtml}</div></details>
+      <div class="debug-sub-label">Lifetime / Live Turn · 发送给模型的请求消息（${reqMessages.length || liveTurn.length} 条）</div>
+      <pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre>
+      ${activeReqData ? `<div class="reg-tree">${renderRegistryTree(`原始 Request 结构 (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false)}</div>` : ''}
+    </section>
+    <section class="debug-part-card debug-part-resp">
+      <div class="debug-part-head"><span>第二部分 · 模型响应（Response）</span><span class="muted">${esc(reqIdLabel)}</span></div>
+      ${reqSummaryHtml}
       ${activeReqData ? `
-        <div class="reg-tree" style="margin-top:6px;">
-          ${renderRegistryTree(`Request (${activeReqData.phase || 'execution'} · ${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false)}
-          ${renderRegistryTree(`Response (${reqIdLabel})`, respStruct || { text: respText || '（空响应）' }, false)}
-        </div>
-      ` : ''}
-    </div>
+        <div class="debug-sub-label">响应文本输出</div>
+        <pre class="debug-payload-pre">${esc(respTextOnly || '（无文本输出，见下方工具调用）')}</pre>
+        ${toolCallsHtml}
+        <div class="reg-tree">${renderRegistryTree(`原始 Response 结构 (${reqIdLabel})`, respStruct || { text: respTextOnly || '（空响应）' }, false)}</div>
+      ` : '<div class="muted">暂无响应记录</div>'}
+    </section>
   `;
-  debugPaneEl.scrollTop = state.debugStickToBottom ? debugPaneEl.scrollHeight : prevDebugScroll;
-  const livePre = debugPaneEl.querySelector('.debug-entry.live pre');
-  if (livePre) livePre.scrollTop = livePre.scrollHeight;
+  if (!state.debugLocked) {
+    debugPaneEl.scrollTop = state.debugStickToBottom ? debugPaneEl.scrollHeight : prevDebugScroll;
+  } else {
+    debugPaneEl.scrollTop = prevDebugScroll;
+  }
 }
 
 function parseTraceSemantic(entry) {
@@ -1677,11 +1784,36 @@ document.addEventListener('click', async (e) => {
     const dir = debugNavBtn.getAttribute('data-debug-nav');
     const total = Number(debugPaneEl?.dataset.reqTotal || '0');
     if (total > 0) {
-      const cur = state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1);
+      const curRaw = Number(debugPaneEl?.dataset.reqIdx ?? '-1');
+      const cur = curRaw >= 0 ? curRaw : (state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1));
+      state.debugLocked = true;
       state.debugReqIndex = dir === 'prev' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
       const sel = findCurrentSelection();
       if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
     }
+    return;
+  }
+  const debugTurnBtn = e.target.closest('button[data-debug-turn-idx]');
+  if (debugTurnBtn) {
+    const idx = Number(debugTurnBtn.getAttribute('data-debug-turn-idx'));
+    if (!Number.isNaN(idx) && idx >= 0) {
+      state.debugLocked = true;
+      state.debugReqIndex = idx;
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(sel.agent, state.selectedTaskId);
+    }
+    return;
+  }
+  const followLatestBtn = e.target.closest('button[data-debug-follow-latest]');
+  if (followLatestBtn) {
+    state.debugLocked = false;
+    state.selectedUserSeq = null;
+    state.selectedRequestId = null;
+    state.selectedTaskId = null;
+    state.debugReqIndex = null;
+    const sel = findCurrentSelection();
+    renderChat(sel.agent);
+    if (sel.agent) void renderDebugPane(sel.agent, null);
     return;
   }
   const debugDiffBtn = e.target.closest('button[data-debug-diff-toggle]');
@@ -1827,6 +1959,9 @@ document.addEventListener('click', async (e) => {
     if (targetProjId) state.projId = targetProjId;
     state.scopeType = targetScope;
     state.selectedTaskId = targetTaskId;
+    state.debugLocked = false;
+    state.selectedUserSeq = null;
+    state.selectedRequestId = null;
     state.debugReqIndex = null;
     sidebarEl.classList.remove('open');
     closePanel();
@@ -1843,6 +1978,10 @@ document.addEventListener('click', async (e) => {
     state.projId = agentBtn.getAttribute('data-proj-id');
     state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
     state.selectedTaskId = null;
+    state.debugLocked = false;
+    state.selectedUserSeq = null;
+    state.selectedRequestId = null;
+    state.debugReqIndex = null;
     sidebarEl.classList.remove('open');
     void refreshAll();
     return;
@@ -1983,11 +2122,19 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (!e.target.closest('button, a, input, textarea, select, summary, form')) {
-    const focusHolder = e.target.closest('.subtask-row[data-subtask-id], .task-card[data-task-id], .msg[data-task-id]');
-    const clickedTid = focusHolder?.getAttribute('data-subtask-id') || focusHolder?.getAttribute('data-task-id');
-    if (clickedTid) {
-      const clickedTask = state.tasks.find((t) => t.taskId === clickedTid) || state.allTasks.find((t) => t.taskId === clickedTid);
+    const focusHolder = e.target.closest('.subtask-row[data-subtask-id], .task-card[data-task-id], .msg[data-user-seq], .msg[data-msg-seq], .msg[data-task-id]');
+    if (focusHolder) {
+      const clickedTid = focusHolder.getAttribute('data-subtask-id') || focusHolder.getAttribute('data-task-id') || null;
+      const userSeqRaw = focusHolder.getAttribute('data-user-seq');
+      const clickedUserSeq = userSeqRaw !== null && userSeqRaw !== '' && !Number.isNaN(Number(userSeqRaw))
+        ? Number(userSeqRaw)
+        : null;
+      const clickedReqId = focusHolder.getAttribute('data-request-id') || null;
+      const clickedTask = clickedTid
+        ? (state.tasks.find((t) => t.taskId === clickedTid) || state.allTasks.find((t) => t.taskId === clickedTid))
+        : null;
       if (
+        clickedTid &&
         e.target.closest('.task-head') &&
         clickedTask?.agentKey &&
         clickedTask.agentKey.endsWith(':implicit') &&
@@ -2000,16 +2147,24 @@ document.addEventListener('click', async (e) => {
         state.agentKey = clickedTask.agentKey;
         if (targetProjId) state.projId = targetProjId;
         state.selectedTaskId = clickedTid;
+        state.debugLocked = true;
+        state.selectedUserSeq = null;
+        state.selectedRequestId = null;
         state.debugReqIndex = null;
         void refreshAll();
         return;
       }
-      if (clickedTid !== state.selectedTaskId) {
-        state.selectedTaskId = clickedTid;
-        debugSummaryEl.textContent = `Debug · 当前焦点任务 ${clickedTid} 上下文分层就绪`;
-        const { agent } = findCurrentSelection();
-        if (state.debug && agent) void renderDebugPane(agent, clickedTid);
-      }
+      state.debugLocked = true;
+      state.selectedTaskId = clickedTid;
+      state.selectedUserSeq = clickedUserSeq;
+      state.selectedRequestId = clickedReqId;
+      state.debugReqIndex = null;
+      debugSummaryEl.textContent = clickedUserSeq !== null
+        ? `Debug · 已锁定请求 #${clickedUserSeq}${clickedTid ? ` (${clickedTid})` : ''}`
+        : (clickedTid ? `Debug · 已锁定任务 ${clickedTid}` : 'Debug · 已锁定当前请求');
+      const { agent } = findCurrentSelection();
+      renderChat(agent);
+      if (state.debug && agent) void renderDebugPane(agent, clickedTid);
     }
   }
 });

@@ -212,6 +212,23 @@ try {
   await page.waitForSelector('.history-list .task-card', { timeout: 5000 });
   await page.locator('[data-back-to-session]').click();
   await page.waitForSelector('#agent-session:not(.hidden)', { timeout: 5000 });
+
+  // Verify 2-part Debug inspector (Request + Response), click-to-lock, turn nav, and highlighted Diff
+  await page.waitForSelector('#debug-pane .debug-part-req', { timeout: 5000 });
+  await page.waitForSelector('#debug-pane .debug-part-resp', { timeout: 5000 });
+  const firstUserMsg = page.locator('.msg.user[data-user-seq]').first();
+  if ((await firstUserMsg.count()) > 0) {
+    await firstUserMsg.click();
+    await page.waitForSelector('#debug-pane .debug-bind-banner.locked', { timeout: 5000 });
+  }
+  const turnPills = page.locator('#debug-pane .debug-turn-pill');
+  const pillCount = await turnPills.count();
+  assert.ok(pillCount >= 2, `expected >= 2 debug turns in session, got ${pillCount}`);
+  await turnPills.nth(pillCount - 1).click();
+  await page.waitForSelector('#debug-pane .debug-diff-card .diff-line', { timeout: 5000 });
+  const prevBtn = page.locator('#debug-pane button[data-debug-nav="prev"]');
+  await prevBtn.click();
+  await page.waitForSelector('#debug-pane .debug-bind-banner.locked', { timeout: 5000 });
   assert.ok(domReport.failedBranchCount >= 1);
   assert.equal(domReport.hasConclusionBlock, true, 'completed task must render .task-conclusion with 目标/做了什么/结果');
   assert.equal(domReport.hasEditedFilesCard, true, 'completed task must render Codex-style .edited-files-card');

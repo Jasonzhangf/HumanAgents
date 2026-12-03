@@ -219,17 +219,76 @@ export function createKernelHttpServer(runner: TaskRunner, options?: { readonly 
       if (agentDebugCtxMatch && method === 'GET') {
         const key = decodeURIComponent(agentDebugCtxMatch[1]!);
         const taskId = url.searchParams.get('taskId') || undefined;
-        const allRequests = runner.getAgentDebugRequests(key, 30).sort((a, b) => a.ts.localeCompare(b.ts));
-        const filtered = taskId
-          ? allRequests.filter((r) => (r.data as { taskId?: string } | undefined)?.taskId === taskId)
-          : allRequests;
-        const requests = filtered.map((r, i) => ({
+        const userSeqRaw = url.searchParams.get('userSeq');
+        const userSeq =
+          userSeqRaw !== null && userSeqRaw !== '' && !Number.isNaN(Number(userSeqRaw))
+            ? Number(userSeqRaw)
+            : undefined;
+        const requestId = url.searchParams.get('requestId') || undefined;
+        const allRequests = runner
+          .getAgentDebugRequests(key, 60)
+          .sort((a, b) => a.ts.localeCompare(b.ts) || a.seq - b.seq);
+        const requests = allRequests.map((r, i) => ({
           ...r,
-          diffWithPrev: i > 0 ? buildDebugRequestDiff(filtered[i - 1]!, r) : null,
+          diffWithPrev: i > 0 ? buildDebugRequestDiff(allRequests[i - 1]!, r) : null,
         }));
-        const taskLayers = taskId ? runner.getStructuredContext(taskId) : [];
-        const view = runner.getDebugContextView(key, taskId);
-        return json(res, 200, { agentKey: key, taskId: taskId ?? null, requests, taskLayers, view });
+        let selectedIndex = requests.length - 1;
+        if (requestId) {
+          const idx = requests.findIndex((r) => (r.data as { requestId?: string } | undefined)?.requestId === requestId);
+          if (idx >= 0) selectedIndex = idx;
+        } else if (typeof userSeq === 'number') {
+          let matched = -1;
+          for (let i = 0; i < requests.length; i += 1) {
+            if ((requests[i]!.data as { userMsgSeq?: number } | undefined)?.userMsgSeq === userSeq) matched = i;
+          }
+          if (matched >= 0) selectedIndex = matched;
+        } else if (taskId) {
+          let matched = -1;
+          for (let i = 0; i < requests.length; i += 1) {
+            if ((requests[i]!.data as { taskId?: string } | undefined)?.taskId === taskId) matched = i;
+          }
+          if (matched >= 0) selectedIndex = matched;
+        }
+        const selectedReq = selectedIndex >= 0 ? requests[selectedIndex]! : null;
+        const selData = (selectedReq?.data ?? {}) as {
+          requestId?: string;
+          taskId?: string;
+          userMsgSeq?: number;
+          userPreview?: string;
+          phase?: string;
+        };
+        const effTaskId = taskId ?? (typeof selData.taskId === 'string' && selData.taskId ? selData.taskId : undefined);
+        const effUserSeq = typeof userSeq === 'number' ? userSeq : (typeof selData.userMsgSeq === 'number' ? selData.userMsgSeq : null);
+        const effRequestId = typeof selData.requestId === 'string' ? selData.requestId : (requestId ?? null);
+        const boundType: 'qa_request' | 'task' | 'session' = effTaskId
+          ? 'task'
+          : (typeof userSeq === 'number' || Boolean(requestId) || selData.phase === 'intake' ? 'qa_request' : 'session');
+        const taskLayers = effTaskId ? runner.getStructuredContext(effTaskId) : [];
+        const view = runner.getDebugContextView(key, {
+          taskId: effTaskId,
+          isolateQa: boundType === 'qa_request',
+        });
+        const binding = {
+          boundType,
+          agentKey: key,
+          taskId: effTaskId ?? null,
+          userSeq: effUserSeq,
+          userPreview: typeof selData.userPreview === 'string' ? selData.userPreview : null,
+          selectedRequestId: effRequestId,
+          selectedIndex,
+          totalRequests: requests.length,
+        };
+        return json(res, 200, {
+          agentKey: key,
+          taskId: effTaskId ?? null,
+          userSeq: effUserSeq,
+          requestId: effRequestId,
+          selectedIndex,
+          binding,
+          requests,
+          taskLayers,
+          view,
+        });
       }
       if (path === '/api/auth/session' && method === 'GET') {
         return json(res, 200, { authenticated: true, local: true });

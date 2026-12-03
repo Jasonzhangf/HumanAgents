@@ -89,31 +89,88 @@ export function buildDebugRequestDiff(prevEntry: JournalEntry, currEntry: Journa
   const cData = (currEntry?.data ?? {}) as Record<string, unknown>;
   const prevReqId = String(pData.requestId ?? `seq-${prevEntry?.seq ?? 0}`);
   const currReqId = String(cData.requestId ?? `seq-${currEntry?.seq ?? 0}`);
-  const toLines = (d: Record<string, unknown>): string[] => {
-    const reqObj = d.request as { messages?: readonly { role?: string; content?: string }[] } | undefined;
+  const toMessageLines = (d: Record<string, unknown>): string[] => {
+    const reqObj = d.request as { messages?: readonly { role?: string; content?: string; toolCalls?: unknown[] }[] } | undefined;
     if (reqObj && Array.isArray(reqObj.messages)) {
-      return reqObj.messages.map((m, i) => `[#${i + 1} ${String(m.role ?? '')}] ${String(m.content ?? '').slice(0, 200)}`);
+      return reqObj.messages.map((m, i) => {
+        const tc = Array.isArray(m.toolCalls) && m.toolCalls.length > 0 ? ` [toolCalls:${m.toolCalls.length}]` : '';
+        return `[#${i + 1} ${String(m.role ?? '')}] ${String(m.content ?? '').slice(0, 240)}${tc}`;
+      });
     }
     const layers = Array.isArray(d.layers) ? (d.layers as Array<{ order?: number; role?: string; content?: string }>) : [];
-    return layers.map((l, i) => `[#${l.order ?? i + 1} ${String(l.role ?? '')}] ${String(l.content ?? '').slice(0, 200)}`);
+    return layers.map((l, i) => `[#${l.order ?? i + 1} ${String(l.role ?? '')}] ${String(l.content ?? '').slice(0, 240)}`);
   };
-  const prevLines = toLines(pData);
-  const currLines = toLines(cData);
+  const prevLines = toMessageLines(pData);
+  const currLines = toMessageLines(cData);
   const prevSet = new Set(prevLines);
   const currSet = new Set(currLines);
-  const added = currLines.filter((l) => !prevSet.has(l));
-  const removed = prevLines.filter((l) => !currSet.has(l));
-  const changed: string[] = [];
-  const pResp = typeof (pData.response as { text?: unknown } | undefined)?.text === 'string'
-    ? String((pData.response as { text: string }).text)
-    : String(pData.response ?? '');
-  const cResp = typeof (cData.response as { text?: unknown } | undefined)?.text === 'string'
-    ? String((cData.response as { text: string }).text)
-    : String(cData.response ?? '');
-  if (pResp !== cResp) {
-    changed.push(`response: ${pResp.slice(0, 80)} -> ${cResp.slice(0, 80)}`);
+  const requestAdded = currLines.filter((l) => !prevSet.has(l));
+  const requestRemoved = prevLines.filter((l) => !currSet.has(l));
+  const requestChanged: string[] = [];
+
+  const pReq = (pData.request ?? {}) as {
+    systemPrompt?: string;
+    tools?: readonly { name?: string }[];
+    checkpoints?: readonly { checkpointId?: string }[];
+  };
+  const cReq = (cData.request ?? {}) as {
+    systemPrompt?: string;
+    tools?: readonly { name?: string }[];
+    checkpoints?: readonly { checkpointId?: string }[];
+  };
+  if (typeof pReq.systemPrompt === 'string' && typeof cReq.systemPrompt === 'string' && pReq.systemPrompt !== cReq.systemPrompt) {
+    requestChanged.push(`systemPrompt: ${pReq.systemPrompt.length} chars -> ${cReq.systemPrompt.length} chars`);
   }
-  return { prevRequestId: prevReqId, currRequestId: currReqId, added, removed, changed };
+  const pToolNames = new Set((pReq.tools ?? []).map((t) => String(t.name ?? '')).filter(Boolean));
+  const cToolNames = new Set((cReq.tools ?? []).map((t) => String(t.name ?? '')).filter(Boolean));
+  for (const t of cToolNames) {
+    if (!pToolNames.has(t)) requestAdded.push(`[tool] ${t}`);
+  }
+  for (const t of pToolNames) {
+    if (!cToolNames.has(t)) requestRemoved.push(`[tool] ${t}`);
+  }
+  const pCkpts = new Set((pReq.checkpoints ?? []).map((c) => String(c.checkpointId ?? '')).filter(Boolean));
+  const cCkpts = new Set((cReq.checkpoints ?? []).map((c) => String(c.checkpointId ?? '')).filter(Boolean));
+  for (const c of cCkpts) {
+    if (!pCkpts.has(c)) requestAdded.push(`[checkpoint] ${c}`);
+  }
+  for (const c of pCkpts) {
+    if (!cCkpts.has(c)) requestRemoved.push(`[checkpoint] ${c}`);
+  }
+
+  const responseChanged: string[] = [];
+  const pRespObj = (pData.response && typeof pData.response === 'object' ? pData.response : null) as
+    | { text?: unknown; toolCalls?: readonly { name?: string }[] }
+    | null;
+  const cRespObj = (cData.response && typeof cData.response === 'object' ? cData.response : null) as
+    | { text?: unknown; toolCalls?: readonly { name?: string }[] }
+    | null;
+  const pResp = typeof pRespObj?.text === 'string' ? pRespObj.text : String(pData.response ?? '');
+  const cResp = typeof cRespObj?.text === 'string' ? cRespObj.text : String(cData.response ?? '');
+  if (pResp !== cResp) {
+    responseChanged.push(`text: ${pResp.slice(0, 120) || '（空）'} -> ${cResp.slice(0, 120) || '（空）'}`);
+  }
+  const pCalls = (pRespObj?.toolCalls ?? []).map((tc) => String(tc.name ?? '')).filter(Boolean).join(', ');
+  const cCalls = (cRespObj?.toolCalls ?? []).map((tc) => String(tc.name ?? '')).filter(Boolean).join(', ');
+  if (pCalls !== cCalls) {
+    responseChanged.push(`toolCalls: [${pCalls || '无'}] -> [${cCalls || '无'}]`);
+  }
+
+  const changed = [
+    ...requestChanged,
+    ...responseChanged.map((r) => `response.${r}`),
+  ];
+  return {
+    prevRequestId: prevReqId,
+    currRequestId: currReqId,
+    added: requestAdded,
+    removed: requestRemoved,
+    changed,
+    requestAdded,
+    requestRemoved,
+    requestChanged,
+    responseChanged,
+  };
 }
 
 export type TaskListener = (entry: JournalEntry) => void;
@@ -540,7 +597,10 @@ export class TaskRunner {
     }));
   }
 
-  getDebugContextView(agentKey: string, taskId?: string): {
+  getDebugContextView(
+    agentKey: string,
+    taskOrOpts?: string | { readonly taskId?: string; readonly isolateQa?: boolean },
+  ): {
     readonly persistent: {
       readonly systemPrompt: string;
       readonly contractSummary: string;
@@ -603,12 +663,16 @@ export class TaskRunner {
       readonly liveTurnTokens: number;
     };
   } {
+    const taskId = typeof taskOrOpts === 'string' ? taskOrOpts : taskOrOpts?.taskId;
+    const isolateQa = typeof taskOrOpts === 'object' && Boolean(taskOrOpts?.isolateQa);
     const found = this.workspaces.findAgent(agentKey);
     const role = found?.agent.role ?? 'explicit';
     const candidateTasks = this.listTasks(found?.project.id).filter(
       (t) => t.agentKey === agentKey || t.currentOwner === agentKey,
     );
-    const snap = (taskId ? this.tasks.get(taskId) : undefined) ?? candidateTasks[0];
+    const snap = isolateQa && !taskId
+      ? undefined
+      : ((taskId ? this.tasks.get(taskId) : undefined) ?? candidateTasks[0]);
     const sysPrompt = composeAgentSystemPrompt(role, 'execution', this.buildSessionCheckpointSummary(agentKey, snap?.taskId));
     const roleCfg = ROLE_CONFIG_TABLE.execution;
     const allowedTools = found?.agent.allowedTools ?? roleCfg.allowedTools;
@@ -987,7 +1051,9 @@ export class TaskRunner {
       };
     }
 
-    this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
+    const userEntry = this.appendChat('user', text, options?.taskId ? { taskId: options.taskId } : undefined, agentKey);
+    const userMsgSeq = userEntry.seq;
+    const userPreview = text.replace(/\s+/g, ' ').trim().slice(0, 80);
 
     // Direct follow-up conversation inside a specific Implicit Runtime (1 runtime = 1 task, append to same taskId).
     if (agentKey && agentKey.endsWith(':implicit') && options?.taskId) {
@@ -1100,6 +1166,7 @@ export class TaskRunner {
       ...(localAgentsDoc ? { localAgentsMd: localAgentsDoc.content } : {}),
     };
 
+    let intakeRequestId: string | undefined;
     const decision = await runWithRetry(
       async () => {
         this.markAgentBusy(agentKey);
@@ -1123,6 +1190,7 @@ export class TaskRunner {
           });
           const actualSysPrompt = intakeMeta?.systemPrompt ?? intakePrompt;
           const reqMeta = this.nextDebugRequestId(agentKey);
+          intakeRequestId = reqMeta.requestId;
           const layers = [
             { order: 1, layer: '系统与会话检查点提示词', role: 'system', content: actualSysPrompt },
             { order: 2, layer: '近期会话历史', role: 'history', content: historyMessages.map((m) => `${m.role}: ${m.content}`).join('\n') || '（无历史）' },
@@ -1133,6 +1201,9 @@ export class TaskRunner {
             agentSeq: reqMeta.agentSeq,
             agentKey: agentKey ?? null,
             phase: 'intake',
+            userMsgSeq,
+            userPreview,
+            ...(options?.taskId ? { taskId: options.taskId } : {}),
             model: endpoint.model,
             protocol: endpoint.protocol,
             layers,
@@ -1324,6 +1395,7 @@ export class TaskRunner {
         initialOwner: execAgentKey ?? creatorId,
         agentKey: execAgentKey,
         workspaceCwd: execWorkspaceCwd,
+        userMsgSeq,
         requiresCreatorClose: Boolean(execAgentKey && execAgentKey !== creatorId),
         autoDispatch: false,
       });
@@ -1347,7 +1419,7 @@ export class TaskRunner {
       this.appendChat(
         'system',
         `已建档任务合同 ${contract.contractId} 并原子绑定负责人至${targetLabel}执行：${task.title}${queuedNote}`,
-        { taskId: task.taskId, contractId: contract.contractId },
+        { taskId: task.taskId, contractId: contract.contractId, userMsgSeq, ...(intakeRequestId ? { requestId: intakeRequestId } : {}) },
         agentKey,
       );
       return { interactionId, decision: effectiveDecision, task };
@@ -1376,13 +1448,13 @@ export class TaskRunner {
       };
       this.transitionToWaitingUser(created.taskId, pendingAsk, creatorId);
       const task = this.getTask(created.taskId)!;
-      this.appendChat('assistant', effectiveDecision.question, { taskId: task.taskId, pendingAsk }, agentKey);
+      this.appendChat('assistant', effectiveDecision.question, { taskId: task.taskId, pendingAsk, userMsgSeq, ...(intakeRequestId ? { requestId: intakeRequestId } : {}) }, agentKey);
       return { interactionId, decision: effectiveDecision, task };
     }
 
     const replyText = effectiveDecision.kind === 'answer' ? effectiveDecision.answer : '';
     this.setExplicitState(agentKey, 'REPORTING');
-    this.appendChat('assistant', replyText, undefined, agentKey);
+    this.appendChat('assistant', replyText, { userMsgSeq, ...(intakeRequestId ? { requestId: intakeRequestId } : {}) }, agentKey);
     this.setExplicitState(agentKey, 'IDLE_LISTENING');
     return { interactionId, decision };
   }
@@ -1598,6 +1670,7 @@ export class TaskRunner {
     readonly initialOwner?: string;
     readonly agentKey?: string;
     readonly workspaceCwd?: string;
+    readonly userMsgSeq?: number;
     readonly requiresCreatorClose?: boolean;
     readonly subagentRole?: TaskSnapshot['subagentRole'];
     readonly providerId?: string;
@@ -1617,6 +1690,7 @@ export class TaskRunner {
       initialOwner: input.initialOwner ?? input.agentKey,
       agentKey: input.agentKey ?? input.initialOwner,
       workspaceCwd: input.workspaceCwd ?? agentInfo?.project.cwd,
+      userMsgSeq: input.userMsgSeq,
       requiresCreatorClose: input.requiresCreatorClose,
       subagentRole: input.subagentRole,
       providerId: input.providerId,
@@ -3200,6 +3274,8 @@ export class TaskRunner {
       agentKey: snapAgentKey ?? null,
       phase: 'execution',
       taskId: ctx.taskId,
+      ...(typeof snapForDebug?.userMsgSeq === 'number' ? { userMsgSeq: snapForDebug.userMsgSeq } : {}),
+      ...(snapForDebug?.title ? { userPreview: snapForDebug.title } : {}),
       model: req.endpoint.model,
       protocol: req.endpoint.protocol,
       layers: reqLayers,
