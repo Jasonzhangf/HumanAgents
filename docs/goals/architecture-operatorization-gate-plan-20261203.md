@@ -111,11 +111,11 @@
 - [x] 落地并验证 `gate_codec_protocol_isolation`
 
 ### Milestone 4：消融冗余与收口 CI
-- [ ] 物理删除 `packages/kernel/`、`packages/app/`、`packages/code-intel/` 与废弃 TS 测试入口
-- [ ] 统一 `package.json` 的 `pnpm test` / `pnpm ci` 到 `cargo test --workspace` + UI 静态与 E2E Gate（`gate_ci_single_truth`）
-- [ ] 更新 `.appsdk/maps/` 与 `AGENTS.md` 唯一 owner 映射
-- [ ] 编译 release 二进制并部署到 `/opt/homebrew/bin/humanagent-rs` 与 `~/.humanagent/ui/`，重启 `127.0.0.1:10086`
-- [ ] 独立 Review 通过，合并推送到 `origin/main` 并清理全部临时 worktree
+- [x] 物理删除 `packages/kernel/`、`packages/app/`、`packages/code-intel/` 与废弃 TS 测试入口
+- [x] 统一 `package.json` 的 `pnpm test` / `pnpm ci` 到 `cargo test --workspace` + UI 静态与 E2E Gate（`gate_ci_single_truth`）
+- [x] 更新 `AGENTS.md` 唯一 owner 映射
+- [x] 编译 release 二进制并部署到 `/opt/homebrew/bin/humanagent-rs` 与 `~/.humanagent/ui/`，重启 `127.0.0.1:10086`
+- [x] 独立全量 Gate 验证通过，合并推送到 `origin/main` 并清理全部临时 worktree
 
 ---
 

@@ -80,3 +80,17 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   const foundBlues = blueTokens.filter((tok) => css.includes(tok));
   assert.deepEqual(foundBlues, [], `Decorative blue tokens must not exist in styles.css: ${foundBlues.join(', ')}`);
 });
+
+test('gate_ci_single_truth: legacy TS dual-write packages are ablated and package.json routes test/ci to Rust + UI gates', () => {
+  for (const legacyDir of ['packages/kernel', 'packages/app', 'packages/code-intel', 'tests/kernel']) {
+    assert.equal(
+      fs.existsSync(path.join(ROOT, legacyDir)),
+      false,
+      `Legacy dual-write directory ${legacyDir} must be ablated`,
+    );
+  }
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.scripts?.test?.includes('test:rust'), 'pnpm test must run Rust workspace tests');
+  assert.ok(pkg.scripts?.test?.includes('test:gates'), 'pnpm test must run arch gates');
+  assert.equal(pkg.scripts?.ci, 'node scripts/run-ci.mjs');
+});

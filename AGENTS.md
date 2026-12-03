@@ -4,26 +4,18 @@
 
 HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指令、执行轮次、操作、checkpoint、错误策略和恢复责任；DSH 只是可替换的执行后端。
 
-当前项目处于 `MVP-IMPLEMENTATION`：用户已批准 MVP；生产推理与运行时内核已切换为原生 Rust 工作区 `crates/ha-*`（`humanagent-rs`），`docs/ui/` 保留为纯前端呈现层，`packages/` 保留为历史过渡兼容层与 TS 契约回归基线。DSH 仍只是可替换执行后端；MVP 不接 DSH provider。
+当前项目处于 `MVP-IMPLEMENTATION`：用户已批准 MVP；生产推理与运行时内核为原生 Rust 工作区 `crates/ha-*`（`humanagent-rs`），`docs/ui/` 为分层原生 ES Module 前端呈现层（`api/`、`state/`、`operators/`、`components/`、`views/`），历史 TS 双写冗余包已物理消融。DSH 仍只是可替换执行后端；MVP 不接 DSH provider。
 
 ## 唯一 owner
 
-- Rust 原生运行时唯一真源（`crates/`）：领域类型与错误契约（含 `TASK_CLOSE_FORBIDDEN`）在 `crates/ha-types`；配置解析与角色工具白名单在 `crates/ha-config`；权威 Organ Journal 与分层 Checkpoint 索引在 `crates/ha-store`；代码智能检索在 `crates/ha-code-intel`；任务/工具/审批/重试/Checkpoint 算子在 `crates/ha-operators`；核心状态机、DAG 并发调度、逐层受阻上报与审批流在 `crates/ha-runtime`；HTTP/SSE 入口与 WebUI 静态托管在 `crates/ha-server`（二进制 `humanagent-rs`）。
-- 以下 `packages/` 映射为历史 TS 过渡兼容层与回归对照基线：
-- 高层领域状态、生命周期、错误策略、steer 和恢复：`packages/core`。
-- Brain/需求队列规则和健康状态分类：`packages/core`；显式输入整理、隐式分类/准入和 Pipeline 编排：`packages/runtime`。
-- 调度、checkpoint 编排、窗口装配和恢复流程：`packages/runtime`。
-- Organ 基础功能探针执行：`packages/runtime`；具体外部能力探针：对应 adapter；健康快照不是控制真源。
-- 权威历史：`packages/adapters/jsonl` 实现的 Organ Journal。
-- 历史查询：`packages/adapters/sqlite` 的可重建 Index；Index 不是状态真源。
-- 不可变大对象和工具输出：`packages/adapters/filesystem`。
-- Provider binding、协议 codec、readiness 和外部 Provider stop/settle 映射：`packages/adapters/provider`；`cc`/`cc-sol` 的 Responses 与 `goaichat` 的 Anthropic 必须保持独立协议实现。
-- DSH 会话、模型、工具执行和取消映射：`packages/adapters/dsh`；不得把 DSH 类型上提为领域类型。
-- 进程、文件、远端等副作用：`packages/adapters/operations`。
-- internal/user/project 配置解析、校验、编译和 control-root/project 路径派生：`packages/config`；不得让 UI 或 adapter 各自解析 TOML。
-- UI 领域 view model、投影和产品壳：`packages/ui`；UI 不直接读取 Journal/DSH Session，也不拥有运行时状态。
-- 组装入口：`packages/app`。
-- Task 输入输出契约和节点观测 projection：`packages/contracts` / `packages/ui/projection`；Dashboard/Task Detail、Organ Console 和 Pipeline Observation 的产品界面：`packages/ui`。
+- 领域类型、身份常量、状态生命周期与错误契约：`crates/ha-types`。
+- 配置解析、外部化角色 Prompt 模板与工具白名单：`crates/ha-config`（`prompts/*.md`）。
+- 权威 Organ Journal（JSONL）与分层 Checkpoint 索引：`crates/ha-store`。
+- 代码智能检索算子：`crates/ha-code-intel`。
+- 纯算子层（`checkpoint_op`、`context_op`、`projection_op`、`intake_op`、`retry_op`、`task_ops`、`tool_ops`、`codec_responses`、`codec_anthropic`）：`crates/ha-operators`；Responses 与 Anthropic 保持独立协议实现。
+- 运行时核心状态机与编排骨架（`turn_loop`、`kernel_tool_dispatch`、`escalation`、`intake`、`memory`、`task_archive`、`checkpoint_mgmt`、`workspace`）：`crates/ha-runtime`。
+- HTTP/SSE 入口与静态前端资源托管：`crates/ha-server`（二进制 `humanagent-rs`）。
+- 前端呈现与交互（仅消费后端 API 投影，无直接推理逻辑）：`docs/ui/`（部署运行时目录 `~/.humanagent/ui/`）。
 
 ## 硬约束
 
