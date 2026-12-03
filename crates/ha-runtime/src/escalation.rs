@@ -35,8 +35,8 @@ impl KernelRuntime {
             if let Some(c) = candidate {
                 let c = c.trim();
                 if !c.is_empty() && c != "user" {
-                    if let Some(proj) = c.strip_suffix(":implicit") {
-                        return format!("{proj}:explicit");
+                    if ha_types::ConsoleAgentRole::from_agent_key(c) == ha_types::ConsoleAgentRole::Implicit {
+                        return ha_types::sibling_agent_key(c, ha_types::ConsoleAgentRole::Explicit);
                     }
                     return c.to_string();
                 }
@@ -64,8 +64,8 @@ impl KernelRuntime {
         };
 
         push_uniq(requested_by.to_string());
-        if let Some(proj) = requested_by.strip_suffix(":implicit") {
-            push_uniq(format!("{proj}:explicit"));
+        if ha_types::ConsoleAgentRole::from_agent_key(requested_by) == ha_types::ConsoleAgentRole::Implicit {
+            push_uniq(ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit));
         } else if let Some(proj) = snap.project_id.as_deref() {
             if !is_global_project(proj) {
                 push_uniq(format!("{proj}:explicit"));
@@ -434,8 +434,8 @@ impl KernelRuntime {
     pub fn list_pending_approvals_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
         let all = self.list_tasks(None);
         let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
-        let is_ceo = key.ends_with(":ceo");
-        let proj_prefix = key.split(':').next().unwrap_or("");
+        let is_ceo = ha_types::is_ceo_agent(key);
+        let proj_prefix = ha_types::project_id_from_agent_key(key);
         all.into_iter()
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
             .filter(|t| {
@@ -450,7 +450,9 @@ impl KernelRuntime {
                         return true;
                     }
                 }
-                if key.ends_with(":explicit") && !proj_prefix.is_empty() {
+                if ha_types::ConsoleAgentRole::from_agent_key(key) == ha_types::ConsoleAgentRole::Explicit
+                    && !proj_prefix.is_empty()
+                {
                     return self.task_belongs_to_project(&t.snapshot, proj_prefix);
                 }
                 t.snapshot.agent_key.as_deref() == Some(key)

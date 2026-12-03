@@ -1,6 +1,6 @@
-use ha_store::JsonlStore;
 use ha_types::{
-    ImageAttachment, KernelError, SubagentRole, TaskAuthorityRole, TaskSnapshot, TaskStage,
+    is_ceo_agent, ImageAttachment, JournalSink, KernelError, SubagentRole, TaskAuthorityRole,
+    TaskSnapshot, TaskStage,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub fn can_actor_close_task(
     if snap.manager_id.as_deref() == Some(caller_id) {
         return true;
     }
-    if matches!(caller_id, "admin" | "project_creator" | "manager") || caller_id.ends_with(":ceo") {
+    if matches!(caller_id, "admin" | "project_creator" | "manager") || is_ceo_agent(caller_id) {
         return true;
     }
     if caller_roles.iter().any(|r| {
@@ -69,7 +69,7 @@ pub struct TaskCreateInput {
     pub images: Vec<ImageAttachment>,
 }
 
-pub fn task_create_op(store: &JsonlStore, input: TaskCreateInput) -> Result<TaskSnapshot, KernelError> {
+pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result<TaskSnapshot, KernelError> {
     let task_id = input
         .task_id
         .unwrap_or_else(|| format!("task-{}", &Uuid::new_v4().simple().to_string()[..8]));
@@ -86,7 +86,7 @@ pub fn task_create_op(store: &JsonlStore, input: TaskCreateInput) -> Result<Task
         .or_else(|| input.project_id.as_ref().map(|p| format!("{p}:explicit")));
     let requires_creator_close = creator_id != current_owner;
 
-    let (_, snap) = store.cas_task_transition(&task_id, 0, "task.created", |_, _| {
+    let (_, snap) = store.cas_task_transition_box(&task_id, 0, "task.created", Box::new(move |_, _| {
         let mut m = BTreeMap::new();
         m.insert("title".into(), Value::String(input.title.clone()));
         m.insert("directive".into(), Value::String(input.directive.clone()));
@@ -131,12 +131,12 @@ pub fn task_create_op(store: &JsonlStore, input: TaskCreateInput) -> Result<Task
             m.insert("workspaceCwd".into(), Value::String(v.clone()));
         }
         m
-    })?;
+    }))?;
     Ok(snap)
 }
 
 pub fn task_acquire_lease_op(
-    store: &JsonlStore,
+    store: &dyn JournalSink,
     task_id: &str,
     holder: &str,
     expected_epoch: u64,
@@ -144,18 +144,19 @@ pub fn task_acquire_lease_op(
 ) -> Result<TaskSnapshot, KernelError> {
     let kind = if recovered { "task.lease_recovered" } else { "task.lease_acquired" };
     let run_id = format!("run-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let (_, snap) = store.cas_task_transition(task_id, expected_epoch, kind, |_, _| {
+    let holder_s = holder.to_string();
+    let (_, snap) = store.cas_task_transition_box(task_id, expected_epoch, kind, Box::new(move |_, _| {
         let mut m = BTreeMap::new();
         m.insert("runId".into(), Value::String(run_id));
-        m.insert("holder".into(), Value::String(holder.to_string()));
+        m.insert("holder".into(), Value::String(holder_s));
         m.insert("pid".into(), Value::from(std::process::id()));
         m
-    })?;
+    }))?;
     Ok(snap)
 }
 
 pub fn task_handoff_op(
-    store: &JsonlStore,
+    store: &dyn JournalSink,
     task_id: &str,
     from_actor_id: &str,
     to_owner: &str,
@@ -165,25 +166,29 @@ pub fn task_handoff_op(
     progress_note: Option<&str>,
 ) -> Result<TaskSnapshot, KernelError> {
     let stage_val = serde_json::to_value(stage)?;
-    let (_, snap) = store.cas_task_transition(task_id, expected_epoch, "task.handoff", |_, _| {
+    let from_s = from_actor_id.to_string();
+    let to_s = to_owner.to_string();
+    let reason_s = reason.map(ToString::to_string);
+    let note_s = progress_note.map(ToString::to_string);
+    let (_, snap) = store.cas_task_transition_box(task_id, expected_epoch, "task.handoff", Box::new(move |_, _| {
         let mut m = BTreeMap::new();
-        m.insert("fromOwner".into(), Value::String(from_actor_id.to_string()));
-        m.insert("byActorId".into(), Value::String(from_actor_id.to_string()));
-        m.insert("toOwner".into(), Value::String(to_owner.to_string()));
+        m.insert("fromOwner".into(), Value::String(from_s.clone()));
+        m.insert("byActorId".into(), Value::String(from_s));
+        m.insert("toOwner".into(), Value::String(to_s));
         m.insert("stage".into(), stage_val);
-        if let Some(r) = reason {
-            m.insert("reason".into(), Value::String(r.to_string()));
+        if let Some(r) = reason_s {
+            m.insert("reason".into(), Value::String(r));
         }
-        if let Some(n) = progress_note {
-            m.insert("progressNote".into(), Value::String(n.to_string()));
+        if let Some(n) = note_s {
+            m.insert("progressNote".into(), Value::String(n));
         }
         m
-    })?;
+    }))?;
     Ok(snap)
 }
 
 pub fn task_close_op(
-    store: &JsonlStore,
+    store: &dyn JournalSink,
     task_id: &str,
     caller_id: &str,
     caller_roles: &[TaskAuthorityRole],
@@ -199,21 +204,25 @@ pub fn task_close_op(
             caller_id: caller_id.to_string(),
         });
     }
-    let (_, snap) = store.cas_task_transition(task_id, existing.owner_epoch, "task.closed", |_, _| {
+    let caller_s = caller_id.to_string();
+    let outcome_s = outcome.to_string();
+    let summary_s = summary.map(ToString::to_string);
+    let (_, snap) = store.cas_task_transition_box(task_id, existing.owner_epoch, "task.closed", Box::new(move |_, _| {
         let mut m = BTreeMap::new();
-        m.insert("closedBy".into(), Value::String(caller_id.to_string()));
-        m.insert("outcome".into(), Value::String(outcome.to_string()));
-        if let Some(s) = summary {
-            m.insert("summary".into(), Value::String(s.to_string()));
+        m.insert("closedBy".into(), Value::String(caller_s));
+        m.insert("outcome".into(), Value::String(outcome_s));
+        if let Some(s) = summary_s {
+            m.insert("summary".into(), Value::String(s));
         }
         m
-    })?;
+    }))?;
     Ok(snap)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_store::JsonlStore;
 
     #[test]
     fn enforces_three_tier_close_authority_and_cas_handoff() {

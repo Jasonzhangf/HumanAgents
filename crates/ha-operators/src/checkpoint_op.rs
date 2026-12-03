@@ -1,5 +1,4 @@
-use ha_store::JsonlStore;
-use ha_types::{CheckpointData, CompressedCheckpoint, KernelError};
+use ha_types::{CheckpointData, CompressedCheckpoint, JournalSink, KernelError};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -37,7 +36,7 @@ fn derive_checkpoint_detail(summary: &str, compressed: Option<&CompressedCheckpo
 }
 
 pub fn commit_checkpoint(
-    store: &JsonlStore,
+    store: &dyn JournalSink,
     task_id: &str,
     input: CommitCheckpointInput,
 ) -> Result<CheckpointData, KernelError> {
@@ -65,6 +64,7 @@ pub fn commit_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_store::JsonlStore;
 
     #[test]
     fn gate_checkpoint_3layer_contract() {

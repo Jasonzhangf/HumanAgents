@@ -18,6 +18,31 @@ pub fn is_global_project(project_id: &str) -> bool {
     project_id == DEFAULT_GLOBAL_PROJECT_ID
 }
 
+pub fn is_ceo_agent(agent_key: &str) -> bool {
+    ConsoleAgentRole::from_agent_key(agent_key) == ConsoleAgentRole::Ceo
+}
+
+pub fn project_id_from_agent_key(agent_key: &str) -> &str {
+    agent_key.split(':').next().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+}
+
+pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String {
+    match role {
+        ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
+        ConsoleAgentRole::Explicit => default_explicit_agent_for_project(project_id),
+        ConsoleAgentRole::Implicit => format!("{project_id}:implicit"),
+        ConsoleAgentRole::Memory => format!("{project_id}:memory"),
+    }
+}
+
+pub fn sibling_agent_key(agent_key: &str, target_role: ConsoleAgentRole) -> String {
+    let proj = project_id_from_agent_key(agent_key);
+    if is_global_project(proj) && target_role == ConsoleAgentRole::Explicit {
+        return DEFAULT_CEO_AGENT_KEY.to_string();
+    }
+    agent_key_for_project(proj, target_role)
+}
+
 pub fn default_explicit_agent_for_project(project_id: &str) -> String {
     if is_global_project(project_id) {
         DEFAULT_CEO_AGENT_KEY.to_string()
@@ -634,6 +659,25 @@ pub enum KernelError {
     Serde(#[from] serde_json::Error),
     #[error("{0}")]
     Invalid(String),
+}
+
+/// Abstract journal sink so `ha-operators` remains decoupled from `ha-store`'s concrete implementation.
+pub trait JournalSink: Send + Sync {
+    fn journal_path(&self, task_id: &str) -> std::path::PathBuf;
+    fn append(
+        &self,
+        path: &std::path::Path,
+        kind: &str,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError>;
+    fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot>;
+    fn cas_task_transition_box(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
 }
 
 #[cfg(test)]

@@ -112,6 +112,110 @@ impl KernelRuntime {
         Ok(p)
     }
 
+    pub fn update_workspace(
+        &self,
+        ws_id: &str,
+        name: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<WorkspaceNode, KernelError> {
+        let mut st = self.state.write().unwrap();
+        let ws = st
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == ws_id)
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let old_cwd = ws.cwd.clone();
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            ws.name = n.to_string();
+        }
+        if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            ws.cwd = c.to_string();
+            for p in &mut ws.projects {
+                if p.cwd == old_cwd {
+                    p.cwd = c.to_string();
+                }
+            }
+        }
+        let updated = ws.clone();
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(updated)
+    }
+
+    pub fn delete_workspace(&self, ws_id: &str) -> Result<(), KernelError> {
+        let mut st = self.state.write().unwrap();
+        let before = st.workspaces.workspaces.len();
+        st.workspaces.workspaces.retain(|w| w.id != ws_id);
+        if st.workspaces.workspaces.len() == before {
+            return Err(KernelError::Invalid(format!("unknown workspace: {ws_id}")));
+        }
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(())
+    }
+
+    pub fn update_project(
+        &self,
+        proj_id: &str,
+        name: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<ProjectNode, KernelError> {
+        let mut st = self.state.write().unwrap();
+        let mut found: Option<ProjectNode> = None;
+        for p in &mut st.workspaces.global_projects {
+            if p.id == proj_id {
+                if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                    p.name = n.to_string();
+                }
+                if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                    p.cwd = c.to_string();
+                }
+                found = Some(p.clone());
+                break;
+            }
+        }
+        if found.is_none() {
+            'outer: for w in &mut st.workspaces.workspaces {
+                for p in &mut w.projects {
+                    if p.id == proj_id {
+                        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                            p.name = n.to_string();
+                        }
+                        if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                            p.cwd = c.to_string();
+                        }
+                        found = Some(p.clone());
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(updated)
+    }
+
+    pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
+        let mut st = self.state.write().unwrap();
+        let before_g = st.workspaces.global_projects.len();
+        st.workspaces.global_projects.retain(|p| p.id != proj_id);
+        let mut removed = st.workspaces.global_projects.len() != before_g;
+        if !removed {
+            for w in &mut st.workspaces.workspaces {
+                let before = w.projects.len();
+                w.projects.retain(|p| p.id != proj_id);
+                if w.projects.len() != before {
+                    removed = true;
+                    break;
+                }
+            }
+        }
+        if !removed {
+            return Err(KernelError::Invalid(format!("unknown project: {proj_id}")));
+        }
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(())
+    }
+
     pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
         let mut st = self.state.write().unwrap();
         let mut changed = false;

@@ -1,0 +1,65 @@
+use crate::AppState;
+use axum::extract::State;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use std::fs;
+use std::path::PathBuf;
+
+pub fn serve_static(ui_root: &PathBuf, file: &str, content_type: &'static str) -> Response {
+    match fs::read(ui_root.join(file)) {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+pub async fn serve_index(State(st): State<AppState>) -> Response {
+    serve_static(&st.ui_root, "index.html", "text/html; charset=utf-8")
+}
+
+pub async fn serve_app_js(State(st): State<AppState>) -> Response {
+    serve_static(&st.ui_root, "app.js", "application/javascript; charset=utf-8")
+}
+
+pub async fn serve_styles_css(State(st): State<AppState>) -> Response {
+    serve_static(&st.ui_root, "styles.css", "text/css; charset=utf-8")
+}
+
+pub async fn serve_ui_fallback(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
+    let raw_path = uri.path().trim_start_matches('/');
+    let is_static_ext = raw_path.ends_with(".js")
+        || raw_path.ends_with(".mjs")
+        || raw_path.ends_with(".css")
+        || raw_path.ends_with(".html")
+        || raw_path.ends_with(".json")
+        || raw_path.ends_with(".svg")
+        || raw_path.ends_with(".png");
+    if raw_path.is_empty()
+        || (!is_static_ext && raw_path.starts_with("api/"))
+        || raw_path.contains("..")
+    {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let content_type = if raw_path.ends_with(".js") || raw_path.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if raw_path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if raw_path.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if raw_path.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if raw_path.ends_with(".svg") {
+        "image/svg+xml"
+    } else if raw_path.ends_with(".png") {
+        "image/png"
+    } else {
+        "application/octet-stream"
+    };
+    serve_static(&st.ui_root, raw_path, content_type)
+}

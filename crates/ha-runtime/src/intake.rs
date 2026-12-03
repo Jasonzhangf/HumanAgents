@@ -263,8 +263,8 @@ impl KernelRuntime {
                     target_agent_key,
                 } => {
                     let eff_target = target_agent_key.unwrap_or_else(|| {
-                        if eff_agent.ends_with(":explicit") {
-                            eff_agent.replace(":explicit", ":implicit")
+                        if ha_types::ConsoleAgentRole::from_agent_key(eff_agent) == ha_types::ConsoleAgentRole::Explicit {
+                            ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
                         } else {
                             eff_agent.to_string()
                         }

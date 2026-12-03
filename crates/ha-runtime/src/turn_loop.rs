@@ -112,15 +112,7 @@ impl KernelRuntime {
                 let _ = task_close_op(&self.store, task_id, "admin", &[], "succeeded", Some(&summary));
             }
         } else {
-            let role = if holder.ends_with(":ceo") {
-                ConsoleAgentRole::Ceo
-            } else if holder.ends_with(":explicit") {
-                ConsoleAgentRole::Explicit
-            } else if holder.ends_with(":memory") {
-                ConsoleAgentRole::Memory
-            } else {
-                ConsoleAgentRole::Implicit
-            };
+            let role = ConsoleAgentRole::from_agent_key(&holder);
             let allowed = default_allowed_tools(role);
             let tools: Vec<ToolDefinition> = core_tool_definitions()
                 .into_iter()

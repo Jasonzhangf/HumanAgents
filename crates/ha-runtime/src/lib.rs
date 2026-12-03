@@ -15,8 +15,8 @@ use ha_operators::task_ops::{
 };
 use ha_store::JsonlStore;
 use ha_types::{
-    AgentRuntimeStatus, ImageAttachment, KernelError, ProjectConcurrencyConfig, SandboxMode,
-    TaskSnapshot, TaskStage, TaskStatus,
+    AgentRuntimeStatus, ConsoleAgentRole, ImageAttachment, KernelError, ProjectConcurrencyConfig,
+    SandboxMode, TaskSnapshot, TaskStage, TaskStatus,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -345,11 +345,9 @@ impl KernelRuntime {
         let Some(key) = agent_key.filter(|k| !k.trim().is_empty()) else {
             return self.list_tasks_raw(None, include_archived);
         };
-        if let Some(proj_id) = key.strip_suffix(":ceo") {
-            return self.list_tasks_raw(Some(proj_id), include_archived);
-        }
-        if let Some(proj_id) = key.strip_suffix(":explicit") {
-            return self.list_tasks_raw(Some(proj_id), include_archived);
+        let role = ha_types::ConsoleAgentRole::from_agent_key(key);
+        if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+            return self.list_tasks_raw(Some(ha_types::project_id_from_agent_key(key)), include_archived);
         }
         if let Some((proj_id, _role)) = key.split_once(':') {
             return self

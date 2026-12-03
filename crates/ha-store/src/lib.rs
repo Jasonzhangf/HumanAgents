@@ -720,6 +720,35 @@ impl JsonlStore {
     }
 }
 
+impl ha_types::JournalSink for JsonlStore {
+    fn journal_path(&self, task_id: &str) -> std::path::PathBuf {
+        JsonlStore::journal_path(self, task_id)
+    }
+
+    fn append(
+        &self,
+        path: &std::path::Path,
+        kind: &str,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError> {
+        JsonlStore::append(self, path, kind, data)
+    }
+
+    fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
+        JsonlStore::rebuild_task_snapshot(self, task_id)
+    }
+
+    fn cas_task_transition_box(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError> {
+        JsonlStore::cas_task_transition(self, task_id, expected_epoch, kind, build_data)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

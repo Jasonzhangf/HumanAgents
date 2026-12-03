@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
-ha-store = { path = "../ha-store" }
 ha-code-intel = { path = "../ha-code-intel" }
 serde.workspace = true
 serde_json.workspace = true
@@ -16,3 +15,6 @@ tokio.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
 regex.workspace = true
+
+[dev-dependencies]
+ha-store = { path = "../ha-store" }
