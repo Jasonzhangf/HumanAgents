@@ -11,6 +11,9 @@ const debugPaneEl = document.getElementById('debug-pane');
 const taskPillBarEl = document.getElementById('task-pill-bar');
 const debugToggleBtn = document.getElementById('debug-toggle-btn');
 const projectOverviewEl = document.getElementById('project-overview');
+const agentTabPanelEl = document.getElementById('agent-tab-panel');
+const tabPanelTitleEl = document.getElementById('tab-panel-title');
+const tabPanelContentEl = document.getElementById('tab-panel-content');
 const agentSessionEl = document.getElementById('agent-session');
 const chatFeedEl = document.getElementById('chat-feed');
 const activeTasksEl = document.getElementById('active-tasks');
@@ -20,6 +23,7 @@ const turboModeBtn = document.getElementById('turbo-mode-btn');
 const sidePanelEl = document.getElementById('side-panel');
 const panelTitleEl = document.getElementById('panel-title');
 const panelContentEl = document.getElementById('panel-content');
+const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'inbox', 'patrol']);
 
 const state = {
   globalProjects: [],
@@ -1315,6 +1319,7 @@ function renderView() {
     debugBarEl.classList.add('hidden');
     debugPaneEl?.classList.add('hidden');
     agentSessionEl.classList.add('hidden');
+    agentTabPanelEl?.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
     if (taskPillBarEl) taskPillBarEl.innerHTML = '';
     void renderGlobalDashboardView();
@@ -1330,6 +1335,7 @@ function renderView() {
     debugBarEl.classList.add('hidden');
     debugPaneEl?.classList.add('hidden');
     agentSessionEl.classList.add('hidden');
+    agentTabPanelEl?.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
     renderTaskPills();
     void renderMemoryApprovalsView(state.memoryApprovalProjId);
@@ -1346,6 +1352,7 @@ function renderView() {
     debugBarEl.classList.add('hidden');
     debugPaneEl?.classList.add('hidden');
     agentSessionEl.classList.add('hidden');
+    agentTabPanelEl?.classList.add('hidden');
     projectOverviewEl.classList.remove('hidden');
     renderTaskPills();
     void renderTaskHistoryView(state.historyScope);
@@ -1369,13 +1376,25 @@ function renderView() {
     }
     debugBarEl.classList.add('hidden');
     agentSessionEl.classList.add('hidden');
-    projectOverviewEl.classList.remove('hidden');
-    void renderProjectOverview(proj);
+    if (MAIN_TAB_PANELS.has(state.activePanel)) {
+      projectOverviewEl.classList.add('hidden');
+      agentTabPanelEl?.classList.remove('hidden');
+    } else {
+      agentTabPanelEl?.classList.add('hidden');
+      projectOverviewEl.classList.remove('hidden');
+      void renderProjectOverview(proj);
+    }
     return;
   }
 
   projectOverviewEl.classList.add('hidden');
-  agentSessionEl.classList.remove('hidden');
+  if (MAIN_TAB_PANELS.has(state.activePanel)) {
+    agentSessionEl.classList.add('hidden');
+    agentTabPanelEl?.classList.remove('hidden');
+  } else {
+    agentTabPanelEl?.classList.add('hidden');
+    agentSessionEl.classList.remove('hidden');
+  }
   toggleRuntimeBtn.classList.remove('hidden');
   headerCwdEl.textContent = cwd ? `挂接路径：${cwd}` : '';
 
@@ -1766,7 +1785,20 @@ function parseTraceSemantic(entry) {
 async function openPanel(kind, taskId) {
   state.activePanel = kind;
   if (taskId) state.selectedTaskId = taskId;
-  sidePanelEl.classList.remove('hidden');
+  const isMainTab = MAIN_TAB_PANELS.has(kind);
+  const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
+  const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
+  if (isMainTab && agentTabPanelEl) {
+    sidePanelEl.classList.add('hidden');
+    agentSessionEl.classList.add('hidden');
+    projectOverviewEl.classList.add('hidden');
+    agentTabPanelEl.classList.remove('hidden');
+    if (state.debugOpen && state.viewMode === 'agent') debugPaneEl?.classList.remove('hidden');
+    for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
+  } else {
+    sidePanelEl.classList.remove('hidden');
+    debugPaneEl?.classList.add('hidden');
+  }
   const { agent } = findCurrentSelection();
   const targetTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
 
@@ -1894,56 +1926,117 @@ async function openPanel(kind, taskId) {
   const agentState = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/state`).then((r) => r.json());
   const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
   if (kind === 'board') {
-    panelTitleEl.textContent = `Board · ${agent.name}`;
+    targetTitleEl.textContent = `Board · ${agent.name}`;
     const projId = state.projId;
     const isImplicitFocused = Boolean(
       (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId,
     );
     const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
+    const allKnown = Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped;
+    const poolMap = new Map();
+    for (const t of rawScoped) poolMap.set(t.taskId, t);
+    // Include project tasks & dispatched implicit-agent child tasks so parent -> child hierarchy is complete
+    if (!isImplicitFocused && projId) {
+      for (const t of allKnown) {
+        if (t.projectId === projId || (projId === 'gp-mvp' && t.agentKey === 'gp-mvp:ceo')) {
+          if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);
+        }
+      }
+    }
+    // Pull in any descendants whose parentTaskId is in the pool
+    let addedDescendant = true;
+    while (addedDescendant) {
+      addedDescendant = false;
+      for (const t of allKnown) {
+        if (t.parentTaskId && poolMap.has(t.parentTaskId) && !poolMap.has(t.taskId)) {
+          poolMap.set(t.taskId, t);
+          addedDescendant = true;
+        }
+      }
+    }
+    const mergedTasks = Array.from(poolMap.values());
     const scopedTasks = isImplicitFocused
-      ? rawScoped.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
-      : rawScoped;
+      ? mergedTasks.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
+      : mergedTasks;
     const scopedIdSet = new Set(scopedTasks.map((t) => t.taskId));
+    const childrenByParent = new Map();
+    for (const t of scopedTasks) {
+      if (t.parentTaskId && scopedIdSet.has(t.parentTaskId)) {
+        const list = childrenByParent.get(t.parentTaskId) || [];
+        list.push(t);
+        childrenByParent.set(t.parentTaskId, list);
+      }
+    }
     const rootTasks = scopedTasks.filter((t) => !t.parentTaskId || !scopedIdSet.has(t.parentTaskId));
-    const hasLiveChild = (t) => scopedTasks.some((c) => c.parentTaskId === t.taskId && ['running', 'queued', 'waiting', 'blocked'].includes(c.status));
-    const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveChild(t));
+    const isLiveSt = (st) => ['running', 'queued', 'waiting', 'blocked'].includes(st);
+    const hasLiveDescendant = (t, seen = new Set()) => {
+      if (seen.has(t.taskId)) return false;
+      seen.add(t.taskId);
+      const kids = childrenByParent.get(t.taskId) || [];
+      return kids.some((c) => isLiveSt(c.status) || hasLiveDescendant(c, seen));
+    };
+    const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveDescendant(t));
     const pendingTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status));
     const completedTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && !pendingTasks.includes(t));
-    const implicitRuntimes = scopedTasks
-      .filter((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status))
-      .slice(0, 10);
-    const renderBoardTaskChain = (t) => {
-      const children = scopedTasks.filter((c) => c.parentTaskId === t.taskId);
-      const brief = String(t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
-      const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : '');
-      const chainChildrenHtml = children.length > 0
-        ? `<div class="board-chain-children">${children.map((c) => {
-            const roleBadge = c.subagentRole ? `[${c.subagentRole}]` : '[subtask]';
-            const modelBadge = c.providerId || c.modelOverride ? ` · ${c.providerId || 'default'}${c.modelOverride ? `/${c.modelOverride}` : ''}` : '';
-            return `<button type="button" class="board-chain-node" data-jump-implicit-runtime="${esc(c.taskId)}" data-agent-key="${esc(c.agentKey || targetImplicitKey)}" data-proj-id="${esc(c.projectId || projId || '')}">
-              <span>↳ ${esc(roleBadge)} ${esc(c.title)}${esc(modelBadge)}</span>
-              <span class="muted">${esc(c.semanticStage || c.status)}</span>
-            </button>`;
-          }).join('')}</div>`
+
+    const renderBoardTreeNode = (t, depth = 0, visited = new Set()) => {
+      if (visited.has(t.taskId)) return '';
+      const nextVisited = new Set(visited);
+      nextVisited.add(t.taskId);
+      const children = childrenByParent.get(t.taskId) || [];
+      const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
+      const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : agent.key);
+      const isLiveNode = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
+      const childrenHtml = children.length > 0
+        ? `<div class="board-tree-children">${children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('')}</div>`
         : '';
+
+      if (depth > 0) {
+        const roleLabel = t.subagentRole || formatOwnerLabel(t.currentOwner || t.agentKey);
+        const modelBadge = t.providerId || t.modelOverride ? ` · ${t.providerId || 'default'}${t.modelOverride ? `/${t.modelOverride}` : ''}` : '';
+        return `<div class="board-tree-child">
+          <div class="board-tree-child-head">
+            <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+              <span class="muted">↳</span>
+              <span class="board-role-pill">${esc(roleLabel)}</span>
+              <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
+              ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+              ${formatTaskTrackingBadge(t)}
+              <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
+            </span>
+          </div>
+          ${brief ? `<div class="muted" style="font-size:11px;padding-left:16px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
+          ${renderPlanChecklistHtml(t.planSteps)}
+          ${childrenHtml}
+        </div>`;
+      }
+
+      const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey);
       return `<div class="sub-card board-chain-card">
         <div class="board-chain-head">
-          <strong>${esc(t.title)}</strong>
-          <span class="muted">${esc(t.semanticStage || t.status)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${esc(t.title)}</strong>
+            <span class="board-role-pill">${esc(ownerRole)}</span>
+            ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
+          </span>
+          ${formatTaskTrackingBadge(t)}
         </div>
-        ${brief ? `<div class="muted" style="font-size:11.5px;">${esc(brief.slice(0, 90))}${brief.length > 90 ? '…' : ''}</div>` : ''}
+        ${brief ? `<div class="muted" style="font-size:11.5px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
         <div class="board-chain-flow">
-          <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(formatOwnerLabel(t.currentOwner || t.agentKey))}</span>
-          ${['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status)
-            ? `<button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime (${esc(t.taskId)}) →</button>`
+          <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
+          ${isLiveNode
+            ? `<button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime →</button>`
             : `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>`}
         </div>
         ${renderPlanChecklistHtml(t.planSteps)}
-        ${chainChildrenHtml}
+        ${childrenHtml}
       </div>`;
     };
+    const renderBoardTaskChain = (t) => renderBoardTreeNode(t, 0);
     const historyBoardHtml = `
-      <div class="debug-section-title" style="margin-top:12px;">二、历史记录（${completedTasks.length}）</div>
+      <div class="debug-section-title" style="margin-top:12px;">二、历史记录（按父子任务树分层 · ${completedTasks.length}）</div>
       ${completedTasks.length > 0
         ? completedTasks.slice(0, 20).map(renderBoardTaskChain).join('')
         : '<div class="muted">暂无未归档历史记录</div>'}
@@ -1967,7 +2060,7 @@ async function openPanel(kind, taskId) {
             return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
               <div class="board-chain-head">
                 <strong>${esc(apTask.title)}</strong>
-                <span class="muted">${esc(apTask.semanticStage || apTask.status)}</span>
+                ${formatTaskTrackingBadge(apTask)}
               </div>
               <div class="muted" style="font-size:11.5px;">${esc(reason)}</div>
               ${chain ? `<div class="approval-chain">上报链路：${esc(chain)}</div>` : ''}
@@ -1980,25 +2073,13 @@ async function openPanel(kind, taskId) {
           })
         : ['<div class="muted">当前无待审批或受阻项</div>']),
     ];
-    panelContentEl.innerHTML = [
+    targetContentEl.innerHTML = [
       sessionHeader,
       ...approvalsSectionHtml,
-      `<div class="debug-section-title">一、在线任务 · 进行中的任务链（${inProgressTasks.length}）</div>`,
+      `<div class="debug-section-title">一、在线任务 · 进行中的任务树（${inProgressTasks.length}）</div>`,
       ...(inProgressTasks.length > 0 ? inProgressTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无进行中的任务</div>']),
       `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
       ...(pendingTasks.length > 0 ? pendingTasks.map(renderBoardTaskChain) : ['<div class="muted">暂无待进行任务</div>']),
-      `<div class="debug-section-title">活跃子 Agent（${implicitRuntimes.length}）</div>`,
-      ...(implicitRuntimes.length > 0
-        ? implicitRuntimes.map((rt) => {
-            const brief = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
-            const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : `[${formatOwnerLabel(rt.currentOwner || rt.agentKey)}] `;
-            const modelTag = rt.providerId || rt.modelOverride ? ` (${rt.providerId || 'default'}${rt.modelOverride ? `/${rt.modelOverride}` : ''})` : '';
-            return `<button type="button" class="sub-card board-rt-item" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(rt.agentKey)}" data-proj-id="${esc(rt.projectId || projId || '')}">
-              <div class="board-chain-head"><strong>${esc(roleTag)}${esc(rt.title)}${esc(modelTag)}</strong><span class="muted">${esc(rt.semanticStage || rt.status)}</span></div>
-              ${brief ? `<span class="muted">${esc(brief.slice(0, 72))}${brief.length > 72 ? '…' : ''}</span>` : ''}
-            </button>`;
-          })
-        : ['<div class="muted">暂无活跃子 Agent</div>']),
       historyBoardHtml,
       `<div class="debug-section-title">Board 待办清单</div>`,
       `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
@@ -2013,8 +2094,8 @@ async function openPanel(kind, taskId) {
       await openPanel('board');
     });
   } else if (kind === 'tickets') {
-    panelTitleEl.textContent = `Ticket · ${agent.name}`;
-    panelContentEl.innerHTML = [
+    targetTitleEl.textContent = `Ticket · ${agent.name}`;
+    targetContentEl.innerHTML = [
       sessionHeader,
       `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
       ...((agentState.tickets || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
@@ -2028,13 +2109,13 @@ async function openPanel(kind, taskId) {
       await openPanel('tickets');
     });
   } else if (kind === 'inbox') {
-    panelTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
+    targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
     const allAgents = [
       ...state.globalProjects.flatMap((p) => p.agents.map((a) => ({ label: `全局 / ${p.name} / ${a.name}`, key: a.key }))),
       ...state.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents.map((a) => ({ label: `${w.name} / ${p.name} / ${a.name}`, key: a.key })))),
     ].filter((a) => a.key !== agent.key);
     const items = agentState.inbox || [];
-    panelContentEl.innerHTML = [
+    targetContentEl.innerHTML = [
       sessionHeader,
       `<form class="sub-card" id="panel-comm-form">
         <strong>向其他 Agent 投递消息</strong>
@@ -2066,9 +2147,9 @@ async function openPanel(kind, taskId) {
       await openPanel('inbox');
     });
   } else if (kind === 'patrol') {
-    panelTitleEl.textContent = `巡检配置 · ${agent.name}`;
+    targetTitleEl.textContent = `巡检配置 · ${agent.name}`;
     const p = agentState.agent?.patrol || {};
-    panelContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
+    targetContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
   } else if (kind === 'comm') {
     panelTitleEl.textContent = '通讯与权限边界';
     const paths = agentState.allowedPaths || [];
@@ -2099,6 +2180,13 @@ async function openPanel(kind, taskId) {
 function closePanel() {
   state.activePanel = null;
   sidePanelEl.classList.add('hidden');
+  agentTabPanelEl?.classList.add('hidden');
+  if (state.viewMode === 'agent') {
+    agentSessionEl.classList.remove('hidden');
+    if (state.debugOpen) debugPaneEl?.classList.remove('hidden');
+  } else if (state.viewMode === 'project') {
+    projectOverviewEl.classList.remove('hidden');
+  }
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
 }
 
@@ -2140,7 +2228,7 @@ async function refreshAll() {
     livenessBadgeEl.textContent = `忙碌 ${liveRes.activeCount ?? 0} · 并发上限 ${liveRes.maxConcurrent ?? 32}`;
     renderSidebar();
     renderView();
-    if (state.activePanel && !sidePanelEl.classList.contains('hidden')) {
+    if (state.activePanel && (!sidePanelEl.classList.contains('hidden') || (agentTabPanelEl && !agentTabPanelEl.classList.contains('hidden')))) {
       await openPanel(state.activePanel, state.selectedTaskId);
     }
   } finally {
@@ -2154,6 +2242,7 @@ async function refreshAll() {
 
 document.getElementById('toggle-sidebar-btn').addEventListener('click', () => sidebarEl.classList.toggle('open'));
 document.getElementById('close-panel-btn').addEventListener('click', closePanel);
+document.getElementById('back-to-session-tab-btn')?.addEventListener('click', closePanel);
 document.getElementById('open-context-btn').addEventListener('click', () => void openPanel('context'));
 document.getElementById('corner-ckpt-btn').addEventListener('click', () => void openPanel('checkpoints'));
 document.getElementById('corner-trace-btn').addEventListener('click', () => void openPanel('trace'));
