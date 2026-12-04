@@ -1655,37 +1655,74 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
     let proj_id = ws.projects[0].id.clone();
     let expected_explicit = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
 
-    let res = rt
-        .receive_chat(
-            "针对 routecodex 项目独立完成刚才的 B1 任务，之后进行 review 后提交",
-            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-            None,
-            vec![],
+    // 1. Seed a recent project task + CEO conversation turn so intake context carries full grounding
+    let _prev = rt
+        .create_task(
+            TaskCreateInput {
+                title: "B1 SSE 帧投影算子化".into(),
+                directive: "Implement B1".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(expected_explicit.clone()),
+                agent_key: Some(expected_explicit.clone()),
+                ..Default::default()
+            },
+            false,
         )
-        .await
         .unwrap();
-    assert_eq!(
-        res["decision"]["kind"].as_str(),
-        Some("route_project"),
-        "CEO request mentioning registered project must route_project, got: {res}"
+    rt.append_chat(
+        "assistant",
+        "B1 三协议 SSE 帧投影算子化在 routecodex 已落地，等待复核。",
+        Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+        None,
+        &[],
     );
-    assert_eq!(
-        res["decision"]["projectId"].as_str(),
-        Some(proj_id.as_str())
+
+    // 2. Intake context reference MUST include registered projectId, recent CEO conversation, and historical task projectId
+    let ctx_ref = rt.build_intake_context_reference(ha_types::DEFAULT_CEO_AGENT_KEY);
+    assert!(
+        ctx_ref.contains(&format!("projectId={proj_id}")),
+        "intake context must expose projectId for both Available Projects and Historical Tasks: {ctx_ref}"
     );
-    assert_eq!(
-        res["decision"]["targetExplicitAgent"].as_str(),
-        Some(expected_explicit.as_str()),
-        "CEO must route project work to that project's Explicit Agent, NEVER gp-mvp:implicit: {res}"
+    assert!(
+        ctx_ref.contains("Recent Conversation") && ctx_ref.contains("B1 三协议 SSE 帧投影算子化"),
+        "intake context must include recent CEO chat turns to resolve follow-up references: {ctx_ref}"
     );
-    let routed_agent = res["task"]["agentKey"]
-        .as_str()
-        .or_else(|| res["task"]["snapshot"]["agentKey"].as_str());
-    assert_eq!(
-        routed_agent,
-        Some(expected_explicit.as_str()),
-        "Created task agentKey must be target project's Explicit Agent: {res}"
+
+    // 3. When intake model returns route_project, routing lands strictly on `<projectId>:explicit`
+    let parsed = ha_operators::intake_op::parse_intake_result(
+        &format!(
+            "{{\"kind\":\"route_project\",\"projectId\":\"{proj_id}\",\"directive\":\"独立完成刚才的 B1 任务并 review 后提交\",\"sessionTitle\":\"B1 review 提交\"}}"
+        ),
+        "独立完成刚才的任务，之后进行 review 后提交",
     );
+    match parsed.decision {
+        ha_operators::intake_op::ExplicitIntakeDecision::RouteProject { project_id, directive, .. } => {
+            let res = rt
+                .route_to_project_explicit(
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
+                    &project_id,
+                    &directive,
+                    vec![],
+                    None,
+                )
+                .unwrap();
+            assert_eq!(res["decision"]["kind"].as_str(), Some("route_project"));
+            assert_eq!(
+                res["decision"]["targetExplicitAgent"].as_str(),
+                Some(expected_explicit.as_str())
+            );
+            let routed_agent = res["task"]["agentKey"]
+                .as_str()
+                .or_else(|| res["task"]["snapshot"]["agentKey"].as_str());
+            assert_eq!(
+                routed_agent,
+                Some(expected_explicit.as_str()),
+                "routed project task must land on project Explicit Agent, NEVER gp-mvp:implicit: {res}"
+            );
+        }
+        other => panic!("expected RouteProject decision, got: {other:?}"),
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

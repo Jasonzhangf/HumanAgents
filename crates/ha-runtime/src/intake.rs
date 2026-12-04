@@ -107,7 +107,7 @@ impl KernelRuntime {
         .is_ok()
     }
 
-    fn route_to_project_explicit(
+    pub fn route_to_project_explicit(
         self: &Arc<Self>,
         eff_agent: &str,
         project_id: &str,
@@ -355,24 +355,6 @@ impl KernelRuntime {
                     target_agent_key,
                 } => {
                     let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
-                    // Hard CEO Boundary: CEO must NEVER bypass a registered project's Explicit Agent
-                    // by dispatching project-specific work to `gp-mvp:implicit`.
-                    if eff_role == ha_types::ConsoleAgentRole::Ceo {
-                        if let Some(matched_pid) = self.match_registered_project_for_ceo(
-                            &title,
-                            &directive,
-                            text,
-                            target_agent_key.as_deref(),
-                        ) {
-                            return self.route_to_project_explicit(
-                                eff_agent,
-                                &matched_pid,
-                                &directive,
-                                images,
-                                chosen_provider,
-                            );
-                        }
-                    }
                     let eff_target = target_agent_key
                         .filter(|k| {
                             !matches!(
@@ -410,17 +392,6 @@ impl KernelRuntime {
         }
 
         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
-        if eff_role == ha_types::ConsoleAgentRole::Ceo {
-            if let Some(matched_pid) = self.match_registered_project_for_ceo("", text, text, None) {
-                return self.route_to_project_explicit(
-                    eff_agent,
-                    &matched_pid,
-                    text,
-                    images,
-                    chosen_provider,
-                );
-            }
-        }
         let fallback_target = if matches!(eff_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
             ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
         } else {
@@ -442,23 +413,53 @@ impl KernelRuntime {
         Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
     }
 
-    async fn run_real_intake(
-        &self,
-        agent_key: &str,
-        text: &str,
-        images: &[ImageAttachment],
-    ) -> ha_operators::intake_op::IntakeParseResult {
+    pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
         let reg = self.list_workspaces();
         let proj_lines: Vec<String> = reg
             .workspaces
             .iter()
             .flat_map(|w| {
+                let machine_tag = w
+                    .machine_id
+                    .as_deref()
+                    .filter(|m| !m.trim().is_empty())
+                    .map(|m| format!(" machine={m}"))
+                    .unwrap_or_default();
                 w.projects.iter().map(move |p| {
                     format!(
-                        "- workspace={} projectId={} name={} cwd={}",
-                        w.name, p.id, p.name, p.cwd
+                        "- workspace={} projectId={} name={} cwd={}{}",
+                        w.name, p.id, p.name, p.cwd, machine_tag
                     )
                 })
+            })
+            .collect();
+        let recent_chat_lines: Vec<String> = self
+            .read_chat_history(Some(agent_key))
+            .into_iter()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .filter_map(|e| {
+                let role = e.data.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+                let text = e
+                    .data
+                    .get("content")
+                    .or_else(|| e.data.get("text"))
+                    .and_then(|v| v.as_str())?
+                    .trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let clipped: String = text.chars().take(240).collect();
+                let tid = e
+                    .data
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .map(|id| format!(" taskId={id}"))
+                    .unwrap_or_default();
+                Some(format!("> - [{role}{tid}] {clipped}"))
             })
             .collect();
         let task_lines: Vec<String> = self
@@ -490,28 +491,49 @@ impl KernelRuntime {
                 )
             })
             .collect();
-        let static_sys = format!(
-            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
-             PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. The quoted Historical Tasks below are reference-only background (recency matters: newer items have higher weight; ignore unrelated older tasks).\n\
-             - STRICT CEO PROJECT BOUNDARY: If you are `gp-mvp:ceo` and the request mentions OR continues a recent task belonging to ANY registered workspace/project below (match by workspace name, project name, cwd, obvious typo/abbreviation, or recent task's `projectId`), you MUST return {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}} so that project's Explicit Agent receives it. NEVER return `dispatch` to `gp-mvp:implicit` for work belonging to a registered workspace/project!\n\
-             - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - If request needs workspace/code/audit/tool execution AND does not belong to any other registered project -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
-        );
-        let dynamic_ref = format!(
-            "<intake-context-reference>\nAvailable Projects:\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}\n</intake-context-reference>",
+        format!(
+            "<intake-context-reference>\nAvailable Projects:\n{}\n\nRecent Conversation (for resolving references like \"刚才的任务\" / \"继续\"):\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}\n</intake-context-reference>",
             if proj_lines.is_empty() {
                 "(none)".into()
             } else {
                 proj_lines.join("\n")
+            },
+            if recent_chat_lines.is_empty() {
+                "(none)".into()
+            } else {
+                recent_chat_lines.join("\n")
             },
             if task_lines.is_empty() {
                 "(none)".into()
             } else {
                 task_lines.join("\n")
             },
+        )
+    }
+
+    async fn run_real_intake(
+        &self,
+        agent_key: &str,
+        text: &str,
+        images: &[ImageAttachment],
+    ) -> ha_operators::intake_op::IntakeParseResult {
+        let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(agent_key)
+            == ha_types::ConsoleAgentRole::Ceo;
+        let role_routing_rule = if is_ceo {
+            "- CEO ROUTING DISCIPLINE: You are the Global CEO Router (`gp-mvp:ceo`). Your job is to route project-scoped work to that project's Explicit Agent via `route_project`, NOT to execute project work on `gp-mvp:implicit`. Check Available Projects, Recent Conversation, and Historical Tasks (especially their `projectId`). If the user's request targets, continues, reviews, commits, or follows up on work belonging to ANY registered project -> return {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}. Only use `dispatch` (which runs on `gp-mvp:implicit`) for genuinely global or multi-project coordination that does not belong to a single registered project."
+        } else {
+            "- If request semantically refers to another registered workspace/project below -> {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}"
+        };
+        let static_sys = format!(
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
+             PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Use Recent Conversation and Historical Tasks to resolve pronoun/follow-up references (such as \"刚才的任务\" or \"继续\").\n\
+             {role_routing_rule}\n\
+             - If request corrects/steers an existing live task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If request needs execution within this agent's own scope -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
         );
+        let dynamic_ref = self.build_intake_context_reference(agent_key);
         let req = ModelRequest {
             endpoint: self.config.default_endpoint.clone(),
             messages: vec![
@@ -607,72 +629,5 @@ impl KernelRuntime {
             .store
             .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
         parsed
-    }
-
-    /// Deterministically checks whether a CEO intake directive/title targets any registered
-    /// non-global workspace/project so CEO never accidentally dispatches project work to
-    /// `gp-mvp:implicit` instead of that project's Explicit Agent.
-    pub(crate) fn match_registered_project_for_ceo(
-        &self,
-        title: &str,
-        directive: &str,
-        raw_text: &str,
-        target_agent_key: Option<&str>,
-    ) -> Option<String> {
-        let reg = self.list_workspaces();
-        if let Some(target_key) = target_agent_key {
-            let pid = ha_types::project_id_from_agent_key(target_key);
-            if !pid.is_empty() && !ha_types::is_global_project(pid) {
-                for w in &reg.workspaces {
-                    if let Some(p) = w.projects.iter().find(|p| p.id == pid) {
-                        return Some(p.id.clone());
-                    }
-                }
-            }
-        }
-        let haystack = format!("{title}\n{directive}\n{raw_text}").to_lowercase();
-        let mut best: Option<(usize, String)> = None;
-        for w in &reg.workspaces {
-            let ws_name = w.name.trim().to_lowercase();
-            for p in &w.projects {
-                if ha_types::is_global_project(&p.id) {
-                    continue;
-                }
-                let mut candidates: Vec<String> = Vec::new();
-                if ws_name.len() >= 3 {
-                    candidates.push(ws_name.clone());
-                }
-                let pname = p.name.trim().to_lowercase();
-                if pname.len() >= 3 {
-                    candidates.push(pname);
-                }
-                let pid_lc = p.id.trim().to_lowercase();
-                if pid_lc.len() >= 4 {
-                    candidates.push(pid_lc);
-                }
-                let cwd_lc = p.cwd.trim().to_lowercase();
-                if cwd_lc.len() >= 4 {
-                    candidates.push(cwd_lc.clone());
-                }
-                if let Some(base) = std::path::Path::new(&p.cwd)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.trim().to_lowercase())
-                {
-                    if base.len() >= 3 {
-                        candidates.push(base);
-                    }
-                }
-                for tok in candidates {
-                    if haystack.contains(&tok) {
-                        let score = tok.len();
-                        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                            best = Some((score, p.id.clone()));
-                        }
-                    }
-                }
-            }
-        }
-        best.map(|(_, pid)| pid)
     }
 }
