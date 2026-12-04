@@ -102,7 +102,7 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
   const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
   return `
     <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(taskId)}">
-      <details class="ckpt-3layer"${openLevel2 ? ' open' : ''}>
+      <details class="ckpt-3layer" data-fold-key="ckpt:${esc(c.checkpointId)}"${openLevel2 ? ' open' : ''}>
         <summary class="ckpt-node-head">
           <span class="ckpt-title-50" title="${esc(titleRaw)}">${esc(title50)}</span>
           <span class="ckpt-head-right">
@@ -116,7 +116,7 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
           ${processBrief ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span><span>${esc(processBrief)}</span></div>` : ''}
           <div class="ckpt-field"><span class="ckpt-field-label">总结</span><div class="md-body" style="flex:1;min-width:0;">${renderMarkdown(summaryText || '已完成')}</div></div>
           ${(detailFullMd || editedFilesHtml) ? `
-            <details class="debug-ckpt-detail" style="margin-top:4px;">
+            <details class="debug-ckpt-detail" data-fold-key="ckpt-detail:${esc(c.checkpointId)}" style="margin-top:4px;">
               <summary>查看详情（第 3 层）</summary>
               ${detailFullMd ? `<div class="md-body debug-ckpt-md">${renderMarkdown(detailFullMd)}</div>` : ''}
               ${editedFilesHtml}

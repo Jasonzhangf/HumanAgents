@@ -1,6 +1,7 @@
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
@@ -208,6 +209,7 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       </div>`
     : '';
   const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${effTaskId})` : agent.name;
+  const prevDebugFolds = captureFoldState(debugPaneEl);
   debugPaneEl.innerHTML = `
     <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(effTaskId || '')}">${esc(focusLabel)}</span></div>
     ${bindBannerHtml}
@@ -226,12 +228,12 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     <section class="debug-part-card debug-part-req">
       <div class="debug-part-head"><span>第一部分 · 请求与上下文（Request）</span><span class="muted">${activeReqData?.model ? esc(activeReqData.model) : ''}</span></div>
       ${budgetHtml}
-      <details class="debug-fold"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.systemPrompt || staticSections.systemPrompt || '')}</pre></details>
-      <details class="debug-fold"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre></details>
-      <details class="debug-fold"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
-      <details class="debug-fold"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
-      <details class="debug-fold"><summary>工具列表（${(reqStruct?.tools?.length ?? staticSections.tools?.length ?? 0)}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
-      <details class="debug-fold"><summary>Checkpoints（${checkpoints.length}）${budget ? ` · ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${ckptHtml}${failHtml}</div></details>
+      <details class="debug-fold" data-fold-key="dbg-sys"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.systemPrompt || staticSections.systemPrompt || '')}</pre></details>
+      <details class="debug-fold" data-fold-key="dbg-role"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre></details>
+      <details class="debug-fold" data-fold-key="dbg-agents"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
+      <details class="debug-fold" data-fold-key="dbg-skills"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
+      <details class="debug-fold" data-fold-key="dbg-tools"><summary>工具列表（${(reqStruct?.tools?.length ?? staticSections.tools?.length ?? 0)}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
+      <details class="debug-fold" data-fold-key="dbg-ckpts"><summary>Checkpoints（${checkpoints.length}）${budget ? ` · ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${ckptHtml}${failHtml}</div></details>
       <div class="debug-sub-label">Lifetime / Live Turn · 发送给模型的请求消息（${reqMessages.length || liveTurn.length} 条）</div>
       <pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre>
       ${activeReqData ? `<div class="reg-tree">${renderRegistryTree(`原始 Request 结构 (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false)}</div>` : ''}
@@ -244,6 +246,7 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       ${respStruct ? `<div class="reg-tree">${renderRegistryTree(`原始 Response 结构 (${reqIdLabel})`, respStruct, false)}</div>` : '<div class="muted">暂无响应结构记录</div>'}
     </section>
   `;
+  restoreFoldState(debugPaneEl, prevDebugFolds);
   if (state.debugStickToBottom) {
     debugPaneEl.scrollTop = debugPaneEl.scrollHeight;
   } else {

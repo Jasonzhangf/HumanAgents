@@ -608,9 +608,16 @@ impl KernelRuntime {
                 .and_then(|s| s.parent_task_id.as_deref())
                 .and_then(|pid| st.tasks.get(pid))
                 .and_then(|p| p.current_owner.clone().or_else(|| p.creator_id.clone()));
+            let implicit_target = parent_owner
+                .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
+                .or_else(|| {
+                    snap.and_then(|s| s.agent_key.clone())
+                        .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
+                })
+                .or_else(|| proj_id.as_deref().map(ha_types::default_implicit_agent_for_project));
             (
                 summary,
-                parent_owner,
+                implicit_target,
                 snap.map(|s| s.title.clone()).unwrap_or_default(),
                 snap.map(|s| s.status),
             )

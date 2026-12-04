@@ -1,6 +1,7 @@
 import { state, findCurrentSelection } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
+import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 
 export function currentNavLabel() {
@@ -270,7 +271,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
+  const chatFolds = captureFoldState(chatFeedEl);
   chatFeedEl.innerHTML = itemsHtml + pendingHtml;
+  restoreFoldState(chatFeedEl, chatFolds);
   restoreWaitingInputFocus(chatFeedEl, chatFocus);
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
@@ -317,7 +320,9 @@ export function renderTaskPills(taskPillBarEl) {
       </div>`
     : '';
   const pillFocus = captureWaitingInputFocus(taskPillBarEl);
+  const pillFolds = captureFoldState(taskPillBarEl);
   taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
+  restoreFoldState(taskPillBarEl, pillFolds);
   restoreWaitingInputFocus(taskPillBarEl, pillFocus);
   const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
   if (newPopover) {

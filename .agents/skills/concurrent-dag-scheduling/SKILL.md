@@ -1,6 +1,6 @@
 ---
 name: concurrent-dag-scheduling
-description: HumanAgent 并发 DAG 拆解、瓶颈优先与任务完结/Checklist 勾选重评语态（由编排者遵循，框架只卡无环、写域互斥与唤醒）。
+description: HumanAgent 并发 DAG 拆解、瓶颈优先与任务完结/Checklist 勾选重评语态（仅由隐式编排者遵循，显式 agent 不参与 DAG 调度与重评；框架只卡无环、写域互斥与唤醒）。
 ---
 
 # Concurrent DAG Scheduling Ontology Skill
