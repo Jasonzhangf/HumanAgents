@@ -26,14 +26,16 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', headHtml = ''
   `;
 }
 
-export function renderPlanChecklistHtml(planSteps) {
+export function renderPlanChecklistHtml(planSteps, isTaskLive = true) {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
   return `<div class="task-plan-checklist">${planSteps.map((s) => {
     const st = s.status || 'pending';
     const icon = st === 'done'
       ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
       : (st === 'in_progress'
-        ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
+        ? (isTaskLive
+          ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
+          : '<span class="plan-icon pending" aria-label="未收口">•</span>')
         : (st === 'removed'
           ? '<span class="plan-icon removed" aria-label="已移除">×</span>'
           : (st === 'failed'

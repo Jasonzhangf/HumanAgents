@@ -181,6 +181,20 @@ impl KernelRuntime {
             let Some(snap) = self.store.rebuild_task_snapshot(&tid) else {
                 continue;
             };
+            // Hydrate persisted patrol_wakeup signature so restarts never double-wake an already-woken wave.
+            let entries = self.store.replay(&self.store.journal_path(&tid));
+            if let Some(last_sig) = entries
+                .iter()
+                .rev()
+                .find(|e| e.kind == "task.patrol_wakeup")
+                .and_then(|e| e.data.get("signature").and_then(|v| v.as_str()))
+            {
+                self.state
+                    .write()
+                    .unwrap()
+                    .patrol_woken_parents
+                    .insert(tid.clone(), last_sig.to_string());
+            }
             let was_interrupted = !skip_recovery
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
@@ -235,6 +249,9 @@ impl KernelRuntime {
                     "reason": "server_restart_interrupted",
                 }),
             );
+        }
+        if !skip_recovery {
+            let _ = self.inspect_task_anomalies();
         }
     }
 
@@ -838,6 +855,13 @@ impl KernelRuntime {
                 if newest_child_ts <= parent.updated_at.as_str() {
                     continue;
                 }
+                // Only auto-wake recent waves (within 24h) so ancient historical tasks never re-trigger.
+                if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(newest_child_ts) {
+                    let age_secs = (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
+                    if age_secs > 86_400 {
+                        continue;
+                    }
+                }
                 kids.sort_by(|a, b| a.task_id.cmp(&b.task_id));
                 let sig = kids
                     .iter()
@@ -868,13 +892,13 @@ impl KernelRuntime {
                         .map(|c| c.summary.as_str())
                         .unwrap_or("")
                         .chars()
-                        .take(100)
+                        .take(260)
                         .collect();
                     format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
                 })
                 .collect();
-            let notice = format!(
-                "[子任务终态唤醒] 父任务「{}」（{}）派发的全部 {} 个子任务已结束（成功 {} / 异常 {}），请核对回执并自主决定继续派发、恢复或收口：\n{}",
+            let continuation_directive = format!(
+                "[子任务回执回收 · 自动唤醒继续推进]\n父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：\n{}\n\n请立即：\n1. 按需调用 checkpoint.read 核对关键子任务细节；\n2. 调用 plan.update 勾选已完成步骤并更新后续计划；\n3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
                 parent.title,
                 parent.task_id,
                 kids.len(),
@@ -891,13 +915,32 @@ impl KernelRuntime {
                 "task.patrol_wakeup",
                 wm,
             );
+            let mut upd = BTreeMap::new();
+            upd.insert("directive".into(), Value::String(continuation_directive.clone()));
+            upd.insert("stage".into(), Value::String("executing".into()));
+            upd.insert(
+                "progressNote".into(),
+                Value::String(format!("已回收 {}/{} 个子任务回执，正在唤醒继续推进", ok_cnt, kids.len())),
+            );
+            let _ = self.store.append(
+                &self.store.journal_path(&parent.task_id),
+                "task.updated",
+                upd,
+            );
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&parent.task_id) {
+                self.state
+                    .write()
+                    .unwrap()
+                    .tasks
+                    .insert(parent.task_id.clone(), rebuilt);
+            }
             let target_agent = parent
                 .current_owner
                 .clone()
                 .or_else(|| parent.agent_key.clone())
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-            let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务已全部结束·状态通知", &notice);
-            self.append_chat("system", &notice, Some(&target_agent), Some(&parent.task_id), &[]);
+            let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务已全部结束·自动唤醒", &continuation_directive);
+            self.append_chat("system", &continuation_directive, Some(&target_agent), Some(&parent.task_id), &[]);
             self.broadcast_update(
                 "patrol.wakeup",
                 json!({
@@ -908,6 +951,8 @@ impl KernelRuntime {
                     "failedCount": fail_cnt,
                 }),
             );
+            // Actually enqueue a continuation turn on the parent so it never dead-waits!
+            let _ = self.enqueue(&parent.task_id);
             woken_parents.push(parent.task_id);
         }
 

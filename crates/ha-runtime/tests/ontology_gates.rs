@@ -506,3 +506,94 @@ async fn gate_startup_self_check_notifies_dispatcher_and_patrol_sub_lifecycle() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_parent_task_auto_wakes_and_enqueues_continuation_when_children_finish() {
+    let dir = std::env::temp_dir().join(format!("ha-parent-wake-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // Create a parent task that already finished turn 1 after spawning a child
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent orchestrator".into(),
+                directive: "Audit and dispatch workers".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::checkpoint_op::commit_checkpoint(
+        &rt.store,
+        &parent.snapshot.task_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "Dispatched child worker".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    );
+    // Ensure child finishes strictly after parent's updated_at
+    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Child worker 1".into(),
+                directive: "Verify request graph".into(),
+                project_id: Some("p1".into()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some("p1:implicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::checkpoint_op::commit_checkpoint(
+        &rt.store,
+        &child.snapshot.task_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "Request chain 9/9 verified".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    );
+    // Reload both snapshots into runtime state
+    let p_snap = rt.store.rebuild_task_snapshot(&parent.snapshot.task_id).unwrap();
+    let c_snap = rt.store.rebuild_task_snapshot(&child.snapshot.task_id).unwrap();
+    // Directly test inspect_task_anomalies via a fresh runtime boot (simulating completion/restart recovery)
+    drop(p_snap);
+    drop(c_snap);
+    let cfg2 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = ha_runtime::KernelRuntime::new(cfg2, true);
+    let report = rt2.inspect_task_anomalies();
+    let woken = report["wokenParents"].as_array().unwrap();
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0], parent.snapshot.task_id);
+
+    // Parent directive must now contain child receipt & continuation instruction, and second call must be idempotent
+    let updated_parent = rt2.get_task(&parent.snapshot.task_id).unwrap();
+    assert!(updated_parent.snapshot.directive.contains("子任务回执回收"));
+    assert!(updated_parent.snapshot.directive.contains("Request chain 9/9 verified"));
+    let report2 = rt2.inspect_task_anomalies();
+    assert!(report2["wokenParents"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

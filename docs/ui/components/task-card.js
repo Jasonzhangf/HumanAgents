@@ -286,10 +286,10 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     ? '<span class="pulse-dot"></span>'
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
-  const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId, opts.taskPool));
-  const planChecklistHtml = renderPlanChecklistHtml(t.planSteps);
-  const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
+  const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId, opts.taskPool));
+  const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask);
+  const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const canEnterDirect = state.selectedTaskId !== t.taskId;
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
