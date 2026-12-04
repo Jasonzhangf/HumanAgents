@@ -427,11 +427,16 @@ pub async fn get_agent_debug_context(
         .into_iter()
         .rev()
         .collect();
+    let eff_cwd = latest
+        .as_ref()
+        .and_then(|t| t.snapshot.workspace_cwd.clone())
+        .or_else(|| Some(st.runtime.config.agent_cwd.display().to_string()));
+    let ws_bd = ha_operators::context_op::inspect_workspace_instructions(eff_cwd.as_deref());
     let window_tokens = st.runtime.config.context_window_tokens.max(1);
     let used_tokens = if live_turn_tokens > 0 {
         live_turn_tokens
     } else {
-        sys_tokens + role_tokens + tools_tokens + ckpt_tokens
+        sys_tokens + role_tokens + ws_bd.agents_md_tokens + ws_bd.skills_tokens + tools_tokens + ckpt_tokens
     };
     let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
 
@@ -448,10 +453,10 @@ pub async fn get_agent_debug_context(
         "taskLayers": task_layers,
         "view": {
             "staticSections": {
-                "systemPrompt": "HumanAgent Rust Skeleton + Operators + Config Runtime",
+                "systemPrompt": role_prompt,
                 "rolePrompt": role_prompt,
-                "agentsMd": [],
-                "skills": [],
+                "agentsMd": ws_bd.agents_md,
+                "skills": ws_bd.skills,
                 "tools": tools,
             },
             "contextBudget": {
@@ -460,8 +465,8 @@ pub async fn get_agent_debug_context(
                 "usedPercent": used_percent,
                 "systemPromptTokens": sys_tokens,
                 "rolePromptTokens": role_tokens,
-                "agentsMdTokens": 0,
-                "skillsTokens": 0,
+                "agentsMdTokens": ws_bd.agents_md_tokens,
+                "skillsTokens": ws_bd.skills_tokens,
                 "toolsTokens": tools_tokens,
                 "checkpointsTotalTokens": ckpt_tokens,
                 "liveTurnTokens": live_turn_tokens,

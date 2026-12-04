@@ -51,10 +51,38 @@ pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> Strin
     )
 }
 
-/// Pure context loader operator: reads bounded global/local `AGENTS.md` and standard `skills/*/SKILL.md`
-/// frontmatter descriptions so every turn inherits project conventions and available skills.
-pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
-    let mut sections: Vec<String> = Vec::new();
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsMdItem {
+    pub scope: String,
+    pub path: String,
+    pub content: String,
+    pub tokens: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSummaryItem {
+    pub name: String,
+    pub scope: String,
+    pub description: String,
+    pub path: String,
+    pub tokens: usize,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInstructionsBreakdown {
+    pub agents_md: Vec<AgentsMdItem>,
+    pub skills: Vec<SkillSummaryItem>,
+    pub agents_md_tokens: usize,
+    pub skills_tokens: usize,
+}
+
+/// Single-source-of-truth scanner for global/project `AGENTS.md` and `skills/*/SKILL.md`
+/// used by both model prompt assembly (`load_workspace_instructions`) and `/api/debug/context`.
+pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
+    let mut out = WorkspaceInstructionsBreakdown::default();
     let home = std::env::var("HOME").ok().map(std::path::PathBuf::from);
 
     let read_capped = |p: &std::path::Path, max_chars: usize| -> Option<String> {
@@ -74,24 +102,40 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     if let Some(ref h) = home {
         let global_agents = h.join(".agents").join("AGENTS.md");
         if let Some(txt) = read_capped(&global_agents, 3000) {
-            sections.push(format!("## Global AGENTS.md\n{txt}"));
+            let tokens = (txt.chars().count() / 4).max(1);
+            out.agents_md_tokens += tokens;
+            out.agents_md.push(AgentsMdItem {
+                scope: "Global AGENTS.md".into(),
+                path: global_agents.display().to_string(),
+                content: txt,
+                tokens,
+            });
         }
     }
 
     if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
         let local_agents = std::path::Path::new(cwd).join("AGENTS.md");
         if let Some(txt) = read_capped(&local_agents, 3000) {
-            sections.push(format!("## Project AGENTS.md\n{txt}"));
+            let tokens = (txt.chars().count() / 4).max(1);
+            out.agents_md_tokens += tokens;
+            out.agents_md.push(AgentsMdItem {
+                scope: "Project AGENTS.md".into(),
+                path: local_agents.display().to_string(),
+                content: txt,
+                tokens,
+            });
         }
     }
 
-    let mut skill_lines: Vec<String> = Vec::new();
     let mut seen_skills = std::collections::HashSet::new();
-    let mut scan_skills = |dir: std::path::PathBuf| {
+    let mut scan_skills = |dir: std::path::PathBuf, scope_label: &str| {
         if let Ok(rd) = std::fs::read_dir(dir) {
             let mut entries: Vec<_> = rd.flatten().collect();
             entries.sort_by_key(|e| e.file_name());
             for ent in entries {
+                if out.skills.len() >= 24 {
+                    break;
+                }
                 let skill_md = ent.path().join("SKILL.md");
                 if !skill_md.is_file() {
                     continue;
@@ -107,25 +151,48 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
                         .map(|s| s.trim().trim_matches('"').trim_matches('\''))
                         .unwrap_or("");
                     if !desc.is_empty() {
-                        skill_lines.push(format!("- {name}: {desc}"));
+                        let line_len = name.chars().count() + desc.chars().count() + 4;
+                        let tokens = (line_len / 4).max(1);
+                        out.skills_tokens += tokens;
+                        out.skills.push(SkillSummaryItem {
+                            name,
+                            scope: scope_label.to_string(),
+                            description: desc.to_string(),
+                            path: skill_md.display().to_string(),
+                            tokens,
+                        });
                     }
                 }
             }
         }
     };
     if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        scan_skills(std::path::Path::new(cwd).join(".agents").join("skills"));
-        scan_skills(std::path::Path::new(cwd).join("skills"));
+        scan_skills(std::path::Path::new(cwd).join(".agents").join("skills"), "workspace");
+        scan_skills(std::path::Path::new(cwd).join("skills"), "workspace");
     }
     if let Some(ref h) = home {
-        scan_skills(h.join(".humanagent").join("skills"));
-        scan_skills(h.join(".agents").join("skills"));
+        scan_skills(h.join(".humanagent").join("skills"), "humanagent");
+        scan_skills(h.join(".agents").join("skills"), "global");
     }
-    skill_lines.truncate(24);
-    if !skill_lines.is_empty() {
-        sections.push(format!("## Available Skills\n{}", skill_lines.join("\n")));
-    }
+    out
+}
 
+/// Pure context loader operator: reads bounded global/local `AGENTS.md` and standard `skills/*/SKILL.md`
+/// frontmatter descriptions so every turn inherits project conventions and available skills.
+pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
+    let bd = inspect_workspace_instructions(workspace_cwd);
+    let mut sections: Vec<String> = Vec::new();
+    for a in &bd.agents_md {
+        sections.push(format!("## {}\n{}", a.scope, a.content));
+    }
+    if !bd.skills.is_empty() {
+        let lines: Vec<String> = bd
+            .skills
+            .iter()
+            .map(|s| format!("- {}: {}", s.name, s.description))
+            .collect();
+        sections.push(format!("## Available Skills\n{}", lines.join("\n")));
+    }
     sections.join("\n\n")
 }
 

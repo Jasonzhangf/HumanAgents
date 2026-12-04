@@ -454,15 +454,17 @@ impl KernelRuntime {
                 )
             })
             .collect();
-        let sys = format!(
+        let static_sys = format!(
             "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
              PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. The quoted Historical Tasks below are reference-only background (recency matters: newer items have higher weight; ignore unrelated older tasks).\n\
              - If request semantically refers to any registered workspace/project below (match by workspace name, project name, cwd, or obvious typo/abbreviation; NEVER ignore an existing workspace) -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}\n\n\
-             Available Projects:\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}",
+             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
+        );
+        let dynamic_ref = format!(
+            "<intake-context-reference>\nAvailable Projects:\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}\n</intake-context-reference>",
             if proj_lines.is_empty() {
                 "(none)".into()
             } else {
@@ -479,7 +481,14 @@ impl KernelRuntime {
             messages: vec![
                 ModelMessage {
                     role: MessageRole::System,
-                    content: sys,
+                    content: static_sys,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: dynamic_ref,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
