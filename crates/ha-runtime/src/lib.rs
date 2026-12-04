@@ -325,9 +325,12 @@ impl KernelRuntime {
 
     /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
     pub fn project_task(&self, snap: &TaskSnapshot) -> ProjectedTask {
-        let st = self.state.read().unwrap();
-        let is_active = st.active.contains(&snap.task_id) && snap.status != TaskStatus::Waiting;
-        let is_queued = st.queue.iter().any(|id| id == &snap.task_id) && !is_active;
+        let (is_active, is_queued) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let act = st.active.contains(&snap.task_id) && snap.status != TaskStatus::Waiting;
+            let q = st.queue.iter().any(|id| id == &snap.task_id) && !act;
+            (act, q)
+        };
         let mut effective = snap.clone();
         if is_active {
             effective.status = TaskStatus::Running;
@@ -1483,8 +1486,11 @@ impl KernelRuntime {
     }
 
     pub fn runtime_status(&self) -> Value {
-        let st = self.state.read().unwrap();
         let tasks = self.list_tasks(None);
+        let (active_count, queued_count) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            (st.active.len(), st.queue.len())
+        };
         let mut providers: Vec<Value> = Vec::new();
         let def = &self.config.default_endpoint;
         let default_id = self
@@ -1519,8 +1525,8 @@ impl KernelRuntime {
             "ok": true,
             "engine": "rust",
             "uptimeMs": self.started_at.elapsed().as_millis() as u64,
-            "activeCount": st.active.len(),
-            "queuedCount": st.queue.len(),
+            "activeCount": active_count,
+            "queuedCount": queued_count,
             "maxConcurrent": self.config.max_concurrent_tasks,
             "maxConcurrentTasks": self.config.max_concurrent_tasks,
             "contextWindowTokens": self.config.context_window_tokens,
@@ -1535,8 +1541,18 @@ impl KernelRuntime {
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
         let tasks = self.list_tasks(project_id);
         let proj_cfg = self.get_project_concurrency(project_id);
-        let st = self.state.read().unwrap();
-        let global_busy = st.active.len();
+        let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let meta = project_id.and_then(|pid| {
+                st.workspaces
+                    .global_projects
+                    .iter()
+                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                    .find(|p| p.id == pid)
+                    .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
+            });
+            (st.active.len(), st.active.clone(), meta, st.workspaces.workspaces.clone())
+        };
         let project_busy = tasks
             .iter()
             .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
@@ -1544,14 +1560,6 @@ impl KernelRuntime {
         let global_free = self.config.max_concurrent_tasks.saturating_sub(global_busy);
         let project_free = proj_cfg.max_concurrency.saturating_sub(project_busy);
         let available_slots = global_free.min(project_free);
-        let proj_meta = project_id.and_then(|pid| {
-            st.workspaces
-                .global_projects
-                .iter()
-                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                .find(|p| p.id == pid)
-                .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
-        });
         let blocked_count = tasks
             .iter()
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
@@ -1569,12 +1577,11 @@ impl KernelRuntime {
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created))
             .count();
         let dag_summary = {
-            let st = self.state.read().unwrap();
             let scoped: HashMap<String, TaskSnapshot> = tasks
                 .iter()
                 .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
                 .collect();
-            ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active)
+            ha_operators::dag_sched_op::summarize_dag_state(&scoped, &active_snapshot)
         };
         let compact_tasks: Vec<Value> = tasks
             .iter()
@@ -1609,9 +1616,7 @@ impl KernelRuntime {
             })
             .collect();
         let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
-        let workspaces_summary: Vec<Value> = st
-            .workspaces
-            .workspaces
+        let workspaces_summary: Vec<Value> = workspaces_snapshot
             .iter()
             .map(|w| {
                 let projs: Vec<Value> = w
