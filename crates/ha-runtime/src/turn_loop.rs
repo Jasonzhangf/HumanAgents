@@ -164,22 +164,7 @@ impl KernelRuntime {
                 .cloned()
                 .unwrap_or_else(|| self.config.default_endpoint.clone());
 
-            let sibling_active = {
-                let st = self.state.read().unwrap();
-                st.active.iter().any(|aid| {
-                    aid != task_id
-                        && st
-                            .tasks
-                            .get(aid)
-                            .and_then(|t| t.agent_key.as_deref())
-                            == Some(holder.as_str())
-                })
-            };
-            let cache_key = if sibling_active {
-                Some(format!("ha-task-{task_id}"))
-            } else {
-                Some(format!("ha-agent-{holder}"))
-            };
+            let cache_key = Some(format!("ha-task-{task_id}"));
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
             let mut turn_tool_trace: Vec<String> = Vec::new();
