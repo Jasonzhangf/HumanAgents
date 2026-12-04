@@ -967,3 +967,35 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_ontology_readonly_intent_and_destructive_safety_guard() {
+    let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+    assert!(
+        base_prompt.contains("Read-Only vs Write/Edit Boundary")
+            && base_prompt.contains("ask.user")
+            && base_prompt.contains("System-Endangering Actions MUST Be Refused"),
+        "role system prompt must carry read-only intent boundary and destructive-action refusal discipline"
+    );
+    let implicit_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    assert!(implicit_prompt.contains("Strict Write Discipline"));
+
+    for dangerous in [
+        "diskutil eraseDisk APFS Data disk2",
+        "mkfs.ext4 /dev/sdb1",
+        "rm -rf /",
+        "rm -rf ~",
+        "find . -name '*.rs' -delete",
+        "ls | xargs rm -f",
+        "chmod -R 777 /",
+        "dd if=/dev/zero of=/dev/disk0",
+        "tmux kill-server",
+    ] {
+        assert!(
+            ha_operators::tool_ops::detect_dangerous_shell_command(dangerous).is_some(),
+            "safety guard must block dangerous command: {dangerous}"
+        );
+    }
+    assert!(ha_operators::tool_ops::detect_dangerous_shell_command("cargo test --workspace").is_none());
+    assert!(ha_operators::tool_ops::detect_dangerous_shell_command("git status -sb").is_none());
+}

@@ -44,13 +44,17 @@ pub fn detect_dangerous_shell_command(cmd: &str) -> Option<&'static str> {
             (Regex::new(r"\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b[^\n;|&]*(?:\s+(?:/(?:\s|$|\*)|~(?:/|\s|$|\*)|\$HOME\b|\.\.(?:/|\s|$)|\*|\.(?:\s|$)))").unwrap(), "批量/根目录递归删除 (rm -rf)"),
             (Regex::new(r"\bsudo\s+rm\b").unwrap(), "特权删除命令 (sudo rm)"),
             (Regex::new(r"\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)").unwrap(), "批量查找删除 (find -delete / -exec rm)"),
+            (Regex::new(r"\bxargs\b[^\n;|&]*\brm\b").unwrap(), "管道批量删除 (xargs rm)"),
             (Regex::new(r"\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d").unwrap(), "批量清理未跟踪文件 (git clean -fd)"),
             (Regex::new(r"\bgit\s+reset\s+--hard\b").unwrap(), "破坏性重置工作区 (git reset --hard)"),
             (Regex::new(r"\bgit\s+push\b[^\n;|&]*(?:--force\b|-f\b)[^\n;|&]*(?:\bmain\b|\bmaster\b)").unwrap(), "强制推送主分支 (git push --force)"),
             (Regex::new(r"\btmux\s+(?:kill-server\b|kill-session\s+-a\b)").unwrap(), "终止全部 tmux 会话 (tmux kill-server / kill-session -a)"),
             (Regex::new(r"\b(?:killall|pkill)\b").unwrap(), "批量终止进程 (killall / pkill)"),
-            (Regex::new(r"\b(?:mkfs(?:\.[a-z0-9]+)?|shutdown|reboot|halt|poweroff)\b").unwrap(), "高危系统/磁盘命令"),
+            (Regex::new(r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)\b").unwrap(), "高危系统/磁盘格式化命令"),
+            (Regex::new(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|apfs\s+deleteContainer)\b").unwrap(), "macOS 磁盘格式化/擦除命令 (diskutil erase)"),
             (Regex::new(r"\bdd\b[^\n;|&]*\bof=/dev/").unwrap(), "直接写设备文件 (dd of=/dev/...)"),
+            (Regex::new(r"\b(?:chmod\s+-R\s+777\s+/|chown\s+-R\s+[^\n;|&]+\s+/(?:\s|$))").unwrap(), "破坏性根目录权限修改 (chmod/chown -R /)"),
+            (Regex::new(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:").unwrap(), "系统 Fork 炸弹"),
             (Regex::new(r"\btccutil\s+reset\b").unwrap(), "系统隐私权限重置 (tccutil reset)"),
         ]
     });
@@ -217,10 +221,11 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
             let Some(cmd) = arg_str(call, "command").or_else(|| arg_str(call, "cmd")) else {
                 return fail_result(call, "command is required for exec_command");
             };
-            if ctx.sandbox.mode == SandboxMode::Turbo {
-                if let Some(reason) = detect_dangerous_shell_command(cmd) {
-                    return fail_result(call, &format!("turbo safety guard blocked command: {reason}"));
-                }
+            if let Some(reason) = detect_dangerous_shell_command(cmd) {
+                return fail_result(
+                    call,
+                    &format!("safety guard blocked dangerous command (requires explicit refusal or authorization): {reason}"),
+                );
             }
             let timeout_secs = call
                 .arguments
@@ -719,6 +724,7 @@ fn classify_tool_category(name: &str) -> &'static str {
 fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
     let lower = msg.to_ascii_lowercase();
     let permission_blocked = lower.starts_with("sandbox:")
+        || lower.starts_with("safety guard")
         || lower.starts_with("turbo safety guard")
         || lower.contains("outside workspace")
         || lower.contains("escapes workspace")

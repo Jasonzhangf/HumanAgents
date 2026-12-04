@@ -863,6 +863,7 @@ fn is_permission_block_error(res: &ha_types::ToolResult) -> bool {
     }
     let lower = res.output.to_ascii_lowercase();
     lower.starts_with("sandbox:")
+        || lower.starts_with("safety guard")
         || lower.starts_with("turbo safety guard")
         || lower.contains("permission denied (os error 13)")
         || lower.contains("eacces")
