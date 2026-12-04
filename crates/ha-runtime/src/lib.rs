@@ -662,6 +662,36 @@ impl KernelRuntime {
     pub fn runtime_status(&self) -> Value {
         let st = self.state.read().unwrap();
         let tasks = self.list_tasks(None);
+        let mut providers: Vec<Value> = Vec::new();
+        let def = &self.config.default_endpoint;
+        let default_id = self
+            .config
+            .providers
+            .iter()
+            .find(|(_, ep)| ep.base_url == def.base_url && ep.model == def.model)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_else(|| self.config.provider_mode.clone());
+        providers.push(json!({
+            "id": default_id,
+            "model": def.model,
+            "protocol": def.protocol,
+            "isDefault": true,
+        }));
+        let mut keys: Vec<&String> = self.config.providers.keys().collect();
+        keys.sort();
+        for k in keys {
+            if k == &default_id {
+                continue;
+            }
+            if let Some(ep) = self.config.providers.get(k) {
+                providers.push(json!({
+                    "id": k,
+                    "model": ep.model,
+                    "protocol": ep.protocol,
+                    "isDefault": false,
+                }));
+            }
+        }
         json!({
             "ok": true,
             "engine": "rust",
@@ -672,6 +702,9 @@ impl KernelRuntime {
             "maxConcurrentTasks": self.config.max_concurrent_tasks,
             "contextWindowTokens": self.config.context_window_tokens,
             "sandboxMode": self.config.sandbox.mode,
+            "defaultProvider": default_id,
+            "defaultModel": def.model,
+            "providers": providers,
             "tasks": tasks,
         })
     }

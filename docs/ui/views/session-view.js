@@ -4,6 +4,28 @@ import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 
+export function syncProviderSelector(rtStatusRes) {
+  if (!rtStatusRes || !Array.isArray(rtStatusRes.providers)) return;
+  state.providers = rtStatusRes.providers;
+  state.defaultProvider = rtStatusRes.defaultProvider || '';
+  state.contextWindowTokens = rtStatusRes.contextWindowTokens || 262144;
+  const selEl = document.getElementById('provider-select');
+  if (!selEl) return;
+  const currentVal = state.selectedProviderId || selEl.value || '';
+  const optsHtml = rtStatusRes.providers.map((p) => {
+    const label = p.model ? `${p.id} · ${p.model}` : p.id;
+    return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (默认)' : ''}</option>`;
+  }).join('');
+  if (selEl.innerHTML !== optsHtml) {
+    selEl.innerHTML = optsHtml || '<option value="">默认 Provider</option>';
+  }
+  if (currentVal && rtStatusRes.providers.some((p) => p.id === currentVal)) {
+    selEl.value = currentVal;
+  } else if (state.defaultProvider) {
+    selEl.value = state.defaultProvider;
+  }
+}
+
 export function currentNavLabel() {
   const { proj, agent } = findCurrentSelection();
   if (state.selectedTaskId) {

@@ -123,7 +123,7 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
             </details>
           ` : ''}
         </div>
-        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden>
           <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
           <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(summaryText)}</textarea>
           <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailBase)}</textarea>

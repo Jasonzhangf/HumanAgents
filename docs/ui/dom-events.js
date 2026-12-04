@@ -222,6 +222,11 @@ export function registerDomEvents(ctx) {
     }
   });
 
+  const providerSelect = document.getElementById('provider-select');
+  providerSelect?.addEventListener('change', () => {
+    state.selectedProviderId = providerSelect.value || '';
+  });
+
   chatForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = chatInput.value.trim();
@@ -245,11 +250,13 @@ export function registerDomEvents(ctx) {
         return;
       }
       const isImplicitFocused = Boolean(agent && agent.role === 'implicit' && state.selectedTaskId);
+      const selectedProvider = state.selectedProviderId || document.getElementById('provider-select')?.value || '';
       await apiClient.sendChat({
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         ...(agent ? { agentKey: agent.key } : {}),
         ...(isImplicitFocused ? { taskId: state.selectedTaskId } : {}),
+        ...(selectedProvider ? { providerId: selectedProvider } : {}),
       });
       await refreshAll();
     } catch (err) {

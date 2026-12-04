@@ -2,7 +2,7 @@ import { apiClient } from './api/client.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
 import { renderSidebar } from './views/sidebar-view.js';
-import { renderChat, renderTaskPills } from './views/session-view.js';
+import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
 import { openPanel, closePanel } from './views/inspector-panels.js';
 import { renderTaskHistoryView } from './views/task-history-view.js';
 import { renderProjectOverview } from './views/project-overview.js';
@@ -155,20 +155,22 @@ async function refreshAll() {
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
-    const [chatRes, liveRes, allTasksRes] = await Promise.all([
+    const [chatRes, liveRes, allTasksRes, rtStatusRes] = await Promise.all([
       apiClient.getChatHistory(state.agentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
+      apiClient.getRuntimeStatus().catch(() => null),
     ]);
     state.messages = chatRes.messages || [];
     state.tasks = chatRes.tasks || [];
     state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [];
     state.liveness = liveRes;
     state.runtimeMode = liveRes.mode || 'turbo';
+    syncProviderSelector(rtStatusRes);
     if (els.turboModeBtn) {
       const isTurbo = state.runtimeMode === 'turbo';
       els.turboModeBtn.classList.toggle('active', isTurbo);
-      els.turboModeBtn.textContent = isTurbo ? '🛡️ Turbo' : '🔒 手动确认';
+      els.turboModeBtn.textContent = isTurbo ? 'Turbo' : '手动确认';
     }
     if (els.debugToggleBtn) els.debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);

@@ -976,6 +976,7 @@ pub struct ChatBody {
     text: Option<String>,
     agent_key: Option<String>,
     task_id: Option<String>,
+    provider_id: Option<String>,
     #[serde(default)]
     images: Vec<ImageAttachment>,
 }
@@ -992,7 +993,13 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     }
     match st
         .runtime
-        .receive_chat(&text, body.agent_key.as_deref(), body.task_id.as_deref(), body.images)
+        .receive_chat_with_provider(
+            &text,
+            body.agent_key.as_deref(),
+            body.task_id.as_deref(),
+            body.images,
+            body.provider_id.as_deref(),
+        )
         .await
     {
         Ok(val) => Json(val).into_response(),

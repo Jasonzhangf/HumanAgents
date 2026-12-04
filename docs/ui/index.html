@@ -75,14 +75,36 @@
             <span id="rerun-banner-text"></span>
             <button type="button" class="subtle-btn" id="cancel-rerun-btn">取消重跑</button>
           </div>
-          <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
           <form class="composer" id="chat-form">
             <input type="file" id="image-file-input" accept="image/*" multiple hidden />
-            <button type="button" class="subtle-btn" id="attach-image-btn" title="添加图片（也支持 Ctrl/Cmd+V 粘贴或拖拽）">🖼️ 图片</button>
-            <textarea id="chat-input" rows="2" placeholder="输入简单问题直接问答，或下达复杂任务自动建档执行（支持粘贴/拖拽图片）..."></textarea>
-            <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式（MVP 默认）：除批量删除与危险命令外全部默认允许">🛡️ Turbo</button>
-            <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
-            <button type="submit" class="send-btn" id="send-btn">发送</button>
+            <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
+            <textarea id="chat-input" rows="2" placeholder="输入问题直接问答，或下达复杂任务自动拆解执行（支持 Ctrl/Cmd+V 粘贴或拖拽图片）..."></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-toolbar-left">
+                <button type="button" class="composer-icon-btn" id="attach-image-btn" title="添加图片（也支持粘贴或拖拽）" aria-label="添加图片">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+                </button>
+                <label class="composer-select-wrap" title="选择执行 Provider / 模型">
+                  <select id="provider-select" class="composer-select" aria-label="选择 Provider 与模型">
+                    <option value="">默认 Provider</option>
+                  </select>
+                </label>
+              </div>
+              <div class="composer-toolbar-right">
+                <span class="composer-ctx-pill" id="composer-context-indicator" title="当前上下文窗口占用">
+                  <svg class="ctx-ring" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+                    <circle class="ctx-ring-bg" cx="9" cy="9" r="7" fill="none" stroke-width="2.2"/>
+                    <circle class="ctx-ring-fg" id="composer-ctx-ring" cx="9" cy="9" r="7" fill="none" stroke-width="2.2" stroke-dasharray="43.98" stroke-dashoffset="43.98" transform="rotate(-90 9 9)"/>
+                  </svg>
+                  <span id="composer-ctx-text">0% · 262K</span>
+                </span>
+                <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式（MVP 默认）：除批量删除与危险命令外全部默认允许">Turbo</button>
+                <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
+                <button type="submit" class="send-btn composer-send-btn" id="send-btn" title="发送（Enter 发送，Shift+Enter 换行）" aria-label="发送">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>
+                </button>
+              </div>
+            </div>
           </form>
         </div>
       </section>

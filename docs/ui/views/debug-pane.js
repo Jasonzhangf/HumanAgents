@@ -60,6 +60,23 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     return String(v);
   };
   const budget = contextBudget || null;
+  const ctxPill = document.getElementById('composer-context-indicator');
+  const ctxRing = document.getElementById('composer-ctx-ring');
+  const ctxText = document.getElementById('composer-ctx-text');
+  if (ctxPill && ctxRing && ctxText) {
+    const pct = budget ? Math.min(100, Math.max(0, Number(budget.usedPercent) || 0)) : 0;
+    const win = budget?.windowTokens || state.contextWindowTokens || 262144;
+    const used = budget?.usedTokens || 0;
+    const fmtK = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}K` : String(n));
+    const circumference = 43.98;
+    ctxRing.setAttribute('stroke-dashoffset', String((circumference * (1 - pct / 100)).toFixed(2)));
+    ctxText.textContent = `${pct}% · ${fmtK(used)}/${fmtK(win)}`;
+    ctxPill.classList.toggle('warn', pct >= 70 && pct < 85);
+    ctxPill.classList.toggle('danger', pct >= 85);
+    ctxPill.title = budget
+      ? `上下文占用 ${pct}%（${used} / ${win} tokens）· 系统 ${budget.systemPromptTokens} · 角色 ${budget.rolePromptTokens} · Checkpoints ${budget.checkpointsTotalTokens} · Live ${budget.liveTurnTokens}`
+      : `当前上下文窗口 ${fmtK(win)} tokens`;
+  }
   const reqList = Array.isArray(data.requests) ? data.requests : [];
   debugPaneEl.dataset.reqTotal = String(reqList.length);
   const serverSelectedIdx = typeof data.selectedIndex === 'number' && data.selectedIndex >= 0

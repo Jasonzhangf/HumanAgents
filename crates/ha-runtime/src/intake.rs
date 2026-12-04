@@ -113,6 +113,7 @@ impl KernelRuntime {
         project_id: &str,
         directive: &str,
         images: Vec<ImageAttachment>,
+        provider_id: Option<String>,
     ) -> Result<Value, KernelError> {
         let target_explicit =
             ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Explicit);
@@ -136,6 +137,7 @@ impl KernelRuntime {
                 initial_owner: Some(target_implicit.clone()),
                 agent_key: Some(target_implicit),
                 workspace_cwd: proj_cwd,
+                provider_id,
                 images,
                 ..Default::default()
             },
@@ -168,6 +170,22 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
     ) -> Result<Value, KernelError> {
+        self.receive_chat_with_provider(text, agent_key, task_id, images, None)
+            .await
+    }
+
+    pub async fn receive_chat_with_provider(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        let chosen_provider = provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks(None)
@@ -271,7 +289,13 @@ impl KernelRuntime {
                     directive,
                     ..
                 } => {
-                    return self.route_to_project_explicit(eff_agent, &project_id, &directive, images);
+                    return self.route_to_project_explicit(
+                        eff_agent,
+                        &project_id,
+                        &directive,
+                        images,
+                        chosen_provider,
+                    );
                 }
                 ExplicitIntakeDecision::RouteTask {
                     task_id: target_tid,
@@ -354,6 +378,7 @@ impl KernelRuntime {
                             initial_owner: Some(eff_target.clone()),
                             agent_key: Some(eff_target),
                             workspace_cwd: proj_cwd,
+                            provider_id: chosen_provider,
                             images,
                             ..Default::default()
                         },
@@ -377,6 +402,7 @@ impl KernelRuntime {
                 creator_id: Some(eff_agent.to_string()),
                 initial_owner: Some(fallback_target.clone()),
                 agent_key: Some(fallback_target),
+                provider_id: chosen_provider,
                 images,
                 ..Default::default()
             },
