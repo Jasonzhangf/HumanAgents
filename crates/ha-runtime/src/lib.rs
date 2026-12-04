@@ -7,6 +7,7 @@ mod task_archive;
 mod tickets;
 mod turn_loop;
 mod workspace;
+mod zterm_bridge;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
@@ -87,6 +88,10 @@ pub struct WorkspaceNode {
     pub id: String,
     pub name: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
     #[serde(default)]
     pub projects: Vec<ProjectNode>,
 }
@@ -200,6 +205,7 @@ impl KernelRuntime {
         if !skip_recovery {
             runtime.restore_patrol_subscriptions();
             runtime.spawn_midnight_memory_consolidator();
+            runtime.spawn_zterm_bridge_loop();
         }
         runtime
     }

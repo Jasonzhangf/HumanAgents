@@ -158,7 +158,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   workspaceTreeEl.innerHTML = state.workspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">
-        <span class="ws-name">${esc(ws.name)}</span>
+        <span class="ws-name">${esc(ws.name)}${ws.machineId ? ` <span class="subtle-btn" style="font-size:10px;padding:0 5px;" title="跨机器 Workspace（${esc(ws.machineId)}）">@${esc(ws.machineName || ws.machineId)}</span>` : ''}</span>
         <span style="display:inline-flex;align-items:center;gap:4px;">
           <button type="button" class="subtle-btn" data-add-proj="${esc(ws.id)}">+ 项目</button>
           <button type="button" class="subtle-btn" data-edit-ws="${esc(ws.id)}" title="编辑 Workspace">编辑</button>

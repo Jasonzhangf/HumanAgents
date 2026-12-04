@@ -620,6 +620,32 @@ impl KernelRuntime {
                     .arguments
                     .get("assigneeAgentKey")
                     .and_then(|v| v.as_str());
+                if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj) {
+                    let payload = json!({
+                        "projectId": target_proj,
+                        "kind": kind,
+                        "title": title,
+                        "description": desc,
+                        "fromAgentKey": holder,
+                        "fromTaskId": task_id,
+                    });
+                    return match self
+                        .send_remote_envelope(&remote_dev_id, "ticket.create", payload, "durable_queue")
+                        .await
+                    {
+                        Ok(res) => Some(ok(json!({
+                            "created": res.ok,
+                            "remote": true,
+                            "targetMachineId": remote_dev_id,
+                            "targetMachineName": remote_dev_name,
+                            "delivery": res,
+                        })
+                        .to_string())),
+                        Err(e) => Some(err(format!(
+                            "跨机器 Ticket 投递到 {remote_dev_id} 失败：{e}"
+                        ))),
+                    };
+                }
                 match self.create_structured_ticket(
                     target_proj,
                     kind,
@@ -719,6 +745,40 @@ impl KernelRuntime {
                             "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的显式 Agent（{explicit_key}）。"
                         )));
                     }
+                }
+                if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj_str) {
+                    let subject = call
+                        .arguments
+                        .get("subject")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("跨机器协作消息");
+                    let body = call
+                        .arguments
+                        .get("body")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let payload = json!({
+                        "toAgentKey": to,
+                        "fromAgentKey": holder,
+                        "subject": subject,
+                        "body": body,
+                    });
+                    return match self
+                        .send_remote_envelope(&remote_dev_id, "comm.send", payload, "durable_queue")
+                        .await
+                    {
+                        Ok(res) => Some(ok(json!({
+                            "sent": res.ok,
+                            "remote": true,
+                            "targetMachineId": remote_dev_id,
+                            "targetMachineName": remote_dev_name,
+                            "delivery": res,
+                        })
+                        .to_string())),
+                        Err(e) => Some(err(format!(
+                            "跨机器消息投递到 {remote_dev_id} 失败：{e}"
+                        ))),
+                    };
                 }
                 let subject = call
                     .arguments

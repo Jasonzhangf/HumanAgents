@@ -72,6 +72,16 @@ impl KernelRuntime {
     }
 
     pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
+        self.create_workspace_with_machine(name, cwd, None, None)
+    }
+
+    pub fn create_workspace_with_machine(
+        &self,
+        name: &str,
+        cwd: &str,
+        machine_id: Option<String>,
+        machine_name: Option<String>,
+    ) -> WorkspaceNode {
         let ws_id = format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let resolved_name = {
@@ -82,10 +92,23 @@ impl KernelRuntime {
                 trimmed.to_string()
             }
         };
+        let norm_machine_id = machine_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "local");
+        let norm_machine_name = if norm_machine_id.is_some() {
+            machine_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| norm_machine_id.clone())
+        } else {
+            None
+        };
         let ws = WorkspaceNode {
             id: ws_id,
             name: resolved_name,
             cwd: cwd.trim().to_string(),
+            machine_id: norm_machine_id,
+            machine_name: norm_machine_name,
             projects: vec![make_project(&proj_id, "新项目", cwd.trim(), false)],
         };
         let mut st = self.state.write().unwrap();

@@ -179,10 +179,15 @@ pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceBody {
     #[serde(default)]
     name: String,
     cwd: String,
+    #[serde(default)]
+    machine_id: Option<String>,
+    #[serde(default)]
+    machine_name: Option<String>,
 }
 
 pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateWorkspaceBody>) -> Response {
@@ -194,7 +199,9 @@ pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateW
         )
             .into_response();
     }
-    let ws = st.runtime.create_workspace(&body.name, cwd);
+    let ws = st
+        .runtime
+        .create_workspace_with_machine(&body.name, cwd, body.machine_id, body.machine_name);
     Json(json!({ "workspace": ws })).into_response()
 }
 
@@ -938,6 +945,44 @@ pub async fn post_runtime_stop_agent(
 ) -> Response {
     let reason = body.reason.unwrap_or_else(|| "agent-cascade-stop".into());
     Json(st.runtime.stop_agent_cascade(&body.agent_key, &reason).await).into_response()
+}
+
+pub async fn get_zterm_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_status().await)
+}
+
+pub async fn get_zterm_machines(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_list_machines().await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermLoginBody {
+    #[serde(default)]
+    relay_base_url: Option<String>,
+    username: String,
+    password: String,
+}
+
+pub async fn post_zterm_login(
+    State(st): State<AppState>,
+    Json(body): Json<ZTermLoginBody>,
+) -> Response {
+    match st
+        .runtime
+        .zterm_login(body.relay_base_url.as_deref(), &body.username, &body.password)
+        .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_zterm_logout(State(st): State<AppState>) -> Response {
+    match st.runtime.zterm_logout().await {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

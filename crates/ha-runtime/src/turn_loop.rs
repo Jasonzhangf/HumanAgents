@@ -267,40 +267,12 @@ impl KernelRuntime {
             let mut live_compactions: u8 = 0;
             let mut last_failed_tool: Option<String> = None;
             let mut consecutive_tool_failures: u8 = 0;
-            const MAX_STEPS_PER_TURN: usize = 60;
 
             loop {
                 if *abort_rx.borrow() {
                     break;
                 }
                 step_index += 1;
-                if step_index > MAX_STEPS_PER_TURN {
-                    let cap_summary = format!(
-                        "单轮工具执行已达上限（{MAX_STEPS_PER_TURN} 步），自动熔断收口并交回责任人核查。"
-                    );
-                    let _ = commit_checkpoint(
-                        &self.store,
-                        task_id,
-                        CommitCheckpointInput {
-                            outcome: "failed".into(),
-                            summary: cap_summary.clone(),
-                            turn_count: snap.turn_count + 1,
-                            compressed: Some(CompressedCheckpoint {
-                                summary: cap_summary.clone(),
-                                purpose: Some(snap.title.clone()),
-                                process: Some(format!("已执行 {MAX_STEPS_PER_TURN} 步触发步数熔断")),
-                                result: Some(cap_summary.clone()),
-                                key_facts: Vec::new(),
-                                artifacts: Vec::new(),
-                                file_changes: turn_file_changes.clone(),
-                            }),
-                            recovery_state: None,
-                        },
-                    );
-                    let _ = self.return_ownership_to_creator(task_id, &snap, &holder, "failed", &cap_summary);
-                    self.append_chat("system", &cap_summary, Some(&holder), Some(task_id), &[]);
-                    break;
-                }
                 if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
                     let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                     let anchor = ha_operators::context_op::build_step_clock_anchor(

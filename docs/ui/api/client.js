@@ -14,11 +14,23 @@ export const apiClient = {
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
   listDirs: (dirPath) => requestJson(dirPath ? `/api/fs/dirs?path=${encodeURIComponent(dirPath)}` : '/api/fs/dirs'),
   getWorkspaces: () => requestJson('/api/workspaces'),
-  createWorkspace: (name, cwd) => requestJson('/api/workspaces', {
+  createWorkspace: (name, cwd, machineId = null, machineName = null) => requestJson('/api/workspaces', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, cwd }),
+    body: JSON.stringify({
+      name,
+      cwd,
+      ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
+    }),
   }),
+  getZTermStatus: () => requestJson('/api/zterm/status'),
+  getZTermMachines: () => requestJson('/api/zterm/machines'),
+  ztermLogin: (payload) => requestJson('/api/zterm/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  ztermLogout: () => requestJson('/api/zterm/logout', { method: 'POST' }),
   updateWorkspace: (wsId, payload) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },

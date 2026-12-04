@@ -56,8 +56,26 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     : (isCreateProj ? '留空自动命名，或输入自定义项目名' : '输入项目名称');
   const nameRequired = isEditProj ? 'required' : '';
 
+  const machineFieldHtml = isCreateWs ? `
+    <label class="ws-modal-field">
+      <span>目标机器（通过 ZTerm 跨机器互联）</span>
+      <select id="ws-modal-machine" class="ws-modal-input">
+        <option value="local">本机（local）</option>
+      </select>
+      <div id="ws-zterm-status" class="muted" style="font-size:11px;margin-top:3px;">正在读取本机 ZTerm Daemon 机器列表…</div>
+    </label>
+    <details id="ws-zterm-login-fold" class="debug-fold hidden" style="margin-bottom:4px;">
+      <summary>登录 ZTerm 账号以发现同账号下的其他机器</summary>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+        <input type="text" id="ws-zterm-relay" class="ws-modal-input" placeholder="Relay 地址（可选，留空使用 daemon 默认）" />
+        <input type="text" id="ws-zterm-user" class="ws-modal-input" placeholder="ZTerm 账号用户名" />
+        <input type="password" id="ws-zterm-pass" class="ws-modal-input" placeholder="ZTerm 账号密码" />
+        <button type="button" class="subtle-btn" id="ws-zterm-login-btn">登录并刷新机器列表</button>
+      </div>
+    </details>` : '';
+
   const fieldsHtml = (isCreateWs || isEditWs)
-    ? `${cwdFieldHtml}
+    ? `${machineFieldHtml}${cwdFieldHtml}
        <label class="ws-modal-field">
          <span>${esc(nameLabel)}</span>
          <input type="text" id="ws-modal-name" class="ws-modal-input" value="${esc(defaultName)}" placeholder="${esc(namePlaceholder)}" />
@@ -89,7 +107,60 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
 
   const cwdInput = document.getElementById('ws-modal-cwd');
   const nameInput = document.getElementById('ws-modal-name');
+  const machineSelect = document.getElementById('ws-modal-machine');
+  const ztermStatusEl = document.getElementById('ws-zterm-status');
+  const ztermLoginFold = document.getElementById('ws-zterm-login-fold');
   let nameManuallyEdited = isEditWs && Boolean(defaultName && defaultName !== basenameFromCwd(defaultCwd));
+
+  const loadZTermMachines = async () => {
+    if (!isCreateWs || !machineSelect) return;
+    try {
+      const res = await apiClient.getZTermMachines();
+      const machines = Array.isArray(res?.machines) ? res.machines : [];
+      const opts = [`<option value="local">本机（${esc(res?.localDeviceId || 'local')}）</option>`];
+      for (const m of machines) {
+        if (m.isLocal) continue;
+        const st = m.online
+          ? (m.hasHumanAgent ? '在线 · HumanAgent 已就绪' : '在线 · 未启动 HumanAgent')
+          : '离线';
+        opts.push(`<option value="${esc(m.deviceId)}" data-machine-name="${esc(m.deviceName || m.deviceId)}">${esc(m.deviceName || m.deviceId)} [${st}]</option>`);
+      }
+      machineSelect.innerHTML = opts.join('');
+      if (ztermStatusEl) {
+        if (!res?.daemonAvailable) {
+          ztermStatusEl.textContent = '本机未检测到 zterm-daemon（仅支持本机目录）';
+        } else if (res?.loggedIn) {
+          ztermStatusEl.textContent = `ZTerm 已登录（${res.user?.username || '当前账号'}），已发现 ${machines.length} 台机器`;
+          ztermLoginFold?.classList.add('hidden');
+        } else {
+          ztermStatusEl.textContent = '本机 zterm-daemon 已就绪，登录 ZTerm 账号即可发现同账号下的其他机器';
+          ztermLoginFold?.classList.remove('hidden');
+        }
+      }
+    } catch {
+      if (ztermStatusEl) ztermStatusEl.textContent = 'ZTerm 机器发现暂不可用（仅支持本机目录）';
+    }
+  };
+  if (isCreateWs) {
+    void loadZTermMachines();
+    document.getElementById('ws-zterm-login-btn')?.addEventListener('click', async () => {
+      const errEl = document.getElementById('ws-modal-error');
+      const relayBaseUrl = (document.getElementById('ws-zterm-relay')?.value || '').trim();
+      const username = (document.getElementById('ws-zterm-user')?.value || '').trim();
+      const password = document.getElementById('ws-zterm-pass')?.value || '';
+      if (!username || !password) {
+        if (errEl) { errEl.textContent = '请输入 ZTerm 账号用户名和密码'; errEl.classList.remove('hidden'); }
+        return;
+      }
+      try {
+        await apiClient.ztermLogin({ relayBaseUrl: relayBaseUrl || undefined, username, password });
+        errEl?.classList.add('hidden');
+        await loadZTermMachines();
+      } catch (e) {
+        if (errEl) { errEl.textContent = e?.message || 'ZTerm 登录失败'; errEl.classList.remove('hidden'); }
+      }
+    });
+  }
 
   if ((isCreateWs || isEditWs) && cwdInput) {
     cwdInput.focus();
@@ -185,7 +256,12 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     }
     try {
       let result = null;
-      if (isCreateWs) result = await apiClient.createWorkspace(name, cwd);
+      if (isCreateWs) {
+        const selectedMachineId = machineSelect?.value || 'local';
+        const selectedOpt = machineSelect?.options?.[machineSelect.selectedIndex];
+        const selectedMachineName = selectedOpt?.getAttribute('data-machine-name') || selectedMachineId;
+        result = await apiClient.createWorkspace(name, cwd, selectedMachineId, selectedMachineName);
+      }
       else if (isEditWs && ws) result = await apiClient.updateWorkspace(ws.id, { name, cwd });
       else if (isCreateProj) result = await apiClient.createProject(wsId || 'global', name);
       else if (isEditProj && proj) result = await apiClient.updateProject(proj.id, showCwd ? { name, cwd } : { name });

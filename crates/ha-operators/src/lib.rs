@@ -8,6 +8,7 @@ pub mod projection_op;
 pub mod retry_op;
 pub mod task_ops;
 pub mod tool_ops;
+pub mod zterm_bridge_op;
 
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
