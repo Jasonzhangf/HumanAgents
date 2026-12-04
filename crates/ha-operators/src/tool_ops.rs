@@ -222,13 +222,29 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                     return fail_result(call, &format!("turbo safety guard blocked command: {reason}"));
                 }
             }
-            match Command::new("/bin/bash")
+            let timeout_secs = call
+                .arguments
+                .get("timeoutSecs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(180)
+                .clamp(5, 600);
+            let mut command = Command::new("/bin/bash");
+            command
                 .arg("-lc")
                 .arg(cmd)
                 .current_dir(ctx.workspace_root)
-                .output()
-                .await
+                .kill_on_drop(true);
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                command.output(),
+            )
+            .await
             {
+                Err(_) => return fail_result(
+                    call,
+                    &format!("exec_command timed out after {timeout_secs}s and was terminated"),
+                ),
+                Ok(out_res) => match out_res {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -241,6 +257,7 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                     }
                 }
                 Err(e) => Err(format!("shell spawn failed: {e}")),
+                },
             }
         }
         "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => {

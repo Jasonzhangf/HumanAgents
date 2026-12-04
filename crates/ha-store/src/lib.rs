@@ -5,21 +5,37 @@ use ha_types::{
     TaskSnapshot, TaskStage, TaskStatus, TimeRange,
 };
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub struct JsonlStore {
     root_dir: PathBuf,
+    path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
 impl JsonlStore {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         let root_dir = root_dir.into();
         let _ = fs::create_dir_all(&root_dir);
-        Self { root_dir }
+        Self {
+            root_dir,
+            path_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock_for_path(&self, path: &Path) -> Arc<Mutex<()>> {
+        let mut map = self
+            .path_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            map.entry(path.to_path_buf())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -124,7 +140,7 @@ impl JsonlStore {
         ring.into_iter().collect()
     }
 
-    pub fn append(
+    fn append_unlocked(
         &self,
         file_path: &Path,
         kind: impl Into<String>,
@@ -133,21 +149,39 @@ impl JsonlStore {
         if let Some(parent) = file_path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let kind_str = kind.into();
         let tail = self.replay_tail(file_path, 1, 64 * 1024);
         let next_seq = tail.last().map(|e| e.seq + 1).unwrap_or(1);
         let entry = JournalEntry {
             seq: next_seq,
             ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            kind: kind.into(),
+            kind: kind_str.clone(),
             data,
         };
         let line = serde_json::to_string(&entry)?;
         let mut file = OpenOptions::new().create(true).append(true).open(file_path)?;
         writeln!(file, "{line}")?;
+        if matches!(
+            kind_str.as_str(),
+            "checkpoint" | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
+        ) {
+            let _ = file.sync_data();
+        }
         Ok(entry)
     }
 
-    /// Persistent CAS transition guarded by `ownerEpoch`.
+    pub fn append(
+        &self,
+        file_path: &Path,
+        kind: impl Into<String>,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError> {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.append_unlocked(file_path, kind, data)
+    }
+
+    /// Persistent CAS transition guarded by `ownerEpoch` and serialized per task journal.
     pub fn cas_task_transition<F>(
         &self,
         task_id: &str,
@@ -158,6 +192,9 @@ impl JsonlStore {
     where
         F: FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value>,
     {
+        let jpath = self.journal_path(task_id);
+        let lock = self.lock_for_path(&jpath);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.rebuild_task_snapshot(task_id);
         let actual_epoch = current.as_ref().map(|s| s.owner_epoch).unwrap_or(0);
         if actual_epoch != expected_epoch {
@@ -170,7 +207,7 @@ impl JsonlStore {
         let next_epoch = actual_epoch + 1;
         let mut data = build_data(current.as_ref(), next_epoch);
         data.insert("ownerEpoch".to_string(), Value::from(next_epoch));
-        let entry = self.append(&self.journal_path(task_id), kind, data)?;
+        let entry = self.append_unlocked(&jpath, kind, data)?;
         let snap = self
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;

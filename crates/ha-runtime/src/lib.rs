@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, watch, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,11 +116,30 @@ pub(crate) struct RuntimeState {
     pub(crate) active: HashSet<String>,
     pub(crate) queue: VecDeque<String>,
     pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
+    pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
+}
+
+struct ActiveTaskGuard {
+    rt: Arc<KernelRuntime>,
+    task_id: String,
+    done: Arc<Notify>,
+}
+
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        {
+            let mut st = self.rt.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.remove(&self.task_id);
+            st.abort_txs.remove(&self.task_id);
+            st.done_notifies.remove(&self.task_id);
+        }
+        self.done.notify_waiters();
+    }
 }
 
 pub struct KernelRuntime {
@@ -147,6 +166,7 @@ impl KernelRuntime {
                 active: HashSet::new(),
                 queue: VecDeque::new(),
                 abort_txs: HashMap::new(),
+                done_notifies: HashMap::new(),
                 project_overrides: HashMap::new(),
                 workspaces,
                 sandbox_mode,
@@ -492,17 +512,24 @@ impl KernelRuntime {
     }
 
     pub async fn stop_task(&self, task_id: &str, reason: &str) -> Result<ProjectedTask, KernelError> {
-        let tx_opt = {
-            let mut st = self.state.write().unwrap();
+        let (tx_opt, done_opt) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if !st.tasks.contains_key(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
             st.queue.retain(|id| id != task_id);
-            st.active.remove(task_id);
-            st.abort_txs.remove(task_id)
+            (st.abort_txs.remove(task_id), st.done_notifies.get(task_id).cloned())
         };
         if let Some(tx) = tx_opt {
             let _ = tx.send(true);
+        }
+        if let Some(done) = done_opt {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), done.notified()).await;
+        }
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.remove(task_id);
+            st.done_notifies.remove(task_id);
         }
         let turn_count = self
             .state
@@ -658,9 +685,20 @@ impl KernelRuntime {
                 }
             };
             let Some(tid) = next_task_id else { break };
+            let done_notify = Arc::new(Notify::new());
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
+            }
             let rt = Arc::clone(self);
             tokio::spawn(async move {
+                let guard = ActiveTaskGuard {
+                    rt: Arc::clone(&rt),
+                    task_id: tid.clone(),
+                    done: done_notify,
+                };
                 rt.run_task(&tid).await;
+                drop(guard);
                 rt.notify_dag_reevaluation(&tid, "task_completed");
                 let _ = rt.inspect_task_anomalies();
                 rt.drain_queue();
@@ -844,7 +882,11 @@ impl KernelRuntime {
                     && kids.iter().all(|k| {
                         matches!(
                             k.status,
-                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Blocked
+                            TaskStatus::Succeeded
+                                | TaskStatus::ReadyForReview
+                                | TaskStatus::Failed
+                                | TaskStatus::Stopped
+                                | TaskStatus::Blocked
                         )
                     });
                 if !all_terminal {
@@ -855,9 +897,6 @@ impl KernelRuntime {
                     .map(|k| k.updated_at.as_str())
                     .max()
                     .unwrap_or("");
-                if newest_child_ts <= parent.updated_at.as_str() {
-                    continue;
-                }
                 // Only auto-wake recent waves (within 24h) so ancient historical tasks never re-trigger.
                 if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(newest_child_ts) {
                     let age_secs = (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
@@ -868,7 +907,7 @@ impl KernelRuntime {
                 kids.sort_by(|a, b| a.task_id.cmp(&b.task_id));
                 let sig = kids
                     .iter()
-                    .map(|k| format!("{}:{:?}", k.task_id, k.status))
+                    .map(|k| format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch))
                     .collect::<Vec<_>>()
                     .join("|");
                 if st.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
@@ -884,7 +923,10 @@ impl KernelRuntime {
                 let mut st = self.state.write().unwrap();
                 st.patrol_woken_parents.insert(parent.task_id.clone(), sig.clone());
             }
-            let ok_cnt = kids.iter().filter(|k| k.status == TaskStatus::Succeeded).count();
+            let ok_cnt = kids
+                .iter()
+                .filter(|k| matches!(k.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview))
+                .count();
             let fail_cnt = kids.len() - ok_cnt;
             let child_lines: Vec<String> = kids
                 .iter()
@@ -964,6 +1006,61 @@ impl KernelRuntime {
             "anomalyIds": anomaly_ids,
             "wokenParents": woken_parents,
         })
+    }
+
+    pub(crate) fn return_ownership_to_creator(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        outcome: &str,
+        summary_note: &str,
+    ) -> Option<String> {
+        let creator = snap.creator_id.as_deref()?;
+        if creator.trim().is_empty() || creator == holder {
+            return None;
+        }
+        let target_stage = match outcome {
+            "failed" => TaskStage::BlockedEscalated,
+            _ => TaskStage::ReadyForReview,
+        };
+        let reason = match outcome {
+            "failed" => "execution_failed_return_to_creator",
+            "stopped" => "execution_stopped_return_to_creator",
+            _ => "execution_completed_return_to_creator",
+        };
+        let cur_epoch = self
+            .store
+            .rebuild_task_snapshot(task_id)
+            .map(|s| s.owner_epoch)
+            .unwrap_or(snap.owner_epoch);
+        if let Ok(handed) = task_handoff_op(
+            &self.store,
+            task_id,
+            holder,
+            creator,
+            cur_epoch,
+            target_stage,
+            Some(reason),
+            Some(summary_note),
+        ) {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .insert(task_id.to_string(), handed);
+            return Some(creator.to_string());
+        }
+        None
+    }
+
+    pub(crate) fn project_exists(&self, project_id: &str) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .any(|p| p.id == project_id)
     }
 
     pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
@@ -1148,6 +1245,7 @@ impl KernelRuntime {
                 })
             })
             .collect();
+        let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
         let workspaces_summary: Vec<Value> = st
             .workspaces
             .workspaces
@@ -1157,13 +1255,24 @@ impl KernelRuntime {
                     .projects
                     .iter()
                     .map(|p| {
-                        json!({
-                            "projectId": p.id,
-                            "name": p.name,
-                            "cwd": p.cwd,
-                            "explicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
-                            "implicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Implicit),
-                        })
+                        // Core encapsulation boundary: external callers only see `<project>:explicit`;
+                        // `<project>:implicit` is private to that project and only exposed to same-project callers.
+                        if !caller_proj_id.is_empty() && caller_proj_id == p.id {
+                            json!({
+                                "projectId": p.id,
+                                "name": p.name,
+                                "cwd": p.cwd,
+                                "explicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                                "implicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Implicit),
+                            })
+                        } else {
+                            json!({
+                                "projectId": p.id,
+                                "name": p.name,
+                                "cwd": p.cwd,
+                                "explicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                            })
+                        }
                     })
                     .collect();
                 json!({
@@ -1571,5 +1680,188 @@ mod tests {
         assert!(!mem_tools.contains(&"shell"));
         assert!(mem_tools.contains(&"memory.propose_approval"));
         assert!(mem_tools.contains(&"comm.send"));
+    }
+
+    #[tokio::test]
+    async fn p0_cross_workspace_boundary_and_ready_for_review_wave_wakeup() {
+        let dir = std::env::temp_dir().join(format!("ha-p0-audit-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let mk_args = |val: Value| -> BTreeMap<String, Value> {
+            val.as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default()
+        };
+
+        let ws_b = rt.create_workspace("ws-b", dir.to_str().unwrap());
+        let proj_b = ws_b.projects[0].id.clone();
+        let proj_b_explicit = format!("{proj_b}:explicit");
+        let proj_b_implicit = format!("{proj_b}:implicit");
+
+        // 1. scope.status for CEO must expose explicitAgentKey of external project but NOT implicitAgentKey
+        let scope = rt.scope_status("gp-mvp:ceo", None);
+        let ws_list = scope["workspaces"].as_array().unwrap();
+        let b_proj_json = &ws_list[0]["projects"][0];
+        assert_eq!(b_proj_json["explicitAgentKey"].as_str(), Some(proj_b_explicit.as_str()));
+        assert!(b_proj_json.get("implicitAgentKey").is_none());
+
+        // 2. Cross-project task.create / ticket.create / comm.send targeting external :implicit must be rejected
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "CEO parent".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+
+        let bad_create = rt
+            .handle_kernel_tool(
+                &parent.snapshot.task_id,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c1".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "bypass",
+                        "directive": "bypass implicit",
+                        "toAgentKey": proj_b_implicit,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!bad_create.ok);
+        assert!(bad_create.output.contains("跨项目封装红线"));
+
+        let bad_ticket = rt
+            .handle_kernel_tool(
+                &parent.snapshot.task_id,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c2".into(),
+                    name: "ticket.create".into(),
+                    arguments: mk_args(json!({
+                        "projectId": proj_b,
+                        "title": "bad ticket",
+                        "assigneeAgentKey": proj_b_implicit,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!bad_ticket.ok);
+        assert!(bad_ticket.output.contains("跨项目封装红线"));
+
+        let bad_comm = rt
+            .handle_kernel_tool(
+                &parent.snapshot.task_id,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c3".into(),
+                    name: "comm.send".into(),
+                    arguments: mk_args(json!({
+                        "toAgentKey": proj_b_implicit,
+                        "subject": "hi",
+                        "body": "direct ping",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!bad_comm.ok);
+        assert!(bad_comm.output.contains("跨项目封装红线"));
+
+        // 3. Cross-project task.create targeting :explicit succeeds, lands on :explicit, and keeps caller as creator_id
+        let good_create = rt
+            .handle_kernel_tool(
+                &parent.snapshot.task_id,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c4".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "cross-project request",
+                        "directive": "audit proj b",
+                        "toAgentKey": proj_b_explicit,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(good_create.ok, "expected ok, got: {}", good_create.output);
+        let created_json: Value = serde_json::from_str(&good_create.output).unwrap();
+        assert_eq!(created_json["agentKey"].as_str(), Some(proj_b_explicit.as_str()));
+        assert_eq!(created_json["creatorId"].as_str(), Some("gp-mvp:implicit"));
+
+        // 4. Child handing back ownership (ReadyForReview) triggers parent wave wakeup in inspect_task_anomalies
+        let p2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Parent wave".into(),
+                    directive: "dispatch child".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Child worker".into(),
+                    directive: "do work".into(),
+                    project_id: Some("gp-mvp".into()),
+                    parent_task_id: Some(p2.snapshot.task_id.clone()),
+                    creator_id: Some("gp-mvp:implicit".into()),
+                    initial_owner: Some("gp-mvp:worker-1".into()),
+                    agent_key: Some("gp-mvp:worker-1".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let handed = rt.return_ownership_to_creator(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            "gp-mvp:worker-1",
+            "succeeded",
+            "done",
+        );
+        assert_eq!(handed.as_deref(), Some("gp-mvp:implicit"));
+        assert_eq!(
+            rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status,
+            TaskStatus::ReadyForReview
+        );
+        let report = rt.inspect_task_anomalies();
+        let woken = report["wokenParents"].as_array().unwrap();
+        assert!(
+            woken.iter().any(|v| v.as_str() == Some(p2.snapshot.task_id.as_str())),
+            "ReadyForReview child must wake parent wave, got: {report}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

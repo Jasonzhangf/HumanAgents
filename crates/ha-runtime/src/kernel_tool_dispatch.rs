@@ -161,29 +161,54 @@ impl KernelRuntime {
                     .map(ToString::to_string)
                     .unwrap_or_else(|| holder.to_string());
                 let raw_role = ha_types::ConsoleAgentRole::from_agent_key(&raw_target);
+                let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let target_pid_str = ha_types::project_id_from_agent_key(&raw_target);
+                let is_cross_project = !target_pid_str.is_empty() && target_pid_str != caller_proj;
+                if is_cross_project {
+                    if !self.project_exists(target_pid_str) {
+                        return Some(err(format!(
+                            "目标项目不存在：{target_pid_str}，拒绝跨项目派发（请先通过 scope.status 核对已注册项目）"
+                        )));
+                    }
+                    if raw_role == ha_types::ConsoleAgentRole::Implicit {
+                        let explicit_key = ha_types::agent_key_for_project(
+                            target_pid_str,
+                            ha_types::ConsoleAgentRole::Explicit,
+                        );
+                        return Some(err(format!(
+                            "跨项目封装红线：外部禁止直接访问或派发其他项目的隐式 Agent（{raw_target}）。请挂单到目标项目的显式 Agent（{explicit_key}）或使用 ticket.create，由对方显式 Agent 自行内部派发。"
+                        )));
+                    }
+                }
                 let target_proj_id = if !target_pid_str.is_empty() && !ha_types::is_global_project(target_pid_str) {
                     Some(target_pid_str.to_string())
                 } else {
                     snap.project_id.clone()
                 };
-                let target_cwd = target_proj_id
-                    .as_deref()
-                    .and_then(|pid| self.find_project_cwd(pid))
-                    .or_else(|| snap.workspace_cwd.clone());
-                let (creator_key, to_agent) = if raw_role == ha_types::ConsoleAgentRole::Explicit && raw_target != holder {
+                let target_cwd = if is_cross_project {
+                    self.find_project_cwd(target_pid_str)
+                } else {
+                    target_proj_id
+                        .as_deref()
+                        .and_then(|pid| self.find_project_cwd(pid))
+                        .or_else(|| snap.workspace_cwd.clone())
+                };
+                let (creator_key, to_agent) = if is_cross_project {
+                    // Cross-project dispatch always lands on the target project's Explicit agent
+                    // while preserving the true caller (`holder`) as `creator_id` for return handoff.
+                    let target_explicit = ha_types::agent_key_for_project(
+                        target_pid_str,
+                        ha_types::ConsoleAgentRole::Explicit,
+                    );
                     let caller_label = ha_types::display_name_for_agent_key(holder);
                     self.append_chat(
                         "user",
-                        &format!("[来自 {caller_label} 路由] {directive}"),
-                        Some(&raw_target),
+                        &format!("[来自 {caller_label} 跨项目挂单] {directive}"),
+                        Some(&target_explicit),
                         None,
                         &[],
                     );
-                    (
-                        raw_target.clone(),
-                        Some(ha_types::sibling_agent_key(&raw_target, ha_types::ConsoleAgentRole::Implicit)),
-                    )
+                    (holder.to_string(), Some(target_explicit))
                 } else {
                     let eff_agent = if matches!(raw_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
                         ha_types::sibling_agent_key(&raw_target, ha_types::ConsoleAgentRole::Implicit)
@@ -251,7 +276,23 @@ impl KernelRuntime {
                 let reason = call.arguments.get("reason").and_then(|v| v.as_str());
                 let epoch = self.get_task(tid).map(|t| t.snapshot.owner_epoch).unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
-                    Ok(s) => Some(ok(json!(s).to_string())),
+                    Ok(s) => {
+                        self.state
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .tasks
+                            .insert(tid.to_string(), s.clone());
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": tid, "handedTo": to, "stage": stage }),
+                        );
+                        if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
+                            let _ = self.enqueue(tid);
+                        } else if stage == TaskStage::ReadyForReview {
+                            let _ = self.inspect_task_anomalies();
+                        }
+                        Some(ok(json!(s).to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -268,7 +309,30 @@ impl KernelRuntime {
                     .unwrap_or("succeeded");
                 let summary = call.arguments.get("summary").and_then(|v| v.as_str());
                 match task_close_op(&self.store, tid, holder, &[], outcome, summary) {
-                    Ok(s) => Some(ok(json!(s).to_string())),
+                    Ok(s) => {
+                        let abort_tx = {
+                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                            st.tasks.insert(tid.to_string(), s.clone());
+                            st.queue.retain(|id| id != tid);
+                            if tid != task_id {
+                                st.active.remove(tid);
+                                st.abort_txs.remove(tid)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(tx) = abort_tx {
+                            let _ = tx.send(true);
+                        }
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": tid, "closed": true, "outcome": outcome }),
+                        );
+                        self.notify_dag_reevaluation(tid, "task_closed");
+                        let _ = self.inspect_task_anomalies();
+                        self.drain_queue();
+                        Some(ok(json!(s).to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -370,6 +434,11 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref())
                     .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+                if !self.project_exists(target_proj) {
+                    return Some(err(format!(
+                        "目标项目不存在：{target_proj}，无法创建 Ticket"
+                    )));
+                }
                 let kind = call
                     .arguments
                     .get("kind")
@@ -385,12 +454,22 @@ impl KernelRuntime {
                     .get("description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let assignee = call
                     .arguments
                     .get("assigneeAgentKey")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| default_explicit_agent_for_project(target_proj));
+                if target_proj != caller_proj
+                    && ha_types::ConsoleAgentRole::from_agent_key(&assignee)
+                        == ha_types::ConsoleAgentRole::Implicit
+                {
+                    let explicit_key = default_explicit_agent_for_project(target_proj);
+                    return Some(err(format!(
+                        "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{assignee}）。"
+                    )));
+                }
                 let ticket_text = format!("[{kind}] {title} — {desc} (from {holder})");
                 let added = self.add_project_board_item(&assignee, &ticket_text, true);
                 self.append_chat(
@@ -421,6 +500,21 @@ impl KernelRuntime {
                     .get("toAgentKey")
                     .and_then(|v| v.as_str())
                     .unwrap_or(DEFAULT_CEO_AGENT_KEY);
+                let caller_proj = ha_types::project_id_from_agent_key(holder);
+                let target_proj_str = ha_types::project_id_from_agent_key(to);
+                if !target_proj_str.is_empty()
+                    && target_proj_str != caller_proj
+                    && ha_types::ConsoleAgentRole::from_agent_key(to)
+                        == ha_types::ConsoleAgentRole::Implicit
+                {
+                    let explicit_key = ha_types::agent_key_for_project(
+                        target_proj_str,
+                        ha_types::ConsoleAgentRole::Explicit,
+                    );
+                    return Some(err(format!(
+                        "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的显式 Agent（{explicit_key}）。"
+                    )));
+                }
                 let subject = call
                     .arguments
                     .get("subject")
@@ -593,11 +687,14 @@ impl KernelRuntime {
                         rb.insert("purpose".into(), serde_json::Value::String(p.to_string()));
                     }
                     rb.insert("summary".into(), serde_json::Value::String(summary.clone()));
-                    let _ = self
+                    if let Err(e) = self
                         .store
-                        .append(&self.store.journal_path(task_id), "checkpoint.rollback", rb);
+                        .append(&self.store.journal_path(task_id), "checkpoint.rollback", rb)
+                    {
+                        return Some(err(format!("checkpoint.rollback 落盘失败：{e}")));
+                    }
                 } else {
-                    let _ = commit_checkpoint(
+                    if let Err(e) = commit_checkpoint(
                         &self.store,
                         task_id,
                         CommitCheckpointInput {
@@ -627,40 +724,22 @@ impl KernelRuntime {
                             }),
                             recovery_state: None,
                         },
-                    );
+                    ) {
+                        return Some(err(format!("checkpoint 落盘失败：{e}")));
+                    }
                     let _ = self.store.ensure_hierarchical_checkpoint_index(
                         task_id,
                         0,
                         self.config.context_window_tokens,
                     );
-                    // Return ownership back to creator (stage -> ReadyForReview) when executor finishes
-                    if outcome == "succeeded" {
-                        if let Some(creator) = snap.creator_id.as_deref() {
-                            if creator != holder {
-                                let cur_epoch = self
-                                    .store
-                                    .rebuild_task_snapshot(task_id)
-                                    .map(|s| s.owner_epoch)
-                                    .unwrap_or(snap.owner_epoch);
-                                if let Ok(handed) = ha_operators::task_ops::task_handoff_op(
-                                    &self.store,
-                                    task_id,
-                                    holder,
-                                    creator,
-                                    cur_epoch,
-                                    TaskStage::ReadyForReview,
-                                    Some("execution_completed_return_to_creator"),
-                                    Some(&user_summary),
-                                ) {
-                                    self.state
-                                        .write()
-                                        .unwrap()
-                                        .tasks
-                                        .insert(task_id.to_string(), handed);
-                                }
-                            }
-                        }
-                    }
+                    // Return ownership back to creator on succeeded / failed / stopped so no task stalls orphaned
+                    let _ = self.return_ownership_to_creator(
+                        task_id,
+                        snap,
+                        holder,
+                        &outcome,
+                        &user_summary,
+                    );
                 }
                 if !user_summary.trim().is_empty() {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
@@ -670,7 +749,7 @@ impl KernelRuntime {
                         }
                     }
                 }
-                let returned_to = if !should_rollback && outcome == "succeeded" {
+                let returned_to = if !should_rollback {
                     snap.creator_id.as_deref().filter(|c| *c != holder)
                 } else {
                     None

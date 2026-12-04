@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
-        let (abort_tx, abort_rx) = watch::channel(false);
+        let (abort_tx, mut abort_rx) = watch::channel(false);
         let snap = {
             let mut st = self.state.write().unwrap();
             st.abort_txs.insert(task_id.to_string(), abort_tx);
@@ -269,7 +269,7 @@ impl KernelRuntime {
                     cache_key: cache_key.clone(),
                 };
                 let client = self.client.clone();
-                let res = run_with_retry(
+                let retry_fut = run_with_retry(
                     10,
                     500,
                     |_| {
@@ -318,8 +318,16 @@ impl KernelRuntime {
                         rm.insert("error".into(), Value::String(err.message.clone()));
                         let _ = self.store.append(&self.store.journal_path(task_id), "task.retry", rm);
                     },
-                )
-                .await;
+                );
+                let res = tokio::select! {
+                    _ = abort_rx.changed() => {
+                        if *abort_rx.borrow() {
+                            break;
+                        }
+                        continue;
+                    }
+                    r = retry_fut => r,
+                };
 
                 match res {
                     Ok((text, tool_calls, usage)) => {
@@ -420,6 +428,13 @@ impl KernelRuntime {
                                 est_tokens,
                                 self.config.context_window_tokens,
                             );
+                            let _ = self.return_ownership_to_creator(
+                                task_id,
+                                &snap,
+                                &holder,
+                                "succeeded",
+                                &summary,
+                            );
                             self.append_chat("assistant", &final_text, Some(&holder), Some(task_id), &[]);
                             if let Some(creator) = snap.creator_id.as_deref() {
                                 if creator != holder {
@@ -503,7 +518,16 @@ impl KernelRuntime {
                                     }
                                     kernel_tr
                                 } else {
-                                    let res = run_tool_operator(&tctx, call).await;
+                                    let res = tokio::select! {
+                                        _ = abort_rx.changed() => {
+                                            if *abort_rx.borrow() {
+                                                turn_ended = true;
+                                                break;
+                                            }
+                                            run_tool_operator(&tctx, call).await
+                                        }
+                                        r = run_tool_operator(&tctx, call) => r,
+                                    };
                                     if let Some(fc) =
                                         res.semantic.as_ref().and_then(|s| s.file_change.clone())
                                     {
@@ -603,6 +627,7 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
+                        let err_summary = format!("执行失败（{}）：{}", err.code, err.message);
                         let mut m = BTreeMap::new();
                         m.insert("code".into(), Value::String(err.code));
                         m.insert("message".into(), Value::String(err.message));
@@ -610,6 +635,38 @@ impl KernelRuntime {
                         let _ = self
                             .store
                             .append(&self.store.journal_path(task_id), "task.error", m);
+                        let _ = commit_checkpoint(
+                            &self.store,
+                            task_id,
+                            CommitCheckpointInput {
+                                outcome: "failed".into(),
+                                summary: err_summary.clone(),
+                                turn_count: snap.turn_count + 1,
+                                compressed: Some(CompressedCheckpoint {
+                                    summary: err_summary.clone(),
+                                    purpose: Some(snap.title.clone()),
+                                    process: Some("模型调用遇到不可恢复错误或退避重试已耗尽".into()),
+                                    result: Some(err_summary.clone()),
+                                    key_facts: Vec::new(),
+                                    artifacts: Vec::new(),
+                                    file_changes: turn_file_changes.clone(),
+                                }),
+                                recovery_state: None,
+                            },
+                        );
+                        let _ = self.return_ownership_to_creator(
+                            task_id,
+                            &snap,
+                            &holder,
+                            "failed",
+                            &err_summary,
+                        );
+                        self.append_chat("system", &err_summary, Some(&holder), Some(task_id), &[]);
+                        if let Some(creator) = snap.creator_id.as_deref() {
+                            if creator != holder {
+                                self.append_chat("system", &err_summary, Some(creator), Some(task_id), &[]);
+                            }
+                        }
                         break;
                     }
                 }
