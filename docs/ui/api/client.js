@@ -86,6 +86,16 @@ export const apiClient = {
     body: JSON.stringify({ actor, note }),
   }),
   stopTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
+  stopAllReasoning: (reason = 'global-emergency-brake') => requestJson('/api/runtime/stop-all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  }),
+  stopAgent: (agentKey, reason = 'agent-cascade-stop') => requestJson('/api/runtime/stop-agent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agentKey, reason }),
+  }),
   resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

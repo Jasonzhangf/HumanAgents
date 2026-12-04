@@ -100,20 +100,29 @@ export function renderProjectCard(scopeType, p) {
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
-                return `<button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} — ${esc(briefRaw)}">
-                  <div class="implicit-rt-main">
-                    <span class="${dotCls}"></span>
-                    <span class="implicit-rt-title">${esc(roleTag)}${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''}</span>
-                    <span class="muted">${esc(rtStatusText)}</span>
-                  </div>
-                  ${briefText ? `<div class="implicit-rt-brief">${esc(briefText)}</div>` : ''}
-                </button>`;
+                return `<div class="implicit-rt-row-wrap">
+                  <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} — ${esc(briefRaw)}">
+                    <div class="implicit-rt-main">
+                      <span class="${dotCls}"></span>
+                      <span class="implicit-rt-title">${esc(roleTag)}${esc((rt.title || rt.taskId).slice(0, 13))}${(rt.title || '').length > 13 ? '…' : ''}</span>
+                      <span class="muted">${esc(rtStatusText)}</span>
+                    </div>
+                    ${briefText ? `<div class="implicit-rt-brief">${esc(briefText)}</div>` : ''}
+                  </button>
+                  <button type="button" class="rt-stop-btn mini" data-stop-runtime-task="${esc(rt.taskId)}" title="停止该 Runtime 并级联停止其全部子 Agent">■</button>
+                </div>`;
               }).join('')}</div>`
             : '';
-          return `<button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
-            <span>${esc(a.name)}</span>
-            <span class="rt-badge-${esc(rtStatus)}">${esc(statusLabel)}</span>
-          </button>${nestedRts}`;
+          const agentStopBtn = (liveRtCount > 0 || liveAgentTasks.length > 0)
+            ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
+            : '';
+          return `<div class="agent-row-wrap">
+            <button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
+              <span>${esc(a.name)}</span>
+              <span class="rt-badge-${esc(rtStatus)}">${esc(statusLabel)}</span>
+            </button>
+            ${agentStopBtn}
+          </div>${nestedRts}`;
         }).join('')}
         ${historyBtn}
         ${memApprovalBtn}
@@ -134,7 +143,18 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
-  globalProjListEl.innerHTML = state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
+  const brakePanel = `
+    <div class="agent-stop-panel ${globalLiveCount > 0 ? 'has-live' : ''}">
+      <div class="agent-stop-panel-meta">
+        <span class="agent-stop-title">推理急停控制</span>
+        <span class="muted">${globalLiveCount > 0 ? `活跃 ${globalLiveCount}` : '全部空闲'}</span>
+      </div>
+      <button type="button" class="brake-all-btn ${globalLiveCount > 0 ? 'hot' : ''}" data-emergency-stop-all="1" title="全局急停刹车：立即停止 CEO、所有项目显式/隐式 Agent 及全部子 Agent 推理">
+        ■ 停止全部推理
+      </button>
+    </div>
+  `;
+  globalProjListEl.innerHTML = brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
   workspaceTreeEl.innerHTML = state.workspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">

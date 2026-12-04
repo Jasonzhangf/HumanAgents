@@ -63,6 +63,8 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
         .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
+        .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
+        .route("/api/runtime/stop-agent", post(routes::api::post_runtime_stop_agent))
         .route("/api/tasks/{id}/resume", post(routes::api::resume_task))
         .route("/api/tasks/{id}/start", post(routes::api::resume_task))
         .route("/api/tasks/{id}/steer", post(routes::api::steer_task))

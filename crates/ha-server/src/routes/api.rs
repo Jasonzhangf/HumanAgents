@@ -915,6 +915,32 @@ pub async fn stop_task(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopAgentBody {
+    agent_key: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub async fn post_runtime_stop_all(
+    State(st): State<AppState>,
+    body: Option<Json<StopBody>>,
+) -> Response {
+    let reason = body
+        .and_then(|b| b.0.reason)
+        .unwrap_or_else(|| "global-emergency-brake".into());
+    Json(st.runtime.stop_all_reasoning(&reason).await).into_response()
+}
+
+pub async fn post_runtime_stop_agent(
+    State(st): State<AppState>,
+    Json(body): Json<StopAgentBody>,
+) -> Response {
+    let reason = body.reason.unwrap_or_else(|| "agent-cascade-stop".into());
+    Json(st.runtime.stop_agent_cascade(&body.agent_key, &reason).await).into_response()
+}
+
+#[derive(Deserialize)]
 pub struct SteerBody {
     directive: String,
     #[serde(default)]

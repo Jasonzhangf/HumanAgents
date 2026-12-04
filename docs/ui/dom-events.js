@@ -539,6 +539,51 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
+    const brakeAllBtn = e.target.closest('button[data-emergency-stop-all]');
+    if (brakeAllBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      brakeAllBtn.disabled = true;
+      brakeAllBtn.textContent = '正在急停…';
+      try {
+        await apiClient.stopAllReasoning('global-emergency-brake');
+      } finally {
+        await refreshAll();
+      }
+      return;
+    }
+    const stopAgentBtn = e.target.closest('button[data-stop-agent]');
+    if (stopAgentBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetAgentKey = stopAgentBtn.getAttribute('data-stop-agent');
+      if (targetAgentKey) {
+        stopAgentBtn.disabled = true;
+        stopAgentBtn.textContent = '…';
+        try {
+          await apiClient.stopAgent(targetAgentKey, 'agent-cascade-stop');
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
+    const stopRtBtn = e.target.closest('button[data-stop-runtime-task]');
+    if (stopRtBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = stopRtBtn.getAttribute('data-stop-runtime-task');
+      if (tid) {
+        stopRtBtn.disabled = true;
+        stopRtBtn.textContent = '…';
+        try {
+          await apiClient.stopTask(tid);
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
     const projBtn = e.target.closest('[data-select-proj]');
     if (projBtn && !e.target.closest('[data-edit-proj], [data-delete-proj]')) {
       const pid = projBtn.getAttribute('data-select-proj');
