@@ -120,24 +120,42 @@ impl KernelRuntime {
                 .collect();
 
             let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
-            let sys_prompt =
-                ha_operators::context_op::assemble_turn_system_prompt(&role_system_prompt(role), &mem_ctx, &snap);
-            let mut messages = vec![
-                ModelMessage {
-                    role: MessageRole::System,
-                    content: sys_prompt,
+            let static_sys = ha_operators::context_op::assemble_static_system_prompt(
+                &role_system_prompt(role),
+                snap.workspace_cwd.as_deref(),
+            );
+            let now_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let clock_anchor = ha_operators::context_op::build_step_clock_anchor(
+                snap.turn_count + 1,
+                1,
+                &now_iso,
+                None,
+            );
+            let mut messages = vec![ModelMessage {
+                role: MessageRole::System,
+                content: static_sys,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }];
+            if let Some(hist_ref) =
+                ha_operators::context_op::build_historical_reference_message(&mem_ctx, &snap.checkpoints)
+            {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: hist_ref,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
-                },
-                ModelMessage {
-                    role: MessageRole::User,
-                    content: snap.directive.clone(),
-                    images: snap.images.clone(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                },
-            ];
+                });
+            }
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!("{clock_anchor}\n\n{}", snap.directive),
+                images: snap.images.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
 
             let endpoint = snap
                 .provider_id
@@ -150,10 +168,98 @@ impl KernelRuntime {
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
             let mut turn_tool_trace: Vec<String> = Vec::new();
+            let mut step_index: usize = 0;
+            let mut last_clock_at = std::time::Instant::now();
+            let mut empty_nudge_count: u8 = 0;
+            let mut live_compactions: u8 = 0;
 
             loop {
                 if *abort_rx.borrow() {
                     break;
+                }
+                step_index += 1;
+                if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
+                    let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                    let anchor = ha_operators::context_op::build_step_clock_anchor(
+                        snap.turn_count + 1,
+                        step_index,
+                        &step_iso,
+                        Some(last_clock_at.elapsed().as_secs()),
+                    );
+                    messages.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: anchor,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                    last_clock_at = std::time::Instant::now();
+                }
+
+                // Live-Turn Mid-Execution Compaction (>75% window): preserve frozen system prefix,
+                // latest user directive, completed task summaries, and last 2 recent messages.
+                let est_tokens: usize = messages.iter().map(|m| m.content.chars().count() / 3 + 16).sum();
+                if est_tokens > (self.config.context_window_tokens * 3) / 4
+                    && messages.len() > 6
+                    && live_compactions < 3
+                {
+                    let compact_instr = ha_operators::context_op::build_live_turn_compaction_instruction(
+                        &snap.directive,
+                        &snap.checkpoints,
+                    );
+                    let mut compact_msgs = messages.clone();
+                    compact_msgs.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: compact_instr,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                    let compact_req = ModelRequest {
+                        endpoint: endpoint.clone(),
+                        messages: compact_msgs,
+                        tools: tools.clone(),
+                        stream: false,
+                        cache_key: cache_key.clone(),
+                    };
+                    let mut compacted_text = String::new();
+                    invoke_model_codec(&self.client, &compact_req, |evt| {
+                        if let ModelEvent::Completed { text: t, .. } = evt {
+                            compacted_text = t;
+                        }
+                    })
+                    .await;
+                    if !compacted_text.trim().is_empty() {
+                        live_compactions += 1;
+                        let sys_msg = messages[0].clone();
+                        let tail_keep: Vec<ModelMessage> = messages
+                            .iter()
+                            .rev()
+                            .take(2)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        messages = vec![
+                            sys_msg,
+                            ModelMessage {
+                                role: MessageRole::User,
+                                content: format!(
+                                    "<live-turn-compaction>\n{}\n</live-turn-compaction>\n\n请直接基于以上轮内压缩交接与用户最新指令继续执行，不要重复已完成步骤。",
+                                    compacted_text.trim()
+                                ),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            },
+                        ];
+                        messages.extend(tail_keep);
+                        let mut cm = BTreeMap::new();
+                        cm.insert("estimatedTokensBefore".into(), Value::from(est_tokens as u64));
+                        cm.insert("compactionCount".into(), Value::from(live_compactions as u64));
+                        let _ = self.store.append(&self.store.journal_path(task_id), "turn.compacted", cm);
+                    }
                 }
                 let req = ModelRequest {
                     endpoint: endpoint.clone(),
@@ -261,6 +367,17 @@ impl KernelRuntime {
                             tool_call_id: None,
                         });
                         if tool_calls.is_empty() {
+                            if text.trim().is_empty() && empty_nudge_count == 0 {
+                                empty_nudge_count += 1;
+                                messages.push(ModelMessage {
+                                    role: MessageRole::User,
+                                    content: "你上一轮返回了空响应（无正文且无工具调用）。请立即针对本轮用户最新指令继续调用工具，或调用 turn.end(outcome, title, summary, detail, purpose, process, result, userSummary) 输出完整结论。".to_string(),
+                                    images: Vec::new(),
+                                    tool_calls: Vec::new(),
+                                    tool_call_id: None,
+                                });
+                                continue;
+                            }
                             let process_text = if turn_tool_trace.is_empty() {
                                 "直接模型推理并输出结论".to_string()
                             } else {
@@ -319,48 +436,99 @@ impl KernelRuntime {
                             sandbox: &self.config.sandbox,
                         };
                         let mut turn_ended = false;
-                        for call in &tool_calls {
-                            if *abort_rx.borrow() {
-                                break;
+                        let can_run_parallel_readonly = tool_calls.len() > 1
+                            && tool_calls.iter().all(|c| is_pure_readonly_tool(&c.name));
+
+                        let executed_batch: Vec<(ToolCall, ha_types::ToolResult, u128)> = if can_run_parallel_readonly {
+                            for call in &tool_calls {
+                                let mut cm = BTreeMap::new();
+                                cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                                cm.insert("name".into(), Value::String(call.name.clone()));
+                                cm.insert("arguments".into(), json!(call.arguments));
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "tool.call", cm);
                             }
-                            let mut cm = BTreeMap::new();
-                            cm.insert("callId".into(), Value::String(call.call_id.clone()));
-                            cm.insert("name".into(), Value::String(call.name.clone()));
-                            cm.insert("arguments".into(), json!(call.arguments));
-                            let _ = self
-                                .store
-                                .append(&self.store.journal_path(task_id), "tool.call", cm);
+                            let mut set = tokio::task::JoinSet::new();
+                            for (idx, call) in tool_calls.iter().cloned().enumerate() {
+                                let tid_owned = task_id.to_string();
+                                let akey_owned = snap.agent_key.clone();
+                                let ws_owned = ws_root.clone();
+                                let logs_owned = self.config.logs_root.clone();
+                                let sb_owned = self.config.sandbox.clone();
+                                set.spawn(async move {
+                                    let t0 = std::time::Instant::now();
+                                    let ctx = ToolContext {
+                                        task_id: &tid_owned,
+                                        agent_key: akey_owned.as_deref(),
+                                        workspace_root: &ws_owned,
+                                        logs_root: Some(&logs_owned),
+                                        sandbox: &sb_owned,
+                                    };
+                                    let res = run_tool_operator(&ctx, &call).await;
+                                    (idx, call, res, t0.elapsed().as_millis())
+                                });
+                            }
+                            let mut collected = Vec::with_capacity(tool_calls.len());
+                            while let Some(joined) = set.join_next().await {
+                                if let Ok(item) = joined {
+                                    collected.push(item);
+                                }
+                            }
+                            collected.sort_by_key(|(idx, _, _, _)| *idx);
+                            collected.into_iter().map(|(_, c, r, ms)| (c, r, ms)).collect()
+                        } else {
+                            let mut seq_out = Vec::with_capacity(tool_calls.len());
+                            for call in &tool_calls {
+                                if *abort_rx.borrow() {
+                                    break;
+                                }
+                                let mut cm = BTreeMap::new();
+                                cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                                cm.insert("name".into(), Value::String(call.name.clone()));
+                                cm.insert("arguments".into(), json!(call.arguments));
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "tool.call", cm);
+                                let t0 = std::time::Instant::now();
+                                let tr = if let Some(kernel_tr) = self.handle_kernel_tool(
+                                    task_id,
+                                    &snap,
+                                    &holder,
+                                    call,
+                                    &turn_file_changes,
+                                ).await {
+                                    if matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request") {
+                                        turn_ended = true;
+                                    }
+                                    kernel_tr
+                                } else {
+                                    let res = run_tool_operator(&tctx, call).await;
+                                    if let Some(fc) =
+                                        res.semantic.as_ref().and_then(|s| s.file_change.clone())
+                                    {
+                                        turn_file_changes.push(fc);
+                                    }
+                                    if !res.ok && is_permission_block_error(&res.output) {
+                                        let _ = self.escalate_task_blocked(
+                                            task_id,
+                                            ha_types::ApprovalKind::Permission,
+                                            &format!("工具 {} 权限受阻：{}", call.name, res.output.chars().take(240).collect::<String>()),
+                                            &holder,
+                                        );
+                                        turn_ended = true;
+                                    }
+                                    res
+                                };
+                                seq_out.push((call.clone(), tr, t0.elapsed().as_millis()));
+                                if turn_ended {
+                                    break;
+                                }
+                            }
+                            seq_out
+                        };
 
-                            let tr = if let Some(kernel_tr) = self.handle_kernel_tool(
-                                task_id,
-                                &snap,
-                                &holder,
-                                call,
-                                &turn_file_changes,
-                            ).await {
-                                if matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request") {
-                                    turn_ended = true;
-                                }
-                                kernel_tr
-                            } else {
-                                let res = run_tool_operator(&tctx, call).await;
-                                if let Some(fc) =
-                                    res.semantic.as_ref().and_then(|s| s.file_change.clone())
-                                {
-                                    turn_file_changes.push(fc);
-                                }
-                                if !res.ok && is_permission_block_error(&res.output) {
-                                    let _ = self.escalate_task_blocked(
-                                        task_id,
-                                        ha_types::ApprovalKind::Permission,
-                                        &format!("工具 {} 权限受阻：{}", call.name, res.output.chars().take(240).collect::<String>()),
-                                        &holder,
-                                    );
-                                    turn_ended = true;
-                                }
-                                res
-                            };
-
+                        for (call, tr, duration_ms) in executed_batch {
                             let purpose_hint = call
                                 .arguments
                                 .get("purpose")
@@ -379,6 +547,7 @@ impl KernelRuntime {
                             rm.insert("callId".into(), Value::String(tr.call_id.clone()));
                             rm.insert("name".into(), Value::String(tr.name.clone()));
                             rm.insert("ok".into(), Value::Bool(tr.ok));
+                            rm.insert("durationMs".into(), Value::from(duration_ms as u64));
                             rm.insert("output".into(), Value::String(tr.output.clone()));
                             let _ = self.store.append(
                                 &self.store.journal_path(task_id),
@@ -395,13 +564,32 @@ impl KernelRuntime {
                                 json!({ "taskId": task_id, "name": tr.name }),
                             );
 
-                            const MAX_TOOL_MODEL_CHARS: usize = 32_000;
-                            let model_tool_content = if tr.output.chars().count() > MAX_TOOL_MODEL_CHARS {
-                                let clipped: String = tr.output.chars().take(MAX_TOOL_MODEL_CHARS).collect();
-                                format!("{clipped}\n...(truncated {} chars to protect context window)", tr.output.chars().count() - MAX_TOOL_MODEL_CHARS)
+                            const MAX_TOOL_MODEL_CHARS: usize = 24_000;
+                            let spill_path = if tr.output.chars().count() > MAX_TOOL_MODEL_CHARS {
+                                let spill_dir = self.config.data_root.join("artifacts").join("spills");
+                                let _ = std::fs::create_dir_all(&spill_dir);
+                                let safe_call: String = call
+                                    .call_id
+                                    .chars()
+                                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                                    .collect();
+                                let p = spill_dir.join(format!("{task_id}-{safe_call}.txt"));
+                                if std::fs::write(&p, &tr.output).is_ok() {
+                                    Some(p.display().to_string())
+                                } else {
+                                    None
+                                }
                             } else {
-                                tr.output
+                                None
                             };
+                            let model_tool_content = ha_operators::context_op::prune_tool_result_head_tail(
+                                &tr.name,
+                                tr.ok,
+                                duration_ms,
+                                &tr.output,
+                                MAX_TOOL_MODEL_CHARS,
+                                spill_path.as_deref(),
+                            );
                             messages.push(ModelMessage {
                                 role: MessageRole::Tool,
                                 content: model_tool_content,
@@ -409,9 +597,6 @@ impl KernelRuntime {
                                 tool_calls: Vec::new(),
                                 tool_call_id: Some(call.call_id.clone()),
                             });
-                            if turn_ended {
-                                break;
-                            }
                         }
                         if turn_ended {
                             break;
@@ -461,6 +646,22 @@ impl KernelRuntime {
             .join(format!("{safe}.trace.jsonl"))
     }
 
+}
+
+fn is_pure_readonly_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "file.read"
+            | "code.query"
+            | "code.symbols"
+            | "code.calls"
+            | "code.value_flow"
+            | "code.search"
+            | "list_dir"
+            | "find_by_name"
+            | "grep_search"
+    )
 }
 
 fn is_permission_block_error(output: &str) -> bool {

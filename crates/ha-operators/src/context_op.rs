@@ -123,24 +123,131 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     sections.join("\n\n")
 }
 
-/// Pure system prompt composer combining base role prompt, workspace AGENTS.md/skills,
-/// memory context, and checkpoint context.
-pub fn assemble_turn_system_prompt(
-    role_prompt: &str,
-    memory_context: &str,
-    snap: &TaskSnapshot,
-) -> String {
-    let ws_ctx = load_workspace_instructions(snap.workspace_cwd.as_deref());
-    let ckpt_ctx = build_checkpoints_context_prompt(&snap.checkpoints);
+/// Pure frozen static system prompt composer (base/role + workspace AGENTS.md + skills).
+/// Keeping this prefix free of per-turn dynamic checkpoints/timestamps preserves provider KV cache.
+pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
+    let ws_ctx = load_workspace_instructions(workspace_cwd);
     let mut parts = vec![role_prompt.trim().to_string()];
     if !ws_ctx.is_empty() {
         parts.push(ws_ctx);
     }
+    parts.join("\n\n")
+}
+
+/// Pure historical reference message builder (Memory + Checkpoints) placed AFTER the frozen
+/// system prefix and BEFORE the latest user directive so models clearly distinguish reference
+/// history from the active command.
+pub fn build_historical_reference_message(
+    memory_context: &str,
+    checkpoints: &[CheckpointData],
+) -> Option<String> {
+    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
+    let mut parts = Vec::new();
     if !memory_context.trim().is_empty() {
         parts.push(memory_context.trim().to_string());
     }
     if !ckpt_ctx.is_empty() {
         parts.push(ckpt_ctx);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<historical-context-reference>\n{}\n</historical-context-reference>",
+            parts.join("\n\n")
+        ))
+    }
+}
+
+/// Lightweight step/clock anchor injected at turn start or when elapsed >= 10 minutes.
+pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_secs: Option<u64>) -> String {
+    let ts = if now_iso.len() >= 16 {
+        now_iso[..16].replace('T', " ")
+    } else {
+        now_iso.to_string()
+    };
+    match elapsed_secs {
+        Some(s) if s >= 60 => format!("[Turn {turn} / Step {step} | {ts} UTC | 距上次交互 {}m{}s]", s / 60, s % 60),
+        Some(s) => format!("[Turn {turn} / Step {step} | {ts} UTC | 距上次交互 {s}s]"),
+        None => format!("[Turn {turn} / Step {step} | {ts} UTC]"),
+    }
+}
+
+/// Deterministic Unicode-safe head (40%) + tail (60%) tool-result pruner with structured header
+/// and optional spill file reference, preserving tail errors/panics/test summaries.
+pub fn prune_tool_result_head_tail(
+    tool_name: &str,
+    ok: bool,
+    duration_ms: u128,
+    output: &str,
+    max_chars: usize,
+    spill_path: Option<&str>,
+) -> String {
+    let header = format!("[tool={tool_name} ok={ok} duration={duration_ms}ms]");
+    let chars: Vec<char> = output.chars().collect();
+    if chars.len() <= max_chars || max_chars < 64 {
+        return format!("{header}\n{output}");
+    }
+    let head_len = (max_chars * 4) / 10;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let omitted = chars.len().saturating_sub(head_len + tail_len);
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    let spill_note = spill_path
+        .map(|p| format!("; 完整输出已落盘: {p}（可用 read_file 分段读取）"))
+        .unwrap_or_default();
+    format!(
+        "{header}\n{head}\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill_note}] ...\n\n{tail}"
+    )
+}
+
+/// Mid-turn Live-Turn compaction instruction (used ONLY when a single active Live Turn exceeds
+/// context budget). Combines DSH's structured sections + Codex continuity rules + HumanAgent's
+/// strict separation between Latest User Directive and Completed Historical Tasks.
+pub fn build_live_turn_compaction_instruction(
+    latest_user_directive: &str,
+    completed_checkpoints: &[CheckpointData],
+) -> String {
+    let completed_brief = if completed_checkpoints.is_empty() {
+        "(无历史已完成任务)".to_string()
+    } else {
+        completed_checkpoints
+            .iter()
+            .rev()
+            .take(5)
+            .map(|c| format!("- [ref:{}] {} — {}", c.checkpoint_id, c.title, c.summary))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
+         ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
+         - 原文参考：{latest_user_directive}\n\n\
+         ## 历史已完成任务摘要（已收口背景，不重复执行）\n\
+         {completed_brief}\n\n\
+         ## 当前 Live Turn 进展、文件与工具证据\n\
+         - [精确文件路径:行号、已读/已改内容、已执行命令与关键输出]\n\n\
+         ## 错误、修复与用户纠偏\n\
+         - [遇到的报错、失败分支及已采取或需规避的方案]\n\n\
+         ## 未完成事项与下一步（Pending & Next Step）\n\
+         - [严格对齐用户最新指令的剩余缺口与紧接着要执行的单步动作]\n\n\
+         ## 关键约束与决策（Critical Context）\n\
+         - [重要架构约束、已确认决策、待澄清问题]\n\n\
+         规则：只输出上述结构化摘要，不要提及压缩本身，保留精确路径、符号名、命令、数值与错误原文。"
+    )
+}
+
+/// Pure system prompt composer combining base role prompt, workspace AGENTS.md/skills,
+/// memory context, and checkpoint context (kept for compatibility with callers expecting single-string output).
+pub fn assemble_turn_system_prompt(
+    role_prompt: &str,
+    memory_context: &str,
+    snap: &TaskSnapshot,
+) -> String {
+    let base = assemble_static_system_prompt(role_prompt, snap.workspace_cwd.as_deref());
+    let mut parts = vec![base];
+    if let Some(hist) = build_historical_reference_message(memory_context, &snap.checkpoints) {
+        parts.push(hist);
     }
     parts.join("\n\n")
 }
@@ -176,5 +283,47 @@ mod tests {
         assert!(!out.contains("Old summary 1"));
         assert!(out.contains("Recent summary 2"));
         assert!(out.contains("Latest summary 3"));
+    }
+
+    #[test]
+    fn head_tail_pruner_preserves_tail_errors_and_spill_path() {
+        let head = "HEADER_START ".repeat(20);
+        let middle = "MIDDLE_NOISE ".repeat(200);
+        let tail = "FATAL_TAIL_PANIC: assertion failed at line 42";
+        let raw = format!("{head}{middle}{tail}");
+        let pruned = prune_tool_result_head_tail(
+            "exec_command",
+            false,
+            312,
+            &raw,
+            200,
+            Some("/tmp/spill-1.txt"),
+        );
+        assert!(pruned.starts_with("[tool=exec_command ok=false duration=312ms]"));
+        assert!(pruned.contains("HEADER_START"));
+        assert!(pruned.contains("FATAL_TAIL_PANIC: assertion failed at line 42"));
+        assert!(pruned.contains("/tmp/spill-1.txt"));
+        assert!(pruned.contains("保头保尾"));
+    }
+
+    #[test]
+    fn live_turn_compaction_separates_latest_directive_and_completed_tasks() {
+        let ckpt = CheckpointData {
+            checkpoint_id: "ckpt-prev".into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: "旧审计任务".into(),
+            summary: "已完成旧审计".into(),
+            detail: String::new(),
+            created_at: "2026-12-03T10:00:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let prompt = build_live_turn_compaction_instruction("请立即修复最新请求的压缩问题", &[ckpt]);
+        assert!(prompt.contains("用户最新指令与目标"));
+        assert!(prompt.contains("请立即修复最新请求的压缩问题"));
+        assert!(prompt.contains("历史已完成任务摘要"));
+        assert!(prompt.contains("ref:ckpt-prev"));
+        assert!(prompt.contains("未完成事项与下一步"));
     }
 }
