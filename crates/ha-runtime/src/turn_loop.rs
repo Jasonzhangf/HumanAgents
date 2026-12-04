@@ -4,7 +4,7 @@ use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
-use ha_operators::tool_ops::{core_tool_definitions, run_tool_operator, ToolContext};
+use ha_operators::tool_ops::{core_tool_definitions_for_role, run_tool_operator, ToolContext};
 use ha_types::{
     CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, MessageRole, ModelEvent,
     ModelMessage, ModelRequest, ModelUsage, ToolCall, ToolDefinition, DEFAULT_CEO_AGENT_KEY,
@@ -114,7 +114,7 @@ impl KernelRuntime {
         } else {
             let role = ConsoleAgentRole::from_agent_key(&holder);
             let allowed = default_allowed_tools(role);
-            let tools: Vec<ToolDefinition> = core_tool_definitions()
+            let tools: Vec<ToolDefinition> = core_tool_definitions_for_role(role)
                 .into_iter()
                 .filter(|t| allowed.contains(&t.name.as_str()))
                 .collect();

@@ -1348,7 +1348,8 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
 #[tokio::test]
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
-    // 1. Explicit & CEO tool allowlists must NEVER include write/edit tools
+    // 1. Explicit & CEO tool allowlists must NEVER include write/edit tools, and their
+    //    `task.create` tool schema must NEVER expose subagentRole/dependsOn/writeScope.
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
         let tools = ha_config::default_allowed_tools(role);
         for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
@@ -1357,7 +1358,20 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
                 "{role:?} must not have direct file write tool {forbidden}"
             );
         }
+        let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
+        let tc = defs.iter().find(|d| d.name == "task.create").expect("task.create def");
+        let props = tc.parameters["properties"].as_object().unwrap();
+        for forbidden_prop in ["subagentRole", "dependsOn", "writeScope", "toAgentKey", "parentTaskId"] {
+            assert!(
+                !props.contains_key(forbidden_prop),
+                "{role:?} task.create schema must NOT expose {forbidden_prop}"
+            );
+        }
     }
+    let imp_defs = ha_operators::tool_ops::core_tool_definitions_for_role(ha_types::ConsoleAgentRole::Implicit);
+    let imp_tc = imp_defs.iter().find(|d| d.name == "task.create").expect("implicit task.create def");
+    let imp_props = imp_tc.parameters["properties"].as_object().unwrap();
+    assert!(imp_props.contains_key("subagentRole") && imp_props.contains_key("dependsOn") && imp_props.contains_key("writeScope"));
 
     // 2. Explicit calling task.create with subagentRole is rejected; Implicit succeeds
     let dir = std::env::temp_dir().join(format!("ha-exp-sub-gate-{}", uuid::Uuid::new_v4().simple()));

@@ -362,6 +362,10 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
 
 /// Canonical tool schema table shared across all HumanAgent organ roles.
 pub fn core_tool_definitions() -> Vec<ToolDefinition> {
+    core_tool_definitions_for_role(ha_types::ConsoleAgentRole::Implicit)
+}
+
+pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "read_file".into(),
@@ -430,8 +434,22 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "task.create".into(),
-            description: "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into(),
-            parameters: json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } } }, "required": ["title", "directive"] }),
+            description: if matches!(
+                role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            ) {
+                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Explicit/CEO has NO subagent-spawning capability; only the Implicit Agent can fan out parallel subagents, reviewers, planners, or DAG waves.".into()
+            } else {
+                "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into()
+            },
+            parameters: if matches!(
+                role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            ) {
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" } }, "required": ["title", "directive"] })
+            } else {
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } } }, "required": ["title", "directive"] })
+            },
         },
         ToolDefinition {
             name: "task.inspect".into(),
