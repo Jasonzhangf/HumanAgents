@@ -217,7 +217,14 @@ impl KernelRuntime {
                     };
                     (holder.to_string(), Some(eff_agent))
                 };
-                let depends_on = call
+                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let raw_subagent_role = call
+                    .arguments
+                    .get("subagentRole")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let depends_on: Vec<String> = call
                     .arguments
                     .get("dependsOn")
                     .and_then(|v| v.as_array())
@@ -227,7 +234,7 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                let write_scope = call
+                let write_scope: Vec<String> = call
                     .arguments
                     .get("writeScope")
                     .and_then(|v| v.as_array())
@@ -237,6 +244,17 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
+                if matches!(caller_role, ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo)
+                    && !is_cross_project
+                    && (raw_subagent_role.is_some() || !depends_on.is_empty())
+                {
+                    let implicit_key = ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Implicit);
+                    return Some(err(format!(
+                        "角色边界红线：显式 Agent / CEO 禁止直接派发 subagent（subagentRole）或自行拆解并发子任务（dependsOn）。请将完整目标直接派发给本项目的隐式编排 Agent（{implicit_key}），由隐式 Agent 统一负责多并发拆派与子任务编排。"
+                    )));
+                }
+                let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
+                    .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
                 match self.create_task(
                     TaskCreateInput {
                         title,
@@ -247,6 +265,7 @@ impl KernelRuntime {
                         initial_owner: to_agent.clone(),
                         agent_key: to_agent,
                         workspace_cwd: target_cwd,
+                        subagent_role: parsed_subagent_role,
                         depends_on,
                         write_scope,
                         ..Default::default()

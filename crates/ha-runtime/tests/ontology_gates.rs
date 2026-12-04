@@ -1345,3 +1345,86 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
+    // 1. Explicit & CEO tool allowlists must NEVER include write/edit tools
+    for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
+        let tools = ha_config::default_allowed_tools(role);
+        for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
+            assert!(
+                !tools.contains(&forbidden),
+                "{role:?} must not have direct file write tool {forbidden}"
+            );
+        }
+    }
+
+    // 2. Explicit calling task.create with subagentRole is rejected; Implicit succeeds
+    let dir = std::env::temp_dir().join(format!("ha-exp-sub-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("WS", ws_dir.to_str().unwrap());
+    let proj = rt.create_project(&ws.id, "Proj").unwrap();
+    let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent".into(),
+                directive: "Do work".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut sub_args = std::collections::BTreeMap::new();
+    sub_args.insert("title".into(), serde_json::Value::String("Sub worker".into()));
+    sub_args.insert("directive".into(), serde_json::Value::String("Edit files".into()));
+    sub_args.insert("subagentRole".into(), serde_json::Value::String("implementer".into()));
+    let exp_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-exp-sub".into(),
+                name: "task.create".into(),
+                arguments: sub_args.clone(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!exp_res.ok, "Explicit agent must be blocked from spawning subagentRole directly");
+    assert!(exp_res.output.contains("隐式编排 Agent"));
+
+    let imp_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-imp-sub".into(),
+                name: "task.create".into(),
+                arguments: sub_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(imp_res.ok, "Implicit agent must be allowed to spawn subagentRole workers: {}", imp_res.output);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

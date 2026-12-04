@@ -60,6 +60,7 @@ export const apiClient = {
     return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/debug-context${qs}`);
   },
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
+  getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   getMemoryPending: (projectId) => requestJson(
     projectId ? `/api/memory/pending?projectId=${encodeURIComponent(projectId)}` : '/api/memory/pending',
   ).catch(() => ({ items: [], grouped: [] })),

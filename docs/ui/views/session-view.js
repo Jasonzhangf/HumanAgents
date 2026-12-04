@@ -1,3 +1,4 @@
+import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
@@ -363,12 +364,66 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       </div>
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml;
+  const focusedJournalPlaceholder = focusedTask
+    ? `<section class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}">
+        <div class="live-stream-head"><span>任务 / Subagent 实时执行会话流（${esc(focusedTask.taskId)}）</span><span class="muted">加载中…</span></div>
+      </section>`
+    : '';
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
   const chatFolds = captureFoldState(chatFeedEl);
   chatFeedEl.innerHTML = itemsHtml;
   restoreFoldState(chatFeedEl, chatFolds);
   restoreWaitingInputFocus(chatFeedEl, chatFocus);
+  if (focusedTask) {
+    const targetTid = focusedTask.taskId;
+    void apiClient.getTaskJournal(targetTid).then((res) => {
+      const container = document.getElementById('focused-task-journal-stream');
+      if (!container || container.getAttribute('data-journal-task') !== targetTid) return;
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      const resultByCallId = new Map();
+      for (const e of entries) {
+        if (e.kind === 'tool.result' && e.data?.callId) {
+          resultByCallId.set(e.data.callId, e);
+        }
+      }
+      const lastTs = entries.length > 0 ? entries[entries.length - 1].ts : null;
+      const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
+      const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
+      const rows = [];
+      for (const e of entries) {
+        if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
+          rows.push(`<div class="live-stream-text"><div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
+        } else if (e.kind === 'tool.call') {
+          const cid = e.data?.callId;
+          const resEntry = cid ? resultByCallId.get(cid) : null;
+          const okFlag = resEntry ? (resEntry.data?.ok !== false) : null;
+          const dur = typeof resEntry?.data?.durationMs === 'number' ? `${resEntry.data.durationMs}ms` : (resEntry ? '' : '执行中…');
+          const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
+          const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
+          const purpose = e.data?.arguments?.purpose ? ` · ${String(e.data.arguments.purpose).slice(0, 48)}` : '';
+          const argStr = JSON.stringify(e.data?.arguments ?? {}, null, 2);
+          const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
+          rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
+            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(e.data?.name || 'tool')}</code><span class="muted">${esc(purpose)}</span><span class="live-tool-dur">${esc(dur)}</span></summary>
+            <div class="live-tool-body"><pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}</div>
+          </details>`);
+        } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
+          const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
+          rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
+        }
+      }
+      const prevStreamFolds = captureFoldState(container);
+      container.innerHTML = `
+        <div class="live-stream-head">
+          <span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(targetTid)}</span>
+          <span class="muted">共 ${rows.length} 步 · 最近活动 ${esc(agoLabel)}</span>
+        </div>
+        <div class="live-stream-list">${rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">尚无模型输出或工具调用记录（等待执行启动）</div>'}</div>
+      `;
+      restoreFoldState(container, prevStreamFolds);
+    }).catch(() => {});
+  }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
     scrollEl.scrollTop = scrollEl.scrollHeight;

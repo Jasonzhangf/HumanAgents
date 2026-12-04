@@ -448,8 +448,8 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
         ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => &[
-            "read_file", "write_file", "edit_file", "exec_command",
-            "file.read", "file.write", "file.edit", "shell",
+            "read_file", "exec_command",
+            "file.read", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
             "web.search", "task.create", "task.update", "task.handoff", "task.close",
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
