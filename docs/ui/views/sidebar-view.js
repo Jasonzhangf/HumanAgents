@@ -143,6 +143,22 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
+  const zt = state.ztermInfo || null;
+  const ztLoggedIn = Boolean(zt?.loggedIn);
+  const ztMachines = Array.isArray(zt?.machines) ? zt.machines : [];
+  const ztOnlineCnt = ztMachines.filter((m) => m.online).length;
+  const accountCard = `
+    <div class="account-entry-card ${ztLoggedIn ? 'logged-in' : ''}">
+      <div class="account-entry-info">
+        <span class="acct-dot ${ztLoggedIn ? 'ok' : (zt?.daemonAvailable ? 'warn' : 'off')}"></span>
+        <div class="account-entry-text">
+          <div class="account-entry-title">${ztLoggedIn ? esc(zt?.user?.username || '已登录账号') : '账号未登录'}</div>
+          <div class="muted" style="font-size:10px;">${ztLoggedIn ? `跨机在线 ${ztOnlineCnt}/${ztMachines.length}` : (zt?.daemonAvailable ? '点击登录跨机互联' : 'Daemon 未连接')}</div>
+        </div>
+      </div>
+      <button type="button" class="subtle-btn" data-open-account-modal="1">${ztLoggedIn ? '账号' : '登录'}</button>
+    </div>
+  `;
   const brakePanel = `
     <div class="agent-stop-panel ${globalLiveCount > 0 ? 'has-live' : ''}">
       <div class="agent-stop-panel-meta">
@@ -154,7 +170,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
-  globalProjListEl.innerHTML = brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
+  globalProjListEl.innerHTML = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
   workspaceTreeEl.innerHTML = state.workspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">

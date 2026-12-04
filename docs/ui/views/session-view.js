@@ -150,17 +150,21 @@ export function renderMessageHtml(m) {
 export function captureWaitingInputFocus(container) {
   if (!container) return null;
   const active = document.activeElement;
-  if (!active || active.tagName !== 'INPUT' || !container.contains(active)) return null;
+  if (!active || (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA') || !container.contains(active)) return null;
   const form = active.closest('form[data-waiting-task]');
   const taskId = form?.getAttribute('data-waiting-task') || null;
   const approvalCard = active.closest('.task-approval-card[data-approval-task]');
   const approvalTaskId = approvalCard?.getAttribute('data-approval-task') || null;
-  if (!taskId && !approvalTaskId) return null;
+  if (taskId && typeof active.value === 'string') {
+    state.waitingDrafts.set(taskId, active.value);
+  }
   return {
+    el: active,
     taskId,
     approvalTaskId,
-    selectionStart: typeof active.selectionStart === 'number' ? active.selectionStart : active.value.length,
-    selectionEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : active.value.length,
+    value: typeof active.value === 'string' ? active.value : '',
+    selectionStart: typeof active.selectionStart === 'number' ? active.selectionStart : (active.value?.length || 0),
+    selectionEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : (active.value?.length || 0),
   };
 }
 
@@ -172,6 +176,9 @@ export function restoreWaitingInputFocus(container, focusInfo) {
       ? container.querySelector(`.task-approval-card[data-approval-task="${CSS.escape(focusInfo.approvalTaskId)}"] .approval-note-input`)
       : null);
   if (!target) return;
+  if (typeof focusInfo.value === 'string' && target.value !== focusInfo.value) {
+    target.value = focusInfo.value;
+  }
   target.focus({ preventScroll: true });
   try {
     target.setSelectionRange(focusInfo.selectionStart, focusInfo.selectionEnd);
@@ -371,6 +378,23 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
+  // Never destroy DOM under an actively focused input/textarea inside chatFeedEl (prevents SSE
+  // re-renders from wiping user keystrokes or breaking Chinese IME composition).
+  if (chatFocus && chatFocus.el && document.activeElement === chatFocus.el) {
+    if (!chatFocus.el.dataset.deferBlurBound) {
+      chatFocus.el.dataset.deferBlurBound = '1';
+      chatFocus.el.addEventListener('blur', () => {
+        setTimeout(() => {
+          const stillInside = document.activeElement && chatFeedEl.contains(document.activeElement)
+            && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
+          if (!stillInside) {
+            renderChat(agent, { chatFeedEl, activeTasksEl });
+          }
+        }, 60);
+      }, { once: true });
+    }
+    return;
+  }
   const chatFolds = captureFoldState(chatFeedEl);
   chatFeedEl.innerHTML = itemsHtml;
   restoreFoldState(chatFeedEl, chatFolds);

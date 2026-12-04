@@ -4,6 +4,7 @@ import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from './components/changes-modal.js';
 import { openWorkspaceModal, closeWorkspaceModal } from './components/workspace-modal.js';
+import { openAccountModal } from './components/account-modal.js';
 import { renderStepItem } from './components/task-card.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
@@ -578,6 +579,12 @@ export function registerDomEvents(ctx) {
         }
         await refreshAll();
       }
+      return;
+    }
+    if (e.target.closest('button[data-open-account-modal]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      void openAccountModal({ onChanged: refreshAll });
       return;
     }
     const brakeAllBtn = e.target.closest('button[data-emergency-stop-all]');

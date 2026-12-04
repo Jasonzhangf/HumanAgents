@@ -161,12 +161,14 @@ async function refreshAll() {
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
-    const [chatRes, liveRes, allTasksRes, rtStatusRes] = await Promise.all([
+    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes] = await Promise.all([
       apiClient.getChatHistory(state.agentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
       apiClient.getRuntimeStatus().catch(() => null),
+      apiClient.getZTermMachines().catch(() => null),
     ]);
+    state.ztermInfo = ztermRes;
     state.messages = chatRes.messages || [];
     state.tasks = chatRes.tasks || [];
     state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [];
