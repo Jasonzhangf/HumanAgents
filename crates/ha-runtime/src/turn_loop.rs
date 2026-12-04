@@ -512,6 +512,98 @@ impl KernelRuntime {
                                 .append(&self.store.journal_path(task_id), "model.text", tm);
                         }
 
+                        if tool_calls.is_empty() && text.trim().is_empty() {
+                            const MAX_EMPTY_RETRIES: u8 = 5;
+                            if empty_nudge_count < MAX_EMPTY_RETRIES {
+                                empty_nudge_count += 1;
+                                let delay_secs = match empty_nudge_count {
+                                    1 => 1,
+                                    2 => 2,
+                                    3 => 4,
+                                    4 => 6,
+                                    _ => 8,
+                                };
+                                let mut rm = BTreeMap::new();
+                                rm.insert("attempt".into(), Value::from(empty_nudge_count as u64));
+                                rm.insert("delaySecs".into(), Value::from(delay_secs));
+                                rm.insert("reason".into(), Value::String("upstream_empty_response".into()));
+                                let _ = self.store.append(
+                                    &self.store.journal_path(task_id),
+                                    "task.empty_response_retry",
+                                    rm,
+                                );
+                                tokio::select! {
+                                    _ = abort_rx.changed() => {
+                                        if *abort_rx.borrow() {
+                                            break;
+                                        }
+                                    }
+                                    _ = tokio::time::sleep(std::time::Duration::from_secs(delay_secs)) => {}
+                                }
+                                // Do NOT push an empty assistant message into `messages`, as empty assistant turns
+                                // cause upstream models to keep repeating empty responses.
+                                if empty_nudge_count == 1 || empty_nudge_count == 3 {
+                                    messages.push(ModelMessage {
+                                        role: MessageRole::User,
+                                        content: "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。".to_string(),
+                                        images: Vec::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_call_id: None,
+                                    });
+                                }
+                                continue;
+                            }
+                            let empty_err = format!(
+                                "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
+                                MAX_EMPTY_RETRIES,
+                                turn_tool_trace.len()
+                            );
+                            let mut em = BTreeMap::new();
+                            em.insert("code".into(), Value::String("UPSTREAM_EMPTY_RESPONSE".into()));
+                            em.insert("message".into(), Value::String(empty_err.clone()));
+                            let _ = self.store.append(&self.store.journal_path(task_id), "task.error", em);
+                            let _ = commit_checkpoint(
+                                &self.store,
+                                task_id,
+                                CommitCheckpointInput {
+                                    outcome: "failed".into(),
+                                    summary: empty_err.clone(),
+                                    turn_count: snap.turn_count + 1,
+                                    compressed: Some(CompressedCheckpoint {
+                                        summary: empty_err.clone(),
+                                        purpose: Some(snap.title.clone()),
+                                        process: Some(format!("执行 {} 次工具调用后上游连续 {} 次空响应", turn_tool_trace.len(), MAX_EMPTY_RETRIES)),
+                                        result: Some(empty_err.clone()),
+                                        key_facts: Vec::new(),
+                                        artifacts: Vec::new(),
+                                        file_changes: turn_file_changes.clone(),
+                                    }),
+                                    recovery_state: None,
+                                },
+                            );
+                            let has_distinct_creator = snap
+                                .creator_id
+                                .as_deref()
+                                .map(|c| !c.trim().is_empty() && c != holder)
+                                .unwrap_or(false);
+                            if has_distinct_creator {
+                                let _ = self.return_ownership_to_creator(task_id, &snap, &holder, "failed", &empty_err);
+                            } else {
+                                let _ = self.escalate_task_blocked_with_options(
+                                    task_id,
+                                    ha_types::ApprovalKind::Feedback,
+                                    &empty_err,
+                                    &[
+                                        "重试继续执行".to_string(),
+                                        "切换模型后继续执行".to_string(),
+                                        "终止并关闭该任务".to_string(),
+                                    ],
+                                    &holder,
+                                );
+                            }
+                            self.append_chat("system", &empty_err, Some(&holder), Some(task_id), &[]);
+                            break;
+                        }
                         messages.push(ModelMessage {
                             role: MessageRole::Assistant,
                             content: text.clone(),
@@ -520,17 +612,6 @@ impl KernelRuntime {
                             tool_call_id: None,
                         });
                         if tool_calls.is_empty() {
-                            if text.trim().is_empty() && empty_nudge_count == 0 {
-                                empty_nudge_count += 1;
-                                messages.push(ModelMessage {
-                                    role: MessageRole::User,
-                                    content: "你上一轮返回了空响应（无正文且无工具调用）。请立即针对本轮用户最新指令继续调用工具，或调用 turn.end(outcome, title, summary, detail, purpose, process, result, userSummary) 输出完整结论。".to_string(),
-                                    images: Vec::new(),
-                                    tool_calls: Vec::new(),
-                                    tool_call_id: None,
-                                });
-                                continue;
-                            }
                             let has_distinct_creator = snap
                                 .creator_id
                                 .as_deref()
@@ -576,13 +657,7 @@ impl KernelRuntime {
                                     turn_tool_trace.iter().take(10).cloned().collect::<Vec<_>>().join(" → ")
                                 )
                             };
-                            let final_text = if !text.trim().is_empty() {
-                                text.clone()
-                            } else if !turn_tool_trace.is_empty() {
-                                format!("模型未返回文字结论（{process_text}），请点开执行过程或 Debug 查看原始工具输出。")
-                            } else {
-                                "模型返回空响应（无正文且无工具调用），请检查上游模型状态或重跑任务。".to_string()
-                            };
+                            let final_text = text.clone();
                             let summary: String = final_text.chars().take(240).collect();
                             let _ = commit_checkpoint(
                                 &self.store,

@@ -116,6 +116,7 @@ pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
     pub(crate) queue: VecDeque<String>,
+    pub(crate) pending_requeue: HashSet<String>,
     pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
     pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
@@ -133,13 +134,24 @@ struct ActiveTaskGuard {
 
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
-        {
+        let requeued = {
             let mut st = self.rt.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.remove(&self.task_id);
             st.abort_txs.remove(&self.task_id);
             st.done_notifies.remove(&self.task_id);
-        }
+            if st.pending_requeue.remove(&self.task_id) {
+                if !st.queue.iter().any(|id| id == &self.task_id) {
+                    st.queue.push_back(self.task_id.clone());
+                }
+                true
+            } else {
+                false
+            }
+        };
         self.done.notify_waiters();
+        if requeued {
+            self.rt.drain_queue();
+        }
     }
 }
 
@@ -172,6 +184,7 @@ impl KernelRuntime {
                 tasks: HashMap::new(),
                 active: HashSet::new(),
                 queue: VecDeque::new(),
+                pending_requeue: HashSet::new(),
                 abort_txs: HashMap::new(),
                 done_notifies: HashMap::new(),
                 project_overrides: saved_overrides,

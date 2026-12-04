@@ -307,7 +307,18 @@ impl KernelRuntime {
                             json!({ "taskId": tid, "handedTo": to, "stage": stage }),
                         );
                         if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
-                            let _ = self.enqueue(tid);
+                            let is_currently_active = {
+                                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                                if st.active.contains(tid) {
+                                    st.pending_requeue.insert(tid.to_string());
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !is_currently_active {
+                                let _ = self.enqueue(tid);
+                            }
                         } else if stage == TaskStage::ReadyForReview {
                             let _ = self.inspect_task_anomalies();
                         }
