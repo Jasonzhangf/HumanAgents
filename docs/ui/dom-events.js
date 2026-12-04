@@ -78,7 +78,8 @@ export function registerDomEvents(ctx) {
 
   debugToggleBtn?.addEventListener('click', () => {
     state.debug = !state.debug;
-    debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
+    if (state.debug) state.debugCollapsed = false;
+    debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
     renderView();
   });
 
@@ -340,6 +341,52 @@ export function registerDomEvents(ctx) {
   });
 
   document.addEventListener('click', async (e) => {
+    if (e.target.closest('button[data-debug-collapse]')) {
+      state.debugCollapsed = !state.debugCollapsed;
+      debugPaneEl?.classList.toggle('collapsed', state.debugCollapsed);
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      return;
+    }
+    if (e.target.closest('button[data-debug-close]')) {
+      state.debug = false;
+      state.debugCollapsed = false;
+      if (debugToggleBtn) debugToggleBtn.textContent = '打开 Debug';
+      renderView();
+      return;
+    }
+    const debugScopeBtn = e.target.closest('button[data-debug-scope]');
+    if (debugScopeBtn) {
+      state.debugScopeOverride = debugScopeBtn.getAttribute('data-debug-scope');
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      return;
+    }
+    const debugPickAgentBtn = e.target.closest('button[data-debug-pick-agent]');
+    if (debugPickAgentBtn) {
+      const akey = debugPickAgentBtn.getAttribute('data-debug-pick-agent');
+      if (akey) {
+        state.debugAgentKey = akey;
+        state.debugLocked = true;
+        state.debugReqIndex = null;
+        const sel = findCurrentSelection();
+        if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
+    const debugPickReqBtn = e.target.closest('button[data-debug-pick-req]');
+    if (debugPickReqBtn) {
+      const akey = debugPickReqBtn.getAttribute('data-debug-pick-req');
+      const idx = Number(debugPickReqBtn.getAttribute('data-debug-req-idx'));
+      if (akey && !Number.isNaN(idx) && idx >= 0) {
+        state.debugAgentKey = akey;
+        state.debugLocked = true;
+        state.debugReqIndex = idx;
+        const sel = findCurrentSelection();
+        if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
     const debugNavBtn = e.target.closest('button[data-debug-nav]');
     if (debugNavBtn) {
       const dir = debugNavBtn.getAttribute('data-debug-nav');
@@ -367,6 +414,8 @@ export function registerDomEvents(ctx) {
     }
     if (e.target.closest('button[data-debug-follow-latest]')) {
       state.debugLocked = false;
+      state.debugAgentKey = null;
+      state.debugScopeOverride = null;
       state.selectedUserSeq = null;
       state.selectedRequestId = null;
       state.selectedTaskId = null;

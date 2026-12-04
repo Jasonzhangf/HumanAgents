@@ -42,6 +42,9 @@ const els = {
 state.expandedProjIds = new Set();
 state.waitingDrafts = new Map();
 state.debug = true;
+state.debugCollapsed = false;
+state.debugAgentKey = null;
+state.debugScopeOverride = null;
 state.debugLocked = false;
 state.debugShowDiff = true;
 state.debugStickToBottom = true;
@@ -134,6 +137,8 @@ function renderView() {
   }
   els.debugBarEl.classList.toggle('hidden', !state.debug);
   els.debugPaneEl?.classList.toggle('hidden', !state.debug || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm');
+  els.debugPaneEl?.classList.toggle('collapsed', Boolean(state.debugCollapsed));
+  if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
   renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
   renderTaskPills(els.taskPillBarEl);
   if (state.debug && agent) void renderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);

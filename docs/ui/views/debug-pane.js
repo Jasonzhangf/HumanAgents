@@ -26,6 +26,16 @@ export function renderRegistryTree(key, value, openByDefault = false, depth = 0)
 
 export async function renderDebugPane(debugPaneEl, agent, taskId) {
   if (!debugPaneEl || !state.debug) return;
+  debugPaneEl.classList.toggle('collapsed', Boolean(state.debugCollapsed));
+  if (state.debugCollapsed) {
+    debugPaneEl.innerHTML = `
+      <div class="debug-collapsed-rail">
+        <button type="button" class="subtle-btn debug-expand-btn" data-debug-collapse="1" title="展开实时上下文 Debug">« 展开 Debug</button>
+        <button type="button" class="subtle-btn" data-debug-close="1" title="关闭 Debug">×</button>
+      </div>
+    `;
+    return;
+  }
   if (!debugPaneEl.dataset.scrollBound) {
     debugPaneEl.dataset.scrollBound = '1';
     debugPaneEl.setAttribute('tabindex', '0');
@@ -47,10 +57,31 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     });
   }
   const prevDebugScroll = debugPaneEl.scrollTop;
-  const effTaskId = state.debugLocked ? state.selectedTaskId : taskId;
-  const taskObj = effTaskId ? state.tasks.find((t) => t.taskId === effTaskId) : null;
-  const ctxAgentKey = (taskObj?.agentKey && taskObj.agentKey !== 'user') ? taskObj.agentKey : agent.key;
-  const data = await apiClient.getAgentDebugContext(ctxAgentKey, effTaskId).catch(() => null);
+  const { ws: activeWs } = findCurrentSelection();
+  const activeScopeKey = state.debugScopeOverride
+    || (state.scopeType === 'global' ? 'global' : (activeWs?.id || 'global'));
+  const scopeProjects = activeScopeKey === 'global'
+    ? (state.globalProjects || [])
+    : ((state.workspaces || []).find((w) => w.id === activeScopeKey)?.projects || []);
+
+  // Fetch ordered request lists for all agents in the current scope in parallel so concurrent
+  // streams (CEO/Explicit, Implicit, Memory) are cleanly visible side-by-side.
+  const scopeAgents = scopeProjects.flatMap((p) => (p.agents || []).map((a) => ({ proj: p, agent: a })));
+  const effTaskId = state.debugAgentKey ? null : (state.debugLocked ? state.selectedTaskId : taskId);
+  const taskObj = effTaskId ? (state.tasks.find((t) => t.taskId === effTaskId) || state.allTasks.find((t) => t.taskId === effTaskId)) : null;
+  const ctxAgentKey = state.debugAgentKey
+    || ((taskObj?.agentKey && taskObj.agentKey !== 'user') ? taskObj.agentKey : agent.key);
+
+  const scopeContexts = new Map();
+  await Promise.all(
+    scopeAgents.map(async ({ agent: a }) => {
+      const tParam = a.key === ctxAgentKey ? effTaskId : null;
+      const res = await apiClient.getAgentDebugContext(a.key, tParam).catch(() => null);
+      if (res) scopeContexts.set(a.key, res);
+    }),
+  );
+  const data = scopeContexts.get(ctxAgentKey)
+    || await apiClient.getAgentDebugContext(ctxAgentKey, effTaskId).catch(() => null);
   if (!data?.view) return;
   const { staticSections, checkpoints, failedAttempts, liveTurn, contextBudget } = data.view;
   const binding = data.binding || null;
@@ -219,20 +250,91 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       <div>${esc(f.summary)}</div>
     </div>
   `).join('');
+  const toolCallNamesBrief = respToolCalls.slice(0, 4).map((tc) => tc.name || 'tool').join(', ');
   const toolCallsHtml = respToolCalls.length > 0
-    ? `<div class="debug-resp-tools">
-        <div class="debug-sub-label">工具调用（${respToolCalls.length}）</div>
-        ${respToolCalls.map((tc) => `<div class="debug-tool-call-item"><code>${esc(tc.name || 'tool')}</code><pre>${esc(typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2))}</pre></div>`).join('')}
-      </div>`
-    : '';
-  const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${effTaskId})` : agent.name;
+    ? `<details class="debug-fold" data-fold-key="dbg-resp-tools">
+        <summary>工具调用（${respToolCalls.length} 次${toolCallNamesBrief ? `：${esc(toolCallNamesBrief)}${respToolCalls.length > 4 ? '…' : ''}` : ''}）</summary>
+        <div class="debug-resp-tools" style="margin-top:6px;">
+          ${respToolCalls.map((tc, i) => {
+            const argStr = typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2);
+            return `<details class="debug-fold" data-fold-key="dbg-tc-${i}"><summary><code>${esc(tc.name || 'tool')}</code> <span class="muted">(${argStr.length} 字符)</span></summary><pre>${esc(argStr)}</pre></details>`;
+          }).join('')}
+        </div>
+      </details>`
+    : '<div class="muted" style="font-size:11px;">工具调用（0 次）</div>';
+
+  // Build hierarchical Scope (CEO / Workspace) -> Projects -> Parallel Agents -> Ordered Requests tree
+  const scopeTabsHtml = `
+    <div class="debug-scope-tabs" role="tablist" aria-label="Debug 作用域切换">
+      <button type="button" class="debug-scope-tab ${activeScopeKey === 'global' ? 'active' : ''}" data-debug-scope="global">CEO 全局</button>
+      ${(state.workspaces || []).map((w) => `
+        <button type="button" class="debug-scope-tab ${activeScopeKey === w.id ? 'active' : ''}" data-debug-scope="${esc(w.id)}">${esc(w.name)}</button>
+      `).join('')}
+    </div>
+  `;
+  const sortedScopeProjects = [...scopeProjects].sort((a, b) => {
+    const aLive = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status) && t.projectId === a.id).length;
+    const bLive = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status) && t.projectId === b.id).length;
+    return bLive - aLive;
+  });
+  const hierarchyTreeHtml = `
+    <section class="debug-tree-card" aria-label="并发项目与 Agent 请求观测树">
+      ${scopeTabsHtml}
+      ${sortedScopeProjects.map((p) => {
+        const pLive = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status) && (t.projectId === p.id || (activeScopeKey === 'global' && (!t.projectId || t.agentKey?.startsWith(`${p.id}:`))))).length;
+        const agentsColsHtml = (p.agents || []).map((a) => {
+          const aCtx = scopeContexts.get(a.key);
+          const aReqs = Array.isArray(aCtx?.requests) ? aCtx.requests : [];
+          const aLive = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status) && (t.agentKey === a.key || t.currentOwner === a.key)).length;
+          const isCurAgent = a.key === ctxAgentKey;
+          const chipsHtml = aReqs.length > 0
+            ? aReqs.slice(-8).map((r, localIdx) => {
+                const realIdx = aReqs.length > 8 ? (aReqs.length - 8 + localIdx) : localIdx;
+                const rd = r.data || {};
+                const isSelectedChip = isCurAgent && realIdx === reqIdx;
+                const ph = rd.phase === 'intake' ? '理' : '执';
+                const tip = [rd.requestId || `#${realIdx + 1}`, rd.taskId || 'Q&A'].join(' · ');
+                return `<button type="button" class="debug-req-chip${isSelectedChip ? ' active' : ''}" data-debug-pick-req="${esc(a.key)}" data-debug-req-idx="${realIdx}" title="${esc(tip)}">#${realIdx + 1}${ph}</button>`;
+              }).join('')
+            : '<span class="muted" style="font-size:10px;">无请求</span>';
+          return `
+            <div class="debug-agent-col${isCurAgent ? ' active' : ''}${aLive > 0 ? ' busy' : ''}">
+              <button type="button" class="debug-agent-col-head" data-debug-pick-agent="${esc(a.key)}" title="切换观测 ${esc(a.name)}">
+                <span class="debug-agent-name">${esc(a.name)}</span>
+                <span class="${aLive > 0 ? 'rt-badge-busy' : 'muted'}" style="font-size:10px;">${aLive > 0 ? `忙碌 ${aLive}` : `${aReqs.length} 请求`}</span>
+              </button>
+              <div class="debug-agent-reqs">${chipsHtml}</div>
+            </div>
+          `;
+        }).join('');
+        return `
+          <div class="debug-proj-block${pLive > 0 ? ' busy' : ''}">
+            <div class="debug-proj-head">
+              <span class="debug-proj-name">${esc(p.name)}</span>
+              <span class="${pLive > 0 ? 'rt-badge-busy' : 'muted'}" style="font-size:10.5px;">${pLive > 0 ? `运行 ${pLive}` : '空闲'}</span>
+            </div>
+            <div class="debug-agents-grid">${agentsColsHtml}</div>
+          </div>
+        `;
+      }).join('') || '<div class="muted" style="font-size:11px;">当前作用域无注册项目</div>'}
+    </section>
+  `;
+
+  const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${effTaskId})` : (scopeAgents.find((x) => x.agent.key === ctxAgentKey)?.agent.name || agent.name);
   const prevDebugFolds = captureFoldState(debugPaneEl);
   debugPaneEl.innerHTML = `
-    <div class="debug-pane-head"><span>实时上下文（Debug）</span><span class="muted" title="${esc(effTaskId || '')}">${esc(focusLabel)}</span></div>
+    <div class="debug-pane-head">
+      <span class="debug-pane-title">实时上下文（Debug）</span>
+      <span class="debug-pane-controls">
+        <button type="button" class="subtle-btn" data-debug-collapse="1" title="折叠 Debug 面板">» 折叠</button>
+        <button type="button" class="subtle-btn" data-debug-close="1" title="关闭 Debug 面板">× 关闭</button>
+      </span>
+    </div>
+    ${hierarchyTreeHtml}
     ${bindBannerHtml}
     ${reqList.length > 0 ? `
       <div class="debug-nav-bar">
-        <span>轮次 <strong>${reqIdx + 1}/${reqList.length}</strong> · <code>${esc(reqIdLabel)}</code> · ${esc(reqPhase)}</span>
+        <span><strong>${esc(focusLabel)}</strong> · 轮次 <strong>${reqIdx + 1}/${reqList.length}</strong> · <code>${esc(reqIdLabel)}</code> · ${esc(reqPhase)}</span>
         <span class="debug-nav-actions">
           <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一轮</button>
           <button type="button" class="subtle-btn" data-debug-nav="next" ${reqIdx >= reqList.length - 1 ? 'disabled' : ''}>↓ 下一轮</button>
@@ -240,27 +342,26 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
         </span>
       </div>
       ${turnStripHtml}
-    ` : '<div class="muted">当前会话暂无模型请求记录（发送消息或点击左侧请求后显示）</div>'}
+    ` : '<div class="muted">当前选定 Agent 暂无模型请求记录</div>'}
     ${diffHtml}
     <section class="debug-part-card debug-part-req">
-      <div class="debug-part-head"><span>第一部分 · 请求与上下文（Request）</span><span class="muted">${activeReqData?.model ? esc(activeReqData.model) : ''}</span></div>
+      <div class="debug-part-head"><span>第一部分 · 请求统计（Request）</span><span class="muted">${activeReqData?.model ? esc(activeReqData.model) : ''}</span></div>
       ${budgetHtml}
       <details class="debug-fold" data-fold-key="dbg-sys"><summary>系统提示词${budget ? ` · ${esc(fmtTokens(budget.systemPromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.systemPrompt || staticSections.systemPrompt || '')}</pre></details>
       <details class="debug-fold" data-fold-key="dbg-role"><summary>角色提示词${budget ? ` · ${esc(fmtTokens(budget.rolePromptTokens))} tokens` : ''}</summary><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre></details>
       <details class="debug-fold" data-fold-key="dbg-agents"><summary>AGENTS.md（${agentsMdList.length} 份）${budget ? ` · ${esc(fmtTokens(budget.agentsMdTokens || 0))} tokens` : ''}</summary><pre>${esc(agentsMdText)}</pre></details>
       <details class="debug-fold" data-fold-key="dbg-skills"><summary>Skills（${skillsList.length} 个）${budget ? ` · ${esc(fmtTokens(budget.skillsTokens || 0))} tokens` : ''}</summary><pre>${esc(skillsText)}</pre></details>
-      <details class="debug-fold" data-fold-key="dbg-tools"><summary>工具列表（${(reqStruct?.tools?.length ?? staticSections.tools?.length ?? 0)}）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
-      <details class="debug-fold" data-fold-key="dbg-ckpts"><summary>Checkpoints（${checkpoints.length}）${budget ? ` · ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${ckptHtml}${failHtml}</div></details>
-      <div class="debug-sub-label">Lifetime / Live Turn · 发送给模型的请求消息（${reqMessages.length || liveTurn.length} 条）</div>
-      <pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre>
+      <details class="debug-fold" data-fold-key="dbg-tools"><summary>工具列表（${(reqStruct?.tools?.length ?? staticSections.tools?.length ?? 0)} 个）${budget ? ` · ${esc(fmtTokens(budget.toolsTokens))} tokens` : ''}</summary><pre>${esc(toolsText)}</pre></details>
+      <details class="debug-fold" data-fold-key="dbg-ckpts"><summary>Checkpoints（${checkpoints.length} 个）${budget ? ` · ${esc(fmtTokens(budget.checkpointsTotalTokens))} tokens` : ''}</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${ckptHtml}${failHtml}</div></details>
+      <details class="debug-fold" data-fold-key="dbg-live-msgs"><summary>Live Turn 请求消息（${reqMessages.length || liveTurn.length} 条${budget ? ` · ${esc(fmtTokens(budget.liveTurnTokens))} tokens` : ''}）</summary><pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre></details>
       ${activeReqData ? `<div class="reg-tree">${renderRegistryTree(`原始 Request 结构 (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false)}</div>` : ''}
     </section>
     <section class="debug-part-card debug-part-resp">
-      <div class="debug-part-head"><span>第二部分 · 模型响应（Response）</span><span class="muted">${activeReqData?.requestId ? esc(activeReqData.requestId) : ''}</span></div>
+      <div class="debug-part-head"><span>第二部分 · 响应统计（Response）</span><span class="muted">${activeReqData?.requestId ? esc(activeReqData.requestId) : ''}</span></div>
       ${reqSummaryHtml}
-      ${respTextOnly ? `<div class="debug-sub-label">响应文本输出</div><pre class="debug-payload-pre">${esc(respTextOnly)}</pre>` : '<div class="muted">（无文本输出，见下方工具调用）</div>'}
+      ${respTextOnly ? `<details class="debug-fold" data-fold-key="dbg-resp-text"><summary>响应文本输出（${respTextOnly.length} 字符）</summary><pre class="debug-payload-pre">${esc(respTextOnly)}</pre></details>` : '<div class="muted" style="font-size:11px;">响应文本输出（0 字符）</div>'}
       ${toolCallsHtml}
-      ${respStruct ? `<div class="reg-tree">${renderRegistryTree(`原始 Response 结构 (${reqIdLabel})`, respStruct, false)}</div>` : '<div class="muted">暂无响应结构记录</div>'}
+      ${respStruct ? `<div class="reg-tree">${renderRegistryTree(`原始 Response 结构 (${reqIdLabel})`, respStruct, false)}</div>` : '<div class="muted" style="font-size:11px;">暂无响应结构记录</div>'}
     </section>
   `;
   restoreFoldState(debugPaneEl, prevDebugFolds);
