@@ -395,9 +395,16 @@ impl KernelRuntime {
                                 json!({ "taskId": task_id, "name": tr.name }),
                             );
 
+                            const MAX_TOOL_MODEL_CHARS: usize = 32_000;
+                            let model_tool_content = if tr.output.chars().count() > MAX_TOOL_MODEL_CHARS {
+                                let clipped: String = tr.output.chars().take(MAX_TOOL_MODEL_CHARS).collect();
+                                format!("{clipped}\n...(truncated {} chars to protect context window)", tr.output.chars().count() - MAX_TOOL_MODEL_CHARS)
+                            } else {
+                                tr.output
+                            };
                             messages.push(ModelMessage {
                                 role: MessageRole::Tool,
-                                content: tr.output,
+                                content: model_tool_content,
                                 images: Vec::new(),
                                 tool_calls: Vec::new(),
                                 tool_call_id: Some(call.call_id.clone()),

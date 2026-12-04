@@ -720,6 +720,38 @@ impl KernelRuntime {
                 .collect();
             ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active)
         };
+        let compact_tasks: Vec<Value> = tasks
+            .iter()
+            .take(30)
+            .map(|t| {
+                let s = &t.snapshot;
+                let brief: String = s
+                    .checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.as_str())
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&s.title)
+                    .chars()
+                    .take(120)
+                    .collect();
+                json!({
+                    "taskId": s.task_id,
+                    "title": s.title,
+                    "status": s.status,
+                    "semanticStage": t.semantic_stage,
+                    "runtimeStatus": t.runtime_status,
+                    "agentKey": s.agent_key,
+                    "projectId": s.project_id,
+                    "currentOwner": s.current_owner,
+                    "parentTaskId": s.parent_task_id,
+                    "dependsOn": s.depends_on,
+                    "writeScope": s.write_scope,
+                    "createdAt": s.created_at,
+                    "updatedAt": s.updated_at,
+                    "summary": brief,
+                })
+            })
+            .collect();
         json!({
             "scope": project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
@@ -741,7 +773,7 @@ impl KernelRuntime {
                 "stopped": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Stopped).count(),
                 "failed": failed_count,
             },
-            "tasks": tasks,
+            "tasks": compact_tasks,
             "resources": {
                 "globalMaxConcurrency": self.config.max_concurrent_tasks,
                 "projectMaxConcurrency": proj_cfg.max_concurrency,

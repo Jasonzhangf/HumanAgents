@@ -361,21 +361,35 @@ impl KernelRuntime {
             .list_tasks(None)
             .into_iter()
             .take(12)
-            .map(|t| {
+            .enumerate()
+            .map(|(idx, t)| {
+                let ts = if t.snapshot.updated_at.len() >= 16 {
+                    t.snapshot.updated_at[..16].replace('T', " ")
+                } else {
+                    t.snapshot.updated_at.clone()
+                };
+                let weight = if idx == 0 {
+                    "最近·高权重"
+                } else if idx <= 2 {
+                    "较近·中权重"
+                } else {
+                    "更早·低权重"
+                };
                 format!(
-                    "- {} [{:?}] {}",
-                    t.snapshot.task_id, t.snapshot.status, t.snapshot.title
+                    "> - [{} | {} | {} | {:?}] {}",
+                    weight, ts, t.snapshot.task_id, t.snapshot.status, t.snapshot.title
                 )
             })
             .collect();
         let sys = format!(
-            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic:\n\
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
+             PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. The quoted Historical Tasks below are reference-only background (recency matters: newer items have higher weight; ignore unrelated older tasks).\n\
              - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}\n\n\
-             Available Projects:\n{}\n\nRecent Tasks:\n{}",
+             Available Projects:\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}",
             if proj_lines.is_empty() {
                 "(none)".into()
             } else {
