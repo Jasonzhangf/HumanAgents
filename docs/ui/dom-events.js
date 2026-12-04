@@ -453,6 +453,8 @@ export function registerDomEvents(ctx) {
     }
     const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
     if (openDrawerBtn) {
+      e.preventDefault();
+      e.stopPropagation();
       const tid = openDrawerBtn.getAttribute('data-open-drawer-task');
       const target = state.tasks.find((t) => t.taskId === tid) || state.allTasks.find((t) => t.taskId === tid);
       pushNavSnapshot();
@@ -464,9 +466,12 @@ export function registerDomEvents(ctx) {
       if (target?.agentKey) state.agentKey = target.agentKey;
       if (target?.projectId) {
         state.projId = target.projectId;
+        state.scopeType = target.projectId === 'gp-mvp' ? 'global' : 'workspace';
         state.expandedProjIds.add(target.projectId);
       }
       state.debugLocked = false;
+      const feed = document.getElementById('chat-feed');
+      if (feed) feed.dataset.lastHtml = '';
       closePanel();
       void refreshAll();
       return;
@@ -1020,8 +1025,36 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
-    if (!e.target.closest('button, a, input, textarea, select, summary, form')) {
-      const focusHolder = e.target.closest('.subtask-row[data-subtask-id], .task-card[data-task-id], .msg[data-user-seq], .msg[data-msg-seq], .msg[data-task-id]');
+    if (!e.target.closest('button, a, input, textarea, select, form')) {
+      const subtaskHolder = e.target.closest('[data-subtask-id]');
+      if (subtaskHolder) {
+        const subTid = subtaskHolder.getAttribute('data-subtask-id');
+        const subTask = subTid
+          ? (state.tasks.find((t) => t.taskId === subTid) || state.allTasks.find((t) => t.taskId === subTid))
+          : null;
+        if (subTid) {
+          pushNavSnapshot();
+          state.openPillTaskId = null;
+          state.viewMode = 'agent';
+          state.historyScope = null;
+          state.sessionStickToBottom = true;
+          state.selectedTaskId = subTid;
+          if (subTask?.agentKey) state.agentKey = subTask.agentKey;
+          if (subTask?.projectId) {
+            state.projId = subTask.projectId;
+            state.scopeType = subTask.projectId === 'gp-mvp' ? 'global' : 'workspace';
+            state.expandedProjIds.add(subTask.projectId);
+          }
+          state.debugLocked = false;
+          const feed = document.getElementById('chat-feed');
+          if (feed) feed.dataset.lastHtml = '';
+          closePanel();
+          void refreshAll();
+          return;
+        }
+      }
+      if (e.target.closest('summary')) return;
+      const focusHolder = e.target.closest('.task-card[data-task-id], .msg[data-user-seq], .msg[data-msg-seq], .msg[data-task-id]');
       if (focusHolder) {
         const clickedTid = focusHolder.getAttribute('data-subtask-id') || focusHolder.getAttribute('data-task-id') || null;
         const userSeqRaw = focusHolder.getAttribute('data-user-seq');

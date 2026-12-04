@@ -444,19 +444,34 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
         }
       }
+      const rowsHtml = rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">尚无模型输出或工具调用记录（等待执行启动）</div>';
+      const metaText = `共 ${rows.length} 步 · 最近活动 ${agoLabel}`;
+      const existingList = container.querySelector('.live-stream-list');
+      const existingMeta = container.querySelector('.live-stream-meta');
+      if (existingList && container.dataset.lastRowsHtml === rowsHtml) {
+        // Events unchanged: only update the elapsed-time text in place without touching scroll!
+        if (existingMeta) existingMeta.textContent = metaText;
+        return;
+      }
+      const prevScrollTop = existingList ? existingList.scrollTop : 0;
+      const wasNearBottom = existingList
+        ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 48
+        : true;
       const nextStreamInner = `
         <summary class="live-stream-head">
           <span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(targetTid)}</span>
-          <span class="muted">共 ${rows.length} 步 · 最近活动 ${esc(agoLabel)}</span>
+          <span class="muted live-stream-meta">${esc(metaText)}</span>
         </summary>
-        <div class="live-stream-list">${rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">尚无模型输出或工具调用记录（等待执行启动）</div>'}</div>
+        <div class="live-stream-list">${rowsHtml}</div>
       `;
       state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);
-      if (container.dataset.lastStreamHtml !== nextStreamInner) {
-        container.dataset.lastStreamHtml = nextStreamInner;
-        const prevStreamFolds = captureFoldState(container);
-        container.innerHTML = nextStreamInner;
-        restoreFoldState(container, prevStreamFolds);
+      container.dataset.lastRowsHtml = rowsHtml;
+      const prevStreamFolds = captureFoldState(container);
+      container.innerHTML = nextStreamInner;
+      restoreFoldState(container, prevStreamFolds);
+      const newList = container.querySelector('.live-stream-list');
+      if (newList) {
+        newList.scrollTop = wasNearBottom ? newList.scrollHeight : prevScrollTop;
       }
     }).catch(() => {});
   }
