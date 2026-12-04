@@ -1591,13 +1591,21 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   border: 1px solid var(--divider);
   border-radius: 10px;
   padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: block;
 }
 .live-stream-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; cursor: pointer; list-style: none; }
-.task-live-stream[open] > .live-stream-head { padding-bottom: 6px; border-bottom: 1px solid var(--divider); margin-bottom: 6px; }
-.live-stream-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
+.task-live-stream[open] > .live-stream-head { padding-bottom: 6px; border-bottom: 1px solid var(--divider); margin-bottom: 8px; }
+.live-stream-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px;
+  padding-bottom: 8px;
+}
+.live-stream-list > * { flex-shrink: 0; }
 .live-stream-text { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; color: #f8fafc; font-size: 13px; }
 .live-stream-tool { background: var(--surface-2); border: 1px solid var(--divider); border-radius: 7px; padding: 5px 8px; font-size: 11.5px; }
 .live-stream-tool > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; }

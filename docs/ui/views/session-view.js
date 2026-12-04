@@ -373,12 +373,11 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
   const isFocusedRunning = Boolean(focusedTask && ['running', 'queued'].includes(focusedTask.status));
-  const cachedStreamInner = focusedTask
-    ? (state.focusedJournalHtmlByTask.get(focusedTask.taskId)
-      || `<summary class="live-stream-head"><span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(focusedTask.taskId)}</span><span class="muted">点击展开</span></summary><div class="muted" style="font-size:11.5px;padding-top:6px;">加载中…</div>`)
-    : '';
+  if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
+  // Use a stable shell signature in itemsHtml so live journal updates never trigger full
+  // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   const focusedJournalPlaceholder = focusedTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}>${cachedStreamInner}</details>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}><summary class="live-stream-head"><span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(focusedTask.taskId)}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -399,12 +398,40 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     }
     return;
   }
+  const bindStreamScroll = (listEl, tid) => {
+    if (!listEl || listEl.dataset.scrollBound === '1') return;
+    listEl.dataset.scrollBound = '1';
+    listEl.addEventListener('scroll', () => {
+      const nearBot = (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight) < 36;
+      state.liveStreamScrollByTask.set(tid, { top: listEl.scrollTop, nearBottom: nearBot });
+    }, { passive: true });
+  };
   if (chatFeedEl.dataset.lastHtml !== itemsHtml) {
+    const prevContainer = document.getElementById('focused-task-journal-stream');
+    const prevTid = prevContainer?.getAttribute('data-journal-task');
+    const prevListEl = prevContainer?.querySelector('.live-stream-list');
+    if (prevTid && prevListEl) {
+      const nearBot = (prevListEl.scrollHeight - prevListEl.scrollTop - prevListEl.clientHeight) < 36;
+      state.liveStreamScrollByTask.set(prevTid, { top: prevListEl.scrollTop, nearBottom: nearBot });
+    }
     chatFeedEl.dataset.lastHtml = itemsHtml;
     const chatFolds = captureFoldState(chatFeedEl);
     chatFeedEl.innerHTML = itemsHtml;
     restoreFoldState(chatFeedEl, chatFolds);
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
+    if (focusedTask) {
+      const restoredContainer = document.getElementById('focused-task-journal-stream');
+      const cached = state.focusedJournalHtmlByTask.get(focusedTask.taskId);
+      if (restoredContainer && cached) {
+        restoredContainer.innerHTML = cached;
+        const listEl = restoredContainer.querySelector('.live-stream-list');
+        if (listEl) {
+          bindStreamScroll(listEl, focusedTask.taskId);
+          const saved = state.liveStreamScrollByTask.get(focusedTask.taskId);
+          listEl.scrollTop = saved ? (saved.nearBottom ? listEl.scrollHeight : saved.top) : listEl.scrollHeight;
+        }
+      }
+    }
   }
   if (focusedTask) {
     const targetTid = focusedTask.taskId;
@@ -449,14 +476,17 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');
       if (existingList && container.dataset.lastRowsHtml === rowsHtml) {
-        // Events unchanged: only update the elapsed-time text in place without touching scroll!
         if (existingMeta) existingMeta.textContent = metaText;
+        bindStreamScroll(existingList, targetTid);
         return;
       }
-      const prevScrollTop = existingList ? existingList.scrollTop : 0;
-      const wasNearBottom = existingList
-        ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 48
-        : true;
+      const savedScroll = state.liveStreamScrollByTask.get(targetTid);
+      const prevScrollTop = existingList && existingList.scrollTop > 0
+        ? existingList.scrollTop
+        : (savedScroll ? savedScroll.top : 0);
+      const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
+        ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
+        : (savedScroll ? savedScroll.nearBottom : true);
       const nextStreamInner = `
         <summary class="live-stream-head">
           <span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(targetTid)}</span>
@@ -471,6 +501,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       restoreFoldState(container, prevStreamFolds);
       const newList = container.querySelector('.live-stream-list');
       if (newList) {
+        bindStreamScroll(newList, targetTid);
         newList.scrollTop = wasNearBottom ? newList.scrollHeight : prevScrollTop;
       }
     }).catch(() => {});
