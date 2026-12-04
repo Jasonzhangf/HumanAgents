@@ -390,11 +390,8 @@ export function registerDomEvents(ctx) {
     const pillBtn = e.target.closest('button[data-pill-task]');
     if (pillBtn) {
       const tid = pillBtn.getAttribute('data-pill-task');
-      state.selectedTaskId = tid;
       state.openPillTaskId = state.openPillTaskId === tid ? null : tid;
       renderTaskPills();
-      const { agent } = findCurrentSelection();
-      if (state.debug && agent) void renderDebugPane(debugPaneEl, agent, tid);
       return;
     }
     const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
@@ -404,12 +401,22 @@ export function registerDomEvents(ctx) {
       pushNavSnapshot();
       state.openPillTaskId = null;
       state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
       state.selectedTaskId = tid;
       if (target?.agentKey) state.agentKey = target.agentKey;
-      if (target?.projectId) state.projId = target.projectId;
+      if (target?.projectId) {
+        state.projId = target.projectId;
+        state.expandedProjIds.add(target.projectId);
+      }
+      state.debugLocked = false;
       closePanel();
       void refreshAll();
       return;
+    }
+    if (state.openPillTaskId && !e.target.closest('#task-pill-bar')) {
+      state.openPillTaskId = null;
+      renderTaskPills();
     }
     const approveMemBtn = e.target.closest('button[data-approve-mem]');
     if (approveMemBtn) {
@@ -951,6 +958,10 @@ export function registerDomEvents(ctx) {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (state.openPillTaskId) {
+        state.openPillTaskId = null;
+        renderTaskPills();
+      }
       closeChangesModal();
       closeWorkspaceModal();
     }

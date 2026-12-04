@@ -28,7 +28,7 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', headHtml = ''
 
 export function renderPlanChecklistHtml(planSteps, isTaskLive = true) {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
-  return `<div class="task-plan-checklist">${planSteps.map((s) => {
+  const renderStepRow = (s) => {
     const st = s.status || 'pending';
     const icon = st === 'done'
       ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
@@ -49,7 +49,16 @@ export function renderPlanChecklistHtml(planSteps, isTaskLive = true) {
       <span class="plan-step-title">${esc(s.title)}</span>
       ${badge}
     </div>`;
-  }).join('')}</div>`;
+  };
+  const removedSteps = planSteps.filter((s) => (s.status || 'pending') === 'removed');
+  const activeSteps = planSteps.filter((s) => (s.status || 'pending') !== 'removed');
+  const removedTopHtml = removedSteps.length > 0
+    ? `<details class="plan-removed-fold" data-fold-key="plan-removed">
+        <summary>历史变更 · 已移除 ${removedSteps.length} 项旧步骤</summary>
+        <div class="plan-removed-list">${removedSteps.map(renderStepRow).join('')}</div>
+      </details>`
+    : '';
+  return `<div class="task-plan-checklist">${removedTopHtml}${activeSteps.map(renderStepRow).join('')}</div>`;
 }
 
 export function renderEditedFilesCard(checkpoints) {

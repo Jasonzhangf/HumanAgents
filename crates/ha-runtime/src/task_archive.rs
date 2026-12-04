@@ -86,8 +86,7 @@ impl KernelRuntime {
             snap.plan_steps.clone()
         };
 
-        let mut merged: Vec<ha_types::PlanStep> =
-            Vec::with_capacity(incoming.len() + prev_steps.len());
+        let mut incoming_merged: Vec<ha_types::PlanStep> = Vec::with_capacity(incoming.len());
         let mut seen_ids = HashSet::new();
 
         for (idx, mut step) in incoming.into_iter().enumerate() {
@@ -105,9 +104,13 @@ impl KernelRuntime {
                     step.previous_title = old.previous_title.clone();
                 }
             }
-            merged.push(step);
+            incoming_merged.push(step);
         }
 
+        // Place superseded/removed historical steps BEFORE active/pending steps so the
+        // checklist always reads chronologically top-to-bottom (history -> done -> active -> pending).
+        let mut merged: Vec<ha_types::PlanStep> =
+            Vec::with_capacity(incoming_merged.len() + prev_steps.len());
         for old in prev_steps {
             if !seen_ids.contains(&old.id) {
                 merged.push(ha_types::PlanStep {
@@ -118,6 +121,7 @@ impl KernelRuntime {
                 });
             }
         }
+        merged.extend(incoming_merged);
 
         let mut data = BTreeMap::new();
         if let Ok(v) = serde_json::to_value(&merged) {

@@ -1444,10 +1444,10 @@ mod tests {
             .unwrap();
         let steps = &updated_plan.snapshot.plan_steps;
         assert_eq!(steps.len(), 3);
-        assert_eq!(steps[1].title, "Edited step title");
-        assert_eq!(steps[1].previous_title.as_deref(), Some("Original step title"));
-        assert_eq!(steps[2].id, "s2");
-        assert_eq!(steps[2].status, ha_types::PlanStepStatus::Removed);
+        assert_eq!(steps[0].id, "s2");
+        assert_eq!(steps[0].status, ha_types::PlanStepStatus::Removed);
+        assert_eq!(steps[2].title, "Edited step title");
+        assert_eq!(steps[2].previous_title.as_deref(), Some("Original step title"));
 
         // Two-layer memory lifecycle: scan -> read as [未审批] -> approve writes file as [已审批] -> remove deletes from memory & file -> unrelated request evicts memorized checkpoint
         let mem = rt

@@ -361,39 +361,168 @@ export function renderTaskPills(taskPillBarEl) {
   const { agent } = findCurrentSelection();
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
   const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
-  let scopedTasks = state.tasks;
-  if (state.viewMode === 'agent' && isImplicitView && state.selectedTaskId) {
-    scopedTasks = state.tasks.filter(
-      (t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId,
-    );
+  const allById = new Map();
+  for (const t of state.allTasks || []) allById.set(t.taskId, t);
+  for (const t of state.tasks || []) allById.set(t.taskId, t);
+
+  let scopedTasks = state.tasks || [];
+  const isTaskFocused = Boolean(state.viewMode === 'agent' && isImplicitView && state.selectedTaskId);
+  if (isTaskFocused) {
+    const focusSet = new Set([state.selectedTaskId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const t of allById.values()) {
+        if (t.parentTaskId && focusSet.has(t.parentTaskId) && !focusSet.has(t.taskId)) {
+          focusSet.add(t.taskId);
+          grew = true;
+        }
+      }
+    }
+    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter(Boolean);
   }
-  const liveAgents = scopedTasks.filter((t) => isLiveStatus(t.status)).slice(0, 6);
-  if (liveAgents.length === 0) {
+
+  const scopedById = new Map(scopedTasks.map((t) => [t.taskId, t]));
+  const childrenByParent = new Map();
+  for (const t of allById.values()) {
+    if (!t.parentTaskId) continue;
+    if (isTaskFocused && !scopedById.has(t.taskId)) continue;
+    if (!childrenByParent.has(t.parentTaskId)) childrenByParent.set(t.parentTaskId, []);
+    childrenByParent.get(t.parentTaskId).push(t);
+  }
+
+  const findRootTask = (task) => {
+    let cur = task;
+    const seen = new Set([cur.taskId]);
+    while (cur.parentTaskId && !seen.has(cur.parentTaskId)) {
+      const parent = scopedById.get(cur.parentTaskId) || (!isTaskFocused ? allById.get(cur.parentTaskId) : null);
+      if (!parent) break;
+      seen.add(parent.taskId);
+      cur = parent;
+    }
+    return cur;
+  };
+
+  const collectDescendants = (parentId, depth = 0, out = [], seen = new Set([parentId])) => {
+    const kids = (childrenByParent.get(parentId) || []).slice().sort((a, b) => {
+      const aLive = isLiveStatus(a.status) ? 0 : 1;
+      const bLive = isLiveStatus(b.status) ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+    for (const child of kids) {
+      if (seen.has(child.taskId)) continue;
+      seen.add(child.taskId);
+      out.push({ task: child, depth });
+      collectDescendants(child.taskId, depth + 1, out, seen);
+    }
+    return out;
+  };
+
+  const liveTasks = scopedTasks.filter((t) => isLiveStatus(t.status));
+  const rootOrder = [];
+  const rootSeen = new Set();
+  for (const t of liveTasks) {
+    const root = findRootTask(t);
+    if (!rootSeen.has(root.taskId)) {
+      rootSeen.add(root.taskId);
+      rootOrder.push(root);
+    }
+  }
+  const visibleRoots = rootOrder.slice(0, 6);
+  if (visibleRoots.length === 0) {
     taskPillBarEl.innerHTML = '';
     return;
   }
-  const pillsHtml = liveAgents.map((t) => {
-    const isRunningNow = t.status === 'running';
-    const dot = isRunningNow
+
+  const pillsHtml = visibleRoots.map((root) => {
+    const descendants = collectDescendants(root.taskId);
+    const liveDescendants = descendants.filter((d) => isLiveStatus(d.task.status));
+    const hasRunning = root.status === 'running' || descendants.some((d) => d.task.status === 'running');
+    const hasBlocked = root.status === 'blocked' || descendants.some((d) => d.task.status === 'blocked');
+    const dot = hasRunning
       ? '<span class="pulse-dot"></span>'
-      : (t.status === 'blocked' ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
-    const timer = isRunningNow ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
-    const ownerLabel = formatOwnerLabel(t.currentOwner || t.agentKey);
-    const roleTag = t.subagentRole ? `[${t.subagentRole}] ` : `[${ownerLabel}] `;
-    const shortTitle = t.title.length > 14 ? `${t.title.slice(0, 14)}…` : t.title;
-    return `<button type="button" class="task-pill ${esc(t.status)}" data-pill-task="${esc(t.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span><span class="muted">${esc(t.semanticStage || t.status)}</span>${timer}</button>`;
+      : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
+    const timer = hasRunning
+      ? `<span class="live-timer" data-started-at="${esc(root.createdAt)}">${formatElapsed(root.createdAt)}</span>`
+      : '';
+    const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
+    const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
+    const shortTitle = root.title.length > 16 ? `${root.title.slice(0, 16)}…` : root.title;
+    const isOpen = state.openPillTaskId === root.taskId;
+    const childBadge = descendants.length > 0
+      ? `<span class="task-pill-badge">${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务</span>`
+      : '';
+    const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
+    return `<button type="button" class="task-pill ${esc(hasRunning ? 'running' : root.status)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(root.semanticStage || root.status)}</span>${timer}${caret}</button>`;
   }).join('');
-  const openTask = state.openPillTaskId ? scopedTasks.find((t) => t.taskId === state.openPillTaskId) : null;
+
+  const openTask = state.openPillTaskId
+    ? (visibleRoots.find((t) => t.taskId === state.openPillTaskId) || allById.get(state.openPillTaskId) || null)
+    : null;
   const prevPopover = taskPillBarEl.querySelector('.task-pill-popover');
   const isSameOpen = Boolean(openTask && prevPopover && prevPopover.getAttribute('data-popover-task') === openTask.taskId);
   const prevScrollTop = prevPopover ? prevPopover.scrollTop : 0;
   if (!isSameOpen) state.pillStickToBottom = true;
-  const popoverHtml = openTask
-    ? `<div class="task-pill-popover" data-popover-task="${esc(openTask.taskId)}">
-        ${renderTaskCardHtml(openTask, false)}
-        <button type="button" class="send-btn" data-open-drawer-task="${esc(openTask.taskId)}">查看执行详情与会话 ›</button>
-      </div>`
-    : '';
+
+  let popoverHtml = '';
+  if (openTask) {
+    const descendants = collectDescendants(openTask.taskId);
+    const renderStatusDot = (t) => (t.status === 'running'
+      ? '<span class="pulse-dot"></span>'
+      : (t.status === 'completed'
+        ? '<span class="step-dot done"></span>'
+        : ((t.status === 'blocked' || t.status === 'failed')
+          ? '<span class="step-dot fail"></span>'
+          : '<span class="step-dot"></span>')));
+    const parentOwner = formatOwnerLabel(openTask.currentOwner || openTask.agentKey);
+    const parentRole = openTask.subagentRole || parentOwner;
+    const parentRowHtml = `
+      <button type="button" class="pill-task-row pill-parent-row" data-open-drawer-task="${esc(openTask.taskId)}">
+        <span class="pill-row-main">
+          ${renderStatusDot(openTask)}
+          <span class="pill-role-tag">${esc(parentRole)}</span>
+          <span class="pill-row-title">${esc(openTask.title)}</span>
+        </span>
+        <span class="pill-row-meta">
+          <span class="muted">${esc(openTask.semanticStage || openTask.status)}</span>
+          <span class="pill-row-enter">进入会话 ›</span>
+        </span>
+      </button>`;
+    const childrenListHtml = descendants.length > 0
+      ? `<div class="pill-children-section">
+          <div class="pill-children-head">子任务（${descendants.length}）· 点击进入对应会话</div>
+          <div class="pill-children-list">
+            ${descendants.map(({ task: child, depth }) => {
+              const cOwner = formatOwnerLabel(child.currentOwner || child.agentKey);
+              const cRole = child.subagentRole || cOwner;
+              const cTimer = child.status === 'running'
+                ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
+                : '';
+              const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';
+              return `<button type="button" class="pill-task-row pill-child-row status-${esc(child.status)}" data-open-drawer-task="${esc(child.taskId)}"${indentStyle}>
+                <span class="pill-row-main">
+                  ${renderStatusDot(child)}
+                  <span class="pill-role-tag">${esc(cRole)}</span>
+                  <span class="pill-row-title">${esc(child.title)}</span>
+                </span>
+                <span class="pill-row-meta">
+                  <span class="muted">${esc(child.semanticStage || child.status)}</span>
+                  ${cTimer}
+                  <span class="pill-row-enter">会话 ›</span>
+                </span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>`
+      : `<div class="pill-empty-children muted">当前无子任务，点击上方父任务进入会话</div>`;
+    popoverHtml = `<div class="task-pill-popover" data-popover-task="${esc(openTask.taskId)}">
+      <div class="pill-popover-label">父任务</div>
+      ${parentRowHtml}
+      ${childrenListHtml}
+    </div>`;
+  }
+
   const pillFocus = captureWaitingInputFocus(taskPillBarEl);
   const pillFolds = captureFoldState(taskPillBarEl);
   taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
@@ -401,10 +530,10 @@ export function renderTaskPills(taskPillBarEl) {
   restoreWaitingInputFocus(taskPillBarEl, pillFocus);
   const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
   if (newPopover) {
-    if ((isSameOpen && !state.pillStickToBottom) || pillFocus) {
+    if (isSameOpen || pillFocus) {
       newPopover.scrollTop = prevScrollTop;
     } else {
-      newPopover.scrollTop = newPopover.scrollHeight;
+      newPopover.scrollTop = 0;
     }
     newPopover.addEventListener('scroll', () => {
       state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
