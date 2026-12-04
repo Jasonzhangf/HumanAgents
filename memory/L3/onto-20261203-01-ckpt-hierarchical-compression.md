@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-01-ckpt-hierarchical-compression","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Commit new CheckpointIndexLayer without deleting raw checkpoints"],"axis":"state","axis_id":"onto-20261203-01-ckpt-hierarchical-compression","clause_id":"clause-onto-20261203-01-ckpt-hierarchical-compression","effects":["Commit new CheckpointIndexLayer without deleting raw checkpoints"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never delete raw checkpoints during compression"],"governance":"appsdk-gate","owner":"crates/ha-runtime/src/turn_loop.rs","scenario":"Ontology: 100-checkpoint or 80%-context hierarchical index compression","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"When unindexed checkpoints reach 100 or context usage reaches 80%"}},"source_refs":[],"tags":["checkpoint","compression","context","mvp","ontology"],"updated_at":""} -->
+
+# Ontology: 100-checkpoint or 80%-context hierarchical index compression
+
+每满 100 轮 Checkpoint 或上下文占用达到 80% 时，触发一轮分层压缩，生成新的索引层而不删除旧 Checkpoint，保持完整可追溯性。
+<!-- project-memory:end -->

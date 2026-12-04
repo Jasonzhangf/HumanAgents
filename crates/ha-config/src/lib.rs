@@ -448,6 +448,7 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
         ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => &[
+            "read_file", "write_file", "edit_file", "exec_command",
             "file.read", "file.write", "file.edit", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
             "web.search", "task.create", "task.update", "task.handoff", "task.close",
@@ -459,15 +460,16 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "approval.reject", "approval.escalate", "plan.update", "ask.user", "turn.end",
         ],
         ConsoleAgentRole::Implicit => &[
+            "read_file", "write_file", "edit_file", "exec_command",
             "file.read", "file.write", "file.edit", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
-            "web.search", "task.create", "task.update", "task.handoff", "task.close",
+            "web.search", "task.create", "task.update", "task.handoff",
             "comm.send", "comm.inbox", "board.read", "ticket.create", "ticket.list",
             "scope.status", "checkpoint.read",
             "permission.request", "plan.update", "turn.end",
         ],
         ConsoleAgentRole::Memory => &[
-            "file.read", "code.search", "code.symbols", "code.calls", "code.query",
+            "read_file", "file.read", "code.search", "code.symbols", "code.calls", "code.query",
             "task.inspect", "session.list", "board.read", "ticket.create", "ticket.list",
             "scope.status", "checkpoint.read",
             "memory.commit_default", "memory.propose_approval", "comm.send", "comm.inbox",

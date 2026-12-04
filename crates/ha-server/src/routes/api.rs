@@ -467,7 +467,7 @@ pub async fn get_agent_debug_context(
                 "liveTurnTokens": live_turn_tokens,
             },
             "checkpoints": compact_ckpts,
-            "failedAttempts": [],
+            "failedAttempts": latest.as_ref().map(|t| t.snapshot.failed_attempts.clone()).unwrap_or_default(),
             "liveTurn": [],
         }
     }))

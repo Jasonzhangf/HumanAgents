@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-11-three-layer-checkpoint","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Persist title/summary/detail and support checkpoint.search/edit/prune"],"axis":"structure","axis_id":"onto-20261203-11-three-layer-checkpoint","clause_id":"clause-onto-20261203-11-three-layer-checkpoint","effects":["Persist title/summary/detail and support checkpoint.search/edit/prune"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never dump raw uncollapsed detail in historical checkpoint rows"],"governance":"appsdk-gate","owner":"crates/ha-operators/src/checkpoint_op.rs","scenario":"Ontology: Three-layer Checkpoint contract (Title/Summary/Detail) with search/edit/prune","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Checkpoint commit and session history rendering"}},"source_refs":[],"tags":["checkpoint","mvp","ontology","ui"],"updated_at":""} -->
+
+# Ontology: Three-layer Checkpoint contract (Title/Summary/Detail) with search/edit/prune
+
+每次 Checkpoint 必须包含 50 字以内 Title、Summary（目标/过程/结果）与 Detail 三级字段；历史稳定区默认显 Title，最近完成条展开 Summary；支持搜索、编辑与清理。
+<!-- project-memory:end -->

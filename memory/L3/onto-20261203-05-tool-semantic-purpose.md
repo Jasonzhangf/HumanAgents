@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-05-tool-semantic-purpose","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Prefer model-supplied purpose field over local heuristic title"],"axis":"behavior","axis_id":"onto-20261203-05-tool-semantic-purpose","clause_id":"clause-onto-20261203-05-tool-semantic-purpose","effects":["Prefer model-supplied purpose field over local heuristic title"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never ignore model-supplied tool purpose"],"governance":"appsdk-gate","owner":"crates/ha-operators/src/tool_ops.rs","scenario":"Ontology: Tool call schema exposes model-supplied purpose preferred over heuristic parsing","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"On every tool call invocation and UI step rendering"}},"source_refs":[],"tags":["mvp","ontology","semantics","tools","ui"],"updated_at":""} -->
+
+# Ontology: Tool call schema exposes model-supplied purpose preferred over heuristic parsing
+
+内置工具 schema 暴露可选 purpose 语义目的字段；若模型返回 purpose，前端/流水优先直接渲染该语义，未返回时回退本地语义解析。
+<!-- project-memory:end -->

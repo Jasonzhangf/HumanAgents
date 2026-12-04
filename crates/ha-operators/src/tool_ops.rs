@@ -134,21 +134,21 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
     let name = call.name.as_str();
     let mut file_change: Option<FileChangeRecord> = None;
     let result: Result<String, String> = match name {
-        "file.read" => {
+        "read_file" | "file.read" => {
             let Some(path_arg) = arg_str(call, "path") else {
-                return fail_result(call, "path is required for file.read");
+                return fail_result(call, "path is required for read_file");
             };
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
                 Ok(p) => fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display())),
                 Err(e) => Err(e),
             }
         }
-        "file.write" => {
+        "write_file" | "file.write" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids file.write");
+                return fail_result(call, "sandbox: read-only mode forbids write_file");
             }
             let Some(path_arg) = arg_str(call, "path") else {
-                return fail_result(call, "path is required for file.write");
+                return fail_result(call, "path is required for write_file");
             };
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
@@ -169,15 +169,25 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                 Err(e) => Err(e),
             }
         }
-        "file.edit" => {
+        "edit_file" | "file.edit" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids file.edit");
+                return fail_result(call, "sandbox: read-only mode forbids edit_file");
             }
             let Some(path_arg) = arg_str(call, "path") else {
-                return fail_result(call, "path is required for file.edit");
+                return fail_result(call, "path is required for edit_file");
             };
-            let old_text = call.arguments.get("oldText").and_then(|v| v.as_str()).unwrap_or("");
-            let new_text = call.arguments.get("newText").and_then(|v| v.as_str()).unwrap_or("");
+            let old_text = call
+                .arguments
+                .get("oldText")
+                .or_else(|| call.arguments.get("old_text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let new_text = call
+                .arguments
+                .get("newText")
+                .or_else(|| call.arguments.get("new_text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
                 Ok(p) => match fs::read_to_string(&p) {
                     Ok(orig) => {
@@ -200,12 +210,12 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                 Err(e) => Err(e),
             }
         }
-        "shell" => {
+        "exec_command" | "shell" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids shell");
+                return fail_result(call, "sandbox: read-only mode forbids exec_command");
             }
-            let Some(cmd) = arg_str(call, "command") else {
-                return fail_result(call, "command is required for shell");
+            let Some(cmd) = arg_str(call, "command").or_else(|| arg_str(call, "cmd")) else {
+                return fail_result(call, "command is required for exec_command");
             };
             if ctx.sandbox.mode == SandboxMode::Turbo {
                 if let Some(reason) = detect_dangerous_shell_command(cmd) {
@@ -300,6 +310,10 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
         other => Err(format!("unknown tool: {other}")),
     };
 
+    let model_purpose = arg_str(call, "purpose")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     match result {
         Ok(output) => {
             let diff = file_change.as_ref().and_then(|fc| fc.diff.clone());
@@ -310,8 +324,8 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                 output,
                 semantic: Some(ToolSemantic {
                     category: classify_tool_category(name).into(),
-                    title: name.into(),
-                    action: None,
+                    title: model_purpose.unwrap_or(name).into(),
+                    action: if model_purpose.is_some() { Some(name.into()) } else { None },
                     status: "succeeded".into(),
                     summary: None,
                     diff,
@@ -327,24 +341,24 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
 pub fn core_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
-            name: "file.read".into(),
-            description: "Read a text file in the workspace.".into(),
-            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }),
+            name: "read_file".into(),
+            description: "Read a text file in the workspace (alias: file.read).".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["path"] }),
         },
         ToolDefinition {
-            name: "file.write".into(),
-            description: "Create or overwrite a file in the workspace.".into(),
-            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] }),
+            name: "write_file".into(),
+            description: "Create or overwrite a file in the workspace (alias: file.write).".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["path", "content"] }),
         },
         ToolDefinition {
-            name: "file.edit".into(),
-            description: "Replace an exact substring in a file.".into(),
-            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "oldText": { "type": "string" }, "newText": { "type": "string" } }, "required": ["path", "oldText", "newText"] }),
+            name: "edit_file".into(),
+            description: "Replace an exact substring in a file (alias: file.edit).".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "oldText": { "type": "string" }, "newText": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["path", "oldText", "newText"] }),
         },
         ToolDefinition {
-            name: "shell".into(),
-            description: "Run a shell command in the workspace (git, build, test, runtime). Prefer code.* and file.read for code/text search.".into(),
-            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] }),
+            name: "exec_command".into(),
+            description: "Run a shell command in the workspace (alias: shell). Prefer code.* and read_file for code/text search.".into(),
+            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["command"] }),
         },
         ToolDefinition {
             name: "code.search".into(),
@@ -578,10 +592,10 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
 
 fn classify_tool_category(name: &str) -> &'static str {
     match name {
-        "file.read" => "read",
-        "file.write" | "file.edit" => "write",
+        "read_file" | "file.read" => "read",
+        "write_file" | "edit_file" | "file.write" | "file.edit" => "write",
         "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => "search",
-        "shell" => "command",
+        "exec_command" | "shell" => "command",
         _ => "control",
     }
 }

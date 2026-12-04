@@ -559,6 +559,22 @@ pub struct PendingApproval {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FailedAttempt {
+    #[serde(rename = "checkpointId")]
+    pub checkpoint_id: String,
+    #[serde(default, rename = "parentCheckpointId", skip_serializing_if = "Option::is_none")]
+    pub parent_checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
     pub task_id: String,
@@ -622,6 +638,8 @@ pub struct TaskSnapshot {
     pub checkpoint: Option<CheckpointData>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checkpoints: Vec<CheckpointData>,
+    #[serde(default, rename = "failedAttempts", skip_serializing_if = "Vec::is_empty")]
+    pub failed_attempts: Vec<FailedAttempt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

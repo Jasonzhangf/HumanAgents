@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-06-codex-aligned-tool-names","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Expose exec_command/read_file/write_file/edit_file and accept legacy shell/file.* aliases"],"axis":"structure","axis_id":"onto-20261203-06-codex-aligned-tool-names","clause_id":"clause-onto-20261203-06-codex-aligned-tool-names","effects":["Expose exec_command/read_file/write_file/edit_file and accept legacy shell/file.* aliases"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never fail valid Codex/Claude-style tool names"],"governance":"appsdk-gate","owner":"crates/ha-operators/src/tool_ops.rs","scenario":"Ontology: Built-in shell and file tools align with Codex/Claude naming with aliases","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Tool registration and dispatch"}},"source_refs":[],"tags":["mvp","naming","ontology","tools"],"updated_at":""} -->
+
+# Ontology: Built-in shell and file tools align with Codex/Claude naming with aliases
+
+内置 shell 与文件读写编辑工具采用与 Codex/Claude Code 一致的命名（exec_command、read_file、write_file、edit_file）并保留旧别名兼容，降低模型调用失败率。
+<!-- project-memory:end -->

@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-12-two-layer-memory-approval","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Route cross-scope/preference proposals to dedicated memory approvals view"],"axis":"behavior","axis_id":"onto-20261203-12-two-layer-memory-approval","clause_id":"clause-onto-20261203-12-two-layer-memory-approval","effects":["Route cross-scope/preference proposals to dedicated memory approvals view"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never mix memory approval items into CEO Board tasks"],"governance":"appsdk-gate","owner":"crates/ha-runtime/src/memory.rs","scenario":"Ontology: Two-layer memory with dedicated Memory Approval queue separate from CEO Board","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Memory agent scan after task completion"}},"source_refs":[],"tags":["approval","memory","mvp","ontology","ui"],"updated_at":""} -->
+
+# Ontology: Two-layer memory with dedicated Memory Approval queue separate from CEO Board
+
+记忆分双层：默认流水记忆随 Checkpoint 直入库；跨项目/全局记忆与用户偏好进入独立“记忆审批”入口等待用户批准，不混入 CEO Board。
+<!-- project-memory:end -->

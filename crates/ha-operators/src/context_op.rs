@@ -34,14 +34,91 @@ pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> Strin
     )
 }
 
-/// Pure system prompt composer combining base role prompt, memory context, and checkpoint context.
+/// Pure context loader operator: reads bounded global/local `AGENTS.md` and standard `skills/*/SKILL.md`
+/// frontmatter descriptions so every turn inherits project conventions and available skills.
+pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    let home = std::env::var("HOME").ok().map(std::path::PathBuf::from);
+
+    let read_capped = |p: &std::path::Path, max_chars: usize| -> Option<String> {
+        let raw = std::fs::read_to_string(p).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        Some(if trimmed.chars().count() > max_chars {
+            format!("{clipped}\n...(truncated)")
+        } else {
+            clipped
+        })
+    };
+
+    if let Some(ref h) = home {
+        let global_agents = h.join(".agents").join("AGENTS.md");
+        if let Some(txt) = read_capped(&global_agents, 3000) {
+            sections.push(format!("## Global AGENTS.md\n{txt}"));
+        }
+    }
+
+    if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let local_agents = std::path::Path::new(cwd).join("AGENTS.md");
+        if let Some(txt) = read_capped(&local_agents, 3000) {
+            sections.push(format!("## Project AGENTS.md\n{txt}"));
+        }
+    }
+
+    let mut skill_lines: Vec<String> = Vec::new();
+    let mut scan_skills = |dir: std::path::PathBuf| {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for ent in entries {
+                let skill_md = ent.path().join("SKILL.md");
+                if !skill_md.is_file() {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(&skill_md) {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    let desc = raw
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("description:"))
+                        .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+                        .unwrap_or("");
+                    if !desc.is_empty() {
+                        skill_lines.push(format!("- {name}: {desc}"));
+                    }
+                }
+            }
+        }
+    };
+    if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        scan_skills(std::path::Path::new(cwd).join(".agents").join("skills"));
+    }
+    if let Some(ref h) = home {
+        scan_skills(h.join(".agents").join("skills"));
+    }
+    skill_lines.truncate(24);
+    if !skill_lines.is_empty() {
+        sections.push(format!("## Available Skills\n{}", skill_lines.join("\n")));
+    }
+
+    sections.join("\n\n")
+}
+
+/// Pure system prompt composer combining base role prompt, workspace AGENTS.md/skills,
+/// memory context, and checkpoint context.
 pub fn assemble_turn_system_prompt(
     role_prompt: &str,
     memory_context: &str,
     snap: &TaskSnapshot,
 ) -> String {
+    let ws_ctx = load_workspace_instructions(snap.workspace_cwd.as_deref());
     let ckpt_ctx = build_checkpoints_context_prompt(&snap.checkpoints);
     let mut parts = vec![role_prompt.trim().to_string()];
+    if !ws_ctx.is_empty() {
+        parts.push(ws_ctx);
+    }
     if !memory_context.trim().is_empty() {
         parts.push(memory_context.trim().to_string());
     }

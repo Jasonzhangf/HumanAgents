@@ -75,6 +75,10 @@ _Empty._
 - tags: `gate`, `mia`, `mvp`, `ontology`, `user-perspective`
 - details: [L2/mvp-gates-mia-20261107.md](L2/mvp-gates-mia-20261107.md)
 
+### MVP 内核核心不变量基线（控制根隔离、双协议直连、10次退避重试、单轮Checkpoint与语义阶段）
+- tags: `checkpoint`, `codec`, `control-root`, `kernel`, `mvp`, `ontology`, `retry`
+- details: [L2/mvp-kernel-core-semantics-20261201.md](L2/mvp-kernel-core-semantics-20261201.md)
+
 ### 项目工作区与默认目录
 - tags: `mvp-ui-v1`, `ontology`
 - details: [L2/mvp-v1-01-project.md](L2/mvp-v1-01-project.md)
@@ -215,9 +219,17 @@ _Empty._
 - tags: `jenny`, `missing`, `mvp`, `ontology`, `patrol`
 - details: [L2/patrol-missing-rule.md](L2/patrol-missing-rule.md)
 
+### 项目挂载记忆 Agent（默认直入库 + 待审批持久驻留收件箱/待办）与独立周期巡检
+- tags: `approval`, `inbox`, `memory-agent`, `mvp`, `ontology`, `patrol`, `project`, `todo`
+- details: [L2/project-memory-agent-approval-and-patrol-20261201.md](L2/project-memory-agent-approval-and-patrol-20261201.md)
+
 ### ~/.humanagent 是 runtime root，与开发工作区分开
 - tags: `humanagent-root`, `mvp`, `ontology`, `runtime-root`
 - details: [L2/runtime-root-20261107.md](L2/runtime-root-20261107.md)
+
+### 标准显隐接线、基于 taskId 的三权闭环与持久化原子锁断点恢复
+- tags: `ask`, `atomic-lock`, `handoff`, `mvp`, `ontology`, `ownership`, `recovery`, `relay`, `task`
+- details: [L2/task-persistent-atomic-ownership-and-wiring-20261201.md](L2/task-persistent-atomic-ownership-and-wiring-20261201.md)
 
 ### Ontology: Automatic backoff retry up to 10 times for transient errors
 - tags: `error`, `mia`, `mvp`, `ontology`, `retry`
@@ -227,25 +239,13 @@ _Empty._
 - tags: `checkpoint`, `context-tools`, `mvp`, `ontology`, `turn-context`
 - details: [L2/turn-context-checkpoint-plus-live-turn.md](L2/turn-context-checkpoint-plus-live-turn.md)
 
-### 用户界面只显示可理解的语义阶段名
-- tags: `mvp`, `ontology`, `stage-label`, `ux`
-- details: [L2/user-facing-stage-labels-20261108.md](L2/user-facing-stage-labels-20261108.md)
-
-### MVP 内核核心不变量基线（控制根隔离、双协议直连、10次退避重试、单轮Checkpoint与语义阶段）
-- tags: `checkpoint`, `codec`, `control-root`, `kernel`, `mvp`, `ontology`, `retry`
-- details: [L2/mvp-kernel-core-semantics-20261201.md](L2/mvp-kernel-core-semantics-20261201.md)
-
 ### 统一标准 Agent 骨架与声明式客制化（复用同一推理底座与算子表）
 - tags: `agent-template`, `config`, `customization`, `kernel`, `mvp`, `ontology`, `operators`, `skeleton`
 - details: [L2/unified-agent-skeleton-and-customization-20261201.md](L2/unified-agent-skeleton-and-customization-20261201.md)
 
-### 标准显隐接线、基于 taskId 的三权闭环与持久化原子锁断点恢复
-- tags: `ask`, `atomic-lock`, `handoff`, `mvp`, `ontology`, `ownership`, `recovery`, `relay`, `task`
-- details: [L2/task-persistent-atomic-ownership-and-wiring-20261201.md](L2/task-persistent-atomic-ownership-and-wiring-20261201.md)
-
-### 项目挂载记忆 Agent（默认直入库 + 待审批持久驻留收件箱/待办）与独立周期巡检
-- tags: `approval`, `inbox`, `memory-agent`, `mvp`, `ontology`, `patrol`, `project`, `todo`
-- details: [L2/project-memory-agent-approval-and-patrol-20261201.md](L2/project-memory-agent-approval-and-patrol-20261201.md)
+### 用户界面只显示可理解的语义阶段名
+- tags: `mvp`, `ontology`, `stage-label`, `ux`
+- details: [L2/user-facing-stage-labels-20261108.md](L2/user-facing-stage-labels-20261108.md)
 
 ## Level 3 — new or unreviewed
 
@@ -300,6 +300,74 @@ _Empty._
 ### HumanAgent WebUI V1 定稿原型
 - tags: `mvp-ui-v1`, `webui`
 - details: [L3/mvp-ui-v1-final-reference.md](L3/mvp-ui-v1-final-reference.md)
+
+### Ontology: 100-checkpoint or 80%-context hierarchical index compression
+- tags: `checkpoint`, `compression`, `context`, `mvp`, `ontology`
+- details: [L3/onto-20261203-01-ckpt-hierarchical-compression.md](L3/onto-20261203-01-ckpt-hierarchical-compression.md)
+
+### Ontology: Auto-load global/local AGENTS.md and standard skills into turn context
+- tags: `agents-md`, `context`, `mvp`, `ontology`, `skills`
+- details: [L3/onto-20261203-02-context-agents-md-skills.md](L3/onto-20261203-02-context-agents-md-skills.md)
+
+### Ontology: turn.end rollback records failedAttempts branches
+- tags: `checkpoint`, `failed-attempts`, `mvp`, `ontology`, `rollback`
+- details: [L3/onto-20261203-03-turn-end-rollback-branches.md](L3/onto-20261203-03-turn-end-rollback-branches.md)
+
+### Ontology: Hide transient errors on task card after recovery while keeping journal
+- tags: `error`, `mvp`, `ontology`, `recovery`, `ui`
+- details: [L3/onto-20261203-04-transient-error-hiding.md](L3/onto-20261203-04-transient-error-hiding.md)
+
+### Ontology: Tool call schema exposes model-supplied purpose preferred over heuristic parsing
+- tags: `mvp`, `ontology`, `semantics`, `tools`, `ui`
+- details: [L3/onto-20261203-05-tool-semantic-purpose.md](L3/onto-20261203-05-tool-semantic-purpose.md)
+
+### Ontology: Built-in shell and file tools align with Codex/Claude naming with aliases
+- tags: `mvp`, `naming`, `ontology`, `tools`
+- details: [L3/onto-20261203-06-codex-aligned-tool-names.md](L3/onto-20261203-06-codex-aligned-tool-names.md)
+
+### Ontology: Implicit executor allowlist excludes task.close
+- tags: `authority`, `implicit-agent`, `mvp`, `ontology`
+- details: [L3/onto-20261203-08-implicit-no-task-close.md](L3/onto-20261203-08-implicit-no-task-close.md)
+
+### Ontology: Three-state agent runtime (IDLE/BUSY/OFFLINE) and 32 default concurrency
+- tags: `concurrency`, `mvp`, `ontology`, `runtime`, `status`
+- details: [L3/onto-20261203-09-three-state-runtime-concurrency.md](L3/onto-20261203-09-three-state-runtime-concurrency.md)
+
+### Ontology: MVP defaults to Turbo mode blocking only bulk delete and dangerous commands
+- tags: `mvp`, `ontology`, `permissions`, `sandbox`, `turbo`
+- details: [L3/onto-20261203-10-turbo-mode-default.md](L3/onto-20261203-10-turbo-mode-default.md)
+
+### Ontology: Three-layer Checkpoint contract (Title/Summary/Detail) with search/edit/prune
+- tags: `checkpoint`, `mvp`, `ontology`, `ui`
+- details: [L3/onto-20261203-11-three-layer-checkpoint.md](L3/onto-20261203-11-three-layer-checkpoint.md)
+
+### Ontology: Two-layer memory with dedicated Memory Approval queue separate from CEO Board
+- tags: `approval`, `memory`, `mvp`, `ontology`, `ui`
+- details: [L3/onto-20261203-12-two-layer-memory-approval.md](L3/onto-20261203-12-two-layer-memory-approval.md)
+
+### Ontology: Strict separation of Task History, Session History, and Global Dashboard
+- tags: `dashboard`, `mvp`, `ontology`, `session`, `task-history`, `ui`
+- details: [L3/onto-20261203-13-task-vs-session-history.md](L3/onto-20261203-13-task-vs-session-history.md)
+
+### Ontology: Windows-registry +/- tree lines and strict semantic color discipline
+- tags: `color`, `mvp`, `ontology`, `tree`, `ui`
+- details: [L3/onto-20261203-14-win-tree-and-semantic-colors.md](L3/onto-20261203-14-win-tree-and-semantic-colors.md)
+
+### Ontology: Debug pane 1:1 request binding with Request/Response split and turn diff
+- tags: `debug`, `mvp`, `observability`, `ontology`, `ui`
+- details: [L3/onto-20261203-15-debug-pane-request-binding.md](L3/onto-20261203-15-debug-pane-request-binding.md)
+
+### Ontology: Breadcrumb back navigation, image attachments, View Changes modal, and plan checklist
+- tags: `attachments`, `mvp`, `navigation`, `ontology`, `plan`, `ui`
+- details: [L3/onto-20261203-16-ui-nav-attachments-plan.md](L3/onto-20261203-16-ui-nav-attachments-plan.md)
+
+### Ontology: Rust inference kernel + layered ES Module UI locked by architecture gates
+- tags: `architecture`, `gate`, `mvp`, `ontology`, `rust`, `ui`
+- details: [L3/onto-20261203-17-rust-ui-layering-and-gates.md](L3/onto-20261203-17-rust-ui-layering-and-gates.md)
+
+### Ontology: CWD-first Workspace CRUD and auto-named projects locked on manual edit
+- tags: `autoname`, `mvp`, `ontology`, `project`, `ui`, `workspace`
+- details: [L3/onto-20261203-18-workspace-cwd-and-project-autoname.md](L3/onto-20261203-18-workspace-cwd-and-project-autoname.md)
 
 ### Goal ontology review: evidence and pending decisions
 - tags: `goal`, `ontology`, `pending-decision`, `review`

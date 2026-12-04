@@ -280,6 +280,12 @@ impl KernelRuntime {
                                     recovery_state: None,
                                 },
                             );
+                            let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
+                            let _ = self.store.ensure_hierarchical_checkpoint_index(
+                                task_id,
+                                est_tokens,
+                                self.config.context_window_tokens,
+                            );
                             if !text.trim().is_empty() {
                                 self.append_chat("assistant", &text, Some(&holder), Some(task_id), &[]);
                             }

@@ -488,37 +488,86 @@ impl KernelRuntime {
                 ) {
                     self.auto_rename_project_if_unlocked(pid, &auto_name);
                 }
-                let _ = commit_checkpoint(
-                    &self.store,
-                    task_id,
-                    CommitCheckpointInput {
-                        outcome: outcome.clone(),
-                        summary: summary.clone(),
-                        turn_count: snap.turn_count + 1,
-                        compressed: Some(CompressedCheckpoint {
+                let should_rollback = call
+                    .arguments
+                    .get("shouldRollback")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if should_rollback {
+                    let mut rb = std::collections::BTreeMap::new();
+                    rb.insert(
+                        "checkpointId".into(),
+                        serde_json::Value::String(format!(
+                            "rb-{}",
+                            &uuid::Uuid::new_v4().simple().to_string()[..8]
+                        )),
+                    );
+                    if let Some(parent_cid) = call
+                        .arguments
+                        .get("rollbackToCheckpointId")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| snap.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()))
+                    {
+                        rb.insert(
+                            "parentCheckpointId".into(),
+                            serde_json::Value::String(parent_cid.to_string()),
+                        );
+                    }
+                    rb.insert(
+                        "reason".into(),
+                        serde_json::Value::String(
+                            call.arguments
+                                .get("rollbackReason")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("探索回退")
+                                .to_string(),
+                        ),
+                    );
+                    if let Some(p) = call.arguments.get("purpose").and_then(|v| v.as_str()) {
+                        rb.insert("purpose".into(), serde_json::Value::String(p.to_string()));
+                    }
+                    rb.insert("summary".into(), serde_json::Value::String(summary.clone()));
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(task_id), "checkpoint.rollback", rb);
+                } else {
+                    let _ = commit_checkpoint(
+                        &self.store,
+                        task_id,
+                        CommitCheckpointInput {
+                            outcome: outcome.clone(),
                             summary: summary.clone(),
-                            purpose: call
-                                .arguments
-                                .get("purpose")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string),
-                            process: call
-                                .arguments
-                                .get("process")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string),
-                            result: call
-                                .arguments
-                                .get("result")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string),
-                            key_facts: Vec::new(),
-                            artifacts: Vec::new(),
-                            file_changes: turn_file_changes.to_vec(),
-                        }),
-                        recovery_state: None,
-                    },
-                );
+                            turn_count: snap.turn_count + 1,
+                            compressed: Some(CompressedCheckpoint {
+                                summary: summary.clone(),
+                                purpose: call
+                                    .arguments
+                                    .get("purpose")
+                                    .and_then(|v| v.as_str())
+                                    .map(ToString::to_string),
+                                process: call
+                                    .arguments
+                                    .get("process")
+                                    .and_then(|v| v.as_str())
+                                    .map(ToString::to_string),
+                                result: call
+                                    .arguments
+                                    .get("result")
+                                    .and_then(|v| v.as_str())
+                                    .map(ToString::to_string),
+                                key_facts: Vec::new(),
+                                artifacts: Vec::new(),
+                                file_changes: turn_file_changes.to_vec(),
+                            }),
+                            recovery_state: None,
+                        },
+                    );
+                    let _ = self.store.ensure_hierarchical_checkpoint_index(
+                        task_id,
+                        0,
+                        self.config.context_window_tokens,
+                    );
+                }
                 if !user_summary.trim().is_empty() {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
                 }

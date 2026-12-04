@@ -204,7 +204,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
   const normalizedReason = normalizeText(rawReason);
   const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
-  const errHtml = (normalizedReason || t.status === 'blocked' || t.status === 'failed')
+  const isErrorState = t.status === 'blocked' || t.status === 'failed';
+  const errHtml = isErrorState
     ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
     : '';
   const steps = Array.isArray(t.steps) ? t.steps : [];

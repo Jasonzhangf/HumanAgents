@@ -194,6 +194,7 @@ impl JsonlStore {
         let mut retry_count: u64 = 0;
         let mut checkpoint: Option<CheckpointData> = None;
         let mut checkpoints: Vec<CheckpointData> = Vec::new();
+        let mut failed_attempts: Vec<ha_types::FailedAttempt> = Vec::new();
         let mut project_id: Option<String> = None;
         let mut parent_task_id: Option<String> = None;
         let mut creator_id: Option<String> = None;
@@ -550,6 +551,18 @@ impl JsonlStore {
                         }
                     }
                 }
+                "checkpoint.rollback" => {
+                    let cid = str_field(d, "checkpointId")
+                        .unwrap_or_else(|| format!("rollback-{}", entry.seq));
+                    failed_attempts.push(ha_types::FailedAttempt {
+                        checkpoint_id: cid,
+                        parent_checkpoint_id: str_field(d, "parentCheckpointId"),
+                        reason: str_field(d, "reason").unwrap_or_else(|| "探索回退".into()),
+                        purpose: str_field(d, "purpose"),
+                        summary: str_field(d, "summary").unwrap_or_default(),
+                        created_at: entry.ts.clone(),
+                    });
+                }
                 "checkpoint.removed" => {
                     if let Some(cid) = str_field(d, "checkpointId") {
                         checkpoints.retain(|c| c.checkpoint_id != cid);
@@ -614,6 +627,7 @@ impl JsonlStore {
             updated_at,
             checkpoint,
             checkpoints,
+            failed_attempts,
             error,
             waiting_question,
             pending_approval,

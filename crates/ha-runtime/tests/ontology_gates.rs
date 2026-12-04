@@ -184,3 +184,87 @@ fn gate_project_auto_naming_respects_manual_lock() {
     assert_eq!(final_proj.name, "用户手动名称");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_ontology_workspace_agents_md_and_skills_loaded() {
+    let dir = std::env::temp_dir().join(format!("ha-ws-inst-{}", uuid::Uuid::new_v4().simple()));
+    let skill_dir = dir.join(".agents").join("skills").join("demo-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(dir.join("AGENTS.md"), "# Demo Project Rule\nAlways use operator pattern.").unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Demo skill description\n---\n",
+    )
+    .unwrap();
+    let loaded = ha_operators::context_op::load_workspace_instructions(Some(&dir.display().to_string()));
+    assert!(loaded.contains("Always use operator pattern."));
+    assert!(loaded.contains("demo-skill: Demo skill description"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_ontology_rollback_populates_failed_attempts() {
+    let dir = std::env::temp_dir().join(format!("ha-rb-gate-{}", uuid::Uuid::new_v4().simple()));
+    let store = JsonlStore::new(&dir);
+    let snap = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Rollback gate".into(),
+            directive: "Explore".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut rb = std::collections::BTreeMap::new();
+    rb.insert("checkpointId".into(), serde_json::Value::String("rb-001".into()));
+    rb.insert("reason".into(), serde_json::Value::String("branch failed".into()));
+    rb.insert("summary".into(), serde_json::Value::String("reverted attempt".into()));
+    store
+        .append(&store.journal_path(&snap.task_id), "checkpoint.rollback", rb)
+        .unwrap();
+    let rebuilt = store.rebuild_task_snapshot(&snap.task_id).unwrap();
+    assert_eq!(rebuilt.failed_attempts.len(), 1);
+    assert_eq!(rebuilt.failed_attempts[0].checkpoint_id, "rb-001");
+    assert_eq!(rebuilt.failed_attempts[0].reason, "branch failed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ontology_tool_purpose_and_codex_names() {
+    let dir = std::env::temp_dir().join(format!("ha-tool-gate-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), "world").unwrap();
+    let sandbox = ha_types::SandboxConfig {
+        mode: ha_types::SandboxMode::Turbo,
+        ..Default::default()
+    };
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "t-1",
+        agent_key: Some("p1:implicit"),
+        workspace_root: &dir,
+        logs_root: None,
+        sandbox: &sandbox,
+    };
+    let mut args = std::collections::BTreeMap::new();
+    args.insert("path".into(), serde_json::Value::String("hello.txt".into()));
+    args.insert("purpose".into(), serde_json::Value::String("读取示例文件确认内容".into()));
+    let call = ha_types::ToolCall {
+        call_id: "c-1".into(),
+        name: "read_file".into(),
+        arguments: args,
+    };
+    let res = ha_operators::tool_ops::run_tool_operator(&ctx, &call).await;
+    assert!(res.ok);
+    assert_eq!(res.output, "world");
+    assert_eq!(res.semantic.as_ref().unwrap().title, "读取示例文件确认内容");
+    assert_eq!(res.semantic.as_ref().unwrap().category, "read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_ontology_implicit_allowlist_excludes_task_close() {
+    let tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    assert!(!tools.contains(&"task.close"), "Implicit allowlist must not expose task.close");
+    assert!(tools.contains(&"read_file"));
+    assert!(tools.contains(&"exec_command"));
+}

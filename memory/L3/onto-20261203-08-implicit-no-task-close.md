@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-08-implicit-no-task-close","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Exclude task.close from Implicit allowlist and enforce in task_close_op"],"axis":"behavior","axis_id":"onto-20261203-08-implicit-no-task-close","clause_id":"clause-onto-20261203-08-implicit-no-task-close","effects":["Exclude task.close from Implicit allowlist and enforce in task_close_op"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never expose task.close to pure Implicit executor"],"governance":"appsdk-gate","owner":"crates/ha-config/src/lib.rs","scenario":"Ontology: Implicit executor allowlist excludes task.close","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Building default_allowed_tools for ConsoleAgentRole::Implicit"}},"source_refs":[],"tags":["authority","implicit-agent","mvp","ontology"],"updated_at":""} -->
+
+# Ontology: Implicit executor allowlist excludes task.close
+
+隐式执行者无权直接关闭任务，工具白名单不得向 Implicit 暴露 task.close，须通过 task.handoff/turn.end 交回创建者或管理者验收关闭。
+<!-- project-memory:end -->

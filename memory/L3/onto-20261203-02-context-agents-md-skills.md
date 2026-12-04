@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-02-context-agents-md-skills","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Load global/local AGENTS.md and skills summary into bounded system context"],"axis":"structure","axis_id":"onto-20261203-02-context-agents-md-skills","clause_id":"clause-onto-20261203-02-context-agents-md-skills","effects":["Load global/local AGENTS.md and skills summary into bounded system context"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never omit project AGENTS.md or pollute with host-specific identity"],"governance":"appsdk-gate","owner":"crates/ha-operators/src/context_op.rs","scenario":"Ontology: Auto-load global/local AGENTS.md and standard skills into turn context","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Every turn system prompt assembly"}},"source_refs":[],"tags":["agents-md","context","mvp","ontology","skills"],"updated_at":""} -->
+
+# Ontology: Auto-load global/local AGENTS.md and standard skills into turn context
+
+每轮推理上下文自动兼容加载全局 ~/.agents/AGENTS.md、项目 <cwd>/AGENTS.md 与标准 skills 目录，并注入基础自进化提示。
+<!-- project-memory:end -->
