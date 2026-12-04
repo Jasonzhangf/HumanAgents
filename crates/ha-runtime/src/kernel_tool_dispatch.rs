@@ -535,6 +535,7 @@ impl KernelRuntime {
                             let _ = tx.send(true);
                         }
                         self.cascade_close_reviewed_children(tid, outcome);
+                        let _ = self.activate_memory_agent_for_closed_task(&s, outcome);
                         self.broadcast_update(
                             "task.updated",
                             json!({ "taskId": tid, "closed": true, "outcome": outcome }),
@@ -1117,18 +1118,43 @@ impl KernelRuntime {
                     );
                     // Reconcile any remaining open plan steps before returning ownership
                     self.reconcile_plan_steps_on_terminal(task_id, &outcome);
-                    // Return ownership back to creator on succeeded / failed / stopped so no task stalls orphaned
-                    let _ = self.return_ownership_to_creator(
-                        task_id,
-                        snap,
-                        holder,
-                        &outcome,
-                        &user_summary,
-                    );
+                    if ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::Memory {
+                        // Independent Memory Agent audit tasks self-close cleanly upon turn.end
+                        // without waking Explicit/CEO or leaving orphan ReadyForReview items.
+                        if let Ok(closed_mem) = task_close_op(
+                            &self.store,
+                            task_id,
+                            "admin",
+                            &[],
+                            &outcome,
+                            Some(&user_summary),
+                        ) {
+                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                            st.tasks.insert(task_id.to_string(), closed_mem);
+                            st.queue.retain(|id| id != task_id);
+                        }
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
+                        );
+                    } else {
+                        // Return ownership back to creator on succeeded / failed / stopped so no task stalls orphaned
+                        let _ = self.return_ownership_to_creator(
+                            task_id,
+                            snap,
+                            holder,
+                            &outcome,
+                            &user_summary,
+                        );
+                    }
                 }
                 if !user_summary.trim().is_empty() {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
-                    if let Some(creator) = snap.creator_id.as_deref().filter(|c| !c.trim().is_empty() && *c != holder) {
+                    if let Some(creator) = snap
+                        .creator_id
+                        .as_deref()
+                        .filter(|c| !c.trim().is_empty() && *c != holder && *c != "framework-memory-auditor")
+                    {
                         self.append_chat("assistant", &user_summary, Some(creator), Some(task_id), &[]);
                     } else if ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::Implicit {
                         let exp = ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Explicit);

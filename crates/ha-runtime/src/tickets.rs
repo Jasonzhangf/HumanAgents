@@ -287,8 +287,11 @@ impl KernelRuntime {
                 ) {
                     {
                         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.insert(linked_tid.clone(), closed_snap);
+                        st.tasks.insert(linked_tid.clone(), closed_snap.clone());
                         st.queue.retain(|id| id != linked_tid);
+                    }
+                    if !rejected {
+                        let _ = self.activate_memory_agent_for_closed_task(&closed_snap, outcome);
                     }
                     self.broadcast_update(
                         "task.updated",

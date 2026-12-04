@@ -169,6 +169,80 @@ impl KernelRuntime {
         });
     }
 
+    /// Activate the project's independent Memory Agent (`<projectId>:memory`) whenever a
+    /// top-level task closes (succeeded/failed) so it actively scans semantics, architecture,
+    /// project skills, and project memory — without blocking delivery or recursing on itself.
+    pub fn activate_memory_agent_for_closed_task(
+        self: &std::sync::Arc<Self>,
+        closed: &ha_types::TaskSnapshot,
+        outcome: &str,
+    ) -> Option<String> {
+        if !matches!(outcome, "succeeded" | "failed") {
+            return None;
+        }
+        if closed.parent_task_id.is_some() {
+            return None;
+        }
+        if let Some(akey) = closed.agent_key.as_deref() {
+            if ha_types::ConsoleAgentRole::from_agent_key(akey) == ha_types::ConsoleAgentRole::Memory {
+                return None;
+            }
+        }
+        if closed.title.starts_with("[记忆审计") || closed.title.starts_with("[启动诊断") {
+            return None;
+        }
+        let marker = format!("[记忆审计:{}]", closed.task_id);
+        {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if st
+                .tasks
+                .values()
+                .any(|t| !t.archived && t.title.starts_with(&marker))
+            {
+                return None;
+            }
+        }
+        let proj_id = closed
+            .project_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
+        let memory_agent_key =
+            ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+        let cwd = closed
+            .workspace_cwd
+            .clone()
+            .or_else(|| self.find_project_cwd(&proj_id));
+        let summary = closed
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(closed.output.as_str());
+        let clipped_title: String = closed.title.chars().take(40).collect();
+        let audit_directive = format!(
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}\n\n请作为独立只读的记忆审计 Agent（{}），立即执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 项目 Skill 补充检查：检查工作区 `.agents/skills/` 与本次实操过程，判断是否有新沉淀的稳定流程、操作规范或避坑规则需要补充到项目 Skill；\n3. 项目记忆与用户偏好沉淀：提炼本次新确认的项目事实、架构决策、约束或用户纠偏偏好，调用 memory.commit_default 记录流记忆，对值得长期入库的新事实、Skill 补充建议或语义冲突调用 memory.propose_approval 提交用户审批；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了新的项目 Skill 或项目记忆审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            closed.title, closed.task_id, outcome, summary, memory_agent_key
+        );
+        let created = self
+            .create_task(
+                crate::TaskCreateInput {
+                    title: format!("{marker} {clipped_title}"),
+                    directive: audit_directive,
+                    project_id: Some(proj_id),
+                    parent_task_id: None,
+                    creator_id: Some("framework-memory-auditor".into()),
+                    initial_owner: Some(memory_agent_key.clone()),
+                    agent_key: Some(memory_agent_key.clone()),
+                    workspace_cwd: cwd,
+                    ..Default::default()
+                },
+                true,
+            )
+            .ok()?;
+        Some(created.snapshot.task_id)
+    }
+
     /// Memory Agent post-task scan:
     /// 1. Writes completed checkpoint into Layer 1 stream memory.
     /// 2. Classifies lessons/facts/preferences into user_preference / global_memory / project_memory

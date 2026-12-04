@@ -1740,3 +1740,99 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recursion() {
+    let dir = std::env::temp_dir().join(format!("ha-mem-activate-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+    let top = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implement new flow".into(),
+                directive: "Deliver feature".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Closing top-level task automatically activates independent Memory Agent audit task
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("Feature delivered cleanly".into()));
+    let close_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-close-top".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_res.ok);
+
+    let marker = format!("[记忆审计:{}]", top.snapshot.task_id);
+    let mem_tasks: Vec<_> = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| t.snapshot.title.starts_with(&marker))
+        .collect();
+    assert_eq!(mem_tasks.len(), 1, "closing top-level task must activate exactly 1 Memory Agent audit task");
+    let mem_task = &mem_tasks[0].snapshot;
+    assert_eq!(mem_task.agent_key.as_deref(), Some(memory_key.as_str()));
+    assert!(mem_task.parent_task_id.is_none(), "Memory Agent audit must stay independent of closed parent");
+    assert!(mem_task.directive.contains("语义与架构审计") && mem_task.directive.contains("项目 Skill 补充检查"));
+
+    // 2. Memory Agent finishing via turn.end cleanly self-closes and does NOT spawn recursive memory audits
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("Audit completed: no drift, 1 skill update proposed".into()));
+    let mem_end = rt
+        .handle_kernel_tool(
+            &mem_task.task_id,
+            &rt.get_task(&mem_task.task_id).unwrap().snapshot,
+            &memory_key,
+            &ha_types::ToolCall {
+                call_id: "c-mem-end".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(mem_end.ok);
+    let closed_mem = rt.get_task(&mem_task.task_id).unwrap().snapshot;
+    assert_eq!(closed_mem.stage, Some(ha_types::TaskStage::Closed));
+    let total_mem_audits = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| t.snapshot.title.starts_with("[记忆审计:"))
+        .count();
+    assert_eq!(total_mem_audits, 1, "Memory Agent closing must NOT trigger recursive memory audits");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
