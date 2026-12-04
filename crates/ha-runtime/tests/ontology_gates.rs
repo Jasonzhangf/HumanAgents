@@ -1953,6 +1953,9 @@ fn gate_implicit_encourages_plan_execute_review_parallel_and_ignores_external_or
         "disjoint `writeScope`",
         "availableSlots",
         "IGNORE external host orchestration skills",
+        "Git Commit & PR Discipline",
+        "NEVER `git push`",
+        "gh pr create",
     ] {
         assert!(
             imp_prompt.contains(required),

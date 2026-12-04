@@ -18,7 +18,11 @@ description: HumanAgent 并发 DAG 拆解、Plan->Execute->Review 闭环、同 w
    - 只读调研 / 审计 / 检索按模块或维度拆成多个 `writeScope=[]` 的并发子任务拉满槽位；
    - 公共类型、共享接口等瓶颈前置节点先单独突破，再扇出并发下游；
    - 单文件紧耦合极小改动不强行拆分伪并发。
-3. 独立 Review（交付前必经门禁）：代码改动或 milestone 完成后，必须挂接独立的只读 `subagentRole="reviewer"`（`writeScope=[]`，`dependsOn=[全部 worker taskId]`）核查 diff、测试与架构不变量，review 通过后再由隐式 Agent 调用 `turn.end` 交回显式 Agent / CEO。
+3. 独立 Review（交付前必经门禁）：代码改动或 milestone 完成后，必须挂接独立的只读 `subagentRole="reviewer"`（`writeScope=[]`，`dependsOn=[全部 worker taskId]`）核查 diff、测试与架构不变量，review 通过后再由隐式 Agent 统一推送分支并提交 PR，最后调用 `turn.end` 交回显式 Agent / CEO。
+
+## 一点五、默认 Git 提交与 PR 收口权限规范（项目默认 Skill 契约）
+1. 子 Worker 默认提交权限（可本地 `git commit`，严禁 `git push`）：同一个任务派发出去的代码修改子任务（`worker`），在完成本写域改动与适用验证后，默认拥有本地 `git commit` 权限，应将干净改动提交到本地分支并汇报 commit SHA；但严禁执行 `git push` 或擅自创建 PR。
+2. 编排者统一 Review 后提交 PR：全部子任务完成本地 commit 后，由项目负责的隐式编排 Agent（`:implicit`）组织独立只读 `subagentRole="reviewer"` 完成整体 review；review 通过后，由编排者统一执行 `git push` 与提交 PR（`gh pr create`），并将 PR URL、commit SHA 与 review 结论一并回传给派发方（显式 Agent / Ticket 发起方）验收收口。
 
 ## 二、每次任务完结与 Checklist 勾选后的强制 DAG 重评
 每当收到子任务完结/失败通知（`DAG 重评通知`）或通过 `plan.update` 勾选完成某项 checklist 步骤时：

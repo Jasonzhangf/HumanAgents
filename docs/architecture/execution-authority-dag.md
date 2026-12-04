@@ -125,3 +125,9 @@ flowchart TD
 | 人类发起任务（`creator_id="user"`）调用 `turn.end` | 将 `"user"` 误判为可静默交回的发起人，绕过 `ask.user` 与 `task.close` | 仅非 `"user"` 的 Agent 发起人允许 `turn.end` 交回；对人类必须走 `ask.user` 或 `task.close` | 人类点击选项或终态 `Closed` |
 | 跨项目 `ticket.resolve` / `ticket.reject` | 原 `from_task_id` 已关闭时只发聊天记录不唤醒 | 原任务未关闭时直接唤醒原任务；已关闭或缺失时自动创建回调任务入队唤醒 `from_agent_key` | 发起方 Agent 汇报与收口 |
 | 同对 Agent 反复交接 | A <-> B 无限踢皮球 | 同对 `>= 2` 次或累计 `>= 4` 次自动熔断转 `Waiting(user)` 带选项 | 人类拍板并重置计数 |
+| 显式 Agent / CEO 单 Runtime 边界 | 多个 Ticket 或 `comm.send` 同时拉起多个显式 Runtime | `drain_queue` 强制 CEO/Explicit/Memory 并发 `= 1`，`comm.send` 合并到已有单 Runtime；仅 `:implicit` 可多并发 | 1 个显式入口路由 -> N 个隐式并发 |
+| 非显式 Agent 人机入口隔离 | 用户在隐式/记忆视图误发消息 | UI 隐藏 `#chat-form` 展示只读栏，后端 `/api/chat` 硬拒绝非显式直聊 | 全部用户输入仅经 CEO / Explicit |
+| 单次派发往前完成 | 历史路径任务被重复派发第二份 | `task.create` / `ticket.create` 拦截同项目同标题在途重复派发；方向正确则往前做完 | 唯一在途任务向前收口 |
+| Worker 提交与编排者 PR 分工 | Worker 私自 push 或无权限 commit | 默认 Skill 约定 Worker 可本地 `git commit` 禁 `git push`，编排者组织独立 review 后统一 `git push` + `gh pr create` | 编排者统一 PR -> 显式验收 |
+| 待用户审批视觉提醒 | 待审批任务静默在左侧栏易遗漏 | 左侧项目行与 Agent 行在 `waitingCount > 0` 时琥珀色闪动提示，同时显式 Agent 聊天流输出清晰汇报 | 用户点击选项或审批继续 |
+| 任务结案自动激活记忆 Agent | 结案后记忆 Agent 一直空闲 | `task.close` / `ticket.resolve` 自动创建独立 `[记忆审计]` 任务交 `<proj>:memory` 扫描架构、Skill 与记忆并自闭 | 记忆审批面板由用户裁决 |

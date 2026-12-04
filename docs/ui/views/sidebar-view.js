@@ -66,7 +66,7 @@ export function renderProjectCard(scopeType, p, statusSnap) {
       </span>`
     : projStatusPill;
   return `
-    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
+    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${projWaitingCount > 0 ? 'needs-attention' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}" data-is-expanded="${isExpanded ? '1' : '0'}">
         <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span>${esc(p.name)}</span></span>
         ${projActionsHtml}
@@ -84,9 +84,11 @@ export function renderProjectCard(scopeType, p, statusSnap) {
           const nestedRts = liveAgentTasks.length > 0
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const rtBusy = isLiveTaskStatus(rt.status);
-                const dotCls = rtBusy ? 'rt-dot live' : 'rt-dot ok';
-                const rtStatusText = rtBusy ? '忙碌' : (rt.status === 'waiting' ? '等待' : '受阻');
+                const isRunning = rt.status === 'running';
+                const isQueued = rt.status === 'queued';
+                const isWaiting = rt.status === 'waiting' || rt.status === 'blocked';
+                const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
+                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (rt.status === 'waiting' ? '待审批' : '受阻待审'));
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
@@ -107,7 +109,7 @@ export function renderProjectCard(scopeType, p, statusSnap) {
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
             : '';
           return `<div class="agent-row-wrap">
-            <button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
+            <button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${agentStatus.waitingCount > 0 ? 'needs-attention' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
               <span>${esc(a.name)}</span>
               <span class="rt-badge-${esc(rtStatus)}">${esc(statusLabel)}</span>
             </button>

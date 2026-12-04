@@ -927,22 +927,58 @@ impl KernelRuntime {
                     } else {
                         format!("[来自 {holder} · {subject}]\n{body}")
                     };
-                    match self.create_task(
-                        TaskCreateInput {
-                            title,
-                            directive,
-                            project_id: target_proj,
-                            parent_task_id: Some(task_id.to_string()),
-                            creator_id: Some(holder.to_string()),
-                            initial_owner: Some(eff_owner.clone()),
-                            agent_key: Some(eff_owner),
-                            workspace_cwd: target_cwd,
-                            ..Default::default()
-                        },
-                        true,
+                    // Single-Runtime Explicit/CEO Coalescing: if the target is CEO or Explicit and
+                    // already has a live (Running/Queued/Created) runtime task, deliver via task.input
+                    // to that single runtime instead of spawning extra Explicit runtimes.
+                    let target_role = ha_types::ConsoleAgentRole::from_agent_key(&eff_owner);
+                    let existing_single_rt = if matches!(
+                        target_role,
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                     ) {
-                        Ok(t) => dispatched_task_id = Some(t.snapshot.task_id),
-                        Err(e) => return Some(err(format!("消息已投递，但唤醒/派发失败：{e}"))),
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks
+                            .values()
+                            .find(|t| {
+                                !t.archived
+                                    && t.stage != Some(TaskStage::Closed)
+                                    && matches!(
+                                        t.status,
+                                        ha_types::TaskStatus::Running
+                                            | ha_types::TaskStatus::Queued
+                                            | ha_types::TaskStatus::Created
+                                    )
+                                    && (t.current_owner.as_deref() == Some(eff_owner.as_str())
+                                        || t.agent_key.as_deref() == Some(eff_owner.as_str()))
+                            })
+                            .map(|t| t.task_id.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(existing_tid) = existing_single_rt {
+                        let mut inp = std::collections::BTreeMap::new();
+                        inp.insert("text".into(), serde_json::Value::String(directive));
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+                        dispatched_task_id = Some(existing_tid);
+                    } else {
+                        match self.create_task(
+                            TaskCreateInput {
+                                title,
+                                directive,
+                                project_id: target_proj,
+                                parent_task_id: Some(task_id.to_string()),
+                                creator_id: Some(holder.to_string()),
+                                initial_owner: Some(eff_owner.clone()),
+                                agent_key: Some(eff_owner),
+                                workspace_cwd: target_cwd,
+                                ..Default::default()
+                            },
+                            true,
+                        ) {
+                            Ok(t) => dispatched_task_id = Some(t.snapshot.task_id),
+                            Err(e) => return Some(err(format!("消息已投递，但唤醒/派发失败：{e}"))),
+                        }
                     }
                 }
                 Some(ok(json!({ "sent": true, "to": to, "wokenTaskId": dispatched_task_id, "autoFixTaskId": dispatched_task_id }).to_string()))
