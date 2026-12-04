@@ -785,10 +785,37 @@ impl KernelRuntime {
                 })
             })
             .collect();
+        let workspaces_summary: Vec<Value> = st
+            .workspaces
+            .workspaces
+            .iter()
+            .map(|w| {
+                let projs: Vec<Value> = w
+                    .projects
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "projectId": p.id,
+                            "name": p.name,
+                            "cwd": p.cwd,
+                            "explicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                            "implicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Implicit),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "workspaceId": w.id,
+                    "name": w.name,
+                    "cwd": w.cwd,
+                    "projects": projs,
+                })
+            })
+            .collect();
         json!({
             "scope": project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
             "project": proj_meta,
+            "workspaces": workspaces_summary,
             "dagSummary": dag_summary,
             "stats": {
                 "total": tasks.len(),

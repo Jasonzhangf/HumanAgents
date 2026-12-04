@@ -86,6 +86,7 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     }
 
     let mut skill_lines: Vec<String> = Vec::new();
+    let mut seen_skills = std::collections::HashSet::new();
     let mut scan_skills = |dir: std::path::PathBuf| {
         if let Ok(rd) = std::fs::read_dir(dir) {
             let mut entries: Vec<_> = rd.flatten().collect();
@@ -97,6 +98,9 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
                 }
                 if let Ok(raw) = std::fs::read_to_string(&skill_md) {
                     let name = ent.file_name().to_string_lossy().to_string();
+                    if !seen_skills.insert(name.clone()) {
+                        continue;
+                    }
                     let desc = raw
                         .lines()
                         .find_map(|l| l.trim().strip_prefix("description:"))
@@ -111,8 +115,10 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     };
     if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
         scan_skills(std::path::Path::new(cwd).join(".agents").join("skills"));
+        scan_skills(std::path::Path::new(cwd).join("skills"));
     }
     if let Some(ref h) = home {
+        scan_skills(h.join(".humanagent").join("skills"));
         scan_skills(h.join(".agents").join("skills"));
     }
     skill_lines.truncate(24);

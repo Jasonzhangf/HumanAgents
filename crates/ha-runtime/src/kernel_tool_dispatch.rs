@@ -126,16 +126,38 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| holder.to_string());
-                let to_agent = Some(
-                    if matches!(
-                        ha_types::ConsoleAgentRole::from_agent_key(&raw_target),
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                    ) {
+                let raw_role = ha_types::ConsoleAgentRole::from_agent_key(&raw_target);
+                let target_pid_str = ha_types::project_id_from_agent_key(&raw_target);
+                let target_proj_id = if !target_pid_str.is_empty() && !ha_types::is_global_project(target_pid_str) {
+                    Some(target_pid_str.to_string())
+                } else {
+                    snap.project_id.clone()
+                };
+                let target_cwd = target_proj_id
+                    .as_deref()
+                    .and_then(|pid| self.find_project_cwd(pid))
+                    .or_else(|| snap.workspace_cwd.clone());
+                let (creator_key, to_agent) = if raw_role == ha_types::ConsoleAgentRole::Explicit && raw_target != holder {
+                    let caller_label = ha_types::display_name_for_agent_key(holder);
+                    self.append_chat(
+                        "user",
+                        &format!("[来自 {caller_label} 路由] {directive}"),
+                        Some(&raw_target),
+                        None,
+                        &[],
+                    );
+                    (
+                        raw_target.clone(),
+                        Some(ha_types::sibling_agent_key(&raw_target, ha_types::ConsoleAgentRole::Implicit)),
+                    )
+                } else {
+                    let eff_agent = if matches!(raw_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
                         ha_types::sibling_agent_key(&raw_target, ha_types::ConsoleAgentRole::Implicit)
                     } else {
                         raw_target
-                    },
-                );
+                    };
+                    (holder.to_string(), Some(eff_agent))
+                };
                 let depends_on = call
                     .arguments
                     .get("dependsOn")
@@ -160,12 +182,12 @@ impl KernelRuntime {
                     TaskCreateInput {
                         title,
                         directive,
-                        project_id: snap.project_id.clone(),
+                        project_id: target_proj_id,
                         parent_task_id: Some(task_id.to_string()),
-                        creator_id: Some(holder.to_string()),
+                        creator_id: Some(creator_key),
                         initial_owner: to_agent.clone(),
                         agent_key: to_agent,
-                        workspace_cwd: snap.workspace_cwd.clone(),
+                        workspace_cwd: target_cwd,
                         depends_on,
                         write_scope,
                         ..Default::default()
