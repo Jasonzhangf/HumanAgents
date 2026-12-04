@@ -544,11 +544,15 @@ export function registerDomEvents(ctx) {
       const pid = projBtn.getAttribute('data-select-proj');
       const scope = projBtn.getAttribute('data-scope-type') || 'workspace';
       if (scope !== 'global') {
-        if (state.expandedProjIds.has(pid)) {
+        if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
+        const currentlyExpanded = projBtn.getAttribute('data-is-expanded') === '1';
+        if (currentlyExpanded) {
           state.expandedProjIds.delete(pid);
+          state.collapsedProjIds.add(pid);
           renderSidebar();
           return;
         }
+        state.collapsedProjIds.delete(pid);
         state.expandedProjIds.add(pid);
       }
       state.viewMode = 'project';
