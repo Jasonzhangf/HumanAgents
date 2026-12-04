@@ -94,6 +94,20 @@ impl KernelRuntime {
                 "目标项目不存在：{target_proj}，无法创建 Ticket"
             )));
         }
+        let norm_tkt_title = title.trim().to_lowercase();
+        if !norm_tkt_title.is_empty() {
+            if let Some(existing) = self.list_structured_tickets(Some(target_proj)).into_iter().find(|t| {
+                matches!(
+                    t.status,
+                    ha_types::TicketStatus::Open | ha_types::TicketStatus::InProgress
+                ) && t.title.trim().to_lowercase() == norm_tkt_title
+            }) {
+                return Err(KernelError::Invalid(format!(
+                    "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
+                    existing.ticket_id, existing.title
+                )));
+            }
+        }
         let caller_proj = project_id_from_agent_key(from_agent_key);
         let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
         let assignee = requested_assignee

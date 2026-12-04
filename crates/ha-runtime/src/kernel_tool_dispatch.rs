@@ -263,6 +263,36 @@ impl KernelRuntime {
                 }
                 let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
                     .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
+                // Single-Dispatch Forward-Completion Guard: never dispatch a duplicate live copy
+                // of the same logical task (same normalized title in the same project scope).
+                let norm_title = title.trim().to_lowercase();
+                if !norm_title.is_empty() {
+                    let dup_existing = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks
+                            .values()
+                            .find(|t| {
+                                !t.archived
+                                    && t.stage != Some(TaskStage::Closed)
+                                    && matches!(
+                                        t.status,
+                                        ha_types::TaskStatus::Created
+                                            | ha_types::TaskStatus::Queued
+                                            | ha_types::TaskStatus::Running
+                                            | ha_types::TaskStatus::Waiting
+                                            | ha_types::TaskStatus::Blocked
+                                    )
+                                    && t.project_id == target_proj_id
+                                    && t.title.trim().to_lowercase() == norm_title
+                            })
+                            .map(|t| (t.task_id.clone(), t.title.clone()))
+                    };
+                    if let Some((dup_id, dup_title)) = dup_existing {
+                        return Some(err(format!(
+                            "防重复派发拦截：相同目标的在途任务已存在（{dup_id}：「{dup_title}」）。一个任务严禁派发两次；即使原派发路径属于历史遗留，只要方向正确就让现有任务继续往前执行完毕，下一次再按新路径派发。"
+                        )));
+                    }
+                }
                 match self.create_task(
                     TaskCreateInput {
                         title,

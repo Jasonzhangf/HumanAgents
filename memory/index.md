@@ -15,6 +15,10 @@ _Empty._
 
 ## Level 2 — reviewed reusable
 
+### Ontology: 显式唯一交互、谁发 Ticket 谁收口与单次派发往前完成原则
+- tags: `explicit-only`, `gate`, `no-dup-dispatch`, `ontology`, `ticket-closure`
+- details: [L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md](L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md)
+
 ### Ontology: 并发 Subagent 事件订阅、零槽位待机与无死锁 DAG
 - tags: `concurrency`, `dag`, `deadlock-free`, `gate`, `ontology`, `standby`, `subscription`
 - details: [L2/onto-concurrent-standby-subscription-dag-20261204.md](L2/onto-concurrent-standby-subscription-dag-20261204.md)

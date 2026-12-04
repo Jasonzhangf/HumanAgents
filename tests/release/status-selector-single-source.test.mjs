@@ -106,4 +106,11 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
       `${rel} must consume single status selector docs/ui/operators/status-selector.js`,
     );
   }
+
+  // 5. Non-explicit agents (Implicit / Memory) must hide #chat-form in UI
+  const appSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/app.js'), 'utf8');
+  assert.ok(
+    appSrc.includes('isUserInputAllowed') && appSrc.includes('non-explicit-readonly-bar'),
+    'app.js must hide chat composer and show read-only banner for non-explicit agents',
+  );
 });

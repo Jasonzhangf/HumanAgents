@@ -187,6 +187,24 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
         let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        // Strict User-Entry Boundary: non-explicit agents (Implicit / Memory) MUST NEVER accept
+        // direct user chat or commands; all user input enters solely through CEO / Project Explicit.
+        let eff_role_guard = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
+        if !matches!(
+            eff_role_guard,
+            ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+        ) {
+            let pid = ha_types::project_id_from_agent_key(eff_agent);
+            let explicit_role = if ha_types::is_global_project(pid) {
+                ha_types::ConsoleAgentRole::Ceo
+            } else {
+                ha_types::ConsoleAgentRole::Explicit
+            };
+            let explicit_key = ha_types::sibling_agent_key(eff_agent, explicit_role);
+            return Err(KernelError::Invalid(format!(
+                "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
+            )));
+        }
         // Scope implicit Waiting-task matching strictly to the current agent/project so a new chat
         // in Project B never hijacks an unrelated Waiting task in Project A.
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {

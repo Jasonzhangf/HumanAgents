@@ -131,6 +131,29 @@ function renderView() {
     const agentStatus = selectAgentStatus(statusSnap, agent);
     els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     els.toggleRuntimeBtn.textContent = agent.live ? '停止 Runtime' : '启动 Runtime';
+    // Strict UI Boundary: non-explicit agents (Implicit / Memory) MUST NOT render a user chat input box.
+    const isUserInputAllowed = agent.role === 'ceo' || agent.role === 'explicit';
+    els.chatForm?.classList.toggle('hidden', !isUserInputAllowed);
+    const roBar = document.getElementById('non-explicit-readonly-bar');
+    if (roBar) {
+      roBar.classList.toggle('hidden', isUserInputAllowed);
+      if (!isUserInputAllowed) {
+        const roText = document.getElementById('non-explicit-readonly-text');
+        const jumpBtn = document.getElementById('jump-back-explicit-btn');
+        const explicitAgent = (proj?.agents || []).find((a) => a.role === 'ceo' || a.role === 'explicit');
+        if (roText) {
+          roText.textContent = `只读观测视图：${agent.name}不接受用户直接输入，所有入口与出口均归属派发方（${explicitAgent?.name || '显式 Agent'}）。`;
+        }
+        if (jumpBtn && explicitAgent) {
+          jumpBtn.onclick = () => {
+            state.viewMode = 'agent';
+            state.agentKey = explicitAgent.key;
+            state.selectedTaskId = null;
+            void refresh();
+          };
+        }
+      }
+    }
   }
   els.debugBarEl.classList.toggle('hidden', !state.debug);
   els.debugPaneEl?.classList.toggle('hidden', !state.debug || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm');

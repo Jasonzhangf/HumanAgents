@@ -2208,3 +2208,94 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatch() {
+    let dir = std::env::temp_dir().join(format!("ha-no-dup-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+    let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+    // 1. Non-explicit agents (Implicit & Memory) MUST reject direct user chat/command entry
+    let imp_chat = rt.receive_chat("直接执行命令", Some(&implicit_key), None, vec![]).await;
+    assert!(imp_chat.is_err(), "Implicit agent must reject direct user chat");
+    assert!(imp_chat.unwrap_err().to_string().contains("角色入口红线"));
+
+    let mem_chat = rt.receive_chat("直接扫描记忆", Some(&memory_key), None, vec![]).await;
+    assert!(mem_chat.is_err(), "Memory agent must reject direct user chat");
+    assert!(mem_chat.unwrap_err().to_string().contains("角色入口红线"));
+
+    // 2. Duplicate live task dispatch with the same title in the same project MUST be rejected
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent".into(),
+                directive: "Orchestrate".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _existing_live = rt
+        .create_task(
+            TaskCreateInput {
+                title: "B1 三协议算子化落地".into(),
+                directive: "First copy".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut dup_args = std::collections::BTreeMap::new();
+    dup_args.insert("title".into(), serde_json::Value::String("B1 三协议算子化落地".into()));
+    dup_args.insert("directive".into(), serde_json::Value::String("Second duplicate copy".into()));
+    let dup_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-dup-task".into(),
+                name: "task.create".into(),
+                arguments: dup_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!dup_res.ok, "Duplicate live task dispatch must be blocked");
+    assert!(dup_res.output.contains("防重复派发拦截"));
+
+    // 3. Duplicate open ticket with the same title in the same project MUST be rejected
+    let _t1 = rt
+        .create_structured_ticket(&proj_id, "task", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
+        .unwrap();
+    let t2 = rt.create_structured_ticket(&proj_id, "task", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None);
+    assert!(t2.is_err(), "Duplicate open ticket in same project must be blocked");
+    assert!(t2.unwrap_err().to_string().contains("防重复派发拦截"));
+
+    // 4. Base prompt must carry Single-Dispatch Forward-Completion Law
+    let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+    assert!(base_prompt.contains("Single-Dispatch Forward-Completion Law"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
