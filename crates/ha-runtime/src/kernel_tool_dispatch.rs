@@ -120,12 +120,22 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let to_agent = call
+                let raw_target = call
                     .arguments
                     .get("toAgentKey")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string)
-                    .or_else(|| Some(holder.to_string()));
+                    .unwrap_or_else(|| holder.to_string());
+                let to_agent = Some(
+                    if matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(&raw_target),
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                    ) {
+                        ha_types::sibling_agent_key(&raw_target, ha_types::ConsoleAgentRole::Implicit)
+                    } else {
+                        raw_target
+                    },
+                );
                 let depends_on = call
                     .arguments
                     .get("dependsOn")

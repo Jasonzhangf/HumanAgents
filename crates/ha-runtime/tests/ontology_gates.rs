@@ -406,3 +406,44 @@ fn gate_dag_write_scope_mutex_bottleneck_and_failure_prop() {
     assert_eq!(summary.blocked_by_failure[0].task_id, t_blocked_down.task_id);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_ceo_dispatch_defaults_to_implicit_and_keeps_analysis_tools() {
+    // CEO & Explicit keep their inspection/analysis tools (behavior guided by ceo-explicit-routing skill)
+    for role in [ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Explicit] {
+        let allowed = ha_config::default_allowed_tools(role);
+        assert!(allowed.contains(&"read_file"));
+        assert!(allowed.contains(&"scope.status"));
+        assert!(allowed.contains(&"board.read"));
+    }
+
+    let dir = std::env::temp_dir().join(format!("ha-ceo-routing-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // Unrouted dispatch at CEO must default to CEO's Implicit Agent (gp-mvp:implicit), NEVER gp-mvp:ceo
+    let global_res = rt
+        .receive_chat(
+            "整理一份全局季度进度汇总报告",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(global_res["decision"]["kind"], "dispatch");
+    assert_eq!(
+        global_res["task"]["agentKey"],
+        ha_types::sibling_agent_key(
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            ha_types::ConsoleAgentRole::Implicit
+        )
+    );
+    assert_ne!(global_res["task"]["agentKey"], ha_types::DEFAULT_CEO_AGENT_KEY);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

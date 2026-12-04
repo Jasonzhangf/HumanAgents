@@ -107,6 +107,60 @@ impl KernelRuntime {
         .is_ok()
     }
 
+    fn route_to_project_explicit(
+        self: &Arc<Self>,
+        eff_agent: &str,
+        project_id: &str,
+        directive: &str,
+        images: Vec<ImageAttachment>,
+    ) -> Result<Value, KernelError> {
+        let target_explicit =
+            ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Explicit);
+        let target_implicit =
+            ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Implicit);
+        let proj_cwd = self.find_project_cwd(project_id);
+        let caller_label = ha_types::display_name_for_agent_key(eff_agent);
+        self.append_chat(
+            "user",
+            &format!("[来自 {caller_label} 路由] {directive}"),
+            Some(&target_explicit),
+            None,
+            &images,
+        );
+        let created = self.create_task(
+            TaskCreateInput {
+                title: directive.chars().take(60).collect(),
+                directive: directive.to_string(),
+                project_id: Some(project_id.to_string()),
+                creator_id: Some(target_explicit.clone()),
+                initial_owner: Some(target_implicit.clone()),
+                agent_key: Some(target_implicit),
+                workspace_cwd: proj_cwd,
+                images,
+                ..Default::default()
+            },
+            true,
+        )?;
+        self.append_chat(
+            "system",
+            &format!(
+                "已路由至项目「{project_id}」的显式 Agent（{target_explicit}）→ 已转交隐式执行任务 {}",
+                created.snapshot.task_id
+            ),
+            Some(eff_agent),
+            Some(&created.snapshot.task_id),
+            &[],
+        );
+        Ok(json!({
+            "decision": {
+                "kind": "route_project",
+                "projectId": project_id,
+                "targetExplicitAgent": target_explicit,
+            },
+            "task": created
+        }))
+    }
+
     pub async fn receive_chat(
         self: &Arc<Self>,
         text: &str,
@@ -217,36 +271,7 @@ impl KernelRuntime {
                     directive,
                     ..
                 } => {
-                    let target_explicit = ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Explicit);
-                    let target_implicit = ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Implicit);
-                    let proj_cwd = self.find_project_cwd(&project_id);
-                    let created = self.create_task(
-                        TaskCreateInput {
-                            title: directive.chars().take(60).collect(),
-                            directive: directive.clone(),
-                            project_id: Some(project_id.clone()),
-                            creator_id: Some(target_explicit.clone()),
-                            initial_owner: Some(target_implicit.clone()),
-                            agent_key: Some(target_implicit),
-                            workspace_cwd: proj_cwd,
-                            images,
-                            ..Default::default()
-                        },
-                        true,
-                    )?;
-                    self.append_chat(
-                        "system",
-                        &format!(
-                            "已按项目/CWD 路由转交项目「{project_id}」执行 → 任务 {}",
-                            created.snapshot.task_id
-                        ),
-                        Some(eff_agent),
-                        Some(&created.snapshot.task_id),
-                        &[],
-                    );
-                    return Ok(
-                        json!({ "decision": { "kind": "route_project", "projectId": project_id }, "task": created }),
-                    );
+                    return self.route_to_project_explicit(eff_agent, &project_id, &directive, images);
                 }
                 ExplicitIntakeDecision::RouteTask {
                     task_id: target_tid,
@@ -303,13 +328,21 @@ impl KernelRuntime {
                     directive,
                     target_agent_key,
                 } => {
-                    let eff_target = target_agent_key.unwrap_or_else(|| {
-                        if ha_types::ConsoleAgentRole::from_agent_key(eff_agent) == ha_types::ConsoleAgentRole::Explicit {
-                            ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
-                        } else {
-                            eff_agent.to_string()
-                        }
-                    });
+                    let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
+                    let eff_target = target_agent_key
+                        .filter(|k| {
+                            !matches!(
+                                ha_types::ConsoleAgentRole::from_agent_key(k),
+                                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            if matches!(eff_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
+                                ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
+                            } else {
+                                eff_agent.to_string()
+                            }
+                        });
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
                     let created = self.create_task(
@@ -331,11 +364,19 @@ impl KernelRuntime {
             }
         }
 
+        let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
+        let fallback_target = if matches!(eff_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
+            ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
+        } else {
+            eff_agent.to_string()
+        };
         let created = self.create_task(
             TaskCreateInput {
                 title: text.chars().take(60).collect(),
                 directive: text.to_string(),
-                agent_key: Some(eff_agent.to_string()),
+                creator_id: Some(eff_agent.to_string()),
+                initial_owner: Some(fallback_target.clone()),
+                agent_key: Some(fallback_target),
                 images,
                 ..Default::default()
             },
@@ -354,8 +395,14 @@ impl KernelRuntime {
         let proj_lines: Vec<String> = reg
             .workspaces
             .iter()
-            .flat_map(|w| w.projects.iter())
-            .map(|p| format!("- projectId={} name={} cwd={}", p.id, p.name, p.cwd))
+            .flat_map(|w| {
+                w.projects.iter().map(move |p| {
+                    format!(
+                        "- workspace={} projectId={} name={} cwd={}",
+                        w.name, p.id, p.name, p.cwd
+                    )
+                })
+            })
             .collect();
         let task_lines: Vec<String> = self
             .list_tasks(None)
@@ -384,7 +431,7 @@ impl KernelRuntime {
         let sys = format!(
             "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
              PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. The quoted Historical Tasks below are reference-only background (recency matters: newer items have higher weight; ignore unrelated older tasks).\n\
-             - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If request semantically refers to any registered workspace/project below (match by workspace name, project name, cwd, or obvious typo/abbreviation; NEVER ignore an existing workspace) -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
