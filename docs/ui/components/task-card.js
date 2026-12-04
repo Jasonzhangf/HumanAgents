@@ -79,7 +79,7 @@ export function renderCheckpointTree(t, expandLatestSummary = false) {
     const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
     for (const b of branches) renderedFailIds.add(b.checkpointId);
     const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
-    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: Boolean(expandLatestSummary && isLast) })}${branchesHtml}`;
+    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: false })}${branchesHtml}`;
   }).join('');
   const orphanBranches = failedAttempts
     .filter((f) => !renderedFailIds.has(f.checkpointId))

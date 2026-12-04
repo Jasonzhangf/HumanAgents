@@ -241,7 +241,7 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     ? checkpoints.map((c, idx) => {
         const isLast = idx === checkpoints.length - 1;
         const tokenPill = `<span class="debug-token-pill">${esc(fmtTokens(c.tokens || 0))} tokens</span>`;
-        return renderCheckpoint3LayerItem(effTaskId || '', c, { openLevel2: isLast, extraMeta: tokenPill });
+        return renderCheckpoint3LayerItem(effTaskId || '', c, { openLevel2: false, extraMeta: tokenPill });
       }).join('')
     : '<div class="muted">暂无已提交 Checkpoint</div>';
   const failHtml = failedAttempts.map((f) => `

@@ -4,6 +4,7 @@ import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
+import { renderRegistryTree } from './debug-pane.js';
 
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
@@ -108,87 +109,132 @@ export async function openPanel(kind, taskId, els) {
     const directChildren = (pid) => allList.filter((t) => t.parentTaskId === pid);
     const downDeps = allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(cur.taskId));
 
-    const renderChainNode = (tk, opts = {}) => {
+    const renderFlowBox = (tk, opts = {}) => {
       const role = tk.subagentRole || formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
       const isCurrent = Boolean(opts.isCurrent);
       const tag = opts.tag || '';
-      const sum = String(tk.checkpoint?.compressed?.summary || tk.checkpoint?.summary || tk.output || tk.directive || '').replace(/\s+/g, ' ').trim();
-      return `<div class="callchain-node${isCurrent ? ' current' : ''}">
-        <div class="callchain-node-head">
-          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;">
+      const childCnt = directChildren(tk.taskId).length;
+      const ckptCnt = Array.isArray(tk.checkpoints) ? tk.checkpoints.length : (tk.checkpoint ? 1 : 0);
+      const statusCls = ['running', 'queued'].includes(tk.status)
+        ? 'live'
+        : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+      return `<div class="flow-box ${statusCls}${isCurrent ? ' current' : ''}">
+        <div class="flow-box-head">
+          <span class="flow-box-tags">
             ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
             <span class="board-role-pill">${esc(role)}</span>
-            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tk.title || tk.taskId)}</strong>
           </span>
           ${formatTaskTrackingBadge(tk)}
         </div>
-        ${sum ? `<div class="muted" style="font-size:11px;margin-top:4px;">${esc(sum.slice(0, 120))}${sum.length > 120 ? '…' : ''}</div>` : ''}
-        <div class="callchain-node-actions">
-          <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位当前任务会话' : '跳转到该节点 →'}</button>
-          ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">以此为中心</button>` : ''}
+        <div class="flow-box-title" title="${esc(tk.title || tk.taskId)}">${esc(tk.title || tk.taskId)}</div>
+        <div class="flow-box-meta">
+          <span><code>${esc(tk.taskId)}</code></span>
+          <span>子任务 ${childCnt} · Checkpoints ${ckptCnt}</span>
+        </div>
+        <div class="flow-box-actions">
+          <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位会话' : '进入会话 →'}</button>
+          ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">设为中心</button>` : ''}
         </div>
       </div>`;
     };
 
-    const renderDownTree = (pid, depth = 0, seen = new Set([cur.taskId])) => {
-      const kids = directChildren(pid);
+    const renderArrow = (label = '') => `<div class="flow-arrow"><span class="flow-arrow-line"></span><span class="flow-arrow-head">▼</span>${label ? `<span class="flow-arrow-label">${esc(label)}</span>` : ''}</div>`;
+
+    const renderDownBranch = (pid, depth = 0, seen = new Set([cur.taskId])) => {
+      const kids = directChildren(pid).filter((k) => !seen.has(k.taskId));
       if (kids.length === 0) return '';
-      return kids.map((k) => {
-        if (seen.has(k.taskId)) return '';
-        const nextSeen = new Set(seen);
-        nextSeen.add(k.taskId);
-        return `<div style="margin-left:${depth * 14}px;">${renderChainNode(k, { tag: '子任务' })}${renderDownTree(k.taskId, depth + 1, nextSeen)}</div>`;
-      }).join('');
+      return `
+        ${renderArrow(depth === 0 ? `派发子任务（${kids.length}）` : `下级派发（${kids.length}）`)}
+        <div class="flow-branch-row">
+          ${kids.map((k) => {
+            const nextSeen = new Set(seen);
+            nextSeen.add(k.taskId);
+            return `<div class="flow-branch-col">${renderFlowBox(k, { tag: '子任务' })}${renderDownBranch(k.taskId, depth + 1, nextSeen)}</div>`;
+          }).join('')}
+        </div>
+      `;
     };
 
     const rootOriginAgent = (ancestors[0] || cur).creatorId || '';
-    const originCard = rootOriginAgent
-      ? `<div class="callchain-node origin">
-          <div class="callchain-node-head">
-            <span><span class="board-role-pill">发起入口</span> <strong>${esc(formatOwnerLabel(rootOriginAgent))}</strong></span>
-            <button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootOriginAgent)}">跳回发起会话 →</button>
+    const originBox = rootOriginAgent
+      ? `<div class="flow-box origin">
+          <div class="flow-box-head">
+            <span class="flow-box-tags"><span class="board-role-pill">发起入口</span></span>
+            <button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootOriginAgent)}">发起会话 →</button>
           </div>
+          <div class="flow-box-title">${esc(formatOwnerLabel(rootOriginAgent))}</div>
         </div>`
       : '';
-    const downTreeHtml = renderDownTree(cur.taskId);
+    const ancestorFlowHtml = ancestors.map((a) => `${renderArrow('派发')}${renderFlowBox(a, { tag: '上级任务' })}`).join('');
+    const upDepsHtml = upDeps.length > 0
+      ? `<div class="flow-deps-group">
+          <div class="flow-group-label">DAG 前置依赖（${upDeps.length}）</div>
+          <div class="flow-branch-row">${upDeps.map((d) => `<div class="flow-branch-col">${renderFlowBox(d, { tag: '前置' })}</div>`).join('')}</div>
+          ${renderArrow('依赖就绪')}
+        </div>`
+      : '';
+    const downTreeHtml = renderDownBranch(cur.taskId);
+    const downDepsHtml = downDeps.length > 0
+      ? `${renderArrow(`触发下游依赖（${downDeps.length}）`)}
+         <div class="flow-branch-row">${downDeps.map((d) => `<div class="flow-branch-col">${renderFlowBox(d, { tag: 'DAG 下游' })}</div>`).join('')}</div>`
+      : '';
     panelContentEl.innerHTML = `
-      <div class="callchain-section">
-        <div class="callchain-title">上游调用链（${ancestors.length + (rootOriginAgent ? 1 : 0) + upDeps.length}）</div>
-        ${originCard}
-        ${ancestors.map((a) => renderChainNode(a, { tag: '上级任务' })).join('')}
-        ${upDeps.map((d) => renderChainNode(d, { tag: 'DAG 前置' })).join('')}
-        ${!originCard && ancestors.length === 0 && upDeps.length === 0 ? '<div class="muted" style="font-size:11.5px;">当前节点为顶层入口任务</div>' : ''}
-      </div>
-      <div class="callchain-section">
-        <div class="callchain-title">当前节点</div>
-        ${renderChainNode(cur, { isCurrent: true, tag: '当前' })}
-      </div>
-      <div class="callchain-section">
-        <div class="callchain-title">下游派发与依赖（${directChildren(cur.taskId).length + downDeps.length}）</div>
+      <div class="flow-diagram">
+        ${originBox}
+        ${ancestorFlowHtml}
+        ${upDepsHtml}
+        ${(originBox || ancestors.length > 0) && upDeps.length === 0 ? renderArrow('执行流向') : ''}
+        ${renderFlowBox(cur, { isCurrent: true, tag: '当前节点' })}
         ${downTreeHtml}
-        ${downDeps.map((d) => renderChainNode(d, { tag: 'DAG 下游' })).join('')}
-        ${!downTreeHtml && downDeps.length === 0 ? '<div class="muted" style="font-size:11.5px;">暂无下游子任务或依赖节点</div>' : ''}
+        ${downDepsHtml}
       </div>
     `;
     return;
   }
 
   if (kind === 'trace') {
-    panelTitleEl.textContent = '只读观测';
+    panelTitleEl.textContent = '只读观测（分层注册表）';
     if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
     const res = await apiClient.getTaskTrace(targetTaskId);
     const entries = Array.isArray(res.entries) ? res.entries : [];
-    panelContentEl.innerHTML = entries.length === 0
-      ? '<div class="msg system">暂无步骤轨迹</div>'
-      : entries.map((e) => {
-          const sem = parseTraceSemantic(e);
-          return `<div class="trace-item">
-            <div><strong>#${e.seq} ${esc(sem.title)}</strong> · ${esc(sem.action)}</div>
-            ${sem.summary ? `<div class="msg system">${esc(sem.summary)}</div>` : ''}
-            <details><summary>技术详情</summary><pre>${esc(JSON.stringify(e.data))}</pre></details>
-          </div>`;
-        }).join('');
-    panelContentEl.scrollTop = panelContentEl.scrollHeight;
+    if (entries.length === 0) {
+      panelContentEl.innerHTML = '<div class="msg system">暂无步骤轨迹</div>';
+      return;
+    }
+    const fmtBytes = (b) => (b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`);
+    let toolCalls = 0;
+    let modelCalls = 0;
+    let totalBytes = 0;
+    const rowsHtml = entries.map((e) => {
+      const sem = parseTraceSemantic(e);
+      const rawStr = JSON.stringify(e.data ?? {});
+      const bytes = rawStr.length;
+      totalBytes += bytes;
+      if (e.kind?.startsWith('tool.') || e.data?.name) toolCalls += 1;
+      if (e.kind?.startsWith('model.')) modelCalls += 1;
+      const dur = typeof e.data?.durationMs === 'number' ? ` · ${e.data.durationMs}ms` : '';
+      const statusTag = e.data?.ok === false ? ' [失败]' : (e.data?.ok === true ? ' [成功]' : '');
+      return `<details class="reg-node trace-reg-node">
+        <summary>
+          <span class="reg-key">#${esc(String(e.seq))} ${esc(sem.title)}</span>
+          <span class="muted">${esc(e.kind || '')}${esc(statusTag)} · ${esc(fmtBytes(bytes))}${esc(dur)}</span>
+        </summary>
+        <div class="reg-children">
+          ${sem.action ? `<div class="reg-row"><span class="reg-key">动作</span><span class="reg-sep">:</span><span class="reg-val">${esc(sem.action)}</span></div>` : ''}
+          ${renderRegistryTree('数据字段', e.data ?? {}, false)}
+        </div>
+      </details>`;
+    }).join('');
+    panelContentEl.innerHTML = `
+      <div class="trace-stats-bar">
+        <span>总事件 <strong>${entries.length}</strong> · 模型 <strong>${modelCalls}</strong> · 工具 <strong>${toolCalls}</strong> · 总量 <strong>${esc(fmtBytes(totalBytes))}</strong></span>
+        <button type="button" class="subtle-btn" id="collapse-all-trace-btn">全部折叠</button>
+      </div>
+      <div class="reg-tree">${rowsHtml}</div>
+    `;
+    document.getElementById('collapse-all-trace-btn')?.addEventListener('click', () => {
+      for (const d of panelContentEl.querySelectorAll('details')) d.open = false;
+    });
     return;
   }
 
@@ -260,7 +306,7 @@ export async function openPanel(kind, taskId, els) {
     const renderItems = (items, fails = []) => {
       if (!listEl) return;
       const failHtml = fails.map((f) => `<div class="sub-card"><strong>失败尝试记忆（${esc(f.reason)}）</strong><span>${esc(f.summary)}</span></div>`).join('');
-      const nodes = items.map((c, idx) => renderCheckpoint3LayerItem(c.taskId || targetTaskId || '', c, { openLevel2: idx === 0 })).join('');
+      const nodes = items.map((c) => renderCheckpoint3LayerItem(c.taskId || targetTaskId || '', c, { openLevel2: false })).join('');
       listEl.innerHTML = (failHtml + nodes) || '<div class="msg system">暂无匹配 Checkpoint</div>';
     };
     if (task) {
@@ -295,10 +341,39 @@ export async function openPanel(kind, taskId, els) {
   if (kind === 'board') {
     renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
   } else if (kind === 'tickets') {
-    targetTitleEl.textContent = `Ticket · ${agent.name}`;
+    targetTitleEl.textContent = `Ticket 调用链 · ${agent.name}`;
+    const projId = state.projId;
+    const ticketTasks = (state.allTasks || [])
+      .filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const ticketFlowHtml = ticketTasks.map((tk) => {
+      const fromLabel = formatOwnerLabel(tk.creatorId || 'user');
+      const toLabel = formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
+      const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
+      const statusCls = ['running', 'queued'].includes(tk.status) ? 'live' : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+      return `
+        <div class="flow-ticket-card ${statusCls}">
+          <div class="flow-ticket-head">
+            <strong title="${esc(tk.title)}">${esc(tk.title)}</strong>
+            ${formatTaskTrackingBadge(tk)}
+          </div>
+          <div class="flow-ticket-chain">
+            <span class="flow-mini-box origin">${esc(fromLabel)}</span>
+            <span class="flow-inline-arrow">──▶</span>
+            <span class="flow-mini-box current">${esc(toLabel)} · <code>${esc(tk.taskId)}</code></span>
+            ${kids.length > 0 ? `<span class="flow-inline-arrow">──▶</span><span class="flow-mini-box">子任务 ${kids.length}</span>` : ''}
+          </div>
+          <div class="flow-box-actions">
+            <button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">查看框图调用链</button>
+            <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">进入会话 →</button>
+          </div>
+        </div>
+      `;
+    }).join('');
     targetContentEl.innerHTML = [
       sessionHeader,
       `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
+      ticketFlowHtml || '<div class="muted" style="font-size:12px;">当前作用域暂无跨项目 Ticket 调用链</div>',
       ...((agentState.tickets || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
     ].join('');
     document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
