@@ -425,7 +425,25 @@ impl KernelRuntime {
                     );
                     self.append_chat("assistant", recap_summary, Some(holder), Some(task_id), &[]);
                 }
-                match task_close_op(&self.store, tid, holder, &[], outcome, summary) {
+                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let has_manager_authority = match caller_role {
+                    ha_types::ConsoleAgentRole::Ceo => true,
+                    ha_types::ConsoleAgentRole::Explicit => {
+                        let holder_proj = ha_types::project_id_from_agent_key(holder);
+                        !holder_proj.is_empty()
+                            && self
+                                .get_task(tid)
+                                .map(|t| self.task_belongs_to_project(&t.snapshot, holder_proj))
+                                .unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                let close_roles: &[ha_types::TaskAuthorityRole] = if has_manager_authority {
+                    &[ha_types::TaskAuthorityRole::Admin]
+                } else {
+                    &[]
+                };
+                match task_close_op(&self.store, tid, holder, close_roles, outcome, summary) {
                     Ok(s) => {
                         let abort_tx = {
                             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());

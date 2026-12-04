@@ -320,7 +320,165 @@ impl KernelRuntime {
         }
         if !skip_recovery {
             let _ = self.inspect_task_anomalies();
+            self.dispatch_manager_startup_diagnostics();
         }
+    }
+
+    /// Computes the 4-step Manager Scope Diagnosis for a project (or global scope when `project_id` is None).
+    pub fn diagnose_project_scope(
+        &self,
+        project_id: Option<&str>,
+    ) -> ha_operators::dag_sched_op::ManagerScopeDiagnosis {
+        let tasks = self.list_tasks(project_id);
+        let proj_cfg = self.get_project_concurrency(project_id);
+        let (global_busy, active_snapshot, queued_snapshot) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let qset: HashSet<String> = st.queue.iter().cloned().collect();
+            (st.active.len(), st.active.clone(), qset)
+        };
+        let project_busy = tasks
+            .iter()
+            .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
+            .count();
+        let global_free = self.config.max_concurrent_tasks.saturating_sub(global_busy);
+        let project_free = proj_cfg.max_concurrency.saturating_sub(project_busy);
+        let available_slots = global_free.min(project_free);
+        let scoped: HashMap<String, TaskSnapshot> = tasks
+            .into_iter()
+            .filter(|t| !t.snapshot.title.starts_with("[启动诊断]"))
+            .map(|t| (t.snapshot.task_id.clone(), t.snapshot))
+            .collect();
+        ha_operators::dag_sched_op::diagnose_manager_scope(
+            &scoped,
+            &active_snapshot,
+            &queued_snapshot,
+            available_slots,
+        )
+    }
+
+    /// Startup Manager Self-Diagnosis: on startup, every project manager (CEO for global project,
+    /// `<projectId>:explicit` for each workspace project) checks its scope for state anomalies or
+    /// unscheduled runnable tasks. When found, the manager is woken with a structured 4-step
+    /// diagnosis task (1. Locate state -> 2. Repair anomalies -> 3. Rank runnable tasks -> 4. Run concurrently).
+    pub fn dispatch_manager_startup_diagnostics(self: &Arc<Self>) -> Vec<String> {
+        let managers: Vec<(String, String, String, Option<String>)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for gp in &st.workspaces.global_projects {
+                let key = if gp.id == ha_types::DEFAULT_GLOBAL_PROJECT_ID {
+                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                } else {
+                    ha_types::agent_key_for_project(&gp.id, ConsoleAgentRole::Explicit)
+                };
+                out.push((
+                    gp.id.clone(),
+                    gp.name.clone(),
+                    key,
+                    if gp.cwd.trim().is_empty() { None } else { Some(gp.cwd.clone()) },
+                ));
+            }
+            for ws in &st.workspaces.workspaces {
+                for p in &ws.projects {
+                    let key = ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit);
+                    out.push((
+                        p.id.clone(),
+                        p.name.clone(),
+                        key,
+                        if p.cwd.trim().is_empty() { None } else { Some(p.cwd.clone()) },
+                    ));
+                }
+            }
+            out
+        };
+
+        let mut woken_tasks = Vec::new();
+        for (pid, pname, manager_key, cwd) in managers {
+            let diag = self.diagnose_project_scope(Some(&pid));
+            if diag.anomalies.is_empty() && diag.prioritized_runnable.is_empty() {
+                continue;
+            }
+            let existing_diag_id: Option<(String, bool)> = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.tasks.values().find_map(|t| {
+                    if !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && t.title.starts_with("[启动诊断]")
+                        && t.agent_key.as_deref() == Some(manager_key.as_str())
+                    {
+                        let busy = st.active.contains(&t.task_id)
+                            || st.queue.iter().any(|q| q == &t.task_id);
+                        Some((t.task_id.clone(), busy))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some((tid, already_busy)) = existing_diag_id {
+                if !already_busy {
+                    let _ = self.enqueue(&tid);
+                    woken_tasks.push(tid);
+                }
+                continue;
+            }
+
+            let anomaly_lines: Vec<String> = diag
+                .anomalies
+                .iter()
+                .take(15)
+                .map(|a| {
+                    format!(
+                        "- [{}] {} ({:?}) — {} -> 建议：{}",
+                        a.kind, a.task_id, a.status, a.reason, a.recommended_action
+                    )
+                })
+                .collect();
+            let runnable_lines: Vec<String> = diag
+                .prioritized_runnable
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(idx, r)| {
+                    format!(
+                        "{}. {} ({:?}, bottleneck={}) — {}",
+                        idx + 1,
+                        r.task_id,
+                        r.status,
+                        r.bottleneck_score,
+                        r.title
+                    )
+                })
+                .collect();
+            let directive = format!(
+                "[启动诊断 · Manager 四步自检与异常修复]\n你是项目「{pname}」（{pid}）的显式 Manager（{manager_key}），拥有本作用域全部任务状态的管理与修复权限。\n\n系统启动扫描发现：状态异常 {} 项、待执行/可恢复任务 {} 项、当前可用并发槽位 {}。\n\n【异常清单】\n{}\n\n【待执行任务优先级排序】\n{}\n\n【建议首波并发批次】\n{}\n\n请严格按以下四步顺序执行：\n1. 定位当前状态：调用 scope.status 核对本作用域全部实时任务状态与依赖关系；\n2. 修复异常：对孤儿/已吸收待验收任务调用 task.close 收口，对已解决 Ticket 分诊任务收口，对中断/卡死任务按需 task.resume 或 task.close，需人类决策的调用 ask.user(question, options)；\n3. 确认待执行任务排序：按瓶颈度与依赖关系排序；\n4. 并发推进：在可用槽位与 writeScope 无冲突约束下并发恢复或派发任务，全部处理完毕后调用 task.close 输出本轮诊断修复摘要。",
+                diag.anomalies.len(),
+                diag.prioritized_runnable.len(),
+                diag.available_slots,
+                if anomaly_lines.is_empty() { "无".to_string() } else { anomaly_lines.join("\n") },
+                if runnable_lines.is_empty() { "无".to_string() } else { runnable_lines.join("\n") },
+                if diag.concurrent_batch_ids.is_empty() {
+                    "无".to_string()
+                } else {
+                    diag.concurrent_batch_ids.join(", ")
+                },
+            );
+            let title = format!("[启动诊断] {pname} 状态自检与异常修复");
+            if let Ok(created) = self.create_task(
+                TaskCreateInput {
+                    title,
+                    directive,
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(manager_key.clone()),
+                    project_id: Some(pid.clone()),
+                    workspace_cwd: cwd,
+                    agent_key: Some(manager_key.clone()),
+                    ..Default::default()
+                },
+                true,
+            ) {
+                woken_tasks.push(created.snapshot.task_id);
+            }
+        }
+        woken_tasks
     }
 
     /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
@@ -1576,12 +1734,28 @@ impl KernelRuntime {
             .iter()
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created))
             .count();
-        let dag_summary = {
+        let (dag_summary, diagnosis) = {
             let scoped: HashMap<String, TaskSnapshot> = tasks
                 .iter()
                 .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
                 .collect();
-            ha_operators::dag_sched_op::summarize_dag_state(&scoped, &active_snapshot)
+            let qset: HashSet<String> = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .queue
+                .iter()
+                .cloned()
+                .collect();
+            (
+                ha_operators::dag_sched_op::summarize_dag_state(&scoped, &active_snapshot),
+                ha_operators::dag_sched_op::diagnose_manager_scope(
+                    &scoped,
+                    &active_snapshot,
+                    &qset,
+                    available_slots,
+                ),
+            )
         };
         let compact_tasks: Vec<Value> = tasks
             .iter()
@@ -1657,6 +1831,7 @@ impl KernelRuntime {
             "project": proj_meta,
             "workspaces": workspaces_summary,
             "dagSummary": dag_summary,
+            "diagnosis": diagnosis,
             "stats": {
                 "total": tasks.len(),
                 "succeeded": succeeded_count,

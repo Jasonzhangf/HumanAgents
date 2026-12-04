@@ -269,6 +269,34 @@ impl KernelRuntime {
             updated.from_task_id.as_deref(),
             &[],
         );
+        if let Some(ref linked_tid) = updated.linked_task_id {
+            let should_close_triage = self
+                .get_task(linked_tid)
+                .map(|t| !t.snapshot.archived && t.snapshot.stage != Some(TaskStage::Closed))
+                .unwrap_or(false);
+            if should_close_triage {
+                let outcome = if rejected { "stopped" } else { "succeeded" };
+                let close_summary = format!("Ticket {ticket_id} {verb}：{resolution}");
+                if let Ok(closed_snap) = ha_operators::task_ops::task_close_op(
+                    &self.store,
+                    linked_tid,
+                    actor,
+                    &[ha_types::TaskAuthorityRole::Admin],
+                    outcome,
+                    Some(&close_summary),
+                ) {
+                    {
+                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.insert(linked_tid.clone(), closed_snap);
+                        st.queue.retain(|id| id != linked_tid);
+                    }
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({ "taskId": linked_tid, "closed": true, "outcome": outcome }),
+                    );
+                }
+            }
+        }
         if let Some(ref origin_tid) = updated.from_task_id {
             let should_wake = self
                 .get_task(origin_tid)

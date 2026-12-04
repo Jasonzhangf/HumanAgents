@@ -174,6 +174,73 @@ impl KernelRuntime {
                     tool_call_id: None,
                 });
             }
+            if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+                let diag = self.diagnose_project_scope(snap.project_id.as_deref());
+                if !diag.anomalies.is_empty()
+                    || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
+                {
+                    let anom_lines: Vec<String> = diag
+                        .anomalies
+                        .iter()
+                        .take(10)
+                        .map(|a| {
+                            format!(
+                                "- [{}] {} ({:?}): {} -> {}",
+                                a.kind, a.task_id, a.status, a.reason, a.recommended_action
+                            )
+                        })
+                        .collect();
+                    let run_lines: Vec<String> = diag
+                        .prioritized_runnable
+                        .iter()
+                        .take(8)
+                        .enumerate()
+                        .map(|(i, r)| {
+                            format!(
+                                "{}. {} ({:?}, bottleneck={}): {}",
+                                i + 1,
+                                r.task_id,
+                                r.status,
+                                r.bottleneck_score,
+                                r.title
+                            )
+                        })
+                        .collect();
+                    messages.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: format!(
+                            "<manager-scope-diagnosis anomalies=\"{}\" runnable=\"{}\" availableSlots=\"{}\">\n\
+                            启动/恢复推理四步自检快照（请先定位状态、修复异常、再按优先级并发推进）：\n\
+                            [状态统计] total={} running={} queued={} ready_for_review={} waiting={} blocked={} stopped={} failed={}\n\
+                            [异常任务]\n{}\n\
+                            [待执行任务排序]\n{}\n\
+                            [建议并发批次] {}\n\
+                            </manager-scope-diagnosis>",
+                            diag.anomalies.len(),
+                            diag.prioritized_runnable.len(),
+                            diag.available_slots,
+                            diag.state_counts.total,
+                            diag.state_counts.running,
+                            diag.state_counts.queued,
+                            diag.state_counts.ready_for_review,
+                            diag.state_counts.waiting,
+                            diag.state_counts.blocked,
+                            diag.state_counts.stopped,
+                            diag.state_counts.failed,
+                            if anom_lines.is_empty() { "无".to_string() } else { anom_lines.join("\n") },
+                            if run_lines.is_empty() { "无".to_string() } else { run_lines.join("\n") },
+                            if diag.concurrent_batch_ids.is_empty() {
+                                "无".to_string()
+                            } else {
+                                diag.concurrent_batch_ids.join(", ")
+                            },
+                        ),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                }
+            }
             messages.push(ModelMessage {
                 role: MessageRole::User,
                 content: format!("{clock_anchor}\n\n{}", snap.directive),

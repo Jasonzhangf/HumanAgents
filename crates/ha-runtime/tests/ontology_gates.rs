@@ -1235,3 +1235,113 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_manager_startup_diagnostics_and_repair_authority() {
+    let dir = std::env::temp_dir().join(format!("ha-mgr-diag-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("proj-ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
+    let ws = rt.create_workspace("TestWS", ws_dir.to_str().unwrap());
+    let proj = rt.create_project(&ws.id, "TestProj").unwrap();
+    let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1. Create a completed parent task + an orphaned ReadyForReview child originally created by implicit
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Finished parent".into(),
+                directive: "done".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::task_ops::task_close_op(
+        &rt.store,
+        &parent.snapshot.task_id,
+        &explicit_key,
+        &[ha_types::TaskAuthorityRole::Admin],
+        "succeeded",
+        Some("done"),
+    )
+    .unwrap();
+    let orphan = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Orphan child RFR".into(),
+                directive: "subtask".into(),
+                project_id: Some(proj.id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::task_ops::task_handoff_op(
+        &rt.store,
+        &orphan.snapshot.task_id,
+        &implicit_key,
+        &implicit_key,
+        orphan.snapshot.owner_epoch,
+        ha_types::TaskStage::ReadyForReview,
+        Some("done"),
+        Some("orphan ready_for_review"),
+    )
+    .unwrap();
+
+    // 2. Simulate full server restart (`skip_recovery = false`):
+    //    Explicit manager MUST receive an automatic `[启动诊断]` task and see the anomaly in `scope.status`.
+    let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
+    let scope = rt2.scope_status(&explicit_key, Some(&proj.id));
+    let anomalies = scope["diagnosis"]["anomalies"].as_array().unwrap();
+    assert!(
+        anomalies.iter().any(|a| a["taskId"] == orphan.snapshot.task_id && a["kind"] == "orphan_ready_for_review"),
+        "scope.status diagnosis must expose orphan_ready_for_review anomaly: {scope}"
+    );
+    let has_startup_diag_task = rt2
+        .list_tasks(Some(&proj.id))
+        .iter()
+        .any(|t| t.snapshot.title.starts_with("[启动诊断]") && t.snapshot.agent_key.as_deref() == Some(explicit_key.as_str()));
+    assert!(has_startup_diag_task, "restart must wake project explicit manager with a [启动诊断] task");
+
+    // 3. Explicit manager MUST have full repair authority to close an implicit-created orphan task in its project
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(orphan.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("Manager startup diagnosis closed orphan".into()));
+    let close_res = rt2
+        .handle_kernel_tool(
+            &orphan.snapshot.task_id,
+            &rt2.get_task(&orphan.snapshot.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-mgr-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_res.ok, "project explicit manager must be authorized to repair/close tasks in its scope: {}", close_res.output);
+    assert_eq!(
+        rt2.get_task(&orphan.snapshot.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
