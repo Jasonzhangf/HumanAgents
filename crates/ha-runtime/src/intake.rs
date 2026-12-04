@@ -117,8 +117,6 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let target_explicit =
             ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Explicit);
-        let target_implicit =
-            ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Implicit);
         let proj_cwd = self.find_project_cwd(project_id);
         let caller_label = ha_types::display_name_for_agent_key(eff_agent);
         self.append_chat(
@@ -128,14 +126,16 @@ impl KernelRuntime {
             None,
             &images,
         );
+        // Strictly obey the cross-project encapsulation boundary: land on `<project>:explicit`,
+        // keeping `eff_agent` as `creator_id` so `<project>:explicit` dispatches internally and reports back.
         let created = self.create_task(
             TaskCreateInput {
                 title: directive.chars().take(60).collect(),
                 directive: directive.to_string(),
                 project_id: Some(project_id.to_string()),
-                creator_id: Some(target_explicit.clone()),
-                initial_owner: Some(target_implicit.clone()),
-                agent_key: Some(target_implicit),
+                creator_id: Some(eff_agent.to_string()),
+                initial_owner: Some(target_explicit.clone()),
+                agent_key: Some(target_explicit.clone()),
                 workspace_cwd: proj_cwd,
                 provider_id,
                 images,
@@ -146,7 +146,7 @@ impl KernelRuntime {
         self.append_chat(
             "system",
             &format!(
-                "已路由至项目「{project_id}」的显式 Agent（{target_explicit}）→ 已转交隐式执行任务 {}",
+                "已路由至项目「{project_id}」的显式 Agent（{target_explicit}），任务 {} 由对方显式 Agent 自行拆解派发",
                 created.snapshot.task_id
             ),
             Some(eff_agent),

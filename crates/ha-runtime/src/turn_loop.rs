@@ -149,6 +149,31 @@ impl KernelRuntime {
                     tool_call_id: None,
                 });
             }
+            let unread_inbox = self.read_agent_inbox_unread(&holder, false);
+            if !unread_inbox.is_empty() {
+                let inbox_lines: Vec<String> = unread_inbox
+                    .iter()
+                    .take(12)
+                    .map(|e| {
+                        let d = e.get("data").unwrap_or(e);
+                        let from = d.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
+                        let subj = d.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+                        let body = d.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                        format!("- [来自 {from} · {subj}] {}", body.chars().take(300).collect::<String>())
+                    })
+                    .collect();
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
+                        unread_inbox.len(),
+                        inbox_lines.join("\n")
+                    ),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
             messages.push(ModelMessage {
                 role: MessageRole::User,
                 content: format!("{clock_anchor}\n\n{}", snap.directive),

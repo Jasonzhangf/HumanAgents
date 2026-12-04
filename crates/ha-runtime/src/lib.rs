@@ -219,9 +219,21 @@ impl KernelRuntime {
             {
                 self.state
                     .write()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .patrol_woken_parents
                     .insert(tid.clone(), last_sig.to_string());
+            }
+            if let Some(rev_sig) = entries
+                .iter()
+                .rev()
+                .find(|e| e.kind == "task.review_wakeup")
+                .and_then(|e| e.data.get("signature").and_then(|v| v.as_str()))
+            {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .patrol_woken_parents
+                    .insert(rev_sig.to_string(), "woken".to_string());
             }
             let was_interrupted = !skip_recovery
                 && !snap.archived
@@ -582,7 +594,7 @@ impl KernelRuntime {
         Ok(())
     }
 
-    pub async fn stop_task(&self, task_id: &str, reason: &str) -> Result<ProjectedTask, KernelError> {
+    pub async fn stop_task(self: &Arc<Self>, task_id: &str, reason: &str) -> Result<ProjectedTask, KernelError> {
         let (tx_opt, done_opt) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if !st.tasks.contains_key(task_id) {
@@ -625,6 +637,11 @@ impl KernelRuntime {
             self.state.write().unwrap().tasks.insert(task_id.to_string(), rebuilt);
         }
         self.broadcast_update("task.stopped", json!({ "taskId": task_id, "reason": reason }));
+        if reason != "steered" {
+            self.notify_dag_reevaluation(task_id, "task_stopped");
+            let _ = self.inspect_task_anomalies();
+            self.drain_queue();
+        }
         Ok(self.get_task(task_id).unwrap())
     }
 
@@ -1161,10 +1178,89 @@ impl KernelRuntime {
             woken_parents.push(parent.task_id);
         }
 
+        // Phase 3: wake CEO / Explicit creator when a top-level task enters ReadyForReview so the
+        // creator ALWAYS reports progress/results to the user and either closes or calls ask.user(options).
+        let review_candidates: Vec<(TaskSnapshot, String, String)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && t.status == TaskStatus::ReadyForReview
+                        && t.parent_task_id.is_none()
+                        && !st.active.contains(&t.task_id)
+                        && !st.queue.iter().any(|q| q == &t.task_id)
+                })
+                .filter_map(|t| {
+                    let owner = t.current_owner.as_deref()?;
+                    if !matches!(
+                        ConsoleAgentRole::from_agent_key(owner),
+                        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                    ) {
+                        return None;
+                    }
+                    if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&t.updated_at) {
+                        if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds() > 86_400 {
+                            return None;
+                        }
+                    }
+                    let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
+                    if st.patrol_woken_parents.get(&sig).is_some() {
+                        return None;
+                    }
+                    Some((t.clone(), owner.to_string(), sig))
+                })
+                .collect()
+        };
+
+        let mut woken_reviewers: Vec<String> = Vec::new();
+        for (task, owner, sig) in review_candidates {
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.patrol_woken_parents.insert(sig.clone(), "woken".into());
+            }
+            let last_summary = task
+                .checkpoint
+                .as_ref()
+                .map(|c| c.summary.as_str())
+                .unwrap_or("子执行已交回结果");
+            let review_directive = format!(
+                "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
+                task.title, task.task_id, owner, last_summary, task.task_id
+            );
+            let mut wm = BTreeMap::new();
+            wm.insert("signature".into(), Value::String(sig));
+            wm.insert("owner".into(), Value::String(owner.clone()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&task.task_id), "task.review_wakeup", wm);
+            let mut upd = BTreeMap::new();
+            upd.insert("directive".into(), Value::String(review_directive.clone()));
+            upd.insert("progressNote".into(), Value::String("已唤醒发起人向用户汇报并验收收口".into()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&task.task_id), "task.updated", upd);
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(task.task_id.clone(), rebuilt);
+            }
+            self.broadcast_update(
+                "task.review_wakeup",
+                json!({ "taskId": task.task_id, "owner": owner }),
+            );
+            let _ = self.enqueue(&task.task_id);
+            woken_reviewers.push(task.task_id);
+        }
+
         json!({
             "ok": true,
             "anomalyIds": anomaly_ids,
             "wokenParents": woken_parents,
+            "wokenReviewers": woken_reviewers,
         })
     }
 

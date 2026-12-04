@@ -100,10 +100,22 @@ impl KernelRuntime {
         reason: &str,
         requested_by: &str,
     ) -> Result<ProjectedTask, KernelError> {
+        self.escalate_task_blocked_with_options(task_id, kind, reason, &[], requested_by)
+    }
+
+    /// Escalate a blocked or waiting task with optional clickable user-choice options (for `ask.user`).
+    pub fn escalate_task_blocked_with_options(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+    ) -> Result<ProjectedTask, KernelError> {
         let snap = self
             .state
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .tasks
             .get(task_id)
             .cloned()
@@ -127,7 +139,19 @@ impl KernelRuntime {
         let mut m = BTreeMap::new();
         m.insert("reason".into(), Value::String(reason.to_string()));
         m.insert("question".into(), Value::String(reason.to_string()));
+        m.insert("askedBy".into(), Value::String(requested_by.to_string()));
         m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
+        if !options.is_empty() {
+            let opt_vals: Vec<Value> = options
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| json!({ "label": s }))
+                .collect();
+            if !opt_vals.is_empty() {
+                m.insert("options".into(), Value::Array(opt_vals));
+            }
+        }
         if let Ok(v) = serde_json::to_value(&approval) {
             m.insert("approval".into(), v);
         }
@@ -140,7 +164,7 @@ impl KernelRuntime {
             .append(&self.store.journal_path(task_id), event_kind, m)?;
 
         let tx_opt = {
-            let mut st = self.state.write().unwrap();
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.remove(task_id);
             st.queue.retain(|id| id != task_id);
             st.abort_txs.remove(task_id)
@@ -152,20 +176,25 @@ impl KernelRuntime {
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.state
                 .write()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .tasks
                 .insert(task_id.to_string(), rebuilt);
         }
 
+        let opts_suffix = if !options.is_empty() {
+            format!("\n可选操作：{}", options.join(" / "))
+        } else {
+            String::new()
+        };
         let notice = match kind {
             ApprovalKind::Permission => {
-                format!("任务「{}」({task_id}) 权限受阻待审批：{reason}", snap.title)
+                format!("任务「{}」({task_id}) 权限受阻待审批：{reason}{opts_suffix}", snap.title)
             }
             ApprovalKind::Feedback => {
-                format!("任务「{}」({task_id}) 等待补充反馈：{reason}", snap.title)
+                format!("任务「{}」({task_id}) 等待你确认/验收：{reason}{opts_suffix}", snap.title)
             }
         };
-        self.append_chat("system", &notice, Some(&origin_initiator), Some(task_id), &[]);
+        self.append_chat("assistant", &notice, Some(&origin_initiator), Some(task_id), &[]);
         self.broadcast_update(
             "task.escalation",
             json!({

@@ -571,6 +571,22 @@ pub struct TicketRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskOption {
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAsk {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<AskOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalKind {
     Permission,
@@ -679,6 +695,8 @@ pub struct TaskSnapshot {
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_ask: Option<PendingAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_approval: Option<PendingApproval>,
     #[serde(default)]

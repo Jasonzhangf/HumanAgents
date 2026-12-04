@@ -775,3 +775,195 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
+    let dir = std::env::temp_dir().join(format!("ha-review-ask-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // 1. Top-level task returns to gp-mvp:ceo (ReadyForReview) -> inspect_task_anomalies wakes CEO once
+    let top = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Top CEO goal".into(),
+                directive: "Audit and deliver".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("All subtasks finished".into()));
+    end_args.insert("userSummary".into(), serde_json::Value::String("All subtasks finished".into()));
+    let end_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &top.snapshot,
+            "gp-mvp:implicit",
+            &ha_types::ToolCall {
+                call_id: "c-end".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(end_res.ok);
+    assert_eq!(rt.get_task(&top.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::ReadyForReview);
+
+    let report = rt.inspect_task_anomalies();
+    let woken_rev = report["wokenReviewers"].as_array().unwrap();
+    assert!(woken_rev.iter().any(|v| v.as_str() == Some(top.snapshot.task_id.as_str())));
+    let report2 = rt.inspect_task_anomalies();
+    assert!(report2["wokenReviewers"].as_array().unwrap().is_empty(), "review wakeup must be idempotent");
+
+    // 2. ask.user with structured options populates pendingAsk.options for clickable UI chips
+    let mut ask_args = std::collections::BTreeMap::new();
+    ask_args.insert("question".into(), serde_json::Value::String("请确认是否验收通过？".into()));
+    ask_args.insert(
+        "options".into(),
+        serde_json::json!(["确认验收并关闭", "需要补充修改"]),
+    );
+    let ask_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-ask".into(),
+                name: "ask.user".into(),
+                arguments: ask_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(ask_res.ok);
+    let waiting_snap = rt.get_task(&top.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
+    let pa = waiting_snap.pending_ask.as_ref().expect("pending_ask must be populated");
+    assert_eq!(pa.options.len(), 2);
+    assert_eq!(pa.options[0].label, "确认验收并关闭");
+
+    // 3. task.update & task.resume are wired and succeed
+    let mut upd_args = std::collections::BTreeMap::new();
+    upd_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    upd_args.insert("progressNote".into(), serde_json::Value::String("note updated".into()));
+    let upd_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &waiting_snap,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-upd".into(),
+                name: "task.update".into(),
+                arguments: upd_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(upd_res.ok);
+
+    let mut res_args = std::collections::BTreeMap::new();
+    res_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    let res_out = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &waiting_snap,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-res".into(),
+                name: "task.resume".into(),
+                arguments: res_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res_out.ok);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
+    let dir = std::env::temp_dir().join(format!("ha-storm-dag-wait-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
+
+    // 1. 3-strike restart-storm cap: 3 prior startup_self_check entries -> 4th restart blocks task
+    let storm_t = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Storm task".into(),
+                directive: "keep crashing".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.store.append(&rt.store.journal_path(&storm_t.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
+    for _ in 0..3 {
+        let _ = rt.store.append(
+            &rt.store.journal_path(&storm_t.snapshot.task_id),
+            "task.startup_self_check",
+            std::collections::BTreeMap::new(),
+        );
+    }
+    let rt2 = ha_runtime::KernelRuntime::new(cfg.clone(), false);
+    let after_storm = rt2.get_task(&storm_t.snapshot.task_id).unwrap();
+    assert_eq!(after_storm.snapshot.status, ha_types::TaskStatus::Waiting, "3-strike storm cap must escalate to Waiting/Blocked");
+
+    // 2. Scoped Waiting reply: Waiting task in proj-a is NOT hijacked by chat in proj-b
+    let ws_a = rt2.create_workspace("ws-a", dir.to_str().unwrap());
+    let ws_b = rt2.create_workspace("ws-b", dir.to_str().unwrap());
+    let proj_a = ws_a.projects[0].id.clone();
+    let proj_b = ws_b.projects[0].id.clone();
+    let wait_a = rt2
+        .create_task(
+            TaskCreateInput {
+                title: "Wait in A".into(),
+                directive: "need input".into(),
+                project_id: Some(proj_a.clone()),
+                agent_key: Some(format!("{proj_a}:explicit")),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt2.escalate_task_blocked(
+        &wait_a.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "confirm A?",
+        &format!("{proj_a}:explicit"),
+    );
+    let chat_b = rt2
+        .receive_chat("hello B?", Some(&format!("{proj_b}:explicit")), None, vec![])
+        .await
+        .unwrap();
+    assert_eq!(chat_b["decision"]["kind"].as_str(), Some("answer"));
+    assert_eq!(
+        rt2.get_task(&wait_a.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting,
+        "Project B chat must not hijack Project A Waiting task"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

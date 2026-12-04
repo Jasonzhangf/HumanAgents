@@ -256,6 +256,7 @@ impl JsonlStore {
         let mut workspace_cwd: Option<String> = None;
         let mut error: Option<TaskErrorInfo> = None;
         let mut waiting_question: Option<String> = None;
+        let mut pending_ask: Option<ha_types::PendingAsk> = None;
         let mut pending_approval: Option<ha_types::PendingApproval> = None;
         let mut archived = false;
         let mut plan_steps: Vec<ha_types::PlanStep> = Vec::new();
@@ -367,11 +368,13 @@ impl JsonlStore {
                         Some(TaskStage::ReadyForReview) => {
                             status = TaskStatus::ReadyForReview;
                             waiting_question = None;
+                            pending_ask = None;
                         }
                         Some(TaskStage::BlockedEscalated) => status = TaskStatus::Blocked,
                         Some(TaskStage::WaitingUser) => status = TaskStatus::Waiting,
                         Some(TaskStage::Executing | TaskStage::Dispatching) => {
                             waiting_question = None;
+                            pending_ask = None;
                             if matches!(
                                 status,
                                 TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Succeeded | TaskStatus::Waiting | TaskStatus::Blocked
@@ -415,6 +418,7 @@ impl JsonlStore {
                     stage = Some(TaskStage::Executing);
                     error = None;
                     waiting_question = None;
+                    pending_ask = None;
                     pending_approval = None;
                 }
                 "model.text" => {
@@ -444,7 +448,35 @@ impl JsonlStore {
                 "task.waiting" => {
                     status = TaskStatus::Waiting;
                     stage = Some(TaskStage::WaitingUser);
-                    waiting_question = str_field(d, "question");
+                    let q_text = str_field(d, "question").unwrap_or_default();
+                    waiting_question = if q_text.is_empty() { None } else { Some(q_text.clone()) };
+                    let opts: Vec<ha_types::AskOption> = d
+                        .get("options")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    if let Some(s) = item.as_str() {
+                                        let trimmed = s.trim();
+                                        if !trimmed.is_empty() {
+                                            return Some(ha_types::AskOption { label: trimmed.to_string() });
+                                        }
+                                    } else if let Some(s) = item.get("label").and_then(|v| v.as_str()) {
+                                        let trimmed = s.trim();
+                                        if !trimmed.is_empty() {
+                                            return Some(ha_types::AskOption { label: trimmed.to_string() });
+                                        }
+                                    }
+                                    None
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    pending_ask = Some(ha_types::PendingAsk {
+                        question: q_text,
+                        options: opts,
+                        asked_by: str_field(d, "askedBy").or_else(|| str_field(d, "proxyAgent")),
+                    });
                     if let Some(ap_val) = d.get("approval") {
                         if let Ok(ap) = serde_json::from_value::<ha_types::PendingApproval>(ap_val.clone()) {
                             pending_approval = Some(ap);
@@ -456,6 +488,7 @@ impl JsonlStore {
                 }
                 "task.approval_resolved" => {
                     waiting_question = None;
+                    pending_ask = None;
                     pending_approval = None;
                     let dec = str_field(d, "decision").unwrap_or_default();
                     if dec == "rejected" || dec == "reject" {
@@ -490,7 +523,11 @@ impl JsonlStore {
                 }
                 "task.input" => {
                     waiting_question = None;
+                    pending_ask = None;
                     pending_approval = None;
+                    if let Some(txt) = str_field(d, "text").filter(|s| !s.trim().is_empty()) {
+                        directive = txt;
+                    }
                     if current_owner.as_deref() == Some("user") {
                         current_owner = agent_key.clone().or_else(|| proxy_agent.clone()).or_else(|| creator_id.clone());
                         proxy_agent = None;
@@ -624,6 +661,7 @@ impl JsonlStore {
                     proxy_agent = None;
                     active_lease = None;
                     waiting_question = None;
+                    pending_ask = None;
                 }
                 _ => {}
             }
@@ -667,6 +705,7 @@ impl JsonlStore {
             failed_attempts,
             error,
             waiting_question,
+            pending_ask,
             pending_approval,
             archived,
             plan_steps,

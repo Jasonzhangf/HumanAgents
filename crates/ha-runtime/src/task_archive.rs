@@ -172,7 +172,7 @@ impl KernelRuntime {
     }
 
     pub fn close_task_by_actor(
-        &self,
+        self: &std::sync::Arc<Self>,
         task_id: &str,
         actor: &str,
         note: Option<&str>,
@@ -185,12 +185,20 @@ impl KernelRuntime {
             "succeeded",
             note,
         )?;
-        self.state
-            .write()
-            .unwrap()
-            .tasks
-            .insert(task_id.to_string(), closed);
+        let abort_tx = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.tasks.insert(task_id.to_string(), closed);
+            st.queue.retain(|id| id != task_id);
+            st.active.remove(task_id);
+            st.abort_txs.remove(task_id)
+        };
+        if let Some(tx) = abort_tx {
+            let _ = tx.send(true);
+        }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "closed": true }));
+        self.notify_dag_reevaluation(task_id, "task_closed");
+        let _ = self.inspect_task_anomalies();
+        self.drain_queue();
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }

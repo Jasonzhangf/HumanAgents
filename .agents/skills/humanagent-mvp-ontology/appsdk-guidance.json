@@ -62,6 +62,36 @@
       "severity": "forbidden",
       "description": "Active turn context = committed Checkpoints + current incomplete full Turn (tool-call history); on turn completion, converge to Checkpoint + user timeline input.",
       "ontology_clause": "clause-turn-context-checkpoint-plus-live-turn"
+    },
+    {
+      "rule_id": "onto-cross-project-explicit-boundary-20261204",
+      "severity": "forbidden",
+      "description": "External addressability and management granularity stops strictly at <project>:explicit (and gp-mvp:ceo); external callers must never access, dispatch to, message, or file tickets directly to another project's :implicit agent.",
+      "ontology_clause": "clause-cross-project-explicit-boundary"
+    },
+    {
+      "rule_id": "onto-bidirectional-handoff-and-review-wakeup-20261204",
+      "severity": "forbidden",
+      "description": "Every task completion/failure returns current_owner to creator_id; completed child waves wake their parent, and top-level ReadyForReview tasks wake their CEO/Explicit creator to report to the user and either close or call ask.user(question, options).",
+      "ontology_clause": "clause-bidirectional-handoff-and-review-wakeup"
+    },
+    {
+      "rule_id": "onto-startup-recovery-storm-cap-and-patrol-20261204",
+      "severity": "forbidden",
+      "description": "Startup self-check wakes current_owner of interrupted tasks with a 3-strike restart-storm cap (-> Blocked); agent-controlled patrol subscriptions persist across restarts; runtime.lock prevents dual-instance journal corruption.",
+      "ontology_clause": "clause-startup-recovery-storm-cap-and-patrol"
+    },
+    {
+      "rule_id": "onto-structured-cross-project-ticket-20261204",
+      "severity": "forbidden",
+      "description": "Cross-project tickets persist as structured TicketRecord entries targeting <project>:explicit, decouple parent_task_id across projects, and wake the originating task with updated directive upon ticket.resolve or ticket.reject.",
+      "ontology_clause": "clause-structured-cross-project-ticket"
+    },
+    {
+      "rule_id": "onto-dag-failure-block-and-scoped-waiting-20261204",
+      "severity": "forbidden",
+      "description": "Normalize writeScope by workspace_cwd, auto-block queued downstream tasks when upstream deps fail/stop, scope implicit Waiting replies to the current agent/project, and trigger permission escalation only on structured permission_blocked errors.",
+      "ontology_clause": "clause-dag-failure-block-and-scoped-waiting"
     }
   ],
   "workflows": [],

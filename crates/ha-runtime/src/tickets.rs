@@ -145,7 +145,9 @@ impl KernelRuntime {
                     title: format!("Ticket [{ticket_id}] {title}"),
                     directive: triage_directive,
                     project_id: Some(target_proj.to_string()),
-                    parent_task_id: from_task_id.map(ToString::to_string),
+                    // Do NOT bind cross-project `parent_task_id` to originator's task;
+                    // cross-project tickets wake the originator strictly on ticket.resolve / ticket.reject.
+                    parent_task_id: None,
                     creator_id: Some(from_agent_key.to_string()),
                     initial_owner: Some(target_explicit.clone()),
                     agent_key: Some(target_explicit),
@@ -278,6 +280,13 @@ impl KernelRuntime {
                 let _ = self
                     .store
                     .append(&self.store.journal_path(origin_tid), "task.input", inp);
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(origin_tid) {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .insert(origin_tid.clone(), rebuilt);
+                }
                 let _ = self.enqueue(origin_tid);
             }
         }

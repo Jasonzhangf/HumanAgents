@@ -296,6 +296,75 @@ impl KernelRuntime {
                     Err(e) => Some(err(e.to_string())),
                 }
             }
+            "task.resume" => {
+                let tid = call
+                    .arguments
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(task_id);
+                let new_dir = call
+                    .arguments
+                    .get("directive")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(existing) = self.get_task(tid) else {
+                    return Some(err(format!("unknown task: {tid}")));
+                };
+                if let Some(d) = new_dir {
+                    let mut upd = std::collections::BTreeMap::new();
+                    upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
+                    upd.insert("stage".into(), serde_json::Value::String("executing".into()));
+                    if let Err(e) = self.store.append(&self.store.journal_path(tid), "task.updated", upd) {
+                        return Some(err(format!("task.resume 更新指令失败：{e}")));
+                    }
+                    if let Some(r) = self.store.rebuild_task_snapshot(tid) {
+                        self.state
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .tasks
+                            .insert(tid.to_string(), r);
+                    }
+                }
+                match self.enqueue(tid) {
+                    Ok(()) => Some(ok(json!({ "resumed": true, "taskId": tid, "previousStatus": existing.snapshot.status }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "task.update" => {
+                let tid = call
+                    .arguments
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(task_id);
+                if self.get_task(tid).is_none() {
+                    return Some(err(format!("unknown task: {tid}")));
+                }
+                let mut upd = std::collections::BTreeMap::new();
+                if let Some(n) = call.arguments.get("progressNote").and_then(|v| v.as_str()) {
+                    upd.insert("progressNote".into(), serde_json::Value::String(n.to_string()));
+                }
+                if let Some(d) = call.arguments.get("directive").and_then(|v| v.as_str()) {
+                    upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
+                }
+                if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
+                    if s != "closed" {
+                        upd.insert("stage".into(), serde_json::Value::String(s.to_string()));
+                    }
+                }
+                if let Err(e) = self.store.append(&self.store.journal_path(tid), "task.updated", upd) {
+                    return Some(err(e.to_string()));
+                }
+                if let Some(r) = self.store.rebuild_task_snapshot(tid) {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .insert(tid.to_string(), r);
+                }
+                self.broadcast_update("task.updated", json!({ "taskId": tid }));
+                Some(ok(json!({ "updated": true, "taskId": tid }).to_string()))
+            }
             "task.close" => {
                 let tid = call
                     .arguments
@@ -684,14 +753,32 @@ impl KernelRuntime {
                     .arguments
                     .get("question")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("请补充信息");
-                let _ = self.escalate_task_blocked(
+                    .unwrap_or("请确认或补充信息");
+                let options: Vec<String> = call
+                    .arguments
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                item.as_str()
+                                    .or_else(|| item.get("label").and_then(|v| v.as_str()))
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match self.escalate_task_blocked_with_options(
                     task_id,
                     ha_types::ApprovalKind::Feedback,
                     q,
+                    &options,
                     holder,
-                );
-                Some(ok(json!({ "waiting": true, "question": q }).to_string()))
+                ) {
+                    Ok(_) => Some(ok(json!({ "waiting": true, "question": q, "options": options }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
             }
             "turn.end" => {
                 let outcome = call

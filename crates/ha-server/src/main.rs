@@ -10,6 +10,49 @@ fn read_arg(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+struct RuntimeLockGuard {
+    path: PathBuf,
+}
+
+impl Drop for RuntimeLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_runtime_lock(data_root: &std::path::Path) -> Result<RuntimeLockGuard, String> {
+    let _ = std::fs::create_dir_all(data_root);
+    let lock_path = data_root.join("runtime.lock");
+    if lock_path.exists() {
+        if let Ok(raw) = std::fs::read_to_string(&lock_path) {
+            if let Some(pid) = raw.trim().parse::<u32>().ok() {
+                let alive = std::process::Command::new("kill")
+                    .args(["-0", &pid.to_string()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if alive && pid != std::process::id() {
+                    return Err(format!(
+                        "Another humanagent-rs instance (PID {pid}) already holds {}",
+                        lock_path.display()
+                    ));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&lock_path);
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to create {}: {e}", lock_path.display()))?;
+    use std::io::Write;
+    let _ = writeln!(f, "{}", std::process::id());
+    Ok(RuntimeLockGuard { path: lock_path })
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +77,14 @@ async fn main() {
         println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
         return;
     }
+
+    let _runtime_lock = match acquire_runtime_lock(&cfg.data_root) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("Fatal: {e}");
+            std::process::exit(1);
+        }
+    };
 
     let ui_root = read_arg(&args, "--ui-root")
         .or_else(|| std::env::var("HUMANAGENT_UI_ROOT").ok())

@@ -444,9 +444,30 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string" } }, "required": ["taskId"] }),
         },
         ToolDefinition {
+            name: "task.resume".into(),
+            description: "Resume a stopped, blocked, or interrupted task (optionally supplying updated guidance in directive).".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "directive": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
+            name: "task.update".into(),
+            description: "Update a task's progressNote, directive, or non-terminal stage.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "progressNote": { "type": "string" }, "directive": { "type": "string" }, "stage": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
             name: "ask.user".into(),
-            description: "Ask the user a clarifying question (Explicit/CEO only).".into(),
-            parameters: json!({ "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"] }),
+            description: "Ask the user a clarifying, confirmation, or acceptance question with clear clickable options (Explicit/CEO only).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string" },
+                    "options": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Concise clickable option labels for the user (e.g. ['确认验收并关闭', '需要补充修改'])"
+                    }
+                },
+                "required": ["question"]
+            }),
         },
         ToolDefinition {
             name: "permission.request".into(),
