@@ -229,14 +229,14 @@ impl KernelRuntime {
         }
         for (tid, holder, creator_opt, prev_status, title) in interrupted_notices {
             let notice = format!(
-                "[启动自检状态异常] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前进程已重启处于中断/停止态。请根据当前状态自行决定：调用 task.resume 恢复执行、重新派发或收口。",
-                prev_status
+                "[启动自检·唤醒当前责任人] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
+                prev_status, holder
             );
-            let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：任务中断待决策", &notice);
+            let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：唤醒当前责任人", &notice);
             self.append_chat("system", &notice, Some(&holder), Some(&tid), &[]);
             if let Some(creator) = creator_opt {
                 if creator != holder {
-                    let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：派发任务中断通知", &notice);
+                    let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：已唤醒执行责任人", &notice);
                     self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
                 }
             }
@@ -244,11 +244,14 @@ impl KernelRuntime {
                 "task.state_anomaly",
                 json!({
                     "taskId": tid,
+                    "currentOwner": holder,
                     "previousStatus": format!("{:?}", prev_status),
-                    "currentStatus": "stopped",
-                    "reason": "server_restart_interrupted",
+                    "currentStatus": "queued",
+                    "reason": "server_restart_wake_current_owner",
                 }),
             );
+            // Whoever is `current_owner` of a live unreturned task gets woken on startup!
+            let _ = self.enqueue(&tid);
         }
         if !skip_recovery {
             let _ = self.inspect_task_anomalies();

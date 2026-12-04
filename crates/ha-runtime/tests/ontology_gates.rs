@@ -493,7 +493,7 @@ async fn gate_startup_self_check_notifies_dispatcher_and_patrol_sub_lifecycle() 
             .data
             .get("content")
             .and_then(|v| v.as_str())
-            .map(|s| s.contains("启动自检状态异常") && s.contains(&created.task_id))
+            .map(|s| s.contains("启动自检") && s.contains(&created.task_id))
             .unwrap_or(false)),
         "Dispatcher p1:explicit must be notified on startup self-check"
     );
@@ -594,6 +594,63 @@ async fn gate_parent_task_auto_wakes_and_enqueues_continuation_when_children_fin
     assert!(updated_parent.snapshot.directive.contains("Request chain 9/9 verified"));
     let report2 = rt2.inspect_task_anomalies();
     assert!(report2["wokenParents"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_turn_end_returns_ownership_to_creator_as_ready_for_review() {
+    let dir = std::env::temp_dir().join(format!("ha-handoff-return-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker subtask".into(),
+                directive: "Verify response chain".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(created.snapshot.current_owner.as_deref(), Some("p1:implicit"));
+
+    let mut args = std::collections::BTreeMap::new();
+    args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    args.insert("title".into(), serde_json::Value::String("Response chain verified".into()));
+    args.insert("summary".into(), serde_json::Value::String("All 5 JSON nodes verified".into()));
+    args.insert("userSummary".into(), serde_json::Value::String("All 5 JSON nodes verified".into()));
+    let call = ha_types::ToolCall {
+        call_id: "call-end-1".into(),
+        name: "turn.end".into(),
+        arguments: args,
+    };
+    let res = rt
+        .handle_kernel_tool(
+            &created.snapshot.task_id,
+            &created.snapshot,
+            "p1:implicit",
+            &call,
+            &[],
+        )
+        .await
+        .expect("turn.end must be handled");
+    assert!(res.ok);
+    let after = rt.get_task(&created.snapshot.task_id).unwrap();
+    assert_eq!(
+        after.snapshot.current_owner.as_deref(),
+        Some("p1:explicit"),
+        "turn.end(succeeded) must hand ownership back to creator"
+    );
+    assert_eq!(after.snapshot.stage, Some(TaskStage::ReadyForReview));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

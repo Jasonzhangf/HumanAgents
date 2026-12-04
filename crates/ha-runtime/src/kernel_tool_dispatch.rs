@@ -9,7 +9,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 impl KernelRuntime {
-    pub(crate) async fn handle_kernel_tool(
+    pub async fn handle_kernel_tool(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -633,6 +633,34 @@ impl KernelRuntime {
                         0,
                         self.config.context_window_tokens,
                     );
+                    // Return ownership back to creator (stage -> ReadyForReview) when executor finishes
+                    if outcome == "succeeded" {
+                        if let Some(creator) = snap.creator_id.as_deref() {
+                            if creator != holder {
+                                let cur_epoch = self
+                                    .store
+                                    .rebuild_task_snapshot(task_id)
+                                    .map(|s| s.owner_epoch)
+                                    .unwrap_or(snap.owner_epoch);
+                                if let Ok(handed) = ha_operators::task_ops::task_handoff_op(
+                                    &self.store,
+                                    task_id,
+                                    holder,
+                                    creator,
+                                    cur_epoch,
+                                    TaskStage::ReadyForReview,
+                                    Some("execution_completed_return_to_creator"),
+                                    Some(&user_summary),
+                                ) {
+                                    self.state
+                                        .write()
+                                        .unwrap()
+                                        .tasks
+                                        .insert(task_id.to_string(), handed);
+                                }
+                            }
+                        }
+                    }
                 }
                 if !user_summary.trim().is_empty() {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
@@ -642,8 +670,18 @@ impl KernelRuntime {
                         }
                     }
                 }
+                let returned_to = if !should_rollback && outcome == "succeeded" {
+                    snap.creator_id.as_deref().filter(|c| *c != holder)
+                } else {
+                    None
+                };
                 Some(ok(
-                    json!({ "committed": true, "outcome": outcome }).to_string(),
+                    json!({
+                        "committed": true,
+                        "outcome": outcome,
+                        "returnedToCreator": returned_to,
+                    })
+                    .to_string(),
                 ))
             }
             _ => None,
