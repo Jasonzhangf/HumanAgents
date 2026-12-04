@@ -1108,6 +1108,35 @@ impl KernelRuntime {
                         }) {
                             continue;
                         }
+                        // Strict Single-Runtime Law: CEO, Project Explicit, and Memory agents MUST
+                        // run at most 1 active runtime at a time (FIFO serialized). ONLY Implicit
+                        // orchestration agents (`:implicit`) may run concurrent runtimes.
+                        let eff_holder = snap
+                            .current_owner
+                            .as_deref()
+                            .filter(|o| !o.trim().is_empty() && *o != "user")
+                            .or(snap.agent_key.as_deref())
+                            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                        let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
+                        if !matches!(eff_role, ha_types::ConsoleAgentRole::Implicit) {
+                            let same_agent_busy = st.active.iter().any(|aid| {
+                                st.tasks
+                                    .get(aid)
+                                    .map(|at| {
+                                        let a_holder = at
+                                            .current_owner
+                                            .as_deref()
+                                            .filter(|o| !o.trim().is_empty() && *o != "user")
+                                            .or(at.agent_key.as_deref())
+                                            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                                        a_holder == eff_holder
+                                    })
+                                    .unwrap_or(false)
+                            });
+                            if same_agent_busy {
+                                continue;
+                            }
+                        }
                         if let Some(pid) = snap.project_id.as_deref() {
                             let proj_cfg = st
                                 .project_overrides

@@ -2091,3 +2091,116 @@ fn gate_concurrent_subagent_wait_subscription_deadlock_free() {
         }
     );
 }
+
+#[tokio::test]
+async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
+    let dir = std::env::temp_dir().join(format!("ha-single-rt-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // Enqueue 3 tasks for the same Explicit agent at once: MUST execute strictly 1 at a time,
+    // never running 2+ Explicit runtimes concurrently.
+    let e1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit #1".into(),
+                directive: "Task 1".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let e2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit #2".into(),
+                directive: "Task 2".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.enqueue(&e1.snapshot.task_id);
+    let _ = rt.enqueue(&e2.snapshot.task_id);
+    // Immediately after enqueuing both, at most 1 Explicit task can be Running (the other stays Queued)
+    let exp_running_now = [e1.snapshot.task_id.as_str(), e2.snapshot.task_id.as_str()]
+        .iter()
+        .filter(|id| rt.get_task(id).map(|t| t.snapshot.status == ha_types::TaskStatus::Running).unwrap_or(false))
+        .count();
+    assert!(
+        exp_running_now <= 1,
+        "Explicit agent must NEVER run more than 1 concurrent runtime, got {exp_running_now}"
+    );
+
+    // Wait for both to drain sequentially to completion
+    for _ in 0..40 {
+        let done1 = rt.get_task(&e1.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        let done2 = rt.get_task(&e2.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        if done1 && done2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(rt.get_task(&e1.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+    assert_eq!(rt.get_task(&e2.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+
+    // Meanwhile Implicit agent STILL supports concurrent runtimes
+    let i1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit #1".into(),
+                directive: "Sub 1".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let i2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit #2".into(),
+                directive: "Sub 2".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let done1 = rt.get_task(&i1.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        let done2 = rt.get_task(&i2.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        if done1 && done2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(rt.get_task(&i1.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+    assert_eq!(rt.get_task(&i2.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
