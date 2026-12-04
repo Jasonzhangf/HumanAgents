@@ -518,6 +518,34 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "patrol.status".into(),
+            description: "Inspect active patrol subscriptions and run a framework state-anomaly check.".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDefinition {
+            name: "patrol.subscribe".into(),
+            description: "Actively subscribe to periodic task-state patrol reports for dispatched tasks (remember to call patrol.unsubscribe when done).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "intervalSecs": { "type": "integer", "description": "Check interval in seconds (15..3600, default 120)." },
+                    "taskIds": { "type": "array", "items": { "type": "string" } },
+                    "reason": { "type": "string", "description": "Why this patrol subscription is needed." }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.unsubscribe".into(),
+            description: "Cancel an active periodic patrol subscription once monitored tasks are closed.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "subscriptionId": { "type": "string" }
+                },
+                "required": ["subscriptionId"]
+            }),
+        },
+        ToolDefinition {
             name: "plan.update".into(),
             description: "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed).".into(),
             parameters: json!({

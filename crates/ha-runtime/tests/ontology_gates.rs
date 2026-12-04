@@ -447,3 +447,62 @@ async fn gate_ceo_dispatch_defaults_to_implicit_and_keeps_analysis_tools() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_startup_self_check_notifies_dispatcher_and_patrol_sub_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("ha-selfcheck-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+
+    // Persist an in-flight Running task dispatched by p1:explicit to p1:implicit
+    let store = JsonlStore::new(&dir);
+    let created = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Interrupted worker".into(),
+            directive: "Audit code".into(),
+            project_id: Some("p1".into()),
+            creator_id: Some("p1:explicit".into()),
+            initial_owner: Some("p1:implicit".into()),
+            agent_key: Some("p1:implicit".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let _ = store.append(
+        &store.journal_path(&created.task_id),
+        "task.started",
+        std::collections::BTreeMap::new(),
+    );
+
+    // Boot a fresh runtime with startup self-check enabled (skip_recovery = false)
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    // Journal should record `task.startup_self_check`
+    let entries = store.replay(&store.journal_path(&created.task_id));
+    assert!(
+        entries.iter().any(|e| e.kind == "task.startup_self_check"),
+        "Startup self-check must record task.startup_self_check for interrupted task"
+    );
+    // Both owner and dispatcher must receive state-anomaly notification
+    let disp_chat = rt.read_chat_history(Some("p1:explicit"));
+    assert!(
+        disp_chat.iter().any(|m| m
+            .data
+            .get("content")
+            .and_then(|v| v.as_str())
+            .map(|s| s.contains("启动自检状态异常") && s.contains(&created.task_id))
+            .unwrap_or(false)),
+        "Dispatcher p1:explicit must be notified on startup self-check"
+    );
+
+    // Agent-owned patrol subscription lifecycle (subscribe -> list -> unsubscribe)
+    let sub = rt.subscribe_patrol("p1:explicit", 60, vec![created.task_id.clone()], "monitor worker");
+    assert_eq!(rt.list_patrol_subscriptions().len(), 1);
+    assert!(rt.unsubscribe_patrol(&sub.subscription_id));
+    assert!(rt.list_patrol_subscriptions().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -456,7 +456,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "ticket.create", "ticket.list",
             "session.list", "scope.status", "runtime.close", "runtime.load_session",
             "checkpoint.read", "checkpoint.search", "checkpoint.edit", "checkpoint.prune",
-            "patrol.status", "permission.request", "approval.approve",
+            "patrol.status", "patrol.subscribe", "patrol.unsubscribe", "permission.request", "approval.approve",
             "approval.reject", "approval.escalate", "plan.update", "ask.user", "turn.end",
         ],
         ConsoleAgentRole::Implicit => &[
@@ -465,7 +465,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
             "web.search", "task.create", "task.update", "task.handoff",
             "comm.send", "comm.inbox", "board.read", "ticket.create", "ticket.list",
-            "scope.status", "checkpoint.read",
+            "scope.status", "checkpoint.read", "patrol.status", "patrol.subscribe", "patrol.unsubscribe",
             "permission.request", "plan.update", "turn.end",
         ],
         ConsoleAgentRole::Memory => &[

@@ -96,7 +96,12 @@ export function renderCheckpointTree(t, expandLatestSummary = false) {
 }
 
 export function renderTaskConclusion(t, checkpoints, steps) {
-  const goal = t.title || t.directive || '完成当前任务';
+  const understoodPurpose = [
+    t.checkpoint?.compressed?.purpose,
+    t.checkpoint?.title,
+    t.title,
+  ].find((v) => typeof v === 'string' && v.trim());
+  const goal = understoodPurpose || '完成当前任务';
   const processes = checkpoints
     .map((c) => c.compressed?.process)
     .filter((p) => p && p !== 'rust-execution' && p !== 'rust-fake-provider');

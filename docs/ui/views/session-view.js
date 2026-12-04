@@ -227,13 +227,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const topLevelTasks = focusedTask
     ? visibleTasks
     : visibleTasks.filter((t) => !t.parentTaskId || !visibleIds.has(t.parentTaskId));
-  let latestTaskId = null;
-  let latestTaskTs = -1;
-  for (const tk of topLevelTasks) {
+  const liveTasks = topLevelTasks.filter((t) => isLiveStatus(t.status));
+  const stableTasks = topLevelTasks.filter((t) => !isLiveStatus(t.status));
+  let latestStableTaskId = null;
+  let latestStableTs = -1;
+  for (const tk of stableTasks) {
     const ts = Date.parse(tk.updatedAt || tk.createdAt || '') || 0;
-    if (ts >= latestTaskTs) {
-      latestTaskTs = ts;
-      latestTaskId = tk.taskId;
+    if (ts >= latestStableTs) {
+      latestStableTs = ts;
+      latestStableTaskId = tk.taskId;
     }
   }
   const userMessages = visibleMessages.filter((m) => m.data?.role === 'user');
@@ -271,26 +273,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   }
   const timeline = [
     ...visibleMessages.map((m, idx) => {
-      let sortMs = Date.parse(m.ts || '') || 0;
-      const linkedTask = m.data?.taskId ? taskById.get(m.data.taskId) : null;
-      if (linkedTask) {
-        const createdMs = Date.parse(linkedTask.createdAt || '') || 0;
-        const updatedMs = Date.parse(linkedTask.updatedAt || linkedTask.createdAt || '') || createdMs;
-        if (m.data?.role === 'system' && String(m.data?.content || '').startsWith('已建档任务合同')) {
-          sortMs = Math.min(sortMs, createdMs - 1);
-        } else if (m.data?.role === 'assistant' && m.data?.isTaskConclusion) {
-          sortMs = Math.max(sortMs, updatedMs + 1);
-        }
-      }
+      const sortMs = Date.parse(m.ts || '') || 0;
       return { kind: 'message', sortMs, order: idx, html: renderMessageHtml(m) };
     }),
     ...syntheticCallerItems,
-    ...topLevelTasks.map((t, idx) => ({
+    ...stableTasks.map((t, idx) => ({
       kind: 'task',
-      sortMs: Date.parse(t.createdAt || '') || 0,
+      sortMs: Date.parse(t.updatedAt || t.createdAt || '') || 0,
       order: idx,
       html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
-        expandLatestSummary: Boolean(focusedTask || t.taskId === latestTaskId || isLiveStatus(t.status)),
+        expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
       }),
     })),
   ].sort((a, b) => {
@@ -321,9 +313,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (item.sortMs > 0) lastTimelineMs = item.sortMs;
     timelineParts.push(item.html);
   }
+  const liveZoneHtml = liveTasks.length > 0
+    ? `<section class="live-zone" aria-label="当前执行中">
+        <div class="live-zone-head"><span class="pulse-dot"></span><span>当前执行中 · Live（${liveTasks.length}）</span></div>
+        ${liveTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true })).join('')}
+      </section>`
+    : '';
   const archiveBarHtml = !focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
-        <span class="muted">按时间顺序展示全部会话（稳定区 + Live 区）</span>
+        <span class="muted">按时间顺序增量展示（稳定区在上 · Live 区在下）</span>
         <form class="archive-search-form" data-archive-search-form="session">
           <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
           <button type="submit" class="subtle-btn">搜归档</button>
@@ -331,7 +329,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       </div>
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('');
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml;
   const alreadyPersisted = Boolean(
     state.pendingText && state.messages.some(
       (m) => m.data?.role === 'user'

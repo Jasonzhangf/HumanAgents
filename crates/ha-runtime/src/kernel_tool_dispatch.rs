@@ -32,6 +32,40 @@ impl KernelRuntime {
             semantic: None,
         };
         match call.name.as_str() {
+            "patrol.status" => {
+                let subs = self.list_patrol_subscriptions();
+                let report = self.inspect_task_anomalies();
+                Some(ok(json!({ "subscriptions": subs, "anomalyReport": report }).to_string()))
+            }
+            "patrol.subscribe" => {
+                let interval_secs = call
+                    .arguments
+                    .get("intervalSecs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(120);
+                let task_ids = call
+                    .arguments
+                    .get("taskIds")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+                    .unwrap_or_default();
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("监控派发子任务状态");
+                let sub = self.subscribe_patrol(holder, interval_secs, task_ids, reason);
+                Some(ok(json!(sub).to_string()))
+            }
+            "patrol.unsubscribe" => {
+                let sid = call
+                    .arguments
+                    .get("subscriptionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let removed = self.unsubscribe_patrol(sid);
+                Some(ok(json!({ "ok": removed, "subscriptionId": sid }).to_string()))
+            }
             "scope.status" => {
                 let pid = call
                     .arguments

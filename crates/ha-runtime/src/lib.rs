@@ -11,7 +11,7 @@ use crate::workspace::load_or_init_workspaces;
 use ha_config::KernelRuntimeConfig;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::{
-    task_acquire_lease_op, task_create_op, task_handoff_op, TaskCreateInput,
+    task_create_op, task_handoff_op, TaskCreateInput,
 };
 use ha_store::JsonlStore;
 use ha_types::{
@@ -99,6 +99,18 @@ pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceNode>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolSubscription {
+    pub subscription_id: String,
+    pub subscriber_agent: String,
+    pub interval_secs: u64,
+    pub task_ids: Vec<String>,
+    pub reason: String,
+    pub active: bool,
+    pub created_at: String,
+}
+
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
@@ -107,6 +119,8 @@ pub(crate) struct RuntimeState {
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
+    pub(crate) patrol_woken_parents: HashMap<String, String>,
+    pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
 }
 
 pub struct KernelRuntime {
@@ -136,6 +150,8 @@ impl KernelRuntime {
                 project_overrides: HashMap::new(),
                 workspaces,
                 sandbox_mode,
+                patrol_woken_parents: HashMap::new(),
+                patrol_subscriptions: HashMap::new(),
             }),
             event_tx,
             started_at: Instant::now(),
@@ -155,42 +171,70 @@ impl KernelRuntime {
         let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
     }
 
-    /// Deterministic single-pass startup recovery (never double-recovers).
+    /// Startup self-check: compare persisted task states against live runtime state.
+    /// For any interrupted non-terminal task, record `task.startup_self_check` and notify
+    /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
-        let mut to_enqueue = Vec::new();
+        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
         for tid in task_ids {
-            let Some(mut snap) = self.store.rebuild_task_snapshot(&tid) else {
+            let Some(snap) = self.store.rebuild_task_snapshot(&tid) else {
                 continue;
             };
-            let needs_recovery = !skip_recovery
+            let was_interrupted = !skip_recovery
+                && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
                 && !snap.status.is_terminal()
                 && snap.status != TaskStatus::Waiting
                 && snap.status != TaskStatus::ReadyForReview
                 && (snap.active_lease.is_some()
                     || matches!(snap.status, TaskStatus::Running | TaskStatus::Queued));
-            if needs_recovery {
+            if was_interrupted {
                 let holder = snap
                     .current_owner
                     .clone()
                     .filter(|o| o != "user")
                     .or_else(|| snap.agent_key.clone())
                     .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-                if let Ok(recovered) =
-                    task_acquire_lease_op(&self.store, &tid, &holder, snap.owner_epoch, true)
-                {
-                    snap = recovered;
-                    to_enqueue.push(tid.clone());
-                }
+                let mut sm = BTreeMap::new();
+                sm.insert("previousStatus".into(), Value::String(format!("{:?}", snap.status)));
+                sm.insert("currentStatus".into(), Value::String("Stopped".into()));
+                sm.insert("reason".into(), Value::String("server_restart_interrupted".into()));
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(&tid), "task.startup_self_check", sm);
+                interrupted_notices.push((
+                    tid.clone(),
+                    holder,
+                    snap.creator_id.clone(),
+                    snap.status,
+                    snap.title.clone(),
+                ));
             }
             self.state.write().unwrap().tasks.insert(tid, snap);
         }
-        for tid in to_enqueue {
-            self.state.write().unwrap().queue.push_back(tid);
-        }
-        if !skip_recovery && tokio::runtime::Handle::try_current().is_ok() {
-            self.drain_queue();
+        for (tid, holder, creator_opt, prev_status, title) in interrupted_notices {
+            let notice = format!(
+                "[启动自检状态异常] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前进程已重启处于中断/停止态。请根据当前状态自行决定：调用 task.resume 恢复执行、重新派发或收口。",
+                prev_status
+            );
+            let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：任务中断待决策", &notice);
+            self.append_chat("system", &notice, Some(&holder), Some(&tid), &[]);
+            if let Some(creator) = creator_opt {
+                if creator != holder {
+                    let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：派发任务中断通知", &notice);
+                    self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
+                }
+            }
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({
+                    "taskId": tid,
+                    "previousStatus": format!("{:?}", prev_status),
+                    "currentStatus": "stopped",
+                    "reason": "server_restart_interrupted",
+                }),
+            );
         }
     }
 
@@ -598,9 +642,280 @@ impl KernelRuntime {
             tokio::spawn(async move {
                 rt.run_task(&tid).await;
                 rt.notify_dag_reevaluation(&tid, "task_completed");
+                let _ = rt.inspect_task_anomalies();
                 rt.drain_queue();
             });
         }
+    }
+
+    /// Agent-initiated periodic patrol subscription (active subscribe / active unsubscribe).
+    pub fn subscribe_patrol(
+        self: &Arc<Self>,
+        subscriber_agent: &str,
+        interval_secs: u64,
+        task_ids: Vec<String>,
+        reason: &str,
+    ) -> PatrolSubscription {
+        let clamped_secs = interval_secs.clamp(15, 3600);
+        let sub_id = format!("patrol-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let sub = PatrolSubscription {
+            subscription_id: sub_id.clone(),
+            subscriber_agent: subscriber_agent.to_string(),
+            interval_secs: clamped_secs,
+            task_ids,
+            reason: reason.to_string(),
+            active: true,
+            created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        };
+        self.state
+            .write()
+            .unwrap()
+            .patrol_subscriptions
+            .insert(sub_id.clone(), sub.clone());
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(self);
+            let sid = sub_id.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(clamped_secs));
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    let sub_opt = rt
+                        .state
+                        .read()
+                        .unwrap()
+                        .patrol_subscriptions
+                        .get(&sid)
+                        .filter(|s| s.active)
+                        .cloned();
+                    let Some(active_sub) = sub_opt else {
+                        break;
+                    };
+                    let report = rt.inspect_task_anomalies();
+                    let summary = format!(
+                        "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
+                        active_sub.subscription_id, active_sub.reason, report
+                    );
+                    let _ = rt.send_agent_comm(
+                        "patrol-subscription",
+                        &active_sub.subscriber_agent,
+                        "巡航订阅状态报告",
+                        &summary,
+                    );
+                }
+            });
+        }
+        sub
+    }
+
+    pub fn unsubscribe_patrol(&self, subscription_id: &str) -> bool {
+        if let Some(sub) = self
+            .state
+            .write()
+            .unwrap()
+            .patrol_subscriptions
+            .get_mut(subscription_id)
+        {
+            sub.active = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn list_patrol_subscriptions(&self) -> Vec<PatrolSubscription> {
+        self.state
+            .read()
+            .unwrap()
+            .patrol_subscriptions
+            .values()
+            .filter(|s| s.active)
+            .cloned()
+            .collect()
+    }
+
+    /// Framework state-anomaly & completion inspector:
+    /// 1) Detects tasks whose persisted status is Running/Queued but not in live active/queue
+    ///    and notifies their owner & dispatcher (does NOT blindly auto-mutate without agent awareness).
+    /// 2) Detects parents whose dispatched child wave has all reached terminal state and notifies
+    ///    the dispatcher once per wave so it never dead-waits.
+    pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
+        let mut anomaly_ids: Vec<String> = Vec::new();
+        let mut woken_parents: Vec<String> = Vec::new();
+
+        // Phase 1: detect persisted Running/Queued tasks missing from live active/queue
+        let orphans: Vec<(String, String, Option<String>, String)> = {
+            let st = self.state.read().unwrap();
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
+                        && !st.active.contains(&t.task_id)
+                        && !st.queue.iter().any(|q| q == &t.task_id)
+                })
+                .map(|t| {
+                    let holder = t
+                        .current_owner
+                        .clone()
+                        .filter(|o| o != "user")
+                        .or_else(|| t.agent_key.clone())
+                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    (t.task_id.clone(), holder, t.creator_id.clone(), t.title.clone())
+                })
+                .collect()
+        };
+        for (tid, holder, creator_opt, title) in orphans {
+            let sig = format!("anomaly:{tid}");
+            let already = self
+                .state
+                .read()
+                .unwrap()
+                .patrol_woken_parents
+                .get(&sig)
+                .is_some();
+            if already {
+                continue;
+            }
+            self.state
+                .write()
+                .unwrap()
+                .patrol_woken_parents
+                .insert(sig, "notified".into());
+            let notice = format!(
+                "[任务状态异常通知] 任务「{title}」（{tid}）持久化状态为运行/排队中，但当前不在活跃执行池。请由派发者检查后决定调用 task.resume 恢复或重新派发。"
+            );
+            let _ = self.send_agent_comm("framework-monitor", &holder, "任务状态异常通知", &notice);
+            if let Some(creator) = creator_opt {
+                if creator != holder {
+                    let _ = self.send_agent_comm("framework-monitor", &creator, "派发任务状态异常通知", &notice);
+                    self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
+                }
+            }
+            self.broadcast_update("task.state_anomaly", json!({ "taskId": tid, "reason": "missing_from_live_pool" }));
+            anomaly_ids.push(tid);
+        }
+
+        // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)
+        let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
+            let st = self.state.read().unwrap();
+            let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
+            for t in st.tasks.values() {
+                if t.archived {
+                    continue;
+                }
+                if let Some(pid) = t.parent_task_id.as_ref() {
+                    by_parent.entry(pid.clone()).or_default().push(t.clone());
+                }
+            }
+            let mut out = Vec::new();
+            for (pid, mut kids) in by_parent {
+                let Some(parent) = st.tasks.get(&pid) else {
+                    continue;
+                };
+                if parent.archived || parent.stage == Some(TaskStage::Closed) {
+                    continue;
+                }
+                if st.active.contains(&pid) || st.queue.iter().any(|q| q == &pid) {
+                    continue;
+                }
+                let all_terminal = !kids.is_empty()
+                    && kids.iter().all(|k| {
+                        matches!(
+                            k.status,
+                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Blocked
+                        )
+                    });
+                if !all_terminal {
+                    continue;
+                }
+                let newest_child_ts = kids
+                    .iter()
+                    .map(|k| k.updated_at.as_str())
+                    .max()
+                    .unwrap_or("");
+                if newest_child_ts <= parent.updated_at.as_str() {
+                    continue;
+                }
+                kids.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+                let sig = kids
+                    .iter()
+                    .map(|k| format!("{}:{:?}", k.task_id, k.status))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                if st.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
+                    continue;
+                }
+                out.push((parent.clone(), kids, sig));
+            }
+            out
+        };
+
+        for (parent, kids, sig) in parent_candidates {
+            {
+                let mut st = self.state.write().unwrap();
+                st.patrol_woken_parents.insert(parent.task_id.clone(), sig.clone());
+            }
+            let ok_cnt = kids.iter().filter(|k| k.status == TaskStatus::Succeeded).count();
+            let fail_cnt = kids.len() - ok_cnt;
+            let child_lines: Vec<String> = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(100)
+                        .collect();
+                    format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
+                })
+                .collect();
+            let notice = format!(
+                "[子任务终态唤醒] 父任务「{}」（{}）派发的全部 {} 个子任务已结束（成功 {} / 异常 {}），请核对回执并自主决定继续派发、恢复或收口：\n{}",
+                parent.title,
+                parent.task_id,
+                kids.len(),
+                ok_cnt,
+                fail_cnt,
+                child_lines.join("\n")
+            );
+            let mut wm = BTreeMap::new();
+            wm.insert("signature".into(), Value::String(sig));
+            wm.insert("childCount".into(), Value::from(kids.len() as u64));
+            wm.insert("succeededCount".into(), Value::from(ok_cnt as u64));
+            let _ = self.store.append(
+                &self.store.journal_path(&parent.task_id),
+                "task.patrol_wakeup",
+                wm,
+            );
+            let target_agent = parent
+                .current_owner
+                .clone()
+                .or_else(|| parent.agent_key.clone())
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+            let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务已全部结束·状态通知", &notice);
+            self.append_chat("system", &notice, Some(&target_agent), Some(&parent.task_id), &[]);
+            self.broadcast_update(
+                "patrol.wakeup",
+                json!({
+                    "parentTaskId": parent.task_id,
+                    "targetAgent": target_agent,
+                    "childCount": kids.len(),
+                    "succeededCount": ok_cnt,
+                    "failedCount": fail_cnt,
+                }),
+            );
+            woken_parents.push(parent.task_id);
+        }
+
+        json!({
+            "ok": true,
+            "anomalyIds": anomaly_ids,
+            "wokenParents": woken_parents,
+        })
     }
 
     pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
