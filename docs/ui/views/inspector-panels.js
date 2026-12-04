@@ -1,7 +1,8 @@
 import { apiClient } from '../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
-import { esc } from '../operators/task-tree.js';
+import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
+import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 
 export function parseTraceSemantic(entry) {
@@ -72,6 +73,105 @@ export async function openPanel(kind, taskId, els) {
   }
   const { agent } = findCurrentSelection();
   const targetTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
+
+  if (kind === 'callchain') {
+    panelTitleEl.textContent = '任务调用链（上下游导航）';
+    if (!targetTaskId) {
+      panelContentEl.innerHTML = '<div class="msg system">未选择任务</div>';
+      return;
+    }
+    const pool = new Map();
+    for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) pool.set(item.taskId, item);
+    for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) pool.set(item.taskId, item);
+    if (!pool.has(targetTaskId)) {
+      const fetched = await apiClient.getTask(targetTaskId).catch(() => null);
+      if (fetched?.task) pool.set(fetched.task.taskId, fetched.task);
+    }
+    const cur = pool.get(targetTaskId);
+    if (!cur) {
+      panelContentEl.innerHTML = `<div class="msg system">未找到任务 ${esc(targetTaskId)}</div>`;
+      return;
+    }
+    const ancestors = [];
+    const seenUp = new Set([cur.taskId]);
+    let walk = cur;
+    while (walk?.parentTaskId && pool.has(walk.parentTaskId) && !seenUp.has(walk.parentTaskId)) {
+      const p = pool.get(walk.parentTaskId);
+      ancestors.unshift(p);
+      seenUp.add(p.taskId);
+      walk = p;
+    }
+    const upDeps = (Array.isArray(cur.dependsOn) ? cur.dependsOn : [])
+      .map((id) => pool.get(id))
+      .filter(Boolean);
+    const allList = Array.from(pool.values());
+    const directChildren = (pid) => allList.filter((t) => t.parentTaskId === pid);
+    const downDeps = allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(cur.taskId));
+
+    const renderChainNode = (tk, opts = {}) => {
+      const role = tk.subagentRole || formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
+      const isCurrent = Boolean(opts.isCurrent);
+      const tag = opts.tag || '';
+      const sum = String(tk.checkpoint?.compressed?.summary || tk.checkpoint?.summary || tk.output || tk.directive || '').replace(/\s+/g, ' ').trim();
+      return `<div class="callchain-node${isCurrent ? ' current' : ''}">
+        <div class="callchain-node-head">
+          <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;">
+            ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
+            <span class="board-role-pill">${esc(role)}</span>
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tk.title || tk.taskId)}</strong>
+          </span>
+          ${formatTaskTrackingBadge(tk)}
+        </div>
+        ${sum ? `<div class="muted" style="font-size:11px;margin-top:4px;">${esc(sum.slice(0, 120))}${sum.length > 120 ? '…' : ''}</div>` : ''}
+        <div class="callchain-node-actions">
+          <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位当前任务会话' : '跳转到该节点 →'}</button>
+          ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">以此为中心</button>` : ''}
+        </div>
+      </div>`;
+    };
+
+    const renderDownTree = (pid, depth = 0, seen = new Set([cur.taskId])) => {
+      const kids = directChildren(pid);
+      if (kids.length === 0) return '';
+      return kids.map((k) => {
+        if (seen.has(k.taskId)) return '';
+        const nextSeen = new Set(seen);
+        nextSeen.add(k.taskId);
+        return `<div style="margin-left:${depth * 14}px;">${renderChainNode(k, { tag: '子任务' })}${renderDownTree(k.taskId, depth + 1, nextSeen)}</div>`;
+      }).join('');
+    };
+
+    const rootOriginAgent = (ancestors[0] || cur).creatorId || '';
+    const originCard = rootOriginAgent
+      ? `<div class="callchain-node origin">
+          <div class="callchain-node-head">
+            <span><span class="board-role-pill">发起入口</span> <strong>${esc(formatOwnerLabel(rootOriginAgent))}</strong></span>
+            <button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootOriginAgent)}">跳回发起会话 →</button>
+          </div>
+        </div>`
+      : '';
+    const downTreeHtml = renderDownTree(cur.taskId);
+    panelContentEl.innerHTML = `
+      <div class="callchain-section">
+        <div class="callchain-title">上游调用链（${ancestors.length + (rootOriginAgent ? 1 : 0) + upDeps.length}）</div>
+        ${originCard}
+        ${ancestors.map((a) => renderChainNode(a, { tag: '上级任务' })).join('')}
+        ${upDeps.map((d) => renderChainNode(d, { tag: 'DAG 前置' })).join('')}
+        ${!originCard && ancestors.length === 0 && upDeps.length === 0 ? '<div class="muted" style="font-size:11.5px;">当前节点为顶层入口任务</div>' : ''}
+      </div>
+      <div class="callchain-section">
+        <div class="callchain-title">当前节点</div>
+        ${renderChainNode(cur, { isCurrent: true, tag: '当前' })}
+      </div>
+      <div class="callchain-section">
+        <div class="callchain-title">下游派发与依赖（${directChildren(cur.taskId).length + downDeps.length}）</div>
+        ${downTreeHtml}
+        ${downDeps.map((d) => renderChainNode(d, { tag: 'DAG 下游' })).join('')}
+        ${!downTreeHtml && downDeps.length === 0 ? '<div class="muted" style="font-size:11.5px;">暂无下游子任务或依赖节点</div>' : ''}
+      </div>
+    `;
+    return;
+  }
 
   if (kind === 'trace') {
     panelTitleEl.textContent = '只读观测';

@@ -1075,3 +1075,72 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   width: 10px;
   border-top: 1px solid rgba(148, 163, 184, 0.45);
 }
+
+.timeline-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.timeline-divider::before,
+.timeline-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.timeline-divider > span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  white-space: nowrap;
+}
+.stable-steps-fold {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.stable-steps-fold > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+.callchain-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.callchain-title {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.callchain-node {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.callchain-node.current {
+  border-color: var(--ok);
+  background: rgba(34, 197, 94, 0.08);
+}
+.callchain-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.callchain-node-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}

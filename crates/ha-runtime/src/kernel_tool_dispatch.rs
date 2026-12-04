@@ -570,6 +570,11 @@ impl KernelRuntime {
                 }
                 if !user_summary.trim().is_empty() {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
+                    if let Some(creator) = snap.creator_id.as_deref() {
+                        if creator != holder {
+                            self.append_chat("assistant", &user_summary, Some(creator), Some(task_id), &[]);
+                        }
+                    }
                 }
                 Some(ok(
                     json!({ "committed": true, "outcome": outcome }).to_string(),

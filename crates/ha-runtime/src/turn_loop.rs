@@ -149,6 +149,7 @@ impl KernelRuntime {
             let cache_key = Some(format!("ha-task-{task_id}"));
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
+            let mut turn_tool_trace: Vec<String> = Vec::new();
 
             loop {
                 if *abort_rx.borrow() {
@@ -260,7 +261,23 @@ impl KernelRuntime {
                             tool_call_id: None,
                         });
                         if tool_calls.is_empty() {
-                            let summary: String = text.chars().take(240).collect();
+                            let process_text = if turn_tool_trace.is_empty() {
+                                "直接模型推理并输出结论".to_string()
+                            } else {
+                                format!(
+                                    "执行 {} 次工具调用：{}",
+                                    turn_tool_trace.len(),
+                                    turn_tool_trace.iter().take(10).cloned().collect::<Vec<_>>().join(" → ")
+                                )
+                            };
+                            let final_text = if !text.trim().is_empty() {
+                                text.clone()
+                            } else if !turn_tool_trace.is_empty() {
+                                format!("模型未返回文字结论（{process_text}），请点开执行过程或 Debug 查看原始工具输出。")
+                            } else {
+                                "模型返回空响应（无正文且无工具调用），请检查上游模型状态或重跑任务。".to_string()
+                            };
+                            let summary: String = final_text.chars().take(240).collect();
                             let _ = commit_checkpoint(
                                 &self.store,
                                 task_id,
@@ -271,8 +288,8 @@ impl KernelRuntime {
                                     compressed: Some(CompressedCheckpoint {
                                         summary: summary.clone(),
                                         purpose: Some(snap.title.clone()),
-                                        process: Some("rust-execution".into()),
-                                        result: Some(text.clone()),
+                                        process: Some(process_text),
+                                        result: Some(final_text.clone()),
                                         key_facts: Vec::new(),
                                         artifacts: Vec::new(),
                                         file_changes: turn_file_changes.clone(),
@@ -286,8 +303,11 @@ impl KernelRuntime {
                                 est_tokens,
                                 self.config.context_window_tokens,
                             );
-                            if !text.trim().is_empty() {
-                                self.append_chat("assistant", &text, Some(&holder), Some(task_id), &[]);
+                            self.append_chat("assistant", &final_text, Some(&holder), Some(task_id), &[]);
+                            if let Some(creator) = snap.creator_id.as_deref() {
+                                if creator != holder {
+                                    self.append_chat("assistant", &final_text, Some(creator), Some(task_id), &[]);
+                                }
                             }
                             break;
                         }
@@ -340,6 +360,20 @@ impl KernelRuntime {
                                 }
                                 res
                             };
+
+                            let purpose_hint = call
+                                .arguments
+                                .get("purpose")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| format!(":{}", s.chars().take(28).collect::<String>()))
+                                .unwrap_or_default();
+                            turn_tool_trace.push(format!(
+                                "{}{}({})",
+                                tr.name,
+                                purpose_hint,
+                                if tr.ok { "ok" } else { "失败" }
+                            ));
 
                             let mut rm = BTreeMap::new();
                             rm.insert("callId".into(), Value::String(tr.call_id.clone()));

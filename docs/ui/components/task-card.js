@@ -99,22 +99,29 @@ export function renderTaskConclusion(t, checkpoints, steps) {
   const goal = t.title || t.directive || '完成当前任务';
   const processes = checkpoints
     .map((c) => c.compressed?.process)
-    .filter(Boolean);
+    .filter((p) => p && p !== 'rust-execution' && p !== 'rust-fake-provider');
+  const stepNames = (Array.isArray(steps) ? steps : [])
+    .filter((s) => s.title && s.title !== '发出请求等待响应')
+    .map((s) => (s.status === 'failed' ? `${s.title}(失败)` : s.title));
   const doneText = processes.length > 0
     ? processes.join(' → ')
-    : (steps.filter((s) => s.title !== '发出请求等待响应').map((s) => s.title).slice(0, 4).join('、') || '完成模型推理与状态核验');
-  const rawResult = t.checkpoint?.compressed?.result
-    || t.checkpoint?.compressed?.summary
-    || t.checkpoint?.summary
-    || t.output
-    || t.error?.message
-    || t.semanticStage
-    || '已完成';
+    : (stepNames.length > 0
+      ? `共 ${stepNames.length} 步：${stepNames.slice(0, 6).join(' → ')}${stepNames.length > 6 ? ' …' : ''}`
+      : '已完成模型推理与状态核验');
+  const rawResult = [
+    t.checkpoint?.compressed?.result,
+    t.checkpoint?.compressed?.summary,
+    t.checkpoint?.summary,
+    t.output,
+    t.progressNote,
+    t.error?.message,
+  ].find((v) => typeof v === 'string' && v.trim() && v.trim() !== '已完成')
+    || (stepNames.length > 0 ? `已执行 ${stepNames.length} 个步骤，但模型未返回文字总结（可展开上方执行过程查看详情）` : (t.semanticStage || '已完成'));
   return `
     <div class="task-conclusion">
       <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><span>${esc(goal)}</span></div>
-      <div class="task-conclusion-row"><span class="task-conclusion-label">做了什么</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(doneText)}</div></div>
-      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;">${renderExpandableMd(rawResult, 180)}</div></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">过程</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(doneText)}</div></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;">${renderExpandableMd(rawResult, 220)}</div></div>
     </div>
   `;
 }
@@ -154,6 +161,7 @@ export function renderSubtasksHtml(subtasks) {
       </span>
       <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
         ${formatTaskTrackingBadge(sub)}
+        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(sub.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
         <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
       </span>
@@ -212,12 +220,17 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
     ? t.checkpoints
     : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
-  const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting' || checkpoints.length === 0);
+  const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting');
   const stepsHtml = showLiveSteps
     ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
-    : '';
+    : (steps.length > 0
+      ? `<details class="stable-steps-fold" data-fold-key="steps:${esc(t.taskId)}">
+          <summary>查看执行过程与工具调用（${steps.length} 步）</summary>
+          <div class="task-steps" style="margin-top:6px;">${steps.map((s) => renderStepItem(s)).join('')}</div>
+        </details>`
+      : '');
   const hasCkpts = checkpoints.length > 0;
-  const conclusionHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderTaskConclusion(t, checkpoints, steps) : '';
+  const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
   const editedFilesHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderEditedFilesCard(checkpoints) : '';
   const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t, expandLatestSummary) : '';
   const ownerMetaHtml = t.currentOwner
@@ -272,7 +285,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
-  const canEnterDirect = isLiveTask && state.selectedTaskId !== t.taskId;
+  const canEnterDirect = state.selectedTaskId !== t.taskId;
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
@@ -292,7 +305,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${approvalCardHtml}
       ${waitingHtml}
       <div class="task-actions">
-        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : '查看隐式执行 →'}</button>` : ''}
+        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : (isLiveTask ? '查看隐式执行 →' : '进入任务会话 →')}</button>` : ''}
+        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
         ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}

@@ -716,6 +716,51 @@ export function registerDomEvents(ctx) {
       await refreshAll();
       return;
     }
+    const openCallchainBtn = e.target.closest('button[data-open-callchain-task]');
+    if (openCallchainBtn) {
+      await openPanel('callchain', openCallchainBtn.getAttribute('data-open-callchain-task'));
+      return;
+    }
+    const jumpCallchainTaskBtn = e.target.closest('button[data-jump-callchain-task]');
+    if (jumpCallchainTaskBtn) {
+      const tid = jumpCallchainTaskBtn.getAttribute('data-jump-callchain-task');
+      const tk = state.allTasks.find((x) => x.taskId === tid) || state.tasks.find((x) => x.taskId === tid);
+      pushNavSnapshot();
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      if (tk?.agentKey) state.agentKey = tk.agentKey;
+      if (tk?.projectId) {
+        state.projId = tk.projectId;
+        state.expandedProjIds.add(tk.projectId);
+      }
+      state.selectedTaskId = tid;
+      state.openPillTaskId = null;
+      state.debugLocked = false;
+      closePanel();
+      await refreshAll();
+      return;
+    }
+    const jumpCallchainAgentBtn = e.target.closest('button[data-jump-callchain-agent]');
+    if (jumpCallchainAgentBtn) {
+      const targetKey = jumpCallchainAgentBtn.getAttribute('data-jump-callchain-agent');
+      if (targetKey) {
+        pushNavSnapshot();
+        state.viewMode = 'agent';
+        state.historyScope = null;
+        state.agentKey = targetKey;
+        const pid = targetKey.split(':')[0];
+        if (pid && !pid.startsWith('gp-')) {
+          state.projId = pid;
+          state.expandedProjIds.add(pid);
+        }
+        state.selectedTaskId = null;
+        state.openPillTaskId = null;
+        state.debugLocked = false;
+        closePanel();
+        await refreshAll();
+      }
+      return;
+    }
     const traceBtn = e.target.closest('button[data-trace-task]');
     if (traceBtn) {
       await openPanel('trace', traceBtn.getAttribute('data-trace-task'));

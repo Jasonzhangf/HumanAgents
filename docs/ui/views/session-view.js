@@ -202,19 +202,49 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   );
   const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(s);
   const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
-  const timelineTasks = focusedTask
+  const topLevelTasks = focusedTask
     ? visibleTasks
-    : visibleTasks.filter((t) => isLiveStatus(t.status) && (!t.parentTaskId || !visibleIds.has(t.parentTaskId)));
-  const historyTasks = focusedTask
-    ? []
-    : visibleTasks.filter((t) => !isLiveStatus(t.status) && (!t.parentTaskId || !visibleIds.has(t.parentTaskId)));
-  let latestHistoryTaskId = null;
-  let latestHistoryTs = -1;
-  for (const ht of historyTasks) {
-    const ts = Date.parse(ht.updatedAt || ht.createdAt || '') || 0;
-    if (ts >= latestHistoryTs) {
-      latestHistoryTs = ts;
-      latestHistoryTaskId = ht.taskId;
+    : visibleTasks.filter((t) => !t.parentTaskId || !visibleIds.has(t.parentTaskId));
+  let latestTaskId = null;
+  let latestTaskTs = -1;
+  for (const tk of topLevelTasks) {
+    const ts = Date.parse(tk.updatedAt || tk.createdAt || '') || 0;
+    if (ts >= latestTaskTs) {
+      latestTaskTs = ts;
+      latestTaskId = tk.taskId;
+    }
+  }
+  const userMessages = visibleMessages.filter((m) => m.data?.role === 'user');
+  const syntheticCallerItems = [];
+  for (const t of topLevelTasks) {
+    const directive = String(t.directive || '').trim();
+    if (!directive) continue;
+    const createdMs = Date.parse(t.createdAt || '') || 0;
+    const hasMatchingUserMsg = userMessages.some((m) => {
+      if (m.data?.taskId && m.data.taskId === t.taskId) return true;
+      const mTs = Date.parse(m.ts || '') || 0;
+      const mText = String(m.data?.content || '').trim();
+      return Math.abs(createdMs - mTs) <= 90_000 && (mText.includes(directive.slice(0, 32)) || directive.includes(mText.slice(0, 32)));
+    });
+    if (!hasMatchingUserMsg) {
+      const callerLabel = t.parentTaskId
+        ? `上级任务 ${t.parentTaskId}`
+        : (t.creatorId ? formatOwnerLabel(t.creatorId) : (isImplicitView ? '显式 Agent' : '用户输入'));
+      const upstreamJump = t.parentTaskId
+        ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
+        : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
+      syntheticCallerItems.push({
+        kind: 'message',
+        sortMs: Math.max(0, createdMs - 2),
+        order: -1,
+        html: `<div class="msg user caller-input" data-task-id="${esc(t.taskId)}">
+          <div class="task-meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+            <span>${isImplicitView ? `来自 ${esc(callerLabel)} 的任务输入` : `用户输入 · ${esc(callerLabel)}`}</span>
+            ${upstreamJump}
+          </div>
+          <div class="md-body">${renderMarkdown(directive)}</div>
+        </div>`,
+      });
     }
   }
   const timeline = [
@@ -232,33 +262,54 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       }
       return { kind: 'message', sortMs, order: idx, html: renderMessageHtml(m) };
     }),
-    ...timelineTasks.map((t, idx) => ({
+    ...syntheticCallerItems,
+    ...topLevelTasks.map((t, idx) => ({
       kind: 'task',
       sortMs: Date.parse(t.createdAt || '') || 0,
       order: idx,
-      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: Boolean(focusedTask) }),
+      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
+        expandLatestSummary: Boolean(focusedTask || t.taskId === latestTaskId || isLiveStatus(t.status)),
+      }),
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
     if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
     return a.order - b.order;
   });
-  const historyTierHtml = !focusedTask
-    ? `<section class="history-tier-section">
-        <div class="history-tier-head">
-          <span>历史会话（Session History · ${historyTasks.length}）</span>
-          <form class="archive-search-form" data-archive-search-form="session">
-            <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
-            <button type="submit" class="subtle-btn">搜归档</button>
-          </form>
-        </div>
-        <div class="archive-search-results" data-archive-results="session"></div>
-        ${historyTasks.length > 0
-          ? `<div class="history-tier-list">${historyTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: t.taskId === latestHistoryTaskId })).join('')}</div>`
-          : '<div class="muted" style="font-size:11.5px;">暂无已结束的历史会话</div>'}
-      </section>`
+
+  const formatTimeGapLabel = (prevMs, curMs) => {
+    if (!curMs || curMs <= 0) return '';
+    const d = new Date(curMs);
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (!prevMs || prevMs <= 0) return stamp;
+    const diffMin = Math.round((curMs - prevMs) / 60000);
+    if (diffMin < 10 && new Date(prevMs).toDateString() === d.toDateString()) return '';
+    if (diffMin >= 1440) return `${stamp} · 间隔 ${Math.round(diffMin / 1440)} 天`;
+    if (diffMin >= 60) return `${stamp} · 间隔 ${Math.round(diffMin / 60)} 小时`;
+    return `${stamp} · 间隔 ${Math.max(1, diffMin)} 分钟`;
+  };
+  const timelineParts = [];
+  let lastTimelineMs = 0;
+  for (const item of timeline) {
+    const gapLabel = formatTimeGapLabel(lastTimelineMs, item.sortMs);
+    if (gapLabel) {
+      timelineParts.push(`<div class="timeline-divider"><span>${esc(gapLabel)}</span></div>`);
+    }
+    if (item.sortMs > 0) lastTimelineMs = item.sortMs;
+    timelineParts.push(item.html);
+  }
+  const archiveBarHtml = !focusedTask
+    ? `<div class="history-tier-head" style="margin-bottom:6px;">
+        <span class="muted">按时间顺序展示全部会话（稳定区 + Live 区）</span>
+        <form class="archive-search-form" data-archive-search-form="session">
+          <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
+          <button type="submit" class="subtle-btn">搜归档</button>
+        </form>
+      </div>
+      <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + timeline.map((item) => item.html).join('') + historyTierHtml;
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('');
   const alreadyPersisted = Boolean(
     state.pendingText && state.messages.some(
       (m) => m.data?.role === 'user'

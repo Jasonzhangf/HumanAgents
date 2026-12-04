@@ -388,6 +388,17 @@ impl KernelRuntime {
         let snap = task_create_op(&self.store, input)?;
         let tid = snap.task_id.clone();
         self.state.write().unwrap().tasks.insert(tid.clone(), snap.clone());
+        if let Some(target_key) = snap.agent_key.as_deref() {
+            if ConsoleAgentRole::from_agent_key(target_key) == ConsoleAgentRole::Implicit {
+                let caller_label = snap
+                    .creator_id
+                    .as_deref()
+                    .map(ha_types::display_name_for_agent_key)
+                    .unwrap_or_else(|| "上游调用方".to_string());
+                let incoming = format!("[来自 {caller_label}] {}", snap.directive);
+                self.append_chat("user", &incoming, Some(target_key), Some(&tid), &[]);
+            }
+        }
         self.broadcast_update("task.created", json!({ "taskId": tid }));
         if auto_dispatch {
             self.enqueue(&tid)?;
