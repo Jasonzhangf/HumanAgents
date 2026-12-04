@@ -195,6 +195,7 @@ impl KernelRuntime {
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }
+        self.cascade_close_reviewed_children(task_id, "succeeded");
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "closed": true }));
         self.notify_dag_reevaluation(task_id, "task_closed");
         let _ = self.inspect_task_anomalies();

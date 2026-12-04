@@ -1310,6 +1310,57 @@ impl KernelRuntime {
         None
     }
 
+    pub(crate) fn has_live_children(&self, parent_task_id: &str) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.tasks.values().any(|t| {
+            !t.archived
+                && t.parent_task_id.as_deref() == Some(parent_task_id)
+                && t.stage != Some(TaskStage::Closed)
+                && (st.active.contains(&t.task_id)
+                    || st.queue.iter().any(|q| q == &t.task_id)
+                    || matches!(
+                        t.status,
+                        TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Blocked
+                    ))
+        })
+    }
+
+    pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
+        let child_ids: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.parent_task_id.as_deref() == Some(parent_task_id)
+                        && t.stage != Some(TaskStage::Closed)
+                        && t.status == TaskStatus::ReadyForReview
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        for cid in child_ids {
+            if let Ok(closed) = ha_operators::task_ops::task_close_op(
+                &self.store,
+                &cid,
+                "admin",
+                &[],
+                outcome,
+                Some("父任务已正式关闭，级联收口待验收子任务"),
+            ) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(cid.clone(), closed);
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": cid, "closed": true, "cascadeFromParent": parent_task_id }),
+                );
+            }
+        }
+    }
+
     pub(crate) fn project_exists(&self, project_id: &str) -> bool {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         st.workspaces

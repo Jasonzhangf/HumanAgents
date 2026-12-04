@@ -999,3 +999,148 @@ fn gate_ontology_readonly_intent_and_destructive_safety_guard() {
     assert!(ha_operators::tool_ops::detect_dangerous_shell_command("cargo test --workspace").is_none());
     assert!(ha_operators::tool_ops::detect_dangerous_shell_command("git status -sb").is_none());
 }
+
+#[tokio::test]
+async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
+    let dir = std::env::temp_dir().join(format!("ha-auth-conservation-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // 1. Explicit/CEO holding top-level task with NO live children and NO distinct creator CANNOT silently stop via turn.end
+    let top = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit owned task".into(),
+                directive: "Audit and report".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("Trying to stop without receiver".into()));
+    let rejected = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &top.snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-stop-bad".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rejected.ok, "turn.end with no receiver must be rejected by authority conservation");
+    assert!(rejected.output.contains("执行权守恒"));
+
+    // 2. Child task in ReadyForReview is automatically cascade-closed when parent closes via task.close
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Child ready for review".into(),
+                directive: "Sub-audit".into(),
+                project_id: Some("gp-mvp".into()),
+                parent_task_id: Some(top.snapshot.task_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut c_end = std::collections::BTreeMap::new();
+    c_end.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    c_end.insert("summary".into(), serde_json::Value::String("Child done".into()));
+    let c_res = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            "gp-mvp:implicit",
+            &ha_types::ToolCall {
+                call_id: "c-child-end".into(),
+                name: "turn.end".into(),
+                arguments: c_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(c_res.ok, "child with distinct creator_id must legally return via turn.end");
+    assert_eq!(rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::ReadyForReview);
+
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("All delivered".into()));
+    let closed = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(closed.ok);
+    assert_eq!(rt.get_task(&child.snapshot.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+
+    // 3. Implicit calling permission.request transfers current_owner back to its dispatcher (creator_id)
+    let imp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit needs confirm".into(),
+                directive: "Need confirmation".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut perm_args = std::collections::BTreeMap::new();
+    perm_args.insert("reason".into(), serde_json::Value::String("需要确认是否允许修改文件".into()));
+    let perm_res = rt
+        .handle_kernel_tool(
+            &imp_task.snapshot.task_id,
+            &imp_task.snapshot,
+            "gp-mvp:implicit",
+            &ha_types::ToolCall {
+                call_id: "c-perm".into(),
+                name: "permission.request".into(),
+                arguments: perm_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(perm_res.ok);
+    let blocked_snap = rt.get_task(&imp_task.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(blocked_snap.status, ha_types::TaskStatus::Blocked);
+    assert_eq!(
+        blocked_snap.current_owner.as_deref(),
+        Some("gp-mvp:ceo"),
+        "permission.request from implicit must transfer current_owner back to dispatcher"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

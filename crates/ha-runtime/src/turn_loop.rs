@@ -196,6 +196,7 @@ impl KernelRuntime {
             let mut step_index: usize = 0;
             let mut last_clock_at = std::time::Instant::now();
             let mut empty_nudge_count: u8 = 0;
+            let mut authority_nudge_count: u8 = 0;
             let mut live_compactions: u8 = 0;
             let mut last_failed_tool: Option<String> = None;
             let mut consecutive_tool_failures: u8 = 0;
@@ -463,6 +464,42 @@ impl KernelRuntime {
                                 });
                                 continue;
                             }
+                            let has_distinct_creator = snap
+                                .creator_id
+                                .as_deref()
+                                .map(|c| !c.trim().is_empty() && c != holder)
+                                .unwrap_or(false);
+                            let is_already_closed = self
+                                .get_task(task_id)
+                                .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
+                                .unwrap_or(false);
+                            if !has_distinct_creator && !is_already_closed && !self.has_live_children(task_id) {
+                                if authority_nudge_count < 2 {
+                                    authority_nudge_count += 1;
+                                    messages.push(ModelMessage {
+                                        role: MessageRole::User,
+                                        content: "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。".to_string(),
+                                        images: Vec::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_call_id: None,
+                                    });
+                                    continue;
+                                }
+                                // Escape hatch after 2 nudges: transfer authority cleanly to user with clickable options
+                                let fallback_q = if !text.trim().is_empty() {
+                                    format!("{}\n\n请确认是否验收关闭或指示下一步：", text.trim())
+                                } else {
+                                    "任务已执行完毕但尚未正式收口，请确认下一步：".to_string()
+                                };
+                                let _ = self.escalate_task_blocked_with_options(
+                                    task_id,
+                                    ha_types::ApprovalKind::Feedback,
+                                    &fallback_q,
+                                    &["确认验收并关闭".to_string(), "需要补充修改".to_string()],
+                                    &holder,
+                                );
+                                break;
+                            }
                             let process_text = if turn_tool_trace.is_empty() {
                                 "直接模型推理并输出结论".to_string()
                             } else {
@@ -513,10 +550,11 @@ impl KernelRuntime {
                                 &summary,
                             );
                             self.append_chat("assistant", &final_text, Some(&holder), Some(task_id), &[]);
-                            if let Some(creator) = snap.creator_id.as_deref() {
-                                if creator != holder {
-                                    self.append_chat("assistant", &final_text, Some(creator), Some(task_id), &[]);
-                                }
+                            if let Some(creator) = snap.creator_id.as_deref().filter(|c| !c.trim().is_empty() && *c != holder) {
+                                self.append_chat("assistant", &final_text, Some(creator), Some(task_id), &[]);
+                            } else if ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit {
+                                let exp = ha_types::sibling_agent_key(&holder, ConsoleAgentRole::Explicit);
+                                self.append_chat("assistant", &final_text, Some(&exp), Some(task_id), &[]);
                             }
                             break;
                         }
@@ -607,7 +645,11 @@ impl KernelRuntime {
                                     call,
                                     &turn_file_changes,
                                 ).await {
-                                    if matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request") {
+                                    if kernel_tr.ok
+                                        && (matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request")
+                                            || (call.name == "task.close"
+                                                && call.arguments.get("taskId").and_then(|v| v.as_str()).unwrap_or(task_id) == task_id))
+                                    {
                                         turn_ended = true;
                                     }
                                     kernel_tr

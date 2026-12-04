@@ -393,6 +393,7 @@ impl KernelRuntime {
                         if let Some(tx) = abort_tx {
                             let _ = tx.send(true);
                         }
+                        self.cascade_close_reviewed_children(tid, outcome);
                         self.broadcast_update(
                             "task.updated",
                             json!({ "taskId": tid, "closed": true, "outcome": outcome }),
@@ -815,6 +816,24 @@ impl KernelRuntime {
                     .get("shouldRollback")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                // Execution Authority Conservation Law: before a task is closed, execution authority
+                // must ALWAYS have a live receiver (another agent via handoff/child task, creator_id on return,
+                // or the human user via ask.user/permission.request). An agent holding authority with NO
+                // receiver and NO live children cannot silently stop via turn.end.
+                let has_distinct_creator = snap
+                    .creator_id
+                    .as_deref()
+                    .map(|c| !c.trim().is_empty() && c != holder)
+                    .unwrap_or(false);
+                if !should_rollback
+                    && !has_distinct_creator
+                    && snap.stage != Some(TaskStage::Closed)
+                    && !self.has_live_children(task_id)
+                {
+                    return Some(err(
+                        "执行权守恒拒绝停机：当前任务尚未关闭（stage != closed），且没有任何在途子任务或其他接收方（执行权仍在你手中）。你不能静默停下来，必须选择以下合法出口之一：1) 若仍有执行工作，用 task.create / task.handoff 将执行权移交给隐式 Agent；2) 若需用户确认、验收或授权，用 ask.user(question, options=[...]) 将执行权移交给用户；3) 若目标已全部达成且无需用户确认，用 task.close(taskId, outcome=\"succeeded\", summary=\"...\") 正式关闭任务。".to_string(),
+                    ));
+                }
                 if should_rollback {
                     let mut rb = std::collections::BTreeMap::new();
                     rb.insert(
@@ -905,10 +924,11 @@ impl KernelRuntime {
                 }
                 if !user_summary.trim().is_empty() {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
-                    if let Some(creator) = snap.creator_id.as_deref() {
-                        if creator != holder {
-                            self.append_chat("assistant", &user_summary, Some(creator), Some(task_id), &[]);
-                        }
+                    if let Some(creator) = snap.creator_id.as_deref().filter(|c| !c.trim().is_empty() && *c != holder) {
+                        self.append_chat("assistant", &user_summary, Some(creator), Some(task_id), &[]);
+                    } else if ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::Implicit {
+                        let exp = ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Explicit);
+                        self.append_chat("assistant", &user_summary, Some(&exp), Some(task_id), &[]);
                     }
                 }
                 let returned_to = if !should_rollback {

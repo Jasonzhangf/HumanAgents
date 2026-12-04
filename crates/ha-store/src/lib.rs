@@ -443,6 +443,11 @@ impl JsonlStore {
                         }
                     }
                     proxy_agent = str_field(d, "proxyAgent").or_else(|| creator_id.clone());
+                    if let Some(ref pa) = proxy_agent {
+                        if !pa.trim().is_empty() {
+                            current_owner = Some(pa.clone());
+                        }
+                    }
                     active_lease = None;
                 }
                 "task.waiting" => {

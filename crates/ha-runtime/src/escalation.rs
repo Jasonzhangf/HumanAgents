@@ -195,6 +195,14 @@ impl KernelRuntime {
             }
         };
         self.append_chat("assistant", &notice, Some(&origin_initiator), Some(task_id), &[]);
+        if kind == ApprovalKind::Permission && current_approver != "human" {
+            let _ = self.send_agent_comm(
+                requested_by,
+                &current_approver,
+                "任务受阻交回待确认",
+                &notice,
+            );
+        }
         self.broadcast_update(
             "task.escalation",
             json!({
