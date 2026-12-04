@@ -523,15 +523,26 @@ impl KernelRuntime {
 
 pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
     let agents = if is_global {
-        vec![AgentNode {
-            key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Ceo),
-            role: "ceo".into(),
-            name: "CEO".into(),
-            live: true,
-            runtime_status: Some(AgentRuntimeStatus::Idle),
-            live_task_count: 0,
-            report_channel: "全局控制台".into(),
-        }]
+        vec![
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Ceo),
+                role: "ceo".into(),
+                name: "CEO".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "全局控制台".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
+                role: "implicit".into(),
+                name: "隐式编排 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "CEO 内部执行队列".into(),
+            },
+        ]
     } else {
         vec![
             AgentNode {
@@ -581,8 +592,27 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
 pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
     let path = cfg.data_root.join("workspaces.json");
     if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
+        if let Ok(mut reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
             if !reg.global_projects.is_empty() {
+                let mut migrated = false;
+                for p in &mut reg.global_projects {
+                    let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
+                    if !p.agents.iter().any(|a| a.key == imp_key || a.role == "implicit") {
+                        p.agents.push(AgentNode {
+                            key: imp_key,
+                            role: "implicit".into(),
+                            name: "隐式编排 Agent".into(),
+                            live: true,
+                            runtime_status: Some(AgentRuntimeStatus::Idle),
+                            live_task_count: 0,
+                            report_channel: "CEO 内部执行队列".into(),
+                        });
+                        migrated = true;
+                    }
+                }
+                if migrated {
+                    save_workspaces(&cfg.data_root, &reg);
+                }
                 return reg;
             }
         }
