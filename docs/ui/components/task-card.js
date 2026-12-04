@@ -242,11 +242,17 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     ? `<div class="task-meta">当前负责人：${esc(formatOwnerLabel(t.currentOwner))}${t.ownerEpoch ? ` · 锁版本 #${t.ownerEpoch}` : ''}${t.progressNote ? ` · ${esc(t.progressNote.slice(0, 60))}` : ''}</div>`
     : '';
   const askOpts = Array.isArray(t.pendingAsk?.options) ? t.pendingAsk.options : [];
-  const askOptsHtml = askOpts.length > 0
-    ? `<div class="ask-options">${askOpts.map((o) => {
+  const hasAskMenu = askOpts.length > 0;
+  const customInputVisible = !hasAskMenu || Boolean(state.customAskOpenTaskIds?.has?.(t.taskId));
+  const askOptsHtml = hasAskMenu
+    ? `<div class="ask-choice-menu" role="menu" aria-label="请选择操作">${askOpts.map((o, idx) => {
         const label = String(o.label || '');
         const isCustom = label.includes('自定义') || label.startsWith('其他');
-        return `<button type="button" class="subtle-btn ask-opt-chip${isCustom ? ' ask-opt-custom' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>${esc(label)}</button>`;
+        return `<button type="button" class="ask-choice-item${isCustom ? ' ask-choice-custom' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>
+          <span class="ask-choice-idx">${idx + 1}</span>
+          <span class="ask-choice-label">${esc(label)}</span>
+          <span class="ask-choice-arrow">${isCustom ? '✎' : '›'}</span>
+        </button>`;
       }).join('')}</div>`
     : '';
   const approval = t.pendingApproval || null;
@@ -274,11 +280,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const waitingHtml = t.status === 'waiting'
     ? `<div class="task-waiting">
-        <div>需要补充信息：${esc(t.waitingQuestion || t.pendingAsk?.question || '请补充信息')}</div>
+        <div class="ask-question-head">需要你选择或确认：${esc(t.waitingQuestion || t.pendingAsk?.question || '请选择下一步')}</div>
         ${approvalChainText ? `<div class="approval-chain">发起人：${esc(initiatorLabel)} · 上报链路：${esc(approvalChainText)}</div>` : ''}
         ${askOptsHtml}
-        <form class="waiting-form" data-waiting-task="${esc(t.taskId)}">
-          <input type="text" placeholder="选择上方选项或直接输入回答继续执行..." required />
+        <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
+          <input type="text" placeholder="请输入你的自定义补充说明..." required />
           <button type="submit" class="send-btn">提交</button>
           <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
         </form>

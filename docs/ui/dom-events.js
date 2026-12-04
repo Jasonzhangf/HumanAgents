@@ -386,13 +386,19 @@ export function registerDomEvents(ctx) {
     if (askOptBtn) {
       const tid = askOptBtn.getAttribute('data-ask-task');
       if (askOptBtn.getAttribute('data-ask-custom') === 'true') {
-        const inputEl = document.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] input`);
-        if (inputEl) {
-          inputEl.placeholder = '请输入你的自定义补充说明...';
-          inputEl.focus();
+        state.customAskOpenTaskIds?.add?.(tid);
+        const formEl = document.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"]`);
+        if (formEl) {
+          formEl.hidden = false;
+          const inputEl = formEl.querySelector('input');
+          if (inputEl) {
+            inputEl.placeholder = '请输入你的自定义补充说明...';
+            inputEl.focus();
+          }
         }
         return;
       }
+      state.customAskOpenTaskIds?.delete?.(tid);
       await submitWaitingAnswer(tid, askOptBtn.getAttribute('data-ask-opt'));
       return;
     }

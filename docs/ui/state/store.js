@@ -29,6 +29,7 @@ export const state = {
   historyScope: null,
   memoryApprovalProjId: null,
   archiveSearchQuery: '',
+  customAskOpenTaskIds: new Set(),
 };
 
 export function findCurrentSelection() {
