@@ -695,6 +695,70 @@ impl KernelRuntime {
         input: TaskCreateInput,
         auto_dispatch: bool,
     ) -> Result<ProjectedTask, KernelError> {
+        // Strict Single-Runtime Explicit/CEO Coalescing Law (at the single create_task entry):
+        // When auto_dispatch is active, a CEO or Project Explicit Agent may NEVER open more than
+        // 1 live runtime task at a time. Any additional incoming request, ticket, comm, or diagnostic
+        // coalesces into the single existing live runtime via `task.input`. Existing pre-opened tasks
+        // drain and close naturally; once closed, at most 1 live runtime can ever be opened.
+        if auto_dispatch {
+            let target_key = input
+                .agent_key
+                .as_deref()
+                .or(input.initial_owner.as_deref())
+                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+            let target_role = ConsoleAgentRole::from_agent_key(target_key);
+            if matches!(target_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
+                let existing_live_id = {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.tasks
+                        .values()
+                        .filter(|t| {
+                            !t.archived
+                                && t.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    t.status,
+                                    TaskStatus::Created
+                                        | TaskStatus::Queued
+                                        | TaskStatus::Running
+                                        | TaskStatus::Waiting
+                                        | TaskStatus::Blocked
+                                )
+                                && (t.agent_key.as_deref() == Some(target_key)
+                                    || t.current_owner.as_deref() == Some(target_key))
+                        })
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                        .map(|t| (t.task_id.clone(), t.status))
+                };
+                if let Some((existing_tid, existing_status)) = existing_live_id {
+                    let coalesced_note = format!(
+                        "[合并入唯一显式 Runtime · {}]\n{}",
+                        input.title, input.directive
+                    );
+                    let mut inp = BTreeMap::new();
+                    inp.insert("text".into(), Value::String(coalesced_note));
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(&existing_tid) {
+                        self.state
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .tasks
+                            .insert(existing_tid.clone(), rebuilt);
+                    }
+                    if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+                        let _ = self.enqueue(&existing_tid);
+                    }
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({ "taskId": existing_tid, "coalesced": true }),
+                    );
+                    if let Some(proj) = self.get_task(&existing_tid) {
+                        return Ok(proj);
+                    }
+                }
+            }
+        }
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             if !input.depends_on.is_empty() {
@@ -1042,6 +1106,7 @@ impl KernelRuntime {
                 self.state.write().unwrap().tasks.insert(task_id.to_string(), r2);
             }
         }
+        let _ = self.waive_failed_depends_on(task_id, corrected_directive);
         self.enqueue(task_id)?;
         Ok(self.get_task(task_id).unwrap())
     }

@@ -2190,7 +2190,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 title: "Implicit #2".into(),
                 directive: "Sub 2".into(),
                 project_id: Some(proj_id.clone()),
-                creator_id: Some(explicit_key),
+                creator_id: Some(explicit_key.clone()),
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key),
                 ..Default::default()
@@ -2208,6 +2208,42 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
     }
     assert_eq!(rt.get_task(&i1.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
     assert_eq!(rt.get_task(&i2.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+
+    // 3. Hard Single-Runtime Coalescing at create_task(..., true):
+    //    If an Explicit agent already has a live (Created/Waiting) runtime, any new auto-dispatched
+    //    task for that Explicit agent MUST coalesce into that same single task ID (never > 1 live Explicit runtime).
+    let live_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Live #1".into(),
+                directive: "Primary explicit runtime".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let second_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Incoming #2".into(),
+                directive: "Second ticket arriving while Explicit is live".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        second_exp.snapshot.task_id, live_exp.snapshot.task_id,
+        "Explicit agent must NEVER open > 1 live runtime; incoming task must coalesce into existing runtime"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2370,6 +2406,125 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
     assert_eq!(
         explicit_task_count, 1,
         "Explicit agent must still have exactly 1 runtime task after comm.send coalescing"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
+    let dir = std::env::temp_dir().join(format!("ha-gate-waiting-opts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // 1) Create an upstream task and stop it so downstream `depends_on` hits `failed_dep_blocks`.
+    let up = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Upstream stopped task".into(),
+                directive: "upstream work".into(),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.stop_task(&up.snapshot.task_id, "stopped_for_test").await.unwrap();
+    assert_eq!(
+        rt.get_task(&up.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Stopped
+    );
+
+    // 2) Create two downstream tasks depending on `up`; enqueueing them triggers `failed_dep_blocks` -> Waiting.
+    let down_close = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Downstream task to close".into(),
+                directive: "original review directive A".into(),
+                agent_key: Some("gp-mvp:implicit".into()),
+                depends_on: vec![up.snapshot.task_id.clone()],
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let down_continue = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Downstream task to continue".into(),
+                directive: "original review directive B".into(),
+                agent_key: Some("gp-mvp:implicit".into()),
+                depends_on: vec![up.snapshot.task_id.clone()],
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        rt.get_task(&down_close.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting,
+        "downstream task with stopped dep must enter Waiting"
+    );
+    assert_eq!(
+        rt.get_task(&down_continue.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting,
+        "second downstream task with stopped dep must enter Waiting"
+    );
+
+    // 3) Clicking "暂停或关闭该任务" MUST close the task cleanly instead of looping back to Waiting.
+    let close_res = rt
+        .receive_chat(
+            "暂停或关闭该任务",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            Some(&down_close.snapshot.task_id),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(close_res["decision"]["kind"].as_str(), Some("closed"));
+    let closed_snap = rt.get_task(&down_close.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(
+        closed_snap.stage,
+        Some(TaskStage::Closed),
+        "selecting 暂停或关闭该任务 must close the task"
+    );
+    assert_eq!(
+        closed_snap.status,
+        ha_types::TaskStatus::Failed,
+        "closed task must not loop back to Waiting"
+    );
+
+    // 4) Clicking "确认并继续" MUST waive the failed upstream dep, preserve original directive, and NOT re-enter Waiting.
+    let cont_res = rt
+        .receive_chat(
+            "确认并继续",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            Some(&down_continue.snapshot.task_id),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cont_res["decision"]["kind"].as_str(), Some("resumed"));
+    let cont_snap = rt.get_task(&down_continue.snapshot.task_id).unwrap().snapshot;
+    assert!(
+        cont_snap.depends_on.is_empty(),
+        "failed upstream dep must be waived after 确认并继续, got: {:?}",
+        cont_snap.depends_on
+    );
+    assert_eq!(
+        cont_snap.directive, "original review directive B",
+        "answering a Waiting task must preserve its original directive"
+    );
+    assert_ne!(
+        cont_snap.status,
+        ha_types::TaskStatus::Waiting,
+        "task must not immediately loop back into Waiting after 确认并继续"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

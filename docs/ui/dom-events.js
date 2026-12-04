@@ -282,11 +282,20 @@ export function registerDomEvents(ctx) {
   async function submitWaitingAnswer(taskId, input) {
     if (!taskId || !input) return;
     state.waitingDrafts.delete(taskId);
-    const targetTask = state.tasks.find((t) => t.taskId === taskId);
-    const targetAgentKey = targetTask?.pendingAsk?.askedBy
-      || targetTask?.proxyAgent
-      || targetTask?.creatorId
-      || findCurrentSelection().agent?.key;
+    const targetTask = state.tasks.find((t) => t.taskId === taskId)
+      || state.allTasks.find((t) => t.taskId === taskId);
+    const candidates = [
+      findCurrentSelection().agent?.key,
+      targetTask?.proxyAgent,
+      targetTask?.pendingAsk?.askedBy,
+      targetTask?.creatorId,
+    ].filter(Boolean);
+    const isExplicitOrCeo = (k) => k.endsWith(':ceo') || k.endsWith(':explicit');
+    let targetAgentKey = candidates.find(isExplicitOrCeo);
+    if (!targetAgentKey && candidates[0]) {
+      const pid = candidates[0].split(':')[0];
+      targetAgentKey = pid === 'gp-mvp' ? 'gp-mvp:ceo' : `${pid}:explicit`;
+    }
     await apiClient.sendChat({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) });
     await refreshAll();
   }

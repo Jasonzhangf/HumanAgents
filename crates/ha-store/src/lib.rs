@@ -343,6 +343,12 @@ impl JsonlStore {
                     if let Some(v) = str_field(d, "directive").filter(|s| !s.trim().is_empty()) {
                         directive = v;
                     }
+                    if let Some(arr) = d.get("dependsOn").and_then(|v| v.as_array()) {
+                        depends_on = arr
+                            .iter()
+                            .filter_map(|v| v.as_str().map(ToString::to_string))
+                            .collect();
+                    }
                 }
                 "task.handoff" => {
                     if let Some(to) = str_field(d, "toOwner") {
@@ -530,8 +536,10 @@ impl JsonlStore {
                     waiting_question = None;
                     pending_ask = None;
                     pending_approval = None;
-                    if let Some(txt) = str_field(d, "text").filter(|s| !s.trim().is_empty()) {
-                        directive = txt;
+                    if directive.trim().is_empty() {
+                        if let Some(txt) = str_field(d, "text").filter(|s| !s.trim().is_empty()) {
+                            directive = txt;
+                        }
                     }
                     if current_owner.as_deref() == Some("user") {
                         current_owner = agent_key.clone().or_else(|| proxy_agent.clone()).or_else(|| creator_id.clone());

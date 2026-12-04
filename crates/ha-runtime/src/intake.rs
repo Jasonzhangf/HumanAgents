@@ -1,11 +1,10 @@
 use crate::KernelRuntime;
-use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::intake_op::ExplicitIntakeDecision;
 use ha_operators::invoke_model_codec;
-use ha_operators::task_ops::{task_close_op, TaskCreateInput};
+use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    CompressedCheckpoint, ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage,
-    ModelRequest, ModelUsage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage, ModelRequest, ModelUsage,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -205,54 +204,42 @@ impl KernelRuntime {
                 "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
             )));
         }
-        // Scope implicit Waiting-task matching strictly to the current agent/project so a new chat
-        // in Project B never hijacks an unrelated Waiting task in Project A.
+        // Scope implicit Waiting/Blocked-task matching strictly to the current agent/project so a
+        // new chat in Project B never hijacks an unrelated Waiting task in Project A.
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks_for_agent(Some(eff_agent))
                 .into_iter()
-                .find(|t| t.snapshot.status == TaskStatus::Waiting)
+                .find(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
                 .map(|t| t.snapshot.task_id)
         });
         if let Some(wtid) = waiting_tid {
             if self
                 .get_task(&wtid)
-                .map(|t| t.snapshot.status == TaskStatus::Waiting)
+                .map(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
                 .unwrap_or(false)
             {
                 self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);
-                if self.config.provider_mode == "fake" {
-                    let summary = format!("已根据补充信息完成任务：{text}");
-                    let mut inp = BTreeMap::new();
-                    inp.insert("text".into(), Value::String(text.to_string()));
-                    let _ = self.store.append(&self.store.journal_path(&wtid), "task.input", inp);
-                    let _ = commit_checkpoint(
-                        &self.store,
-                        &wtid,
-                        CommitCheckpointInput {
-                            outcome: "succeeded".into(),
-                            summary: summary.clone(),
-                            turn_count: 2,
-                            compressed: Some(CompressedCheckpoint {
-                                summary: summary.clone(),
-                                purpose: Some("补充确认".into()),
-                                process: Some("收到用户补充后继续执行".into()),
-                                result: Some(summary.clone()),
-                                key_facts: Vec::new(),
-                                artifacts: Vec::new(),
-                                file_changes: Vec::new(),
-                            }),
-                            recovery_state: None,
-                        },
+                let trimmed = text.trim();
+                let is_close_choice = matches!(
+                    trimmed,
+                    "暂停或关闭该任务"
+                        | "终止并关闭该任务"
+                        | "拒绝并关闭"
+                        | "取消并关闭"
+                        | "关闭该任务"
+                        | "暂停该任务"
+                );
+                if is_close_choice {
+                    let t = self
+                        .resolve_task_approval(&wtid, "reject", "human", Some(trimmed))
+                        .await?;
+                    return Ok(
+                        json!({ "decision": { "kind": "closed", "taskId": wtid }, "task": t }),
                     );
-                    let _ = task_close_op(&self.store, &wtid, "admin", &[], "succeeded", Some(&summary));
-                    if let Some(r) = self.store.rebuild_task_snapshot(&wtid) {
-                        self.state.write().unwrap().tasks.insert(wtid.clone(), r);
-                    }
-                    self.broadcast_update("task.updated", json!({ "taskId": wtid }));
-                    let t = self.get_task(&wtid).unwrap();
-                    return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
                 }
-                let t = self.steer_task(&wtid, text, images).await?;
+                let t = self
+                    .resolve_task_approval_with_images(&wtid, "approve", "human", Some(text), images)
+                    .await?;
                 return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
             }
         }

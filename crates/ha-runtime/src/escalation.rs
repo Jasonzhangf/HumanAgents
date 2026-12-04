@@ -3,7 +3,7 @@ use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
     default_explicit_agent_for_project, is_global_project, ApprovalKind, CompressedCheckpoint,
-    KernelError, PendingApproval, TaskSnapshot, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    ImageAttachment, KernelError, PendingApproval, TaskSnapshot, TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -244,6 +244,64 @@ impl KernelRuntime {
         Ok(self.get_task(task_id).unwrap())
     }
 
+    /// Prunes any `depends_on` entries whose upstream task is already `Failed` or `Stopped`
+    /// once a human or authorized approver explicitly approves/continues or steers the task.
+    /// Without this waiver, `drain_queue()` would immediately re-escalate the task back to
+    /// `Waiting` on the same millisecond.
+    pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
+        let (failed_deps, remaining_deps) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let Some(snap) = st.tasks.get(task_id) else {
+                return Vec::new();
+            };
+            if snap.depends_on.is_empty() {
+                return Vec::new();
+            }
+            let mut failed = Vec::new();
+            let mut remaining = Vec::new();
+            for dep_id in &snap.depends_on {
+                let is_failed = st
+                    .tasks
+                    .get(dep_id)
+                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                    .unwrap_or(false);
+                if is_failed {
+                    failed.push(dep_id.clone());
+                } else {
+                    remaining.push(dep_id.clone());
+                }
+            }
+            (failed, remaining)
+        };
+        if failed_deps.is_empty() {
+            return Vec::new();
+        }
+        let mut upd = BTreeMap::new();
+        upd.insert(
+            "dependsOn".into(),
+            Value::Array(remaining_deps.into_iter().map(Value::String).collect()),
+        );
+        upd.insert(
+            "progressNote".into(),
+            Value::String(format!(
+                "已豁免失败/停止的上游依赖（{}）：{}",
+                failed_deps.join(", "),
+                reason.chars().take(100).collect::<String>()
+            )),
+        );
+        let _ = self
+            .store
+            .append(&self.store.journal_path(task_id), "task.updated", upd);
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .insert(task_id.to_string(), rebuilt);
+        }
+        failed_deps
+    }
+
     /// Resolve a pending approval or escalation:
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
     /// - `reject`: mark task as `failed` and close it (`stage = closed`), releasing any lease.
@@ -254,6 +312,18 @@ impl KernelRuntime {
         decision: &str,
         actor: &str,
         note: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new())
+            .await
+    }
+
+    pub(crate) async fn resolve_task_approval_with_images(
+        self: &Arc<Self>,
+        task_id: &str,
+        decision: &str,
+        actor: &str,
+        note: Option<&str>,
+        images: Vec<ImageAttachment>,
     ) -> Result<ProjectedTask, KernelError> {
         let snap = self
             .state
@@ -432,8 +502,14 @@ impl KernelRuntime {
 
             let mut inp = BTreeMap::new();
             inp.insert("text".into(), Value::String(approve_note.clone()));
+            if !images.is_empty() {
+                if let Ok(v) = serde_json::to_value(&images) {
+                    inp.insert("images".into(), v);
+                }
+            }
             self.store
                 .append(&self.store.journal_path(task_id), "task.input", inp)?;
+            let _ = self.waive_failed_depends_on(task_id, &approve_note);
 
             if self.config.provider_mode == "fake" {
                 let summary = format!("审批通过后已完成任务：{approve_note}");
