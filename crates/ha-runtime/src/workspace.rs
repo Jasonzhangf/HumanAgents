@@ -159,12 +159,28 @@ impl KernelRuntime {
     }
 
     pub fn delete_workspace(&self, ws_id: &str) -> Result<(), KernelError> {
-        let mut st = self.state.write().unwrap();
-        let before = st.workspaces.workspaces.len();
-        st.workspaces.workspaces.retain(|w| w.id != ws_id);
-        if st.workspaces.workspaces.len() == before {
-            return Err(KernelError::Invalid(format!("unknown workspace: {ws_id}")));
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let proj_ids: Vec<String> = st
+            .workspaces
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let has_live = st.tasks.values().any(|t| {
+            !t.archived
+                && t.status.is_live()
+                && t.project_id
+                    .as_deref()
+                    .map(|pid| proj_ids.iter().any(|x| x == pid))
+                    .unwrap_or(false)
+        });
+        if has_live {
+            return Err(KernelError::Invalid(format!(
+                "工作区 {ws_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"
+            )));
         }
+        st.workspaces.workspaces.retain(|w| w.id != ws_id);
         save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(())
     }
@@ -249,7 +265,15 @@ impl KernelRuntime {
     }
 
     pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
-        let mut st = self.state.write().unwrap();
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let has_live = st.tasks.values().any(|t| {
+            !t.archived && t.status.is_live() && t.project_id.as_deref() == Some(proj_id)
+        });
+        if has_live {
+            return Err(KernelError::Invalid(format!(
+                "项目 {proj_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"
+            )));
+        }
         let before_g = st.workspaces.global_projects.len();
         st.workspaces.global_projects.retain(|p| p.id != proj_id);
         let mut removed = st.workspaces.global_projects.len() != before_g;
@@ -310,6 +334,31 @@ impl KernelRuntime {
             .collect()
     }
 
+    /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
+    pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
+        let dir = self.agent_safe_dir(agent_key);
+        let inbox_path = dir.join("inbox.jsonl");
+        let cursor_path = dir.join("inbox-cursor.json");
+        let last_read: u64 = std::fs::read_to_string(&cursor_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("lastSeq").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let entries = self.store.replay(&inbox_path);
+        let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
+        if max_seq > last_read {
+            let _ = write_file_atomic(
+                &cursor_path,
+                &serde_json::json!({ "lastSeq": max_seq }).to_string(),
+            );
+        }
+        entries
+            .into_iter()
+            .filter(|e| include_read || e.seq > last_read)
+            .filter_map(|e| serde_json::to_value(e).ok())
+            .collect()
+    }
+
     pub fn list_agent_allowed_paths(&self, agent_key: &str) -> Vec<String> {
         let p = self.agent_safe_dir(agent_key).join("allowed-paths.json");
         std::fs::read_to_string(&p)
@@ -335,7 +384,7 @@ impl KernelRuntime {
             list.push(trimmed.to_string());
         }
         if let Ok(raw) = serde_json::to_string_pretty(&list) {
-            let _ = std::fs::write(&p, raw);
+            let _ = write_file_atomic(&p, &raw);
         }
         Ok(list)
     }
@@ -369,8 +418,9 @@ impl KernelRuntime {
     }
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
-        let mut st = self.state.write().unwrap();
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         st.sandbox_mode = mode;
+        save_runtime_settings(&self.config.data_root, mode, &st.project_overrides);
         mode
     }
 
@@ -461,11 +511,12 @@ impl KernelRuntime {
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
         }
-        self.state
-            .write()
-            .unwrap()
-            .project_overrides
-            .insert(project_id.to_string(), cur.clone());
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.project_overrides
+                .insert(project_id.to_string(), cur.clone());
+            save_runtime_settings(&self.config.data_root, st.sandbox_mode, &st.project_overrides);
+        }
         cur
     }
 }
@@ -549,9 +600,56 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
     reg
 }
 
+pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(content.as_bytes())?;
+    let _ = f.sync_all();
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
-    let _ = std::fs::create_dir_all(data_root);
     if let Ok(json) = serde_json::to_string_pretty(reg) {
-        let _ = std::fs::write(data_root.join("workspaces.json"), json);
+        let _ = write_file_atomic(&data_root.join("workspaces.json"), &json);
+    }
+}
+
+pub(crate) fn load_runtime_settings(
+    data_root: &std::path::Path,
+) -> (Option<SandboxMode>, std::collections::HashMap<String, ProjectConcurrencyConfig>) {
+    let path = data_root.join("runtime-settings.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return (None, std::collections::HashMap::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, std::collections::HashMap::new());
+    };
+    let mode = val
+        .get("sandboxMode")
+        .and_then(|v| serde_json::from_value::<SandboxMode>(v.clone()).ok());
+    let overrides = val
+        .get("projectOverrides")
+        .and_then(|v| serde_json::from_value::<std::collections::HashMap<String, ProjectConcurrencyConfig>>(v.clone()).ok())
+        .unwrap_or_default();
+    (mode, overrides)
+}
+
+pub(crate) fn save_runtime_settings(
+    data_root: &std::path::Path,
+    mode: SandboxMode,
+    overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
+) {
+    let payload = serde_json::json!({
+        "sandboxMode": mode,
+        "projectOverrides": overrides,
+    });
+    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+        let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);
     }
 }

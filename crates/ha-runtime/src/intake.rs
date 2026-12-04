@@ -72,9 +72,9 @@ impl KernelRuntime {
             .filter_map(|e| serde_json::to_string(e).ok())
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(
+        crate::workspace::write_file_atomic(
             &path,
-            if content.is_empty() {
+            &if content.is_empty() {
                 String::new()
             } else {
                 format!("{content}\n")
@@ -96,9 +96,9 @@ impl KernelRuntime {
             .filter_map(|e| serde_json::to_string(e).ok())
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(
+        crate::workspace::write_file_atomic(
             &path,
-            if content.is_empty() {
+            &if content.is_empty() {
                 String::new()
             } else {
                 format!("{content}\n")
@@ -187,8 +187,10 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
         let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        // Scope implicit Waiting-task matching strictly to the current agent/project so a new chat
+        // in Project B never hijacks an unrelated Waiting task in Project A.
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
-            self.list_tasks(None)
+            self.list_tasks_for_agent(Some(eff_agent))
                 .into_iter()
                 .find(|t| t.snapshot.status == TaskStatus::Waiting)
                 .map(|t| t.snapshot.task_id)
@@ -505,15 +507,52 @@ impl KernelRuntime {
             stream: false,
             cache_key: Some(format!("ha-intake-{agent_key}")),
         };
-        let mut raw_text = String::new();
-        let mut usage: Option<ModelUsage> = None;
-        invoke_model_codec(&self.client, &req, |evt| {
-            if let ModelEvent::Completed { text: t, usage: u, .. } = evt {
-                raw_text = t;
-                usage = u;
-            }
-        })
+        let client = self.client.clone();
+        let intake_res = ha_operators::retry_op::run_with_retry(
+            3,
+            400,
+            |_| {
+                let c = client.clone();
+                let r = req.clone();
+                async move {
+                    let mut raw_text = String::new();
+                    let mut usage: Option<ModelUsage> = None;
+                    let mut err_opt: Option<ha_operators::retry_op::RetryError> = None;
+                    invoke_model_codec(&c, &r, |evt| match evt {
+                        ModelEvent::Completed { text: t, usage: u, .. } => {
+                            raw_text = t;
+                            usage = u;
+                        }
+                        ModelEvent::Error { code, message, retryable } => {
+                            err_opt = Some(ha_operators::retry_op::RetryError {
+                                code,
+                                message,
+                                retryable,
+                            });
+                        }
+                        _ => {}
+                    })
+                    .await;
+                    if let Some(e) = err_opt {
+                        Err(e)
+                    } else {
+                        Ok((raw_text, usage))
+                    }
+                }
+            },
+            |_, _, _| {},
+        )
         .await;
+        let (raw_text, usage) = match intake_res {
+            Ok(pair) => pair,
+            Err(e) => {
+                let msg = format!("上游模型路由暂时失败（{}）：{}", e.code, e.message);
+                return ha_operators::intake_op::IntakeParseResult {
+                    decision: ExplicitIntakeDecision::Answer { answer: msg },
+                    session_title: None,
+                };
+            }
+        };
         let parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
         let mut dbg = BTreeMap::new();
         dbg.insert(

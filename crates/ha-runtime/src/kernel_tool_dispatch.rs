@@ -2,7 +2,7 @@ use crate::KernelRuntime;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::{task_close_op, task_handoff_op, TaskCreateInput};
 use ha_types::{
-    default_explicit_agent_for_project, CompressedCheckpoint, FileChangeRecord, TaskSnapshot,
+    CompressedCheckpoint, FileChangeRecord, TaskSnapshot,
     TaskStage, ToolCall, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde_json::json;
@@ -434,11 +434,6 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref())
                     .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-                if !self.project_exists(target_proj) {
-                    return Some(err(format!(
-                        "目标项目不存在：{target_proj}，无法创建 Ticket"
-                    )));
-                }
                 let kind = call
                     .arguments
                     .get("kind")
@@ -454,45 +449,82 @@ impl KernelRuntime {
                     .get("description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let assignee = call
                     .arguments
                     .get("assigneeAgentKey")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| default_explicit_agent_for_project(target_proj));
-                if target_proj != caller_proj
-                    && ha_types::ConsoleAgentRole::from_agent_key(&assignee)
-                        == ha_types::ConsoleAgentRole::Implicit
-                {
-                    let explicit_key = default_explicit_agent_for_project(target_proj);
-                    return Some(err(format!(
-                        "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{assignee}）。"
-                    )));
-                }
-                let ticket_text = format!("[{kind}] {title} — {desc} (from {holder})");
-                let added = self.add_project_board_item(&assignee, &ticket_text, true);
-                self.append_chat(
-                    "system",
-                    &format!("收到新 Ticket [{kind}]：{title}（发起人：{holder}）\n{desc}"),
-                    Some(&assignee),
+                    .and_then(|v| v.as_str());
+                match self.create_structured_ticket(
+                    target_proj,
+                    kind,
+                    title,
+                    desc,
+                    assignee,
+                    holder,
                     Some(task_id),
-                    &[],
-                );
-                Some(ok(
-                    json!({ "created": added, "projectId": target_proj, "assignee": assignee, "ticket": ticket_text })
-                        .to_string(),
-                ))
+                ) {
+                    Ok(rec) => Some(ok(json!({ "created": true, "ticket": rec }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
             }
             "ticket.list" => {
                 let target_proj = call
                     .arguments
                     .get("projectId")
                     .and_then(|v| v.as_str())
-                    .or(snap.project_id.as_deref())
-                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-                let tickets = self.list_project_tickets(target_proj);
-                Some(ok(json!({ "projectId": target_proj, "tickets": tickets }).to_string()))
+                    .or(snap.project_id.as_deref());
+                let structured = self.list_structured_tickets(target_proj);
+                let legacy = target_proj
+                    .map(|p| self.list_project_tickets(p))
+                    .unwrap_or_default();
+                Some(ok(
+                    json!({ "projectId": target_proj, "tickets": structured, "boardTickets": legacy })
+                        .to_string(),
+                ))
+            }
+            "ticket.update" => {
+                let tid = call
+                    .arguments
+                    .get("ticketId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let status = call
+                    .arguments
+                    .get("status")
+                    .and_then(|v| serde_json::from_value::<ha_types::TicketStatus>(v.clone()).ok());
+                let linked = call.arguments.get("linkedTaskId").and_then(|v| v.as_str());
+                let note = call.arguments.get("note").and_then(|v| v.as_str());
+                match self.update_structured_ticket(tid, holder, status, linked, note) {
+                    Ok(rec) => Some(ok(json!({ "updated": true, "ticket": rec }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "ticket.resolve" | "ticket.reject" => {
+                let rejected = call.name == "ticket.reject";
+                let tid = call
+                    .arguments
+                    .get("ticketId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let res_text = call
+                    .arguments
+                    .get(if rejected { "reason" } else { "resolution" })
+                    .or_else(|| call.arguments.get("resolution"))
+                    .or_else(|| call.arguments.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if rejected { "已退回" } else { "已解决" });
+                match self.resolve_or_reject_ticket(tid, holder, rejected, res_text) {
+                    Ok(rec) => Some(ok(json!({ "ok": true, "ticket": rec }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "comm.inbox" => {
+                let include_read = call
+                    .arguments
+                    .get("includeRead")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let msgs = self.read_agent_inbox_unread(holder, include_read);
+                Some(ok(json!({ "agentKey": holder, "count": msgs.len(), "messages": msgs }).to_string()))
             }
             "comm.send" => {
                 let to = call
@@ -502,18 +534,24 @@ impl KernelRuntime {
                     .unwrap_or(DEFAULT_CEO_AGENT_KEY);
                 let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let target_proj_str = ha_types::project_id_from_agent_key(to);
-                if !target_proj_str.is_empty()
-                    && target_proj_str != caller_proj
-                    && ha_types::ConsoleAgentRole::from_agent_key(to)
+                let is_cross_proj = !target_proj_str.is_empty() && target_proj_str != caller_proj;
+                if is_cross_proj {
+                    if !self.project_exists(target_proj_str) {
+                        return Some(err(format!(
+                            "目标项目不存在：{target_proj_str}，拒绝发送跨项目消息"
+                        )));
+                    }
+                    if ha_types::ConsoleAgentRole::from_agent_key(to)
                         == ha_types::ConsoleAgentRole::Implicit
-                {
-                    let explicit_key = ha_types::agent_key_for_project(
-                        target_proj_str,
-                        ha_types::ConsoleAgentRole::Explicit,
-                    );
-                    return Some(err(format!(
-                        "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的显式 Agent（{explicit_key}）。"
-                    )));
+                    {
+                        let explicit_key = ha_types::agent_key_for_project(
+                            target_proj_str,
+                            ha_types::ConsoleAgentRole::Explicit,
+                        );
+                        return Some(err(format!(
+                            "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的显式 Agent（{explicit_key}）。"
+                        )));
+                    }
                 }
                 let subject = call
                     .arguments
@@ -525,11 +563,19 @@ impl KernelRuntime {
                     .get("body")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let wake = call
+                    .arguments
+                    .get("wake")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let auto_fix = call
                     .arguments
                     .get("autoFix")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                if let Err(e) = self.send_agent_comm(holder, to, subject, body) {
+                    return Some(err(e.to_string()));
+                }
                 self.append_chat(
                     "system",
                     &format!("[来自 {holder} · {subject}] {body}"),
@@ -538,29 +584,58 @@ impl KernelRuntime {
                     &[],
                 );
                 let mut dispatched_task_id = None;
-                if auto_fix {
-                    let target_proj = to.split(':').next().map(ToString::to_string);
+                if auto_fix || wake {
+                    let target_proj = if !target_proj_str.is_empty() {
+                        Some(target_proj_str.to_string())
+                    } else {
+                        snap.project_id.clone()
+                    };
                     let target_cwd = target_proj
                         .as_deref()
                         .and_then(|pid| self.find_project_cwd(pid));
-                    if let Ok(fix_task) = self.create_task(
+                    let eff_owner = if is_cross_proj {
+                        ha_types::agent_key_for_project(
+                            target_proj_str,
+                            ha_types::ConsoleAgentRole::Explicit,
+                        )
+                    } else if matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(to),
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                    ) && auto_fix
+                    {
+                        ha_types::sibling_agent_key(to, ha_types::ConsoleAgentRole::Implicit)
+                    } else {
+                        to.to_string()
+                    };
+                    let title = if auto_fix {
+                        format!("自动修复：{subject}")
+                    } else {
+                        format!("收到消息唤醒：{subject}")
+                    };
+                    let directive = if auto_fix {
+                        format!("收到来自 {holder} 的自动修复请求，请核查并处理：\n{body}")
+                    } else {
+                        format!("[来自 {holder} · {subject}]\n{body}")
+                    };
+                    match self.create_task(
                         TaskCreateInput {
-                            title: format!("语义偏离自动修复：{subject}"),
-                            directive: format!("记忆审计发现代码与语义/Ontology 不一致，请立即核查并修复：\n{body}"),
+                            title,
+                            directive,
                             project_id: target_proj,
                             parent_task_id: Some(task_id.to_string()),
                             creator_id: Some(holder.to_string()),
-                            initial_owner: Some(to.to_string()),
-                            agent_key: Some(to.to_string()),
+                            initial_owner: Some(eff_owner.clone()),
+                            agent_key: Some(eff_owner),
                             workspace_cwd: target_cwd,
                             ..Default::default()
                         },
                         true,
                     ) {
-                        dispatched_task_id = Some(fix_task.snapshot.task_id);
+                        Ok(t) => dispatched_task_id = Some(t.snapshot.task_id),
+                        Err(e) => return Some(err(format!("消息已投递，但唤醒/派发失败：{e}"))),
                     }
                 }
-                Some(ok(json!({ "sent": true, "to": to, "autoFixTaskId": dispatched_task_id }).to_string()))
+                Some(ok(json!({ "sent": true, "to": to, "wokenTaskId": dispatched_task_id, "autoFixTaskId": dispatched_task_id }).to_string()))
             }
             "plan.update" => {
                 let target_tid = call

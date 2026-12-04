@@ -347,6 +347,7 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                     summary: None,
                     diff,
                     file_change,
+                    permission_blocked: false,
                 }),
             }
         }
@@ -512,7 +513,7 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ticket.list".into(),
-            description: "List existing tickets for a project to avoid duplicate filings and inspect active issues/discussions.".into(),
+            description: "List existing structured tickets for a project to avoid duplicate filings and inspect active issues/discussions.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -521,17 +522,66 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "ticket.update".into(),
+            description: "Update a ticket's status (triaged/in_progress), linkedTaskId, or note.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "triaged", "in_progress"] },
+                    "linkedTaskId": { "type": "string" },
+                    "note": { "type": "string" }
+                },
+                "required": ["ticketId"]
+            }),
+        },
+        ToolDefinition {
+            name: "ticket.resolve".into(),
+            description: "Resolve a ticket with resolution summary and automatically notify/wake the originating project or task.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "resolution": { "type": "string" }
+                },
+                "required": ["ticketId", "resolution"]
+            }),
+        },
+        ToolDefinition {
+            name: "ticket.reject".into(),
+            description: "Reject a ticket with reason and automatically notify/wake the originating project or task.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["ticketId", "reason"]
+            }),
+        },
+        ToolDefinition {
             name: "comm.send".into(),
-            description: "Deliver a structured message to another agent (e.g. notify project explicit/implicit agent of semantic drift with autoFix=true).".into(),
+            description: "Deliver a structured message to another agent's inbox (cross-project targets MUST be <project>:explicit). Set wake=true to wake the recipient or autoFix=true to create a fix task.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "toAgentKey": { "type": "string" },
                     "subject": { "type": "string" },
                     "body": { "type": "string" },
+                    "wake": { "type": "boolean" },
                     "autoFix": { "type": "boolean" }
                 },
                 "required": ["toAgentKey", "body"]
+            }),
+        },
+        ToolDefinition {
+            name: "comm.inbox".into(),
+            description: "Read unread inbox messages for the current agent and advance the read cursor.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "includeRead": { "type": "boolean" }
+                }
             }),
         },
         ToolDefinition {
@@ -646,6 +696,13 @@ fn classify_tool_category(name: &str) -> &'static str {
 }
 
 fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
+    let lower = msg.to_ascii_lowercase();
+    let permission_blocked = lower.starts_with("sandbox:")
+        || lower.starts_with("turbo safety guard")
+        || lower.contains("outside workspace")
+        || lower.contains("escapes workspace")
+        || lower.contains("permission denied (os error 13)")
+        || lower.contains("eacces");
     ToolResult {
         call_id: call.call_id.clone(),
         name: call.name.clone(),
@@ -659,6 +716,7 @@ fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
             summary: Some(msg.chars().take(160).collect()),
             diff: None,
             file_change: None,
+            permission_blocked,
         }),
     }
 }

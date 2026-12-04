@@ -29,24 +29,50 @@ pub struct DagSummary {
     pub write_conflict_deferred_ids: Vec<String>,
 }
 
-fn normalize_scope_path(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches("./").trim_end_matches('/');
-    trimmed.to_string()
+fn normalize_scope_path(cwd: Option<&str>, raw: &str) -> String {
+    use std::path::{Component, Path, PathBuf};
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let p = Path::new(trimmed);
+    let combined = if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Some(base) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Path::new(base).join(p)
+    } else {
+        p.to_path_buf()
+    };
+    let mut out = PathBuf::new();
+    for comp in combined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().trim_end_matches('/').to_string()
 }
 
-/// Returns true if two `writeScope` lists overlap (exact match or parent/child directory prefix).
-/// Empty `writeScope` means read-only and never conflicts.
-pub fn write_scopes_conflict(a: &[String], b: &[String]) -> bool {
+/// Workspace-aware writeScope conflict detection (normalizes relative/absolute paths & `..`).
+pub fn write_scopes_conflict_in_workspaces(
+    cwd_a: Option<&str>,
+    a: &[String],
+    cwd_b: Option<&str>,
+    b: &[String],
+) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
     for pa in a {
-        let na = normalize_scope_path(pa);
+        let na = normalize_scope_path(cwd_a, pa);
         if na.is_empty() {
             continue;
         }
         for pb in b {
-            let nb = normalize_scope_path(pb);
+            let nb = normalize_scope_path(cwd_b, pb);
             if nb.is_empty() {
                 continue;
             }
@@ -59,6 +85,12 @@ pub fn write_scopes_conflict(a: &[String], b: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Returns true if two `writeScope` lists overlap (exact match or parent/child directory prefix).
+/// Empty `writeScope` means read-only and never conflicts.
+pub fn write_scopes_conflict(a: &[String], b: &[String]) -> bool {
+    write_scopes_conflict_in_workspaces(None, a, None, b)
 }
 
 /// Validates that all `depends_on` references exist and adding `new_task_id -> depends_on`
@@ -136,9 +168,13 @@ pub fn bottleneck_score(task_id: &str, tasks: &HashMap<String, TaskSnapshot>) ->
 /// Computes a lightweight DAG summary: ready tasks, active tasks, bottleneck rankings,
 /// upstream failure blocks, and writeScope-deferred tasks.
 pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &HashSet<String>) -> DagSummary {
-    let active_scopes: Vec<&[String]> = active_ids
+    let active_scopes: Vec<(Option<&str>, &[String])> = active_ids
         .iter()
-        .filter_map(|id| tasks.get(id).map(|t| t.write_scope.as_slice()))
+        .filter_map(|id| {
+            tasks
+                .get(id)
+                .map(|t| (t.workspace_cwd.as_deref(), t.write_scope.as_slice()))
+        })
         .collect();
 
     let mut ready_ids = Vec::new();
@@ -186,9 +222,14 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
                     .unwrap_or(false)
             });
             if deps_ok {
-                let conflict = active_scopes
-                    .iter()
-                    .any(|s| write_scopes_conflict(&snap.write_scope, s));
+                let conflict = active_scopes.iter().any(|(acwd, s)| {
+                    write_scopes_conflict_in_workspaces(
+                        snap.workspace_cwd.as_deref(),
+                        &snap.write_scope,
+                        *acwd,
+                        s,
+                    )
+                });
                 if conflict {
                     write_conflict_deferred_ids.push(tid.clone());
                 } else {

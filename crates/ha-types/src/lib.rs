@@ -281,6 +281,8 @@ pub struct ToolSemantic {
     pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_change: Option<FileChangeRecord>,
+    #[serde(default)]
+    pub permission_blocked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -533,6 +535,39 @@ pub struct PlanStep {
     pub status: PlanStepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketStatus {
+    Open,
+    Triaged,
+    InProgress,
+    Resolved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketRecord {
+    pub ticket_id: String,
+    pub project_id: String,
+    pub kind: String,
+    pub title: String,
+    pub description: String,
+    pub status: TicketStatus,
+    pub assignee_agent_key: String,
+    pub from_agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

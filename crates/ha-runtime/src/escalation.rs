@@ -345,6 +345,9 @@ impl KernelRuntime {
                 "task.updated",
                 json!({ "taskId": task_id, "decision": "rejected" }),
             );
+            self.notify_dag_reevaluation(task_id, "approval_rejected");
+            let _ = self.inspect_task_anomalies();
+            self.drain_queue();
             return Ok(self.get_task(task_id).unwrap());
         }
 
@@ -406,6 +409,9 @@ impl KernelRuntime {
                     "task.updated",
                     json!({ "taskId": task_id, "decision": "approved" }),
                 );
+                self.notify_dag_reevaluation(task_id, "approval_approved");
+                let _ = self.inspect_task_anomalies();
+                self.drain_queue();
                 return Ok(self.get_task(task_id).unwrap());
             }
 

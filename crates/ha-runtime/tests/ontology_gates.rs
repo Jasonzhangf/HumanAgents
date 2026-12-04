@@ -654,3 +654,124 @@ async fn gate_turn_end_returns_ownership_to_creator_as_ready_for_review() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("ha-ticket-encap-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
+    let ws_b = rt.create_workspace("ws-b", dir.to_str().unwrap());
+    let proj_b = ws_b.projects[0].id.clone();
+    let proj_b_explicit = format!("{proj_b}:explicit");
+    let proj_b_implicit = format!("{proj_b}:implicit");
+
+    // 1. Cross-project ticket to :implicit is rejected; ticket to :explicit succeeds and creates linked triage task
+    let err = rt.create_structured_ticket(
+        &proj_b,
+        "bug",
+        "forbidden implicit target",
+        "must fail",
+        Some(&proj_b_implicit),
+        "gp-mvp:implicit",
+        None,
+    );
+    assert!(err.is_err());
+
+    let origin_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Origin task".into(),
+                directive: "wait for ticket".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let ticket = rt
+        .create_structured_ticket(
+            &proj_b,
+            "bug",
+            "Fix cross-project API",
+            "Endpoint returns 500",
+            None,
+            "gp-mvp:implicit",
+            Some(&origin_task.snapshot.task_id),
+        )
+        .unwrap();
+    assert_eq!(ticket.assignee_agent_key, proj_b_explicit);
+    assert!(ticket.linked_task_id.is_some());
+    assert_eq!(ticket.status, ha_types::TicketStatus::Open);
+
+    // 2. Update & resolve ticket delivers callback to originator inbox (unread cursor advances)
+    let updated = rt
+        .update_structured_ticket(
+            &ticket.ticket_id,
+            &proj_b_explicit,
+            Some(ha_types::TicketStatus::InProgress),
+            None,
+            Some("triaged"),
+        )
+        .unwrap();
+    assert_eq!(updated.status, ha_types::TicketStatus::InProgress);
+
+    let resolved = rt
+        .resolve_or_reject_ticket(&ticket.ticket_id, &proj_b_explicit, false, "Fixed in commit abc")
+        .unwrap();
+    assert_eq!(resolved.status, ha_types::TicketStatus::Resolved);
+    let unread = rt.read_agent_inbox_unread("gp-mvp:implicit", false);
+    assert!(unread.iter().any(|m| m.to_string().contains(&ticket.ticket_id)));
+    let unread_again = rt.read_agent_inbox_unread("gp-mvp:implicit", false);
+    assert!(unread_again.is_empty(), "inbox read cursor must advance");
+
+    // 3. Workspace-scoped writeScope normalization
+    assert!(!ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
+        Some("/repo/a"),
+        &["src/main.rs".into()],
+        Some("/repo/b"),
+        &["src/main.rs".into()],
+    ));
+    assert!(ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
+        Some("/repo/a"),
+        &["src/main.rs".into()],
+        Some("/repo/a"),
+        &["/repo/a/src/./main.rs".into()],
+    ));
+
+    // 4. Delete workspace/project guard when live task exists
+    let live_in_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Live in B".into(),
+                directive: "running".into(),
+                project_id: Some(proj_b.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    assert!(rt.delete_project(&proj_b).is_err());
+    assert!(rt.delete_workspace(&ws_b.id).is_err());
+    let _ = rt.stop_task(&live_in_b.snapshot.task_id, "cleanup").await;
+
+    // 5. Patrol subscription persistence + runtime settings persistence across restart
+    rt.set_project_concurrency(&proj_b, Some(false), Some(2));
+    let sub = rt.subscribe_patrol("gp-mvp:ceo", 60, vec![], "watch");
+    let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
+    assert_eq!(rt2.get_project_concurrency(Some(&proj_b)).max_concurrency, 2);
+    assert!(rt2
+        .list_patrol_subscriptions()
+        .iter()
+        .any(|s| s.subscription_id == sub.subscription_id));
+    assert!(rt2.unsubscribe_patrol(&sub.subscription_id));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

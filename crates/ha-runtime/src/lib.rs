@@ -4,10 +4,11 @@ mod intake;
 mod kernel_tool_dispatch;
 mod memory;
 mod task_archive;
+mod tickets;
 mod turn_loop;
 mod workspace;
 
-use crate::workspace::load_or_init_workspaces;
+use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::{
@@ -156,18 +157,24 @@ impl KernelRuntime {
         let store = JsonlStore::new(&config.data_root);
         let (event_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
-        let sandbox_mode = config.sandbox.mode;
+        let (saved_sandbox, saved_overrides) = load_runtime_settings(&config.data_root);
+        let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
+        let client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .tcp_keepalive(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         let runtime = Arc::new(Self {
             config,
             store,
-            client: Client::new(),
+            client,
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
                 active: HashSet::new(),
                 queue: VecDeque::new(),
                 abort_txs: HashMap::new(),
                 done_notifies: HashMap::new(),
-                project_overrides: HashMap::new(),
+                project_overrides: saved_overrides,
                 workspaces,
                 sandbox_mode,
                 patrol_woken_parents: HashMap::new(),
@@ -178,6 +185,7 @@ impl KernelRuntime {
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {
+            runtime.restore_patrol_subscriptions();
             runtime.spawn_midnight_memory_consolidator();
         }
         runtime
@@ -196,7 +204,7 @@ impl KernelRuntime {
     /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
-        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
+        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String, bool)> = Vec::new();
         for tid in task_ids {
             let Some(snap) = self.store.rebuild_task_snapshot(&tid) else {
                 continue;
@@ -224,6 +232,17 @@ impl KernelRuntime {
                 && (snap.active_lease.is_some()
                     || matches!(snap.status, TaskStatus::Running | TaskStatus::Queued));
             if was_interrupted {
+                // 3-strike restart-storm cap: count startup_self_check events since the last checkpoint.
+                let last_ckpt_seq = entries
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "checkpoint")
+                    .map(|e| e.seq)
+                    .unwrap_or(0);
+                let recent_restarts = entries
+                    .iter()
+                    .filter(|e| e.kind == "task.startup_self_check" && e.seq > last_ckpt_seq)
+                    .count();
                 let holder = snap
                     .current_owner
                     .clone()
@@ -232,7 +251,8 @@ impl KernelRuntime {
                     .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                 let mut sm = BTreeMap::new();
                 sm.insert("previousStatus".into(), Value::String(format!("{:?}", snap.status)));
-                sm.insert("currentStatus".into(), Value::String("Stopped".into()));
+                sm.insert("currentStatus".into(), Value::String(if recent_restarts >= 3 { "Blocked" } else { "Stopped" }.into()));
+                sm.insert("restartAttempt".into(), Value::from((recent_restarts + 1) as u64));
                 sm.insert("reason".into(), Value::String("server_restart_interrupted".into()));
                 let _ = self
                     .store
@@ -243,11 +263,24 @@ impl KernelRuntime {
                     snap.creator_id.clone(),
                     snap.status,
                     snap.title.clone(),
+                    recent_restarts >= 3,
                 ));
             }
-            self.state.write().unwrap().tasks.insert(tid, snap);
+            self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
         }
-        for (tid, holder, creator_opt, prev_status, title) in interrupted_notices {
+        for (tid, holder, creator_opt, prev_status, title, hit_storm_cap) in interrupted_notices {
+            if hit_storm_cap {
+                let reason = format!(
+                    "任务「{title}」（{tid}）连续 3 次重启中断且未推进新 checkpoint，为防止重启风暴已转为阻塞待裁决。"
+                );
+                let _ = self.escalate_task_blocked(
+                    &tid,
+                    ha_types::ApprovalKind::Feedback,
+                    &reason,
+                    &holder,
+                );
+                continue;
+            }
             let notice = format!(
                 "[启动自检·唤醒当前责任人] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
                 prev_status, holder
@@ -464,10 +497,48 @@ impl KernelRuntime {
         input: TaskCreateInput,
         auto_dispatch: bool,
     ) -> Result<ProjectedTask, KernelError> {
-        if !input.depends_on.is_empty() {
-            let st = self.state.read().unwrap();
-            ha_operators::dag_sched_op::validate_dag_dependencies(None, &input.depends_on, &st.tasks)
-                .map_err(KernelError::Invalid)?;
+        {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if !input.depends_on.is_empty() {
+                ha_operators::dag_sched_op::validate_dag_dependencies(None, &input.depends_on, &st.tasks)
+                    .map_err(KernelError::Invalid)?;
+            }
+            if let Some(ref pid) = input.parent_task_id {
+                // Depth guard (<= 5) and per-parent fan-out guard (<= 32)
+                let mut depth = 1usize;
+                let mut cur = Some(pid.as_str());
+                let mut seen = HashSet::new();
+                while let Some(c) = cur {
+                    if !seen.insert(c) {
+                        break;
+                    }
+                    if let Some(p) = st.tasks.get(c) {
+                        if let Some(ref pp) = p.parent_task_id {
+                            depth += 1;
+                            cur = Some(pp.as_str());
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if depth > 5 {
+                    return Err(KernelError::Invalid(format!(
+                        "任务派生深度超限（depth={depth} > 5），拒绝递归派发以防死循环"
+                    )));
+                }
+                let child_count = st
+                    .tasks
+                    .values()
+                    .filter(|t| !t.archived && t.parent_task_id.as_deref() == Some(pid.as_str()))
+                    .count();
+                if child_count >= 32 {
+                    return Err(KernelError::Invalid(format!(
+                        "父任务 {pid} 子任务数已达上限（32），请先收口已有波次后再派发"
+                    )));
+                }
+            }
         }
         let snap = task_create_op(&self.store, input)?;
         let tid = snap.task_id.clone();
@@ -615,34 +686,63 @@ impl KernelRuntime {
     /// DAG `depends_on` + `writeScope` mutex + bottleneck-first two-level concurrency scheduler.
     pub(crate) fn drain_queue(self: &Arc<Self>) {
         loop {
-            let next_task_id = {
-                let mut st = self.state.write().unwrap();
+            let (next_task_id, failed_dep_blocks) = {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 if st.active.len() >= self.config.max_concurrent_tasks || st.queue.is_empty() {
-                    None
+                    (None, Vec::new())
                 } else {
-                    let active_scopes: Vec<Vec<String>> = st
+                    let active_scopes: Vec<(Option<String>, Vec<String>)> = st
                         .active
                         .iter()
-                        .filter_map(|aid| st.tasks.get(aid).map(|t| t.write_scope.clone()))
+                        .filter_map(|aid| {
+                            st.tasks
+                                .get(aid)
+                                .map(|t| (t.workspace_cwd.clone(), t.write_scope.clone()))
+                        })
                         .collect();
+                    let mut failed_dep_blocks: Vec<(String, Vec<String>, String)> = Vec::new();
                     let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
                     for (idx, tid) in st.queue.iter().enumerate() {
                         let Some(snap) = st.tasks.get(tid) else {
                             continue;
                         };
+                        let failed_deps: Vec<String> = snap
+                            .depends_on
+                            .iter()
+                            .filter(|dep_id| {
+                                st.tasks
+                                    .get(*dep_id)
+                                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                                    .unwrap_or(false)
+                            })
+                            .cloned()
+                            .collect();
+                        if !failed_deps.is_empty() {
+                            let owner = snap
+                                .current_owner
+                                .clone()
+                                .or_else(|| snap.agent_key.clone())
+                                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                            failed_dep_blocks.push((tid.clone(), failed_deps, owner));
+                            continue;
+                        }
                         let deps_ok = snap.depends_on.iter().all(|dep_id| {
                             st.tasks
                                 .get(dep_id)
-                                .map(|d| d.status == TaskStatus::Succeeded)
+                                .map(|d| matches!(d.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview))
                                 .unwrap_or(false)
                         });
                         if !deps_ok {
                             continue;
                         }
-                        if active_scopes
-                            .iter()
-                            .any(|s| ha_operators::dag_sched_op::write_scopes_conflict(&snap.write_scope, s))
-                        {
+                        if active_scopes.iter().any(|(acwd, s)| {
+                            ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
+                                snap.workspace_cwd.as_deref(),
+                                &snap.write_scope,
+                                acwd.as_deref(),
+                                s,
+                            )
+                        }) {
                             continue;
                         }
                         if let Some(pid) = snap.project_id.as_deref() {
@@ -677,13 +777,27 @@ impl KernelRuntime {
                             best = Some((idx, score));
                         }
                     }
-                    best.and_then(|(i, _)| {
+                    let picked = best.and_then(|(i, _)| {
                         let tid = st.queue.remove(i)?;
                         st.active.insert(tid.clone());
                         Some(tid)
-                    })
+                    });
+                    (picked, failed_dep_blocks)
                 }
             };
+            for (blocked_tid, failed_deps, owner) in failed_dep_blocks {
+                let reason = format!(
+                    "上游依赖任务已失败或停止（{}），当前下游任务自动阻塞待派发者决定重试、跳过或关闭",
+                    failed_deps.join(", ")
+                );
+                let _ = self.escalate_task_blocked(
+                    &blocked_tid,
+                    ha_types::ApprovalKind::Feedback,
+                    &reason,
+                    &owner,
+                );
+                self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
+            }
             let Some(tid) = next_task_id else { break };
             let done_notify = Arc::new(Notify::new());
             {
@@ -703,6 +817,79 @@ impl KernelRuntime {
                 let _ = rt.inspect_task_anomalies();
                 rt.drain_queue();
             });
+        }
+    }
+
+    fn save_patrol_subscriptions(&self) {
+        let active_subs: Vec<PatrolSubscription> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_subscriptions
+            .values()
+            .filter(|s| s.active)
+            .cloned()
+            .collect();
+        if let Ok(json) = serde_json::to_string_pretty(&active_subs) {
+            let _ = write_file_atomic(&self.config.data_root.join("patrol-subscriptions.json"), &json);
+        }
+    }
+
+    fn spawn_patrol_loop(self: &Arc<Self>, sid: String, clamped_secs: u64) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(self);
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(clamped_secs));
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    let sub_opt = rt
+                        .state
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .patrol_subscriptions
+                        .get(&sid)
+                        .filter(|s| s.active)
+                        .cloned();
+                    let Some(active_sub) = sub_opt else {
+                        break;
+                    };
+                    let report = rt.inspect_task_anomalies();
+                    let summary = format!(
+                        "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
+                        active_sub.subscription_id, active_sub.reason, report
+                    );
+                    let _ = rt.send_agent_comm(
+                        "patrol-subscription",
+                        &active_sub.subscriber_agent,
+                        "巡航订阅状态报告",
+                        &summary,
+                    );
+                }
+            });
+        }
+    }
+
+    pub(crate) fn restore_patrol_subscriptions(self: &Arc<Self>) {
+        let path = self.config.data_root.join("patrol-subscriptions.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(subs) = serde_json::from_str::<Vec<PatrolSubscription>>(&raw) else {
+            return;
+        };
+        for sub in subs {
+            if !sub.active {
+                continue;
+            }
+            let sid = sub.subscription_id.clone();
+            let secs = sub.interval_secs.clamp(15, 3600);
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .patrol_subscriptions
+                .insert(sid.clone(), sub);
+            self.spawn_patrol_loop(sid, secs);
         }
     }
 
@@ -727,50 +914,19 @@ impl KernelRuntime {
         };
         self.state
             .write()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .patrol_subscriptions
             .insert(sub_id.clone(), sub.clone());
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let rt = Arc::clone(self);
-            let sid = sub_id.clone();
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(clamped_secs));
-                interval.tick().await;
-                loop {
-                    interval.tick().await;
-                    let sub_opt = rt
-                        .state
-                        .read()
-                        .unwrap()
-                        .patrol_subscriptions
-                        .get(&sid)
-                        .filter(|s| s.active)
-                        .cloned();
-                    let Some(active_sub) = sub_opt else {
-                        break;
-                    };
-                    let report = rt.inspect_task_anomalies();
-                    let summary = format!(
-                        "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
-                        active_sub.subscription_id, active_sub.reason, report
-                    );
-                    let _ = rt.send_agent_comm(
-                        "patrol-subscription",
-                        &active_sub.subscriber_agent,
-                        "巡航订阅状态报告",
-                        &summary,
-                    );
-                }
-            });
-        }
+        self.save_patrol_subscriptions();
+        self.spawn_patrol_loop(sub_id, clamped_secs);
         sub
     }
 
     pub fn unsubscribe_patrol(&self, subscription_id: &str) -> bool {
-        if let Some(sub) = self
+        let changed = if let Some(sub) = self
             .state
             .write()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .patrol_subscriptions
             .get_mut(subscription_id)
         {
@@ -778,7 +934,11 @@ impl KernelRuntime {
             true
         } else {
             false
+        };
+        if changed {
+            self.save_patrol_subscriptions();
         }
+        changed
     }
 
     pub fn list_patrol_subscriptions(&self) -> Vec<PatrolSubscription> {

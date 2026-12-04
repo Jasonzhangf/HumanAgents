@@ -172,12 +172,42 @@ impl KernelRuntime {
             let mut last_clock_at = std::time::Instant::now();
             let mut empty_nudge_count: u8 = 0;
             let mut live_compactions: u8 = 0;
+            let mut last_failed_tool: Option<String> = None;
+            let mut consecutive_tool_failures: u8 = 0;
+            const MAX_STEPS_PER_TURN: usize = 60;
 
             loop {
                 if *abort_rx.borrow() {
                     break;
                 }
                 step_index += 1;
+                if step_index > MAX_STEPS_PER_TURN {
+                    let cap_summary = format!(
+                        "单轮工具执行已达上限（{MAX_STEPS_PER_TURN} 步），自动熔断收口并交回责任人核查。"
+                    );
+                    let _ = commit_checkpoint(
+                        &self.store,
+                        task_id,
+                        CommitCheckpointInput {
+                            outcome: "failed".into(),
+                            summary: cap_summary.clone(),
+                            turn_count: snap.turn_count + 1,
+                            compressed: Some(CompressedCheckpoint {
+                                summary: cap_summary.clone(),
+                                purpose: Some(snap.title.clone()),
+                                process: Some(format!("已执行 {MAX_STEPS_PER_TURN} 步触发步数熔断")),
+                                result: Some(cap_summary.clone()),
+                                key_facts: Vec::new(),
+                                artifacts: Vec::new(),
+                                file_changes: turn_file_changes.clone(),
+                            }),
+                            recovery_state: None,
+                        },
+                    );
+                    let _ = self.return_ownership_to_creator(task_id, &snap, &holder, "failed", &cap_summary);
+                    self.append_chat("system", &cap_summary, Some(&holder), Some(task_id), &[]);
+                    break;
+                }
                 if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
                     let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                     let anchor = ha_operators::context_op::build_step_clock_anchor(
@@ -222,13 +252,35 @@ impl KernelRuntime {
                         stream: false,
                         cache_key: cache_key.clone(),
                     };
-                    let mut compacted_text = String::new();
-                    invoke_model_codec(&self.client, &compact_req, |evt| {
-                        if let ModelEvent::Completed { text: t, .. } = evt {
-                            compacted_text = t;
-                        }
-                    })
-                    .await;
+                    let c_client = self.client.clone();
+                    let compacted_text = run_with_retry(
+                        2,
+                        400,
+                        |_| {
+                            let c = c_client.clone();
+                            let r = compact_req.clone();
+                            async move {
+                                let mut txt = String::new();
+                                let mut err_opt: Option<RetryError> = None;
+                                invoke_model_codec(&c, &r, |evt| match evt {
+                                    ModelEvent::Completed { text: t, .. } => txt = t,
+                                    ModelEvent::Error { code, message, retryable } => {
+                                        err_opt = Some(RetryError { code, message, retryable });
+                                    }
+                                    _ => {}
+                                })
+                                .await;
+                                if let Some(e) = err_opt {
+                                    Err(e)
+                                } else {
+                                    Ok(txt)
+                                }
+                            }
+                        },
+                        |_, _, _| {},
+                    )
+                    .await
+                    .unwrap_or_default();
                     if !compacted_text.trim().is_empty() {
                         live_compactions += 1;
                         let sys_msg = messages[0].clone();
@@ -490,8 +542,25 @@ impl KernelRuntime {
                                     collected.push(item);
                                 }
                             }
-                            collected.sort_by_key(|(idx, _, _, _)| *idx);
-                            collected.into_iter().map(|(_, c, r, ms)| (c, r, ms)).collect()
+                            // Guarantee 1:1 ToolResult for every tool_call_id even if a spawned task panicked
+                            let mut by_idx: std::collections::HashMap<usize, (ToolCall, ha_types::ToolResult, u128)> =
+                                collected.into_iter().map(|(i, c, r, ms)| (i, (c, r, ms))).collect();
+                            let mut ordered = Vec::with_capacity(tool_calls.len());
+                            for (idx, call) in tool_calls.iter().cloned().enumerate() {
+                                if let Some(item) = by_idx.remove(&idx) {
+                                    ordered.push(item);
+                                } else {
+                                    let fallback = ha_types::ToolResult {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        ok: false,
+                                        output: format!("readonly tool {} aborted or panicked before returning", call.name),
+                                        semantic: None,
+                                    };
+                                    ordered.push((call, fallback, 0));
+                                }
+                            }
+                            ordered
                         } else {
                             let mut seq_out = Vec::with_capacity(tool_calls.len());
                             for call in &tool_calls {
@@ -533,7 +602,7 @@ impl KernelRuntime {
                                     {
                                         turn_file_changes.push(fc);
                                     }
-                                    if !res.ok && is_permission_block_error(&res.output) {
+                                    if !res.ok && is_permission_block_error(&res) {
                                         let _ = self.escalate_task_blocked(
                                             task_id,
                                             ha_types::ApprovalKind::Permission,
@@ -567,22 +636,51 @@ impl KernelRuntime {
                                 if tr.ok { "ok" } else { "失败" }
                             ));
 
-                            let mut rm = BTreeMap::new();
-                            rm.insert("callId".into(), Value::String(tr.call_id.clone()));
-                            rm.insert("name".into(), Value::String(tr.name.clone()));
-                            rm.insert("ok".into(), Value::Bool(tr.ok));
-                            rm.insert("durationMs".into(), Value::from(duration_ms as u64));
-                            rm.insert("output".into(), Value::String(tr.output.clone()));
-                            let _ = self.store.append(
-                                &self.store.journal_path(task_id),
-                                "tool.result",
-                                rm.clone(),
-                            );
+                            let mut trace_rm = BTreeMap::new();
+                            trace_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
+                            trace_rm.insert("name".into(), Value::String(tr.name.clone()));
+                            trace_rm.insert("ok".into(), Value::Bool(tr.ok));
+                            trace_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+                            trace_rm.insert("output".into(), Value::String(tr.output.clone()));
                             let _ = self.store.append(
                                 &self.store.trace_path(task_id),
                                 "tool.completed",
-                                rm,
+                                trace_rm,
                             );
+                            // Keep journal.jsonl compact: store bounded preview in journal, full output lives in trace.jsonl
+                            const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
+                            let mut journal_rm = BTreeMap::new();
+                            journal_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
+                            journal_rm.insert("name".into(), Value::String(tr.name.clone()));
+                            journal_rm.insert("ok".into(), Value::Bool(tr.ok));
+                            journal_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+                            if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
+                                let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
+                                journal_rm.insert("output".into(), Value::String(preview));
+                                journal_rm.insert("truncated".into(), Value::Bool(true));
+                                journal_rm.insert(
+                                    "tracePath".into(),
+                                    Value::String(self.store.trace_path(task_id).display().to_string()),
+                                );
+                            } else {
+                                journal_rm.insert("output".into(), Value::String(tr.output.clone()));
+                            }
+                            let _ = self.store.append(
+                                &self.store.journal_path(task_id),
+                                "tool.result",
+                                journal_rm,
+                            );
+                            if !tr.ok {
+                                if last_failed_tool.as_deref() == Some(tr.name.as_str()) {
+                                    consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
+                                } else {
+                                    last_failed_tool = Some(tr.name.clone());
+                                    consecutive_tool_failures = 1;
+                                }
+                            } else {
+                                last_failed_tool = None;
+                                consecutive_tool_failures = 0;
+                            }
                             self.broadcast_update(
                                 "tool.completed",
                                 json!({ "taskId": task_id, "name": tr.name }),
@@ -620,6 +718,19 @@ impl KernelRuntime {
                                 images: Vec::new(),
                                 tool_calls: Vec::new(),
                                 tool_call_id: Some(call.call_id.clone()),
+                            });
+                        }
+                        if !turn_ended && consecutive_tool_failures >= 3 {
+                            consecutive_tool_failures = 0;
+                            messages.push(ModelMessage {
+                                role: MessageRole::User,
+                                content: format!(
+                                    "工具 {} 已连续失败 3 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。",
+                                    last_failed_tool.as_deref().unwrap_or("tool")
+                                ),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
                             });
                         }
                         if turn_ended {
@@ -721,13 +832,13 @@ fn is_pure_readonly_tool(name: &str) -> bool {
     )
 }
 
-fn is_permission_block_error(output: &str) -> bool {
-    let lower = output.to_ascii_lowercase();
-    lower.contains("permission denied")
-        || lower.contains("outside workspace")
-        || lower.contains("not allowed")
-        || lower.contains("requires approval")
-        || output.contains("权限")
-        || output.contains("需要授权")
-        || output.contains("拒绝访问")
+fn is_permission_block_error(res: &ha_types::ToolResult) -> bool {
+    if res.semantic.as_ref().map(|s| s.permission_blocked).unwrap_or(false) {
+        return true;
+    }
+    let lower = res.output.to_ascii_lowercase();
+    lower.starts_with("sandbox:")
+        || lower.starts_with("turbo safety guard")
+        || lower.contains("permission denied (os error 13)")
+        || lower.contains("eacces")
 }
