@@ -393,7 +393,12 @@ impl KernelRuntime {
 
         let mut woken_tasks = Vec::new();
         for (pid, pname, manager_key, cwd) in managers {
-            let diag = self.diagnose_project_scope(Some(&pid));
+            let diag_scope = if manager_key == ha_types::DEFAULT_CEO_AGENT_KEY {
+                None
+            } else {
+                Some(pid.as_str())
+            };
+            let diag = self.diagnose_project_scope(diag_scope);
             if diag.anomalies.is_empty() && diag.prioritized_runnable.is_empty() {
                 continue;
             }
