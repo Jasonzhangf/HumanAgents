@@ -460,7 +460,7 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ask.user".into(),
-            description: "Ask the user a clarifying, confirmation, or acceptance question with clear clickable options (Explicit/CEO only).".into(),
+            description: "Ask the user a clarifying, confirmation, or acceptance question with 2-4 concrete clickable options (Explicit/CEO only; the runtime automatically appends a trailing custom-input option so the user can click first and only type if needed).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -468,10 +468,10 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
                     "options": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Concise clickable option labels for the user (e.g. ['确认验收并关闭', '需要补充修改'])"
+                        "description": "2-4 concrete, context-specific clickable option labels (e.g. ['仅只读审计', '授权同步修改并提交']). A trailing custom option is appended automatically."
                     }
                 },
-                "required": ["question"]
+                "required": ["question", "options"]
             }),
         },
         ToolDefinition {

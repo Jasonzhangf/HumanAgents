@@ -384,7 +384,16 @@ export function registerDomEvents(ctx) {
     }
     const askOptBtn = e.target.closest('button[data-ask-opt][data-ask-task]');
     if (askOptBtn) {
-      await submitWaitingAnswer(askOptBtn.getAttribute('data-ask-task'), askOptBtn.getAttribute('data-ask-opt'));
+      const tid = askOptBtn.getAttribute('data-ask-task');
+      if (askOptBtn.getAttribute('data-ask-custom') === 'true') {
+        const inputEl = document.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] input`);
+        if (inputEl) {
+          inputEl.placeholder = '请输入你的自定义补充说明...';
+          inputEl.focus();
+        }
+        return;
+      }
+      await submitWaitingAnswer(tid, askOptBtn.getAttribute('data-ask-opt'));
       return;
     }
     const pillBtn = e.target.closest('button[data-pill-task]');

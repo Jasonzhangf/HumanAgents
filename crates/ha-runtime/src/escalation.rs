@@ -136,16 +136,45 @@ impl KernelRuntime {
             created_at: chrono::Utc::now().to_rfc3339(),
         };
 
+        let normalized_options: Vec<String> = if kind == ApprovalKind::Feedback {
+            let mut opts: Vec<String> = Vec::new();
+            for raw in options {
+                let s = raw.trim();
+                if !s.is_empty() && !opts.iter().any(|x| x == s) {
+                    opts.push(s.to_string());
+                }
+            }
+            if opts.is_empty() {
+                opts.extend([
+                    "确认并继续".to_string(),
+                    "需要调整方案".to_string(),
+                    "暂停或关闭该任务".to_string(),
+                ]);
+            }
+            let has_custom = opts
+                .last()
+                .map(|s| s.contains("自定义") || s.starts_with("其他"))
+                .unwrap_or(false);
+            if !has_custom {
+                opts.push("其他（自定义补充说明）".to_string());
+            }
+            opts
+        } else {
+            options
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+
         let mut m = BTreeMap::new();
         m.insert("reason".into(), Value::String(reason.to_string()));
         m.insert("question".into(), Value::String(reason.to_string()));
         m.insert("askedBy".into(), Value::String(requested_by.to_string()));
         m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
-        if !options.is_empty() {
-            let opt_vals: Vec<Value> = options
+        if !normalized_options.is_empty() {
+            let opt_vals: Vec<Value> = normalized_options
                 .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
                 .map(|s| json!({ "label": s }))
                 .collect();
             if !opt_vals.is_empty() {
@@ -181,8 +210,8 @@ impl KernelRuntime {
                 .insert(task_id.to_string(), rebuilt);
         }
 
-        let opts_suffix = if !options.is_empty() {
-            format!("\n可选操作：{}", options.join(" / "))
+        let opts_suffix = if !normalized_options.is_empty() {
+            format!("\n可选操作：{}", normalized_options.join(" / "))
         } else {
             String::new()
         };

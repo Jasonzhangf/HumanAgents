@@ -853,8 +853,9 @@ async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
     let waiting_snap = rt.get_task(&top.snapshot.task_id).unwrap().snapshot;
     assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
     let pa = waiting_snap.pending_ask.as_ref().expect("pending_ask must be populated");
-    assert_eq!(pa.options.len(), 2);
+    assert_eq!(pa.options.len(), 3);
     assert_eq!(pa.options[0].label, "确认验收并关闭");
+    assert_eq!(pa.options[2].label, "其他（自定义补充说明）");
 
     // 3. task.update & task.resume are wired and succeed
     let mut upd_args = std::collections::BTreeMap::new();
@@ -1141,6 +1142,96 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
         Some("gp-mvp:ceo"),
         "permission.request from implicit must transfer current_owner back to dispatcher"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
+    let dir = std::env::temp_dir().join(format!("ha-pingpong-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    let t = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ping-pong test".into(),
+                directive: "Check bounce breaker".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Bounce #1: ceo -> implicit
+    let mut h1 = std::collections::BTreeMap::new();
+    h1.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+    h1.insert("toOwner".into(), serde_json::Value::String("gp-mvp:implicit".into()));
+    h1.insert("stage".into(), serde_json::Value::String("executing".into()));
+    let r1 = rt
+        .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "h1".into(), name: "task.handoff".into(), arguments: h1 }, &[])
+        .await
+        .unwrap();
+    assert!(r1.ok);
+
+    // 2. Bounce #2: implicit -> ceo
+    let mut h2 = std::collections::BTreeMap::new();
+    h2.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+    h2.insert("toOwner".into(), serde_json::Value::String("gp-mvp:ceo".into()));
+    h2.insert("stage".into(), serde_json::Value::String("ready_for_review".into()));
+    let r2 = rt
+        .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, "gp-mvp:implicit", &ha_types::ToolCall { call_id: "h2".into(), name: "task.handoff".into(), arguments: h2 }, &[])
+        .await
+        .unwrap();
+    assert!(r2.ok);
+
+    // 3. Bounce #3: ceo -> implicit again without human input MUST trigger anti-ping-pong circuit breaker -> Waiting user with options + custom option
+    let mut h3 = std::collections::BTreeMap::new();
+    h3.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+    h3.insert("toOwner".into(), serde_json::Value::String("gp-mvp:implicit".into()));
+    h3.insert("stage".into(), serde_json::Value::String("executing".into()));
+    let r3 = rt
+        .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "h3".into(), name: "task.handoff".into(), arguments: h3 }, &[])
+        .await
+        .unwrap();
+    assert!(r3.ok);
+    assert!(r3.output.contains("pingPongBroken"), "3rd bounce must trip ping-pong breaker, got: {}", r3.output);
+    let escalated = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(escalated.status, ha_types::TaskStatus::Waiting);
+    assert_eq!(escalated.current_owner.as_deref(), Some("user"));
+    let pa = escalated.pending_ask.expect("ping-pong escalation must populate pendingAsk options");
+    assert!(pa.options.len() >= 4, "must have concrete options + trailing custom option");
+    assert_eq!(pa.options.last().unwrap().label, "其他（自定义补充说明）");
+
+    // 4. ask.user with empty options still auto-populates concrete clickable options + trailing custom option
+    let t2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ask default options".into(),
+                directive: "Need choice".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut ask_empty = std::collections::BTreeMap::new();
+    ask_empty.insert("question".into(), serde_json::Value::String("请选择下一步".into()));
+    let _ = rt
+        .handle_kernel_tool(&t2.snapshot.task_id, &t2.snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "a1".into(), name: "ask.user".into(), arguments: ask_empty }, &[])
+        .await
+        .unwrap();
+    let pa2 = rt.get_task(&t2.snapshot.task_id).unwrap().snapshot.pending_ask.unwrap();
+    assert!(pa2.options.len() >= 4);
+    assert_eq!(pa2.options.last().unwrap().label, "其他（自定义补充说明）");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

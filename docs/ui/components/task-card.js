@@ -243,7 +243,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const askOpts = Array.isArray(t.pendingAsk?.options) ? t.pendingAsk.options : [];
   const askOptsHtml = askOpts.length > 0
-    ? `<div class="ask-options">${askOpts.map((o) => `<button type="button" class="subtle-btn ask-opt-chip" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`
+    ? `<div class="ask-options">${askOpts.map((o) => {
+        const label = String(o.label || '');
+        const isCustom = label.includes('自定义') || label.startsWith('其他');
+        return `<button type="button" class="subtle-btn ask-opt-chip${isCustom ? ' ask-opt-custom' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>${esc(label)}</button>`;
+      }).join('')}</div>`
     : '';
   const approval = t.pendingApproval || null;
   const showApprovalCard = t.status === 'blocked' || (approval && approval.kind === 'permission');

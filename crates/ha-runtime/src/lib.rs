@@ -336,11 +336,12 @@ impl KernelRuntime {
         } else if effective.status == TaskStatus::Running {
             effective.status = TaskStatus::Stopped;
         }
-        if effective
-            .current_owner
-            .as_deref()
-            .map(|o| o.trim().is_empty() || o == "user")
-            .unwrap_or(true)
+        if effective.status != TaskStatus::Waiting
+            && effective
+                .current_owner
+                .as_deref()
+                .map(|o| o.trim().is_empty() || o == "user")
+                .unwrap_or(true)
         {
             effective.current_owner = effective
                 .active_lease
@@ -1358,6 +1359,61 @@ impl KernelRuntime {
                     json!({ "taskId": cid, "closed": true, "cascadeFromParent": parent_task_id }),
                 );
             }
+        }
+    }
+
+    /// Detects A <-> B ownership ping-pong loops since the last human input (`task.input` / `task.approval_resolved`).
+    /// Returns `Some(reason)` when >= 2 bounces between the same pair or >= 4 total handoffs occur without human progress.
+    pub(crate) fn check_handoff_ping_pong(
+        &self,
+        task_id: &str,
+        from_owner: &str,
+        to_owner: &str,
+    ) -> Option<String> {
+        let entries = self.store.replay(&self.store.journal_path(task_id));
+        let last_human_seq = entries
+            .iter()
+            .rev()
+            .find(|e| matches!(e.kind.as_str(), "task.input" | "task.approval_resolved"))
+            .map(|e| e.seq)
+            .unwrap_or(0);
+        let mut pair_bounces = 0usize;
+        let mut total_handoffs = 0usize;
+        let norm_pair = |a: &str, b: &str| -> (String, String) {
+            if a <= b {
+                (a.to_string(), b.to_string())
+            } else {
+                (b.to_string(), a.to_string())
+            }
+        };
+        let target_pair = norm_pair(from_owner, to_owner);
+        for e in entries.iter().filter(|e| e.seq > last_human_seq) {
+            if matches!(e.kind.as_str(), "task.handoff" | "task.blocked") {
+                total_handoffs += 1;
+                let a = e
+                    .data
+                    .get("fromOwner")
+                    .or_else(|| e.data.get("askedBy"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let b = e
+                    .data
+                    .get("toOwner")
+                    .or_else(|| e.data.get("proxyAgent"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !a.is_empty() && !b.is_empty() && norm_pair(a, b) == target_pair {
+                    pair_bounces += 1;
+                }
+            }
+        }
+        if pair_bounces >= 2 || total_handoffs >= 4 {
+            Some(format!(
+                "检测到执行权在 {} ↔ {} 之间反复移交（同对已往返 {} 次、本轮累计交接 {} 次且无人类新输入）。为防止踢皮球死循环，已熔断自动交接并交由你直接拍板：",
+                from_owner, to_owner, pair_bounces, total_handoffs
+            ))
+        } else {
+            None
         }
     }
 

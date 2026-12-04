@@ -274,6 +274,26 @@ impl KernelRuntime {
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or(TaskStage::ReadyForReview);
                 let reason = call.arguments.get("reason").and_then(|v| v.as_str());
+                if let Some(pp_reason) = self.check_handoff_ping_pong(tid, holder, to) {
+                    let _ = self.escalate_task_blocked_with_options(
+                        tid,
+                        ha_types::ApprovalKind::Feedback,
+                        &pp_reason,
+                        &[
+                            "授权按当前方案继续执行".to_string(),
+                            "调整目标/重新拆解方案".to_string(),
+                            "终止并关闭该任务".to_string(),
+                        ],
+                        holder,
+                    );
+                    return Some(ok(json!({
+                        "escalatedToHuman": true,
+                        "pingPongBroken": true,
+                        "taskId": tid,
+                        "reason": pp_reason
+                    })
+                    .to_string()));
+                }
                 let epoch = self.get_task(tid).map(|t| t.snapshot.owner_epoch).unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
                     Ok(s) => {
@@ -377,6 +397,34 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or("succeeded");
                 let summary = call.arguments.get("summary").and_then(|v| v.as_str());
+                // Commit a 3-layer Turn Recap Checkpoint before closing so every completed live turn
+                // leaves a clear Codex/DSH-style recap (Goal / Process / Result) in the Stable Zone.
+                if tid == task_id {
+                    let recap_summary = summary
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("任务已完成并正式关闭");
+                    let _ = commit_checkpoint(
+                        &self.store,
+                        task_id,
+                        CommitCheckpointInput {
+                            outcome: outcome.to_string(),
+                            summary: recap_summary.to_string(),
+                            turn_count: snap.turn_count + 1,
+                            compressed: Some(CompressedCheckpoint {
+                                summary: recap_summary.to_string(),
+                                purpose: Some(snap.title.clone()),
+                                process: Some("完成本轮收口校验并执行 task.close 交付关闭".into()),
+                                result: Some(recap_summary.to_string()),
+                                key_facts: Vec::new(),
+                                artifacts: Vec::new(),
+                                file_changes: turn_file_changes.to_vec(),
+                            }),
+                            recovery_state: None,
+                        },
+                    );
+                    self.append_chat("assistant", recap_summary, Some(holder), Some(task_id), &[]);
+                }
                 match task_close_op(&self.store, tid, holder, &[], outcome, summary) {
                     Ok(s) => {
                         let abort_tx = {

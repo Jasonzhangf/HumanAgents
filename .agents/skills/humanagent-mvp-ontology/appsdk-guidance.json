@@ -104,6 +104,12 @@
       "severity": "forbidden",
       "description": "Before a task is closed (task.close), execution authority must always have a live receiver (implicit/child agent, creator_id on return, or human user via ask.user/permission.request); an agent holding authority with no receiver and no live children cannot silently stop; closing a parent task cascade-closes its ready_for_review children.",
       "ontology_clause": "clause-execution-authority-conservation"
+    },
+    {
+      "rule_id": "onto-anti-pingpong-dag-and-ask-options-20261204",
+      "severity": "forbidden",
+      "description": "Trip anti-ping-pong breaker (>=2 pair bounces or >=4 handoffs without human input) to escalate to user via ask.user; always provide concrete clickable options with a trailing custom-input option; commit a 3-layer recap checkpoint on every live turn end including task.close.",
+      "ontology_clause": "clause-anti-pingpong-dag-and-ask-options"
     }
   ],
   "workflows": [],

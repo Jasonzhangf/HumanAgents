@@ -647,7 +647,7 @@ impl KernelRuntime {
                                 ).await {
                                     if kernel_tr.ok
                                         && (matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request")
-                                            || (call.name == "task.close"
+                                            || (matches!(call.name.as_str(), "task.close" | "task.handoff")
                                                 && call.arguments.get("taskId").and_then(|v| v.as_str()).unwrap_or(task_id) == task_id))
                                     {
                                         turn_ended = true;
