@@ -115,9 +115,16 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
   assert.equal(await page.locator('.agent-stack .agent-row').count(), 1, 'default workspace must start with CEO only');
   await page.click('#add-ws-btn');
-  await page.waitForSelector('#ws-modal:not(.hidden) #ws-modal-form', { timeout: 5000 });
-  await page.fill('#ws-modal-name', 'E2E Workspace');
+  await page.waitForSelector('#ws-modal:not(.hidden) .ws-modal-dialog #ws-modal-form', { timeout: 5000 });
+  const modalOpaque = await page.evaluate(() => {
+    const dlg = document.querySelector('#ws-modal .ws-modal-dialog');
+    const bg = dlg ? getComputedStyle(dlg).backgroundColor : '';
+    return Boolean(bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent');
+  });
+  assert.equal(modalOpaque, true, 'workspace modal dialog must have an opaque background to prevent overlap');
   await page.fill('#ws-modal-cwd', dataRoot);
+  const autoWsName = await page.inputValue('#ws-modal-name');
+  assert.ok(autoWsName.length > 0, 'workspace name must auto-fill from cwd basename');
   await page.click('#ws-modal-form button[type="submit"]');
   await page.waitForFunction(() => document.querySelectorAll('.agent-stack .agent-row').length >= 4, null, { timeout: 10000 });
   await page.locator('[data-edit-ws]').first().click();

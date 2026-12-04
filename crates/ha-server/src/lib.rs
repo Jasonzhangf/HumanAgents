@@ -23,6 +23,7 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/dashboard", get(routes::api::runtime_status))
         .route("/api/scope/status", get(routes::api::scope_status))
         .route("/api/events", get(routes::api::sse_events))
+        .route("/api/fs/dirs", get(routes::api::get_fs_dirs))
         .route("/api/workspaces", get(routes::api::get_workspaces).post(routes::api::post_workspace))
         .route(
             "/api/workspaces/{id}",

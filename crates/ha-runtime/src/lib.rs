@@ -55,6 +55,8 @@ pub struct ProjectNode {
     pub id: String,
     pub name: String,
     pub cwd: String,
+    #[serde(default, rename = "nameLocked")]
+    pub name_locked: bool,
     #[serde(default)]
     pub live_task_count: usize,
     #[serde(default = "default_true_bool")]

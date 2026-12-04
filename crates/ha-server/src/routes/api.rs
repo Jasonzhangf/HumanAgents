@@ -180,22 +180,82 @@ pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
 
 #[derive(Deserialize)]
 pub struct CreateWorkspaceBody {
+    #[serde(default)]
     name: String,
     cwd: String,
 }
 
 pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateWorkspaceBody>) -> Response {
-    let name = body.name.trim();
     let cwd = body.cwd.trim();
-    if name.is_empty() || cwd.is_empty() {
+    if cwd.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "workspace name and cwd are required" })),
+            Json(json!({ "error": "workspace cwd is required" })),
         )
             .into_response();
     }
-    let ws = st.runtime.create_workspace(name, cwd);
+    let ws = st.runtime.create_workspace(&body.name, cwd);
     Json(json!({ "workspace": ws })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ListDirsQuery {
+    path: Option<String>,
+}
+
+pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
+    let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let requested = q
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback);
+    let expanded = if let Some(rest) = requested.strip_prefix("~/") {
+        format!("{fallback}/{rest}")
+    } else if requested == "~" {
+        fallback.clone()
+    } else {
+        requested.to_string()
+    };
+    let cur = std::path::PathBuf::from(&expanded);
+    let exists = cur.is_dir();
+    let parent = cur.parent().map(|p| p.display().to_string());
+    let basename = ha_operators::intake_op::default_workspace_name_from_cwd(&expanded);
+    let mut dirs = Vec::new();
+    if exists {
+        if let Ok(rd) = std::fs::read_dir(&cur) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                dirs.push(json!({
+                    "name": name,
+                    "path": p.display().to_string(),
+                }));
+            }
+        }
+        dirs.sort_by(|a, b| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+        });
+        dirs.truncate(200);
+    }
+    Json(json!({
+        "current": cur.display().to_string(),
+        "parent": parent,
+        "basename": basename,
+        "exists": exists,
+        "dirs": dirs,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -228,8 +288,9 @@ pub async fn delete_workspace(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct CreateProjectBody {
+    #[serde(default)]
     name: String,
 }
 

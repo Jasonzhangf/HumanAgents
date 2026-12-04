@@ -605,6 +605,18 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .changes-modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(2px); }
 .changes-modal-dialog { position: relative; z-index: 1; width: min(1160px, 94vw); height: min(760px, 86vh); background: var(--surface, #151821); border: 1px solid var(--divider); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
 .changes-modal-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--divider); background: var(--surface-2); }
+.ws-modal-dialog { position: relative; z-index: 1; width: min(540px, 92vw); max-height: 86vh; background: var(--surface, #151821); border: 1px solid var(--divider); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72); }
+.ws-modal-form { padding: 16px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+.ws-modal-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text); }
+.ws-modal-row { display: flex; gap: 8px; align-items: center; }
+.ws-modal-input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--divider); background: var(--bg); color: var(--text); font-size: 13px; }
+.ws-modal-input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ws-dir-browser { border: 1px solid var(--divider); border-radius: 8px; background: var(--bg); display: flex; flex-direction: column; max-height: 220px; overflow: hidden; }
+.ws-dir-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--divider); background: var(--surface-2); font-size: 11.5px; }
+.ws-dir-list { overflow-y: auto; display: flex; flex-direction: column; }
+.ws-dir-item { text-align: left; background: transparent; border: none; border-bottom: 1px solid rgba(255,255,255,0.04); color: var(--text); padding: 7px 10px; font-size: 12.5px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.ws-dir-item:hover { background: var(--surface-2); }
+.ws-modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .changes-modal-title { display: flex; align-items: center; gap: 12px; font-weight: 600; font-size: 14px; }
 .changes-modal-summary { font-size: 12px; color: var(--muted); font-weight: 500; }
 .changes-modal-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px 1fr; }

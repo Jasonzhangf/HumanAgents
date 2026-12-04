@@ -477,6 +477,17 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or(&summary)
                     .to_string();
+                let ckpt_title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .or(Some(summary.as_str()));
+                if let (Some(pid), Some(auto_name)) = (
+                    snap.project_id.as_deref(),
+                    ha_operators::intake_op::derive_auto_project_name(ckpt_title, None, &snap.title),
+                ) {
+                    self.auto_rename_project_if_unlocked(pid, &auto_name);
+                }
                 let _ = commit_checkpoint(
                     &self.store,
                     task_id,

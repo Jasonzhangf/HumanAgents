@@ -139,3 +139,48 @@ async fn gate_ontology_steer_produces_convergence_checkpoint() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_project_auto_naming_respects_manual_lock() {
+    let dir = std::env::temp_dir().join(format!("ha-autoname-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("", "/Volumes/extension/code/my-demo-repo");
+    assert_eq!(ws.name, "my-demo-repo");
+    assert_eq!(ws.projects.len(), 1);
+    let pid = ws.projects[0].id.clone();
+    assert_eq!(ws.projects[0].name, "新项目");
+    assert!(!ws.projects[0].name_locked);
+
+    assert!(rt.auto_rename_project_if_unlocked(&pid, "审计算子化与弹窗修复"));
+    let after_auto = rt
+        .list_workspaces()
+        .workspaces
+        .into_iter()
+        .flat_map(|w| w.projects)
+        .find(|p| p.id == pid)
+        .unwrap();
+    assert_eq!(after_auto.name, "审计算子化与弹窗修复");
+    assert!(!after_auto.name_locked);
+
+    // Manual edit locks the project name
+    let manual = rt.update_project(&pid, Some("用户手动名称"), None).unwrap();
+    assert_eq!(manual.name, "用户手动名称");
+    assert!(manual.name_locked);
+
+    // Subsequent auto-rename must NOT overwrite manual name
+    assert!(!rt.auto_rename_project_if_unlocked(&pid, "后续新对话主题"));
+    let final_proj = rt
+        .list_workspaces()
+        .workspaces
+        .into_iter()
+        .flat_map(|w| w.projects)
+        .find(|p| p.id == pid)
+        .unwrap();
+    assert_eq!(final_proj.name, "用户手动名称");
+    let _ = std::fs::remove_dir_all(&dir);
+}

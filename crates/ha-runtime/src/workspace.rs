@@ -74,11 +74,19 @@ impl KernelRuntime {
     pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
         let ws_id = format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let resolved_name = {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                ha_operators::intake_op::default_workspace_name_from_cwd(cwd)
+            } else {
+                trimmed.to_string()
+            }
+        };
         let ws = WorkspaceNode {
             id: ws_id,
-            name: name.to_string(),
-            cwd: cwd.to_string(),
-            projects: vec![make_project(&proj_id, &format!("{name} 项目"), cwd, false)],
+            name: resolved_name,
+            cwd: cwd.trim().to_string(),
+            projects: vec![make_project(&proj_id, "新项目", cwd.trim(), false)],
         };
         let mut st = self.state.write().unwrap();
         st.workspaces.workspaces.push(ws.clone());
@@ -88,14 +96,21 @@ impl KernelRuntime {
 
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let trimmed = name.trim();
+        let (final_name, locked) = if trimmed.is_empty() || trimmed == "新项目" {
+            ("新项目", false)
+        } else {
+            (trimmed, true)
+        };
         let mut st = self.state.write().unwrap();
         if ws_id == "global" {
-            let p = make_project(
+            let mut p = make_project(
                 &proj_id,
-                name,
+                final_name,
                 &self.config.data_root.display().to_string(),
                 true,
             );
+            p.name_locked = true;
             st.workspaces.global_projects.push(p.clone());
             save_workspaces(&self.config.data_root, &st.workspaces);
             return Ok(p);
@@ -106,7 +121,8 @@ impl KernelRuntime {
             .iter_mut()
             .find(|w| w.id == ws_id)
             .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-        let p = make_project(&proj_id, name, &ws.cwd, false);
+        let mut p = make_project(&proj_id, final_name, &ws.cwd, false);
+        p.name_locked = locked;
         ws.projects.push(p.clone());
         save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(p)
@@ -179,6 +195,7 @@ impl KernelRuntime {
                     if p.id == proj_id {
                         if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
                             p.name = n.to_string();
+                            p.name_locked = true;
                         }
                         if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
                             p.cwd = c.to_string();
@@ -192,6 +209,43 @@ impl KernelRuntime {
         let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
         save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(updated)
+    }
+
+    /// Automatically updates an unlocked non-global project's display name from
+    /// conversation / checkpoint titles. Once the user manually renames a project,
+    /// `name_locked` becomes `true` and automatic renaming will not overwrite it.
+    pub fn auto_rename_project_if_unlocked(&self, project_id: &str, candidate: &str) -> bool {
+        if project_id.trim().is_empty() || ha_types::is_global_project(project_id) {
+            return false;
+        }
+        let Some(clean) = ha_operators::intake_op::derive_auto_project_name(Some(candidate), None, "") else {
+            return false;
+        };
+        let mut changed = false;
+        {
+            let mut st = self.state.write().unwrap();
+            'outer: for w in &mut st.workspaces.workspaces {
+                for p in &mut w.projects {
+                    if p.id == project_id {
+                        if !p.name_locked && p.name != clean {
+                            p.name = clean.clone();
+                            changed = true;
+                        }
+                        break 'outer;
+                    }
+                }
+            }
+            if changed {
+                save_workspaces(&self.config.data_root, &st.workspaces);
+            }
+        }
+        if changed {
+            self.broadcast_update(
+                "workspaces.updated",
+                serde_json::json!({ "projectId": project_id, "name": clean, "autoRenamed": true }),
+            );
+        }
+        changed
     }
 
     pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
@@ -462,6 +516,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
         id: id.into(),
         name: name.into(),
         cwd: cwd.into(),
+        name_locked: is_global,
         live_task_count: 0,
         high_concurrency: true,
         max_concurrency: 8,

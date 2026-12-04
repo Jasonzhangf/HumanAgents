@@ -11,6 +11,7 @@ async function requestJson(url, options = {}) {
 }
 
 export const apiClient = {
+  listDirs: (dirPath) => requestJson(dirPath ? `/api/fs/dirs?path=${encodeURIComponent(dirPath)}` : '/api/fs/dirs'),
   getWorkspaces: () => requestJson('/api/workspaces'),
   createWorkspace: (name, cwd) => requestJson('/api/workspaces', {
     method: 'POST',

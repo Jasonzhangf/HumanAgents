@@ -1,6 +1,6 @@
 use crate::KernelRuntime;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
-use ha_operators::intake_op::{parse_intake_decision, ExplicitIntakeDecision};
+use ha_operators::intake_op::ExplicitIntakeDecision;
 use ha_operators::invoke_model_codec;
 use ha_operators::task_ops::{task_close_op, TaskCreateInput};
 use ha_types::{
@@ -167,14 +167,22 @@ impl KernelRuntime {
 
         self.append_chat("user", text, Some(eff_agent), task_id, &images);
 
+        let eff_project_id = Some(ha_types::project_id_from_agent_key(eff_agent))
+            .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
+            .map(ToString::to_string);
+
         if self.config.provider_mode == "fake" {
+            let auto_name = ha_operators::intake_op::derive_auto_project_name(None, None, text);
+            if let (Some(pid), Some(name)) = (eff_project_id.as_deref(), auto_name.as_deref()) {
+                self.auto_rename_project_if_unlocked(pid, name);
+            }
             let is_simple_qa = (text.contains('?') || text.contains('？'))
                 && !text.contains("[retry]")
                 && !text.contains("[ask]");
             if is_simple_qa {
                 let ans = format!("已直接回答：{text}");
                 self.append_chat("assistant", &ans, Some(eff_agent), None, &[]);
-                return Ok(json!({ "decision": { "kind": "answer", "answer": ans } }));
+                return Ok(json!({ "decision": { "kind": "answer", "answer": ans }, "autoProjectName": auto_name }));
             }
         }
 
@@ -189,11 +197,20 @@ impl KernelRuntime {
         if self.config.provider_mode != "fake" {
             // Evict already-memorized completed checkpoints unrelated to this new request
             let _ = self.evict_memorized_checkpoints_if_unrelated(eff_agent, text);
-            let decision = self.run_real_intake(eff_agent, text, &images).await;
+            let parsed = self.run_real_intake(eff_agent, text, &images).await;
+            let auto_name = ha_operators::intake_op::derive_auto_project_name(
+                parsed.session_title.as_deref(),
+                None,
+                text,
+            );
+            if let (Some(pid), Some(name)) = (eff_project_id.as_deref(), auto_name.as_deref()) {
+                self.auto_rename_project_if_unlocked(pid, name);
+            }
+            let decision = parsed.decision;
             match decision {
                 ExplicitIntakeDecision::Answer { answer } => {
                     self.append_chat("assistant", &answer, Some(eff_agent), None, &[]);
-                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer } }));
+                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer }, "autoProjectName": auto_name }));
                 }
                 ExplicitIntakeDecision::RouteProject {
                     project_id,
@@ -332,7 +349,7 @@ impl KernelRuntime {
         agent_key: &str,
         text: &str,
         images: &[ImageAttachment],
-    ) -> ExplicitIntakeDecision {
+    ) -> ha_operators::intake_op::IntakeParseResult {
         let reg = self.list_workspaces();
         let proj_lines: Vec<String> = reg
             .workspaces
@@ -352,12 +369,12 @@ impl KernelRuntime {
             })
             .collect();
         let sys = format!(
-            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>):\n\
-             - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\"}}\n\
-             - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\"}}\n\
-             - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\"}}\n\
-             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\"}}\n\
-             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\"}}\n\n\
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic:\n\
+             - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}\n\n\
              Available Projects:\n{}\n\nRecent Tasks:\n{}",
             if proj_lines.is_empty() {
                 "(none)".into()
@@ -401,7 +418,7 @@ impl KernelRuntime {
             }
         })
         .await;
-        let decision = parse_intake_decision(&raw_text, text);
+        let parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
         let mut dbg = BTreeMap::new();
         dbg.insert(
             "requestId".into(),
@@ -420,6 +437,6 @@ impl KernelRuntime {
         let _ = self
             .store
             .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
-        decision
+        parsed
     }
 }
