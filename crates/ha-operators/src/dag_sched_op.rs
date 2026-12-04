@@ -519,6 +519,176 @@ pub fn diagnose_manager_scope(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitSignalKind {
+    Started,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitJoinMode {
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitSubscription {
+    pub subscriber_task_id: String,
+    pub target_task_ids: Vec<String>,
+    pub signal: WaitSignalKind,
+    pub join_mode: WaitJoinMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum WaitEvaluation {
+    /// Target signal(s) already satisfied — do NOT sleep (eliminates lost-wakeup races).
+    AlreadySatisfied { triggered_by: Vec<String> },
+    /// Safe to enter zero-slot Standby; release concurrency slot and wake on target signal.
+    Standby { pending_targets: Vec<String> },
+    /// One or more required targets failed/stopped/missing — wake immediately instead of hanging.
+    UpstreamFailed { failed_targets: Vec<String> },
+    /// Adding this subscription would create a Wait-For cycle — rejected immediately.
+    CycleRejected { cycle_path: Vec<String> },
+}
+
+fn target_satisfies_signal(status: TaskStatus, signal: WaitSignalKind) -> bool {
+    match signal {
+        WaitSignalKind::Started => matches!(
+            status,
+            TaskStatus::Running
+                | TaskStatus::Succeeded
+                | TaskStatus::ReadyForReview
+                | TaskStatus::Failed
+                | TaskStatus::Stopped
+        ),
+        WaitSignalKind::Completed => {
+            matches!(status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
+        }
+    }
+}
+
+fn target_is_dead_for_signal(status: TaskStatus, signal: WaitSignalKind) -> bool {
+    match signal {
+        WaitSignalKind::Started => false,
+        WaitSignalKind::Completed => matches!(status, TaskStatus::Failed | TaskStatus::Stopped),
+    }
+}
+
+/// Deadlock-free Wait-Subscription & Zero-Slot Standby operator.
+///
+/// Guarantees:
+/// 1. Unified Wait-For Graph (static `depends_on` ∪ active `subscriptions`) stays strictly acyclic.
+/// 2. Atomic check-before-sleep eliminates lost wakeups when targets already started/completed.
+/// 3. Terminal failure/stop propagation wakes subscribers immediately instead of eternal sleep.
+/// 4. Standby tasks release their concurrency slot immediately (zero-slot standby), preventing
+///    concurrency-pool starvation deadlocks.
+pub fn validate_and_evaluate_wait_subscription(
+    sub: &WaitSubscription,
+    tasks: &HashMap<String, TaskSnapshot>,
+    active_subscriptions: &[WaitSubscription],
+) -> WaitEvaluation {
+    if sub.target_task_ids.is_empty() {
+        return WaitEvaluation::AlreadySatisfied {
+            triggered_by: Vec::new(),
+        };
+    }
+
+    // 1. Unified Wait-For Graph cycle check (static depends_on + existing subscriptions + proposed edges)
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    for (tid, snap) in tasks {
+        if !snap.depends_on.is_empty() {
+            adj.entry(tid.clone())
+                .or_default()
+                .extend(snap.depends_on.iter().cloned());
+        }
+    }
+    for existing in active_subscriptions {
+        adj.entry(existing.subscriber_task_id.clone())
+            .or_default()
+            .extend(existing.target_task_ids.iter().cloned());
+    }
+    for target in &sub.target_task_ids {
+        if target == &sub.subscriber_task_id {
+            return WaitEvaluation::CycleRejected {
+                cycle_path: vec![sub.subscriber_task_id.clone(), target.clone()],
+            };
+        }
+        // DFS from `target` to see if `subscriber_task_id` is reachable -> cycle!
+        let mut stack = vec![(target.clone(), vec![sub.subscriber_task_id.clone(), target.clone()])];
+        let mut visited = HashSet::new();
+        while let Some((cur, path)) = stack.pop() {
+            if !visited.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(nexts) = adj.get(&cur) {
+                for nxt in nexts {
+                    if nxt == &sub.subscriber_task_id {
+                        let mut cyc = path.clone();
+                        cyc.push(nxt.clone());
+                        return WaitEvaluation::CycleRejected { cycle_path: cyc };
+                    }
+                    if !visited.contains(nxt) {
+                        let mut next_path = path.clone();
+                        next_path.push(nxt.clone());
+                        stack.push((nxt.clone(), next_path));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Atomic check-before-sleep: evaluate satisfied, failed/missing, and still-pending targets
+    let mut satisfied = Vec::new();
+    let mut failed = Vec::new();
+    let mut pending = Vec::new();
+    for tid in &sub.target_task_ids {
+        match tasks.get(tid) {
+            None => failed.push(tid.clone()),
+            Some(t) if t.archived => failed.push(tid.clone()),
+            Some(t) if target_satisfies_signal(t.status, sub.signal) => satisfied.push(tid.clone()),
+            Some(t) if target_is_dead_for_signal(t.status, sub.signal) => failed.push(tid.clone()),
+            Some(_) => pending.push(tid.clone()),
+        }
+    }
+
+    match sub.join_mode {
+        WaitJoinMode::Any => {
+            if !satisfied.is_empty() {
+                WaitEvaluation::AlreadySatisfied {
+                    triggered_by: satisfied,
+                }
+            } else if pending.is_empty() {
+                WaitEvaluation::UpstreamFailed {
+                    failed_targets: failed,
+                }
+            } else {
+                WaitEvaluation::Standby {
+                    pending_targets: pending,
+                }
+            }
+        }
+        WaitJoinMode::All => {
+            if !failed.is_empty() {
+                WaitEvaluation::UpstreamFailed {
+                    failed_targets: failed,
+                }
+            } else if pending.is_empty() {
+                WaitEvaluation::AlreadySatisfied {
+                    triggered_by: satisfied,
+                }
+            } else {
+                WaitEvaluation::Standby {
+                    pending_targets: pending,
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

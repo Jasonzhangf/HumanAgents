@@ -1977,3 +1977,117 @@ fn gate_implicit_encourages_plan_execute_review_parallel_and_ignores_external_or
         );
     }
 }
+
+#[test]
+fn gate_concurrent_subagent_wait_subscription_deadlock_free() {
+    use ha_operators::dag_sched_op::{
+        validate_and_evaluate_wait_subscription, WaitEvaluation, WaitJoinMode, WaitSignalKind,
+        WaitSubscription,
+    };
+    use std::collections::HashMap;
+
+    let make = |id: &str, status: ha_types::TaskStatus, deps: Vec<&str>| -> ha_types::TaskSnapshot {
+        let mut s: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": id,
+            "title": id,
+            "directive": id,
+            "ownerEpoch": 1,
+            "status": status,
+            "turnCount": 1,
+            "createdAt": "2026-12-04T00:00:00Z",
+            "updatedAt": "2026-12-04T00:01:00Z",
+        }))
+        .unwrap();
+        s.status = status;
+        s.depends_on = deps.into_iter().map(String::from).collect();
+        s
+    };
+
+    let mut tasks: HashMap<String, ha_types::TaskSnapshot> = HashMap::new();
+    tasks.insert("A".into(), make("A", ha_types::TaskStatus::Running, vec![]));
+    tasks.insert("B".into(), make("B", ha_types::TaskStatus::Running, vec!["C"]));
+    tasks.insert("C".into(), make("C", ha_types::TaskStatus::Queued, vec![]));
+    tasks.insert("D".into(), make("D", ha_types::TaskStatus::Succeeded, vec![]));
+    tasks.insert("E".into(), make("E", ha_types::TaskStatus::Failed, vec![]));
+
+    // 1. Valid subscription A -> B (completed, All) enters zero-slot Standby
+    let sub_ab = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::All,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_ab, &tasks, &[]),
+        WaitEvaluation::Standby {
+            pending_targets: vec!["B".into()]
+        }
+    );
+
+    // 2. Mixed static dependsOn + dynamic subscription cycle (C -> A while A -> B -> C) MUST be rejected
+    let sub_ca_cycle = WaitSubscription {
+        subscriber_task_id: "C".into(),
+        target_task_ids: vec!["A".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::All,
+    };
+    assert!(
+        matches!(
+            validate_and_evaluate_wait_subscription(&sub_ca_cycle, &tasks, &[sub_ab.clone()]),
+            WaitEvaluation::CycleRejected { .. }
+        ),
+        "mixed static+dynamic wait cycle C -> A -> B -> C must be rejected"
+    );
+
+    // 3. Self-loop A -> A MUST be rejected
+    let sub_self = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["A".into()],
+        signal: WaitSignalKind::Started,
+        join_mode: WaitJoinMode::Any,
+    };
+    assert!(matches!(
+        validate_and_evaluate_wait_subscription(&sub_self, &tasks, &[]),
+        WaitEvaluation::CycleRejected { .. }
+    ));
+
+    // 4. Atomic check-before-sleep: already-started (B) and already-completed (D) NEVER sleep (no lost wakeup)
+    let sub_started = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into()],
+        signal: WaitSignalKind::Started,
+        join_mode: WaitJoinMode::All,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_started, &tasks, &[]),
+        WaitEvaluation::AlreadySatisfied {
+            triggered_by: vec!["B".into()]
+        }
+    );
+    let sub_any = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into(), "D".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::Any,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_any, &tasks, &[]),
+        WaitEvaluation::AlreadySatisfied {
+            triggered_by: vec!["D".into()]
+        }
+    );
+
+    // 5. Dead producer propagation: waiting on failed target E immediately wakes with UpstreamFailed
+    let sub_dead = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into(), "E".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::All,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_dead, &tasks, &[]),
+        WaitEvaluation::UpstreamFailed {
+            failed_targets: vec!["E".into()]
+        }
+    );
+}

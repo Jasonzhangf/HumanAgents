@@ -15,6 +15,10 @@ _Empty._
 
 ## Level 2 — reviewed reusable
 
+### Ontology: 并发 Subagent 事件订阅、零槽位待机与无死锁 DAG
+- tags: `concurrency`, `dag`, `deadlock-free`, `gate`, `ontology`, `standby`, `subscription`
+- details: [L2/onto-concurrent-standby-subscription-dag-20261204.md](L2/onto-concurrent-standby-subscription-dag-20261204.md)
+
 ### Ontology: MVP delivery requires real frontend user-perspective acceptance
 - tags: `delivery`, `frontend-test`, `gate`, `mvp`, `ontology`
 - details: [L2/all-deliverables-frontend-test-20261108.md](L2/all-deliverables-frontend-test-20261108.md)
