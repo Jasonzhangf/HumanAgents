@@ -113,4 +113,16 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     appSrc.includes('isUserInputAllowed') && appSrc.includes('non-explicit-readonly-bar'),
     'app.js must hide chat composer and show read-only banner for non-explicit agents',
   );
+
+  // 6. Sidebar must flash waiting-approval items and distinguish queued from running
+  const sidebarSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/views/sidebar-view.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/styles.css'), 'utf8');
+  assert.ok(
+    sidebarSrc.includes('needs-attention') && sidebarSrc.includes('排队中') && sidebarSrc.includes('待审批'),
+    'sidebar-view.js must mark waiting items with needs-attention and distinguish queued vs running',
+  );
+  assert.ok(
+    cssSrc.includes('ha-attention-flash'),
+    'styles.css must define pulsing flash animation for waiting-approval items',
+  );
 });

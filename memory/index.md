@@ -15,6 +15,10 @@ _Empty._
 
 ## Level 2 — reviewed reusable
 
+### Ontology 总表（2026-12-04）：执行权闭环、单显式路由、隐式并发、记忆审计与唯一状态真源
+- tags: `dag`, `explicit-single-runtime`, `gate`, `implicit-concurrency`, `memory-audit`, `ontology`, `status-truth`
+- details: [L2/onto-20261204-full-runtime-governance-consolidation.md](L2/onto-20261204-full-runtime-governance-consolidation.md)
+
 ### Ontology: 显式唯一交互、谁发 Ticket 谁收口与单次派发往前完成原则
 - tags: `explicit-only`, `gate`, `no-dup-dispatch`, `ontology`, `ticket-closure`
 - details: [L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md](L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md)

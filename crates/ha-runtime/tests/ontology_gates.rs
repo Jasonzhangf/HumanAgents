@@ -2302,3 +2302,75 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
+    let dir = std::env::temp_dir().join(format!("ha-comm-coalesce-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+
+    // Seed 1 live (Created) runtime on Explicit
+    let live_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit main runtime".into(),
+                directive: "Handling ticket".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // Another agent sends comm.send with wakeTarget=true to that Explicit agent:
+    // MUST coalesce into `live_exp.snapshot.task_id` instead of spawning a second Explicit runtime!
+    let mut comm_args = std::collections::BTreeMap::new();
+    comm_args.insert("toAgentKey".into(), serde_json::Value::String(explicit_key.clone()));
+    comm_args.insert("subject".into(), serde_json::Value::String("补充通知".into()));
+    comm_args.insert("body".into(), serde_json::Value::String("子任务新回执".into()));
+    comm_args.insert("wake".into(), serde_json::Value::Bool(true));
+    let comm_res = rt
+        .handle_kernel_tool(
+            &live_exp.snapshot.task_id,
+            &live_exp.snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-comm-coalesce".into(),
+                name: "comm.send".into(),
+                arguments: comm_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(comm_res.ok, "comm.send must succeed: {}", comm_res.output);
+    let parsed: serde_json::Value = serde_json::from_str(&comm_res.output).unwrap();
+    assert_eq!(
+        parsed["wokenTaskId"].as_str(),
+        Some(live_exp.snapshot.task_id.as_str()),
+        "comm.send to busy Explicit must coalesce into existing single runtime, not spawn a new task: {parsed}"
+    );
+    let explicit_task_count = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| t.snapshot.agent_key.as_deref() == Some(explicit_key.as_str()))
+        .count();
+    assert_eq!(
+        explicit_task_count, 1,
+        "Explicit agent must still have exactly 1 runtime task after comm.send coalescing"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
