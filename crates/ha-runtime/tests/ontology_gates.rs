@@ -1428,3 +1428,214 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_review() {
+    let dir = std::env::temp_dir().join(format!("ha-close-review-gap-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("WS", ws_dir.to_str().unwrap());
+    let proj = rt.create_project(&ws.id, "Proj").unwrap();
+    let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1. User-created task (creator_id = "user") CANNOT silently stop via turn.end without ask.user or task.close
+    let user_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "User request".into(),
+                directive: "Need explicit answer".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut bad_end = std::collections::BTreeMap::new();
+    bad_end.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    bad_end.insert("summary".into(), serde_json::Value::String("Trying silent exit to user".into()));
+    let rejected_user_end = rt
+        .handle_kernel_tool(
+            &user_task.snapshot.task_id,
+            &user_task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-user-end-bad".into(),
+                name: "turn.end".into(),
+                arguments: bad_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rejected_user_end.ok, "creator_id == user must NOT allow silent turn.end bypass");
+    assert!(rejected_user_end.output.contains("执行权守恒"));
+
+    // 2. Parent task with a live (Created/Running) independent review child CANNOT close as succeeded
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent awaiting review".into(),
+                directive: "Wait for review".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Independent review".into(),
+                directive: "Verify diff".into(),
+                project_id: Some(proj.id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("Premature close while review runs".into()));
+    let premature = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &rt.get_task(&parent.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-premature-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!premature.ok, "task.close(succeeded) must be blocked while review child is still live");
+    assert!(premature.output.contains(&child.snapshot.task_id));
+
+    // 3. If parent is closed via stopped and child later hands off ReadyForReview to Explicit,
+    //    inspect_task_anomalies() Phase 3 MUST wake Explicit instead of dropping it in Phase 2/3 gap.
+    let mut stop_close = std::collections::BTreeMap::new();
+    stop_close.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
+    stop_close.insert("outcome".into(), serde_json::Value::String("stopped".into()));
+    stop_close.insert("summary".into(), serde_json::Value::String("Parent stopped early".into()));
+    let stopped_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &rt.get_task(&parent.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-stop-parent".into(),
+                name: "task.close".into(),
+                arguments: stop_close,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(stopped_res.ok);
+
+    let mut handoff_args = std::collections::BTreeMap::new();
+    handoff_args.insert("taskId".into(), serde_json::Value::String(child.snapshot.task_id.clone()));
+    handoff_args.insert("toOwner".into(), serde_json::Value::String(explicit_key.clone()));
+    handoff_args.insert("stage".into(), serde_json::Value::String("ready_for_review".into()));
+    handoff_args.insert("reason".into(), serde_json::Value::String("review_passed".into()));
+    handoff_args.insert("note".into(), serde_json::Value::String("Independent review passed".into()));
+    let handoff_res = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &rt.get_task(&child.snapshot.task_id).unwrap().snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-child-rfr".into(),
+                name: "task.handoff".into(),
+                arguments: handoff_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(handoff_res.ok, "child handoff to ReadyForReview must succeed: {}", handoff_res.output);
+
+    let report = rt.inspect_task_anomalies();
+    let woken = report["wokenReviewers"].as_array().unwrap();
+    let woken_now = woken.iter().any(|v| v.as_str() == Some(child.snapshot.task_id.as_str()));
+    let refreshed_child = rt.get_task(&child.snapshot.task_id).unwrap().snapshot;
+    let already_woken_on_handoff = refreshed_child
+        .directive
+        .contains("待验收回执 · 自动唤醒发起人汇报与收口");
+    assert!(
+        woken_now || already_woken_on_handoff,
+        "Phase 3 must wake Explicit owner for ReadyForReview child whose parent is closed, got report={report}, directive={}",
+        refreshed_child.directive
+    );
+
+    // 4. Parent task with an open outgoing cross-project Ticket CANNOT close as succeeded until resolved
+    let ceo_t = rt
+        .create_task(
+            TaskCreateInput {
+                title: "CEO delegating via ticket".into(),
+                directive: "Delegate to project".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("user".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tkt = rt
+        .create_structured_ticket(
+            &proj.id,
+            "task",
+            "Cross-project work",
+            "Execute and resolve",
+            None,
+            "gp-mvp:ceo",
+            Some(&ceo_t.snapshot.task_id),
+        )
+        .unwrap();
+    let mut ceo_close = std::collections::BTreeMap::new();
+    ceo_close.insert("taskId".into(), serde_json::Value::String(ceo_t.snapshot.task_id.clone()));
+    ceo_close.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    ceo_close.insert("summary".into(), serde_json::Value::String("Trying to close before ticket resolves".into()));
+    let premature_tkt = rt
+        .handle_kernel_tool(
+            &ceo_t.snapshot.task_id,
+            &rt.get_task(&ceo_t.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-ceo-close-tkt".into(),
+                name: "task.close".into(),
+                arguments: ceo_close,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!premature_tkt.ok, "task.close(succeeded) must be blocked while outgoing ticket is open");
+    assert!(premature_tkt.output.contains(&tkt.ticket_id));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

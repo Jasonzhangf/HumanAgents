@@ -427,6 +427,33 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or("succeeded");
                 let summary = call.arguments.get("summary").and_then(|v| v.as_str());
+                // Guard against premature parent closure while child tasks (e.g., independent review)
+                // or outgoing cross-project tickets are still live/in-flight.
+                if outcome == "succeeded" {
+                    let live_kids = self.live_child_ids(tid);
+                    let live_tickets = self.live_outgoing_ticket_ids(tid);
+                    if !live_kids.is_empty() || !live_tickets.is_empty() {
+                        let mut parts = Vec::new();
+                        if !live_kids.is_empty() {
+                            parts.push(format!(
+                                "{} 个在途子任务（{}）",
+                                live_kids.len(),
+                                live_kids.join(", ")
+                            ));
+                        }
+                        if !live_tickets.is_empty() {
+                            parts.push(format!(
+                                "{} 个未结案跨项目 Ticket（{}）",
+                                live_tickets.len(),
+                                live_tickets.join(", ")
+                            ));
+                        }
+                        return Some(err(format!(
+                            "拒绝过早关闭任务 {tid}：仍有 {} 尚未完成或收口。严禁在子任务（含独立 review）或跨项目 Ticket 尚在途时将父任务标为 succeeded 关闭；请等待所有回执返回后再验收关闭，或先显式停止/退回不再需要的在途项。",
+                            parts.join("、")
+                        )));
+                    }
+                }
                 // Commit a 3-layer Turn Recap Checkpoint before closing so every completed live turn
                 // leaves a clear Codex/DSH-style recap (Goal / Process / Result) in the Stable Zone.
                 if tid == task_id {
@@ -454,6 +481,23 @@ impl KernelRuntime {
                         },
                     );
                     self.append_chat("assistant", recap_summary, Some(holder), Some(task_id), &[]);
+                    if let Some(orig_agent) = snap.agent_key.as_deref() {
+                        if orig_agent != holder
+                            && matches!(
+                                ha_types::ConsoleAgentRole::from_agent_key(orig_agent),
+                                ha_types::ConsoleAgentRole::Ceo
+                                    | ha_types::ConsoleAgentRole::Explicit
+                            )
+                        {
+                            self.append_chat(
+                                "assistant",
+                                recap_summary,
+                                Some(orig_agent),
+                                Some(task_id),
+                                &[],
+                            );
+                        }
+                    }
                 }
                 let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
                 let has_manager_authority = match caller_role {
@@ -974,21 +1018,22 @@ impl KernelRuntime {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 // Execution Authority Conservation Law: before a task is closed, execution authority
-                // must ALWAYS have a live receiver (another agent via handoff/child task, creator_id on return,
-                // or the human user via ask.user/permission.request). An agent holding authority with NO
-                // receiver and NO live children cannot silently stop via turn.end.
-                let has_distinct_creator = snap
+                // must ALWAYS have a live receiver (another agent via handoff/child task/ticket,
+                // an agent creator_id on return, or the human user via ask.user/permission.request).
+                // Note: creator_id == "user" is NOT a valid silent turn.end target — returning to the
+                // human user MUST go through ask.user(options) or task.close.
+                let has_agent_creator = snap
                     .creator_id
                     .as_deref()
-                    .map(|c| !c.trim().is_empty() && c != holder)
+                    .map(|c| !c.trim().is_empty() && c != holder && c != "user")
                     .unwrap_or(false);
                 if !should_rollback
-                    && !has_distinct_creator
+                    && !has_agent_creator
                     && snap.stage != Some(TaskStage::Closed)
-                    && !self.has_live_children(task_id)
+                    && !self.has_inflight_delegations(task_id)
                 {
                     return Some(err(
-                        "执行权守恒拒绝停机：当前任务尚未关闭（stage != closed），且没有任何在途子任务或其他接收方（执行权仍在你手中）。你不能静默停下来，必须选择以下合法出口之一：1) 若仍有执行工作，用 task.create / task.handoff 将执行权移交给隐式 Agent；2) 若需用户确认、验收或授权，用 ask.user(question, options=[...]) 将执行权移交给用户；3) 若目标已全部达成且无需用户确认，用 task.close(taskId, outcome=\"succeeded\", summary=\"...\") 正式关闭任务。".to_string(),
+                        "执行权守恒拒绝停机：当前任务尚未关闭（stage != closed），且没有任何在途子任务、未结案 Ticket 或其他 Agent 接收方（执行权仍在你手中）。你不能静默停下来，必须选择以下合法出口之一：1) 若仍有执行工作，用 task.create / task.handoff / ticket.create 移交执行权；2) 若需用户确认、验收或授权，用 ask.user(question, options=[...]) 将执行权移交给用户；3) 若目标已全部达成且无需用户确认，用 task.close(taskId, outcome=\"succeeded\", summary=\"...\") 正式关闭任务。".to_string(),
                     ));
                 }
                 if should_rollback {

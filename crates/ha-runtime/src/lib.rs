@@ -1524,17 +1524,36 @@ impl KernelRuntime {
             woken_parents.push(parent.task_id);
         }
 
-        // Phase 3: wake CEO / Explicit creator when a top-level task enters ReadyForReview so the
-        // creator ALWAYS reports progress/results to the user and either closes or calls ask.user(options).
+        // Phase 3: wake CEO / Explicit owner when a task enters ReadyForReview so the
+        // owner ALWAYS reports progress/results to the user and either closes or calls ask.user(options).
+        // Covers both top-level tasks and child tasks whose parent is already closed/terminal/missing
+        // (closing the Phase 2 / Phase 3 gap where an orphaned ReadyForReview child could otherwise stall).
         let review_candidates: Vec<(TaskSnapshot, String, String)> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.tasks
                 .values()
                 .filter(|t| {
+                    let parent_cannot_wake = match t.parent_task_id.as_deref() {
+                        None => true,
+                        Some(pid) => st
+                            .tasks
+                            .get(pid)
+                            .map(|p| {
+                                p.archived
+                                    || p.stage == Some(TaskStage::Closed)
+                                    || matches!(
+                                        p.status,
+                                        TaskStatus::Succeeded
+                                            | TaskStatus::Failed
+                                            | TaskStatus::Stopped
+                                    )
+                            })
+                            .unwrap_or(true),
+                    };
                     !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && t.status == TaskStatus::ReadyForReview
-                        && t.parent_task_id.is_none()
+                        && parent_cannot_wake
                         && !st.active.contains(&t.task_id)
                         && !st.queue.iter().any(|q| q == &t.task_id)
                 })
@@ -1656,19 +1675,55 @@ impl KernelRuntime {
         None
     }
 
-    pub(crate) fn has_live_children(&self, parent_task_id: &str) -> bool {
+    pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.tasks.values().any(|t| {
-            !t.archived
-                && t.parent_task_id.as_deref() == Some(parent_task_id)
-                && t.stage != Some(TaskStage::Closed)
-                && (st.active.contains(&t.task_id)
-                    || st.queue.iter().any(|q| q == &t.task_id)
-                    || matches!(
+        let mut ids: Vec<String> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.parent_task_id.as_deref() == Some(parent_task_id)
+                    && t.stage != Some(TaskStage::Closed)
+                    && (st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id)
+                        || matches!(
+                            t.status,
+                            TaskStatus::Created
+                                | TaskStatus::Queued
+                                | TaskStatus::Running
+                                | TaskStatus::Waiting
+                                | TaskStatus::Blocked
+                        ))
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub(crate) fn has_live_children(&self, parent_task_id: &str) -> bool {
+        !self.live_child_ids(parent_task_id).is_empty()
+    }
+
+    pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .filter(|t| {
+                t.from_task_id.as_deref() == Some(from_task_id)
+                    && matches!(
                         t.status,
-                        TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Blocked
-                    ))
-        })
+                        ha_types::TicketStatus::Open | ha_types::TicketStatus::InProgress
+                    )
+            })
+            .map(|t| t.ticket_id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
+        self.has_live_children(task_id) || !self.live_outgoing_ticket_ids(task_id).is_empty()
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {

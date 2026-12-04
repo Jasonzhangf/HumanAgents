@@ -297,6 +297,7 @@ impl KernelRuntime {
                 }
             }
         }
+        let mut woke_origin = false;
         if let Some(ref origin_tid) = updated.from_task_id {
             let should_wake = self
                 .get_task(origin_tid)
@@ -304,7 +305,7 @@ impl KernelRuntime {
                 .unwrap_or(false);
             if should_wake {
                 let mut inp = BTreeMap::new();
-                inp.insert("text".into(), Value::String(cb_msg));
+                inp.insert("text".into(), Value::String(cb_msg.clone()));
                 let _ = self
                     .store
                     .append(&self.store.journal_path(origin_tid), "task.input", inp);
@@ -316,7 +317,45 @@ impl KernelRuntime {
                         .insert(origin_tid.clone(), rebuilt);
                 }
                 let _ = self.enqueue(origin_tid);
+                woke_origin = true;
             }
+        }
+        // Fallback wakeup: if originating task was already closed or absent, spawn a callback task
+        // on the originating agent so ticket resolution NEVER drops into a black hole.
+        if !woke_origin
+            && !updated.from_agent_key.trim().is_empty()
+            && updated.from_agent_key != "user"
+            && updated.from_agent_key != actor
+        {
+            let origin_proj = updated
+                .from_project_id
+                .clone()
+                .unwrap_or_else(|| {
+                    let p = ha_types::project_id_from_agent_key(&updated.from_agent_key);
+                    if p.is_empty() {
+                        ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()
+                    } else {
+                        p.to_string()
+                    }
+                });
+            let origin_cwd = self.find_project_cwd(&origin_proj);
+            let cb_directive = format!(
+                "{cb_msg}\n\n请核对上述跨项目 Ticket 结案回执，向用户汇报最终结果并完成收口（调用 task.close 或 ask.user）。"
+            );
+            let _ = self.create_task(
+                TaskCreateInput {
+                    title: format!("Ticket 结案回调 [{ticket_id}] {}", updated.title),
+                    directive: cb_directive,
+                    project_id: Some(origin_proj),
+                    parent_task_id: None,
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(updated.from_agent_key.clone()),
+                    agent_key: Some(updated.from_agent_key.clone()),
+                    workspace_cwd: origin_cwd,
+                    ..Default::default()
+                },
+                true,
+            );
         }
         self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
         Ok(updated)

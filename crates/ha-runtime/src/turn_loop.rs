@@ -584,16 +584,19 @@ impl KernelRuntime {
                             tool_call_id: None,
                         });
                         if tool_calls.is_empty() {
-                            let has_distinct_creator = snap
+                            let has_agent_creator = snap
                                 .creator_id
                                 .as_deref()
-                                .map(|c| !c.trim().is_empty() && c != holder)
+                                .map(|c| !c.trim().is_empty() && c != holder && c != "user")
                                 .unwrap_or(false);
                             let is_already_closed = self
                                 .get_task(task_id)
                                 .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
                                 .unwrap_or(false);
-                            if !has_distinct_creator && !is_already_closed && !self.has_live_children(task_id) {
+                            if !has_agent_creator
+                                && !is_already_closed
+                                && !self.has_inflight_delegations(task_id)
+                            {
                                 if authority_nudge_count < 2 {
                                     authority_nudge_count += 1;
                                     messages.push(ModelMessage {
