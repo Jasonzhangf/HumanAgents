@@ -64,13 +64,23 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     ? (state.globalProjects || [])
     : ((state.workspaces || []).find((w) => w.id === activeScopeKey)?.projects || []);
 
-  // Fetch ordered request lists for all agents in the current scope in parallel so concurrent
-  // streams (CEO/Explicit, Implicit, Memory) are cleanly visible side-by-side.
-  const scopeAgents = scopeProjects.flatMap((p) => (p.agents || []).map((a) => ({ proj: p, agent: a })));
+  // Ensure global CEO scope also exposes its 3 canonical agent roles (显式/CEO, 隐式编排, 记忆 Agent)
+  const normalizeProjectAgents = (p) => {
+    const base = Array.isArray(p.agents) ? [...p.agents] : [];
+    const hasMem = base.some((a) => a.role === 'memory' || String(a.key || '').endsWith(':memory'));
+    if (!hasMem && p.id) {
+      base.push({ key: `${p.id}:memory`, name: '记忆 Agent', role: 'memory', live: false, runtimeStatus: 'idle' });
+    }
+    return base;
+  };
+  const scopeAgents = scopeProjects.flatMap((p) => normalizeProjectAgents(p).map((a) => ({ proj: p, agent: a })));
   const effTaskId = state.debugAgentKey ? null : (state.debugLocked ? state.selectedTaskId : taskId);
   const taskObj = effTaskId ? (state.tasks.find((t) => t.taskId === effTaskId) || state.allTasks.find((t) => t.taskId === effTaskId)) : null;
+  const defaultScopeAgentKey = scopeAgents.some((x) => x.agent.key === agent.key)
+    ? agent.key
+    : (scopeAgents[0]?.agent.key || agent.key);
   const ctxAgentKey = state.debugAgentKey
-    || ((taskObj?.agentKey && taskObj.agentKey !== 'user') ? taskObj.agentKey : agent.key);
+    || ((taskObj?.agentKey && taskObj.agentKey !== 'user' && scopeAgents.some((x) => x.agent.key === taskObj.agentKey)) ? taskObj.agentKey : defaultScopeAgentKey);
 
   const scopeContexts = new Map();
   await Promise.all(
@@ -108,16 +118,37 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       ? `上下文占用 ${pct}%（${used} / ${win} tokens）· 系统 ${budget.systemPromptTokens} · 角色 ${budget.rolePromptTokens} · Checkpoints ${budget.checkpointsTotalTokens} · Live ${budget.liveTurnTokens}`
       : `当前上下文窗口 ${fmtK(win)} tokens`;
   }
-  const reqList = Array.isArray(data.requests) ? data.requests : [];
+  const rawReqList = Array.isArray(data.requests) ? data.requests : [];
+  // Build Session (taskId / Q&A) filter options from this agent's requests
+  const sessionBuckets = new Map();
+  for (const r of rawReqList) {
+    const sid = r?.data?.taskId || '__qa__';
+    if (!sessionBuckets.has(sid)) {
+      const tk = sid === '__qa__'
+        ? null
+        : (state.allTasks.find((t) => t.taskId === sid) || state.tasks.find((t) => t.taskId === sid));
+      const label = sid === '__qa__'
+        ? '直接问答 / 路由'
+        : `${(tk?.title || sid).slice(0, 22)}${(tk?.title || '').length > 22 ? '…' : ''} (${sid})`;
+      sessionBuckets.set(sid, { id: sid, label, count: 0 });
+    }
+    sessionBuckets.get(sid).count += 1;
+  }
+  const activeSessionFilter = (state.debugSessionFilter && state.debugSessionFilter !== 'all' && sessionBuckets.has(state.debugSessionFilter))
+    ? state.debugSessionFilter
+    : 'all';
+  const reqList = activeSessionFilter === 'all'
+    ? rawReqList
+    : rawReqList.filter((r) => (r?.data?.taskId || '__qa__') === activeSessionFilter);
+
   debugPaneEl.dataset.reqTotal = String(reqList.length);
-  const serverSelectedIdx = typeof data.selectedIndex === 'number' && data.selectedIndex >= 0
-    ? Math.min(data.selectedIndex, Math.max(0, reqList.length - 1))
-    : reqList.length - 1;
+  const defaultIdx = reqList.length > 0 ? reqList.length - 1 : -1;
   const reqIdx = reqList.length > 0
-    ? (state.debugReqIndex === null ? serverSelectedIdx : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
+    ? (state.debugReqIndex === null ? defaultIdx : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
     : -1;
   debugPaneEl.dataset.reqIdx = String(reqIdx);
   const activeReqItem = reqIdx >= 0 ? reqList[reqIdx] : null;
+  const prevReqItem = reqIdx > 0 ? reqList[reqIdx - 1] : null;
   const activeReqData = activeReqItem?.data || null;
   const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '无请求');
   const reqPhase = activeReqData?.phase === 'intake' ? '理解/路由' : (activeReqData?.phase === 'execution' ? '执行轮次' : (activeReqData?.phase || '会话'));
@@ -138,7 +169,57 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       ? activeReqData.layers.map((l) => `[${l.layer || l.role}] ${String(l.content || '').slice(0, 600)}`).join('\n\n')
       : '暂无发送给模型的消息记录');
 
-  const diffObj = activeReqItem?.diffWithPrev || null;
+  // Always compute accurate Diff against prevReqItem whenever reqIdx > 0 so #N never falsely claims #1!
+  const computePairDiff = (prevItem, currItem, currIndex) => {
+    if (!prevItem || !currItem) return null;
+    const pData = prevItem.data || {};
+    const cData = currItem.data || {};
+    const prevId = pData.requestId || `#${currIndex}`;
+    const currId = cData.requestId || `#${currIndex + 1}`;
+    const pMsgs = Array.isArray(pData.request?.messages) ? pData.request.messages : [];
+    const cMsgs = Array.isArray(cData.request?.messages) ? cData.request.messages : [];
+    const requestAdded = [];
+    const requestRemoved = [];
+    const requestChanged = [];
+    if (cMsgs.length > pMsgs.length) {
+      for (let i = pMsgs.length; i < cMsgs.length; i += 1) {
+        const m = cMsgs[i] || {};
+        const preview = String(m.content || (Array.isArray(m.toolCalls) ? m.toolCalls.map((t) => t.name).join(',') : '')).replace(/\s+/g, ' ').slice(0, 80);
+        requestAdded.push(`消息 #${i + 1} [${m.role || 'msg'}]: ${preview || '(空)'}`);
+      }
+    } else if (cMsgs.length < pMsgs.length) {
+      requestRemoved.push(`消息数缩减：${pMsgs.length} → ${cMsgs.length}`);
+    }
+    const pIn = pData.response?.usage?.inputTokens;
+    const cIn = cData.response?.usage?.inputTokens;
+    if (typeof pIn === 'number' && typeof cIn === 'number' && pIn !== cIn) {
+      requestChanged.push(`输入 tokens：${fmtTokens(pIn)} → ${fmtTokens(cIn)} (${cIn > pIn ? '+' : ''}${fmtTokens(cIn - pIn)})`);
+    }
+    if (pData.model !== cData.model) {
+      requestChanged.push(`模型：${pData.model || '—'} → ${cData.model || '—'}`);
+    }
+    const responseChanged = [];
+    const pTools = Array.isArray(pData.response?.toolCalls) ? pData.response.toolCalls.map((t) => t.name) : [];
+    const cTools = Array.isArray(cData.response?.toolCalls) ? cData.response.toolCalls.map((t) => t.name) : [];
+    if (pTools.join(',') !== cTools.join(',')) {
+      responseChanged.push(`工具调用：[${pTools.join(', ') || '无'}] → [${cTools.join(', ') || '无'}]`);
+    }
+    const pTxtLen = String(pData.response?.text || '').length;
+    const cTxtLen = String(cData.response?.text || '').length;
+    if (pTxtLen !== cTxtLen) {
+      responseChanged.push(`响应文本长度：${pTxtLen} → ${cTxtLen} 字符`);
+    }
+    const pOut = pData.response?.usage?.outputTokens;
+    const cOut = cData.response?.usage?.outputTokens;
+    if (typeof pOut === 'number' && typeof cOut === 'number' && pOut !== cOut) {
+      responseChanged.push(`输出 tokens：${fmtTokens(pOut)} → ${fmtTokens(cOut)}`);
+    }
+    return { prevRequestId: prevId, currRequestId: currId, requestAdded, requestRemoved, requestChanged, responseChanged };
+  };
+
+  const diffObj = reqIdx > 0
+    ? ((activeSessionFilter === 'all' && activeReqItem?.diffWithPrev) ? activeReqItem.diffWithPrev : computePairDiff(prevReqItem, activeReqItem, reqIdx))
+    : null;
   const reqDiffAdded = diffObj?.requestAdded ?? diffObj?.added ?? [];
   const reqDiffRemoved = diffObj?.requestRemoved ?? diffObj?.removed ?? [];
   const reqDiffChanged = diffObj?.requestChanged ?? [];
@@ -173,18 +254,28 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
             ].join('') || '<div class="diff-line ctx">模型响应与上一轮一致</div>'}</div>
           </div>
         </div>`
-      : `<div class="debug-diff-card"><div class="muted">当前为会话首轮（#1），无上一轮可做 Diff 对比</div></div>`)
+      : `<div class="debug-diff-card"><div class="muted">当前为该列表首条请求（#1），无上一轮可做 Diff 对比</div></div>`)
     : '';
 
-  const turnStripHtml = reqList.length > 0
-    ? `<div class="debug-turn-strip" role="tablist" aria-label="会话轮次切换">${reqList.map((r, i) => {
-        const rd = r.data || {};
-        const ph = rd.phase === 'intake' ? '理解' : '执行';
-        const dPrev = r.diffWithPrev;
-        const hasDiff = Boolean(dPrev && ((dPrev.added?.length || 0) + (dPrev.removed?.length || 0) + (dPrev.changed?.length || 0) > 0));
-        const tip = [rd.requestId || `#${i + 1}`, rd.taskId ? `任务 ${rd.taskId}` : 'Q&A', rd.userPreview || ''].filter(Boolean).join(' · ');
-        return `<button type="button" class="debug-turn-pill${i === reqIdx ? ' active' : ''}" data-debug-turn-idx="${i}" title="${esc(tip)}">#${i + 1} ${ph}${hasDiff ? '<span class="diff-dot"></span>' : ''}</button>`;
-      }).join('')}</div>`
+  const sessionFilterHtml = rawReqList.length > 0
+    ? `<div class="debug-filter-row">
+        <label class="debug-filter-label" for="debug-session-select">Session</label>
+        <select id="debug-session-select" class="debug-select">
+          <option value="all"${activeSessionFilter === 'all' ? ' selected' : ''}>全部 Session（${rawReqList.length} 条请求）</option>
+          ${Array.from(sessionBuckets.values()).map((b) => `<option value="${esc(b.id)}"${activeSessionFilter === b.id ? ' selected' : ''}>${esc(b.label)} · ${b.count} 条</option>`).join('')}
+        </select>
+      </div>`
+    : '';
+
+  const reqSelectHtml = reqList.length > 0
+    ? `<select id="debug-req-select" class="debug-select compact" aria-label="按序号选择请求">
+        ${reqList.map((r, i) => {
+          const rd = r.data || {};
+          const ph = rd.phase === 'intake' ? '理解' : '执行';
+          const rid = rd.requestId || `#${i + 1}`;
+          return `<option value="${i}"${i === reqIdx ? ' selected' : ''}>#${i + 1} / ${reqList.length} · ${esc(rid)} · ${ph}</option>`;
+        }).join('')}
+      </select>`
     : '';
 
   const boundSeq = activeReqData?.userMsgSeq ?? binding?.userSeq ?? state.selectedUserSeq;
@@ -278,33 +369,23 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     return bLive - aLive;
   });
   const hierarchyTreeHtml = `
-    <section class="debug-tree-card" aria-label="并发项目与 Agent 请求观测树">
+    <section class="debug-tree-card" aria-label="分层作用域与 Agent 选择器">
       ${scopeTabsHtml}
       ${sortedScopeProjects.map((p) => {
         const pLive = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status) && (t.projectId === p.id || (activeScopeKey === 'global' && (!t.projectId || t.agentKey?.startsWith(`${p.id}:`))))).length;
-        const agentsColsHtml = (p.agents || []).map((a) => {
+        const agentsColsHtml = normalizeProjectAgents(p).map((a) => {
           const aCtx = scopeContexts.get(a.key);
           const aReqs = Array.isArray(aCtx?.requests) ? aCtx.requests : [];
           const aLive = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status) && (t.agentKey === a.key || t.currentOwner === a.key)).length;
           const isCurAgent = a.key === ctxAgentKey;
-          const chipsHtml = aReqs.length > 0
-            ? aReqs.slice(-8).map((r, localIdx) => {
-                const realIdx = aReqs.length > 8 ? (aReqs.length - 8 + localIdx) : localIdx;
-                const rd = r.data || {};
-                const isSelectedChip = isCurAgent && realIdx === reqIdx;
-                const ph = rd.phase === 'intake' ? '理' : '执';
-                const tip = [rd.requestId || `#${realIdx + 1}`, rd.taskId || 'Q&A'].join(' · ');
-                return `<button type="button" class="debug-req-chip${isSelectedChip ? ' active' : ''}" data-debug-pick-req="${esc(a.key)}" data-debug-req-idx="${realIdx}" title="${esc(tip)}">#${realIdx + 1}${ph}</button>`;
-              }).join('')
-            : '<span class="muted" style="font-size:10px;">无请求</span>';
+          const roleLabel = a.role === 'ceo'
+            ? '显式编排 (CEO)'
+            : (a.role === 'explicit' ? '显式编排' : (a.role === 'implicit' ? '隐式编排' : '记忆 Agent'));
           return `
-            <div class="debug-agent-col${isCurAgent ? ' active' : ''}${aLive > 0 ? ' busy' : ''}">
-              <button type="button" class="debug-agent-col-head" data-debug-pick-agent="${esc(a.key)}" title="切换观测 ${esc(a.name)}">
-                <span class="debug-agent-name">${esc(a.name)}</span>
-                <span class="${aLive > 0 ? 'rt-badge-busy' : 'muted'}" style="font-size:10px;">${aLive > 0 ? `忙碌 ${aLive}` : `${aReqs.length} 请求`}</span>
-              </button>
-              <div class="debug-agent-reqs">${chipsHtml}</div>
-            </div>
+            <button type="button" class="debug-agent-tab${isCurAgent ? ' active' : ''}${aLive > 0 ? ' busy' : ''}" data-debug-pick-agent="${esc(a.key)}" title="查看 ${esc(roleLabel)} 的 Session 与请求列表">
+              <span class="debug-agent-name">${esc(roleLabel)}</span>
+              <span class="${aLive > 0 ? 'rt-badge-busy' : 'muted'}" style="font-size:10px;">${aLive > 0 ? `忙碌 ${aLive}` : `${aReqs.length} 条`}</span>
+            </button>
           `;
         }).join('');
         return `
@@ -331,17 +412,17 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       </span>
     </div>
     ${hierarchyTreeHtml}
+    ${sessionFilterHtml}
     ${bindBannerHtml}
     ${reqList.length > 0 ? `
       <div class="debug-nav-bar">
-        <span><strong>${esc(focusLabel)}</strong> · 轮次 <strong>${reqIdx + 1}/${reqList.length}</strong> · <code>${esc(reqIdLabel)}</code> · ${esc(reqPhase)}</span>
+        ${reqSelectHtml}
         <span class="debug-nav-actions">
           <button type="button" class="subtle-btn" data-debug-nav="prev" ${reqIdx <= 0 ? 'disabled' : ''}>↑ 上一轮</button>
           <button type="button" class="subtle-btn" data-debug-nav="next" ${reqIdx >= reqList.length - 1 ? 'disabled' : ''}>↓ 下一轮</button>
           <button type="button" class="subtle-btn${state.debugShowDiff ? ' active-toggle' : ''}" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}${esc(diffBadge)}</button>
         </span>
       </div>
-      ${turnStripHtml}
     ` : '<div class="muted">当前选定 Agent 暂无模型请求记录</div>'}
     ${diffHtml}
     <section class="debug-part-card debug-part-req">
@@ -365,6 +446,22 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
     </section>
   `;
   restoreFoldState(debugPaneEl, prevDebugFolds);
+  document.getElementById('debug-session-select')?.addEventListener('change', (ev) => {
+    state.debugSessionFilter = ev.target.value || 'all';
+    state.debugReqIndex = null;
+    state.debugLocked = true;
+    const sel = findCurrentSelection();
+    if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+  });
+  document.getElementById('debug-req-select')?.addEventListener('change', (ev) => {
+    const idx = Number(ev.target.value);
+    if (!Number.isNaN(idx) && idx >= 0) {
+      state.debugReqIndex = idx;
+      state.debugLocked = true;
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+    }
+  });
   if (state.debugStickToBottom) {
     debugPaneEl.scrollTop = debugPaneEl.scrollHeight;
   } else {

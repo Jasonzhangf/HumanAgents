@@ -45,6 +45,7 @@ state.debug = true;
 state.debugCollapsed = false;
 state.debugAgentKey = null;
 state.debugScopeOverride = null;
+state.debugSessionFilter = 'all';
 state.debugLocked = false;
 state.debugShowDiff = true;
 state.debugStickToBottom = true;
