@@ -1261,8 +1261,10 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 
 .live-zone {
   margin-top: 14px;
-  padding-top: 10px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+  padding: 10px 12px;
+  border: 1px dashed rgba(34, 197, 94, 0.35);
+  border-radius: 12px;
+  background: rgba(34, 197, 94, 0.03);
   display: flex;
   flex-direction: column;
   gap: 8px;

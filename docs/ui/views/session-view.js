@@ -239,10 +239,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     }
   }
   const userMessages = visibleMessages.filter((m) => m.data?.role === 'user');
-  const syntheticCallerItems = [];
-  for (const t of topLevelTasks) {
+  const buildCallerBubbleHtml = (t) => {
     const directive = String(t.directive || '').trim();
-    if (!directive) continue;
+    if (!directive) return '';
     const createdMs = Date.parse(t.createdAt || '') || 0;
     const hasMatchingUserMsg = userMessages.some((m) => {
       if (m.data?.taskId && m.data.taskId === t.taskId) return true;
@@ -250,26 +249,27 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const mText = String(m.data?.content || '').trim();
       return Math.abs(createdMs - mTs) <= 90_000 && (mText.includes(directive.slice(0, 32)) || directive.includes(mText.slice(0, 32)));
     });
-    if (!hasMatchingUserMsg) {
-      const callerLabel = t.parentTaskId
-        ? `上级任务 ${t.parentTaskId}`
-        : (t.creatorId ? formatOwnerLabel(t.creatorId) : (isImplicitView ? '显式 Agent' : '用户输入'));
-      const upstreamJump = t.parentTaskId
-        ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
-        : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
-      syntheticCallerItems.push({
-        kind: 'message',
-        sortMs: Math.max(0, createdMs - 2),
-        order: -1,
-        html: `<div class="msg user caller-input" data-task-id="${esc(t.taskId)}">
-          <div class="task-meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
-            <span>${isImplicitView ? `来自 ${esc(callerLabel)} 的任务输入` : `用户输入 · ${esc(callerLabel)}`}</span>
-            ${upstreamJump}
-          </div>
-          <div class="md-body">${renderMarkdown(directive)}</div>
-        </div>`,
-      });
-    }
+    if (hasMatchingUserMsg) return '';
+    const callerLabel = t.parentTaskId
+      ? `上级任务 ${t.parentTaskId}`
+      : (t.creatorId ? formatOwnerLabel(t.creatorId) : (isImplicitView ? '显式 Agent' : '用户输入'));
+    const upstreamJump = t.parentTaskId
+      ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
+      : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
+    return `<div class="msg user caller-input" data-task-id="${esc(t.taskId)}">
+      <div class="task-meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+        <span>${isImplicitView ? `来自 ${esc(callerLabel)} 的任务输入` : `用户输入 · ${esc(callerLabel)}`}</span>
+        ${upstreamJump}
+      </div>
+      <div class="md-body">${renderMarkdown(directive)}</div>
+    </div>`;
+  };
+  const syntheticCallerItems = [];
+  for (const t of stableTasks) {
+    const html = buildCallerBubbleHtml(t);
+    if (!html) continue;
+    const createdMs = Date.parse(t.createdAt || '') || 0;
+    syntheticCallerItems.push({ kind: 'message', sortMs: Math.max(0, createdMs - 2), order: -1, html });
   }
   const timeline = [
     ...visibleMessages.map((m, idx) => {
@@ -313,23 +313,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (item.sortMs > 0) lastTimelineMs = item.sortMs;
     timelineParts.push(item.html);
   }
-  const liveZoneHtml = liveTasks.length > 0
-    ? `<section class="live-zone" aria-label="当前执行中">
-        <div class="live-zone-head"><span class="pulse-dot"></span><span>当前执行中 · Live（${liveTasks.length}）</span></div>
-        ${liveTasks.map((t) => renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true })).join('')}
-      </section>`
-    : '';
-  const archiveBarHtml = !focusedTask
-    ? `<div class="history-tier-head" style="margin-bottom:6px;">
-        <span class="muted">按时间顺序增量展示（稳定区在上 · Live 区在下）</span>
-        <form class="archive-search-form" data-archive-search-form="session">
-          <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
-          <button type="submit" class="subtle-btn">搜归档</button>
-        </form>
-      </div>
-      <div class="archive-search-results" data-archive-results="session"></div>`
-    : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml;
   const alreadyPersisted = Boolean(
     state.pendingText && state.messages.some(
       (m) => m.data?.role === 'user'
@@ -341,9 +324,30 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
+  const hasLiveWork = liveTasks.length > 0 || Boolean(pendingHtml);
+  const liveBodyHtml = liveTasks
+    .map((t) => `${buildCallerBubbleHtml(t)}${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true })}`)
+    .join('') + pendingHtml;
+  const liveZoneHtml = hasLiveWork
+    ? `<section class="live-zone" aria-label="Live 动态执行区">
+        <div class="live-zone-head"><span class="pulse-dot"></span><span>Live 区 · 动态执行中（完成后自动清空并写入上方稳定区）</span></div>
+        ${liveBodyHtml}
+      </section>`
+    : '';
+  const archiveBarHtml = !focusedTask
+    ? `<div class="history-tier-head" style="margin-bottom:6px;">
+        <span class="muted">稳定区按时间顺序增量追加 · Live 区仅在执行中出现、结束后清空</span>
+        <form class="archive-search-form" data-archive-search-form="session">
+          <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
+          <button type="submit" class="subtle-btn">搜归档</button>
+        </form>
+      </div>
+      <div class="archive-search-results" data-archive-results="session"></div>`
+    : '';
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
   const chatFolds = captureFoldState(chatFeedEl);
-  chatFeedEl.innerHTML = itemsHtml + pendingHtml;
+  chatFeedEl.innerHTML = itemsHtml;
   restoreFoldState(chatFeedEl, chatFolds);
   restoreWaitingInputFocus(chatFeedEl, chatFocus);
   if (activeTasksEl) activeTasksEl.innerHTML = '';
