@@ -51,11 +51,13 @@ export function renderProjectCard(scopeType, p, statusSnap) {
   const memApprovalBtn = isGlobal
     ? `<button type="button" class="history-row ${isMemSel ? 'active' : ''}" data-open-memory-approvals="global"><span>记忆审批</span><span class="muted">待审入库</span></button>`
     : `<button type="button" class="history-row ${isMemSel ? 'active' : ''}" data-open-memory-approvals="${esc(p.id)}"><span>记忆审批</span><span class="muted">项目语义</span></button>`;
-  const projStatusPill = projLiveCount > 0
-    ? `<span class="proj-busy-badge" title="运行中任务数"><span class="pulse-dot"></span>忙碌 ${esc(projLiveCount)}</span>`
-    : (projWaitingCount > 0
-      ? `<span class="proj-busy-badge waiting" title="待确认/受阻任务数">待审 ${esc(projWaitingCount)}</span>`
-      : `<span class="subtle-btn muted" title="当前空闲">空闲</span>`);
+  const projStatusPill = projLiveCount > 0 && projWaitingCount > 0
+    ? `<span class="proj-busy-badge" title="运行中 ${esc(projLiveCount)} · 待审/受阻 ${esc(projWaitingCount)}"><span class="pulse-dot"></span>忙碌 ${esc(projLiveCount)} · 待审 ${esc(projWaitingCount)}</span>`
+    : (projLiveCount > 0
+      ? `<span class="proj-busy-badge" title="运行中任务数"><span class="pulse-dot"></span>忙碌 ${esc(projLiveCount)}</span>`
+      : (projWaitingCount > 0
+        ? `<span class="proj-busy-badge waiting" title="待确认/受阻任务数">待审 ${esc(projWaitingCount)}</span>`
+        : `<span class="subtle-btn muted" title="当前空闲">空闲</span>`));
   const projActionsHtml = !isGlobal
     ? `<span style="display:inline-flex;align-items:center;gap:4px;">
         <button type="button" class="subtle-btn" data-edit-proj="${esc(p.id)}" title="编辑项目" style="padding:1px 5px;font-size:10.5px;">编辑</button>
@@ -128,7 +130,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     <div class="proj-node ${isDashSel ? 'selected-proj' : ''}" style="margin-top:6px;">
       <button type="button" class="history-row ${isDashSel ? 'active' : ''}" data-open-global-dashboard="1">
         <span><strong>全局 Dashboard</strong></span>
-        <span class="muted">${globalLiveCount > 0 ? `运行 ${globalLiveCount}` : (globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '全项目总览')}</span>
+        <span class="muted">${globalLiveCount > 0 && globalBlockedCount > 0 ? `运行 ${globalLiveCount} · 待审 ${globalBlockedCount}` : (globalLiveCount > 0 ? `运行 ${globalLiveCount}` : (globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '全项目总览'))}</span>
       </button>
     </div>
   `;
@@ -152,7 +154,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     <div class="agent-stop-panel ${globalLiveCount > 0 ? 'has-live' : ''}">
       <div class="agent-stop-panel-meta">
         <span class="agent-stop-title">推理急停控制</span>
-        <span class="muted">${globalLiveCount > 0 ? `活跃 ${globalLiveCount}` : '全部空闲'}</span>
+        <span class="muted">${globalLiveCount > 0 && globalBlockedCount > 0 ? `活跃 ${globalLiveCount} · 待审 ${globalBlockedCount}` : (globalLiveCount > 0 ? `活跃 ${globalLiveCount}` : (globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '全部空闲'))}</span>
       </div>
       <button type="button" class="brake-all-btn ${globalLiveCount > 0 ? 'hot' : ''}" data-emergency-stop-all="1" title="全局急停刹车：立即停止 CEO、所有项目显式/隐式 Agent 及全部子 Agent 推理">
         ■ 停止全部推理

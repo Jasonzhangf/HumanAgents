@@ -147,10 +147,18 @@ export function selectAgentStatus(snap, agent) {
   const runtimeStatus = isOffline ? 'offline' : (liveCount > 0 ? 'busy' : 'idle');
   const shortLabel = runtimeStatus === 'offline'
     ? '离线'
-    : (liveCount > 0 ? `忙碌 (${liveCount})` : '空闲');
+    : (liveCount > 0 && waitingCount > 0
+      ? `忙碌 ${liveCount} · 待审 ${waitingCount}`
+      : (liveCount > 0
+        ? `忙碌 (${liveCount})`
+        : (waitingCount > 0 ? `待审 (${waitingCount})` : '空闲')));
   const headerLabel = runtimeStatus === 'offline'
     ? '离线 (OFFLINE)'
-    : (liveCount > 0 ? `忙碌 (BUSY · ${liveCount})` : '空闲 (IDLE)');
+    : (liveCount > 0 && waitingCount > 0
+      ? `忙碌 (BUSY · ${liveCount} / 待审 ${waitingCount})`
+      : (liveCount > 0
+        ? `忙碌 (BUSY · ${liveCount})`
+        : (waitingCount > 0 ? `待审 (WAITING · ${waitingCount})` : '空闲 (IDLE)')));
   const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
     const xb = isLiveTaskStatus(x.status) ? 0 : 1;
     const yb = isLiveTaskStatus(y.status) ? 0 : 1;
