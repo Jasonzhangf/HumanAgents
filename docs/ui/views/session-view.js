@@ -372,12 +372,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
+  const isFocusedRunning = Boolean(focusedTask && ['running', 'queued'].includes(focusedTask.status));
   const cachedStreamInner = focusedTask
     ? (state.focusedJournalHtmlByTask.get(focusedTask.taskId)
-      || `<div class="live-stream-head"><span>任务 / Subagent 实时执行会话流（${esc(focusedTask.taskId)}）</span><span class="muted">加载中…</span></div>`)
+      || `<summary class="live-stream-head"><span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(focusedTask.taskId)}</span><span class="muted">点击展开</span></summary><div class="muted" style="font-size:11.5px;padding-top:6px;">加载中…</div>`)
     : '';
   const focusedJournalPlaceholder = focusedTask
-    ? `<section class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}">${cachedStreamInner}</section>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}>${cachedStreamInner}</details>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -444,10 +445,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         }
       }
       const nextStreamInner = `
-        <div class="live-stream-head">
+        <summary class="live-stream-head">
           <span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(targetTid)}</span>
           <span class="muted">共 ${rows.length} 步 · 最近活动 ${esc(agoLabel)}</span>
-        </div>
+        </summary>
         <div class="live-stream-list">${rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">尚无模型输出或工具调用记录（等待执行启动）</div>'}</div>
       `;
       state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);

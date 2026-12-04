@@ -336,11 +336,7 @@ export async function openPanel(kind, taskId, els) {
   }
 
   if (!agent) return;
-  const agentState = await apiClient.getAgentState(agent.key);
-  const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
-  if (kind === 'board') {
-    renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
-  } else if (kind === 'tickets') {
+  if (kind === 'tickets') {
     targetTitleEl.textContent = `Ticket 调用链 · ${agent.name}`;
     const projId = state.projId;
     const ticketTasks = (state.allTasks || [])
@@ -370,19 +366,29 @@ export async function openPanel(kind, taskId, els) {
         </div>
       `;
     }).join('');
-    targetContentEl.innerHTML = [
-      sessionHeader,
+    const nextTicketsHtml = [
+      `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agent.key)}</span></div>`,
       `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
       ticketFlowHtml || '<div class="muted" style="font-size:12px;">当前作用域暂无跨项目 Ticket 调用链</div>',
-      ...((agentState.tickets || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
     ].join('');
-    document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const ticket = ev.target.querySelector('input').value.trim();
-      if (!ticket) return;
-      await apiClient.addTicket(agent.key, ticket);
-      await openPanel('tickets', taskId, els);
-    });
+    if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
+      targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
+      targetContentEl.innerHTML = nextTicketsHtml;
+      document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const ticket = ev.target.querySelector('input').value.trim();
+        if (!ticket) return;
+        await apiClient.addTicket(agent.key, ticket);
+        targetContentEl.dataset.lastTicketsHtml = '';
+        await openPanel('tickets', taskId, els);
+      });
+    }
+    return;
+  }
+  const agentState = await apiClient.getAgentState(agent.key);
+  const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
+  if (kind === 'board') {
+    renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
   } else if (kind === 'inbox') {
     targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
     const allAgents = [
