@@ -5,6 +5,8 @@ description: HumanAgent 并发 DAG 拆解、瓶颈优先与任务完结/Checklis
 
 # Concurrent DAG Scheduling Ontology Skill
 
+> 适用范围红线：本 Skill 仅适用于隐式编排 Agent（`:implicit`）。CEO（`gp-mvp:ceo`）与项目显式 Agent（`<projectId>:explicit`）严禁自行执行并发 worker/subagent 拆解或 DAG 扇出，必须将完整目标交由对应的隐式编排 Agent 统一编排。
+
 ## 一、拆解前必查
 1. 调用 `scope.status` 读取当前项目的 `highConcurrency`、`projectMaxConcurrency`、`availableSlots` 与 `dagSummary`（当前瓶颈、受阻节点、写域延迟）。
 2. 先对目标做 DAG 依赖分析：标明每个子任务的 `dependsOn`（前置节点）与 `writeScope`（写入文件/目录；只读任务传空 `[]`）。

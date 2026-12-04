@@ -1367,6 +1367,11 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
                 "{role:?} task.create schema must NOT expose {forbidden_prop}"
             );
         }
+        let prompt = ha_config::role_system_prompt(role);
+        assert!(
+            prompt.contains("HARD ROLE BOUNDARY") && !prompt.contains("rank runnable tasks by DAG bottleneck priority"),
+            "{role:?} prompt must enforce HARD ROLE BOUNDARY and must NOT instruct DAG worker fan-out"
+        );
     }
     let imp_defs = ha_operators::tool_ops::core_tool_definitions_for_role(ha_types::ConsoleAgentRole::Implicit);
     let imp_tc = imp_defs.iter().find(|d| d.name == "task.create").expect("implicit task.create def");

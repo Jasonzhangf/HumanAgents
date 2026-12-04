@@ -246,12 +246,20 @@ impl KernelRuntime {
                     .unwrap_or_default();
                 if matches!(caller_role, ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo)
                     && !is_cross_project
-                    && (raw_subagent_role.is_some() || !depends_on.is_empty())
                 {
                     let implicit_key = ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Implicit);
-                    return Some(err(format!(
-                        "角色边界红线：显式 Agent / CEO 禁止直接派发 subagent（subagentRole）或自行拆解并发子任务（dependsOn）。请将完整目标直接派发给本项目的隐式编排 Agent（{implicit_key}），由隐式 Agent 统一负责多并发拆派与子任务编排。"
-                    )));
+                    if raw_subagent_role.is_some() || !depends_on.is_empty() || !write_scope.is_empty() {
+                        return Some(err(format!(
+                            "角色边界红线：显式 Agent / CEO 禁止直接派发 subagent（subagentRole）或自行拆解并发子任务（dependsOn/writeScope）。请将完整目标直接派发给本项目的隐式编排 Agent（{implicit_key}），由隐式 Agent 统一负责多并发拆派与子任务编排。"
+                        )));
+                    }
+                    if self.has_live_children(task_id) {
+                        let live_kids = self.live_child_ids(task_id);
+                        return Some(err(format!(
+                            "角色边界红线：CEO / 显式 Agent 禁止自行并发扇出多个子 worker。当前任务已有在途隐式编排子任务（{}），请将完整目标作为一个内聚任务交给隐式编排 Agent（{implicit_key}）统一拆派并发子任务。",
+                            live_kids.join(", ")
+                        )));
+                    }
                 }
                 let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
                     .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
