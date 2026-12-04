@@ -1639,3 +1639,53 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_implicit() {
+    let dir = std::env::temp_dir().join(format!("ha-ceo-route-gate-{}", uuid::Uuid::new_v4().simple()));
+    let rc_dir = dir.join("routecodex");
+    let _ = std::fs::create_dir_all(&rc_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("routecodex", rc_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let expected_explicit = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+
+    let res = rt
+        .receive_chat(
+            "针对 routecodex 项目独立完成刚才的 B1 任务，之后进行 review 后提交",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res["decision"]["kind"].as_str(),
+        Some("route_project"),
+        "CEO request mentioning registered project must route_project, got: {res}"
+    );
+    assert_eq!(
+        res["decision"]["projectId"].as_str(),
+        Some(proj_id.as_str())
+    );
+    assert_eq!(
+        res["decision"]["targetExplicitAgent"].as_str(),
+        Some(expected_explicit.as_str()),
+        "CEO must route project work to that project's Explicit Agent, NEVER gp-mvp:implicit: {res}"
+    );
+    let routed_agent = res["task"]["agentKey"]
+        .as_str()
+        .or_else(|| res["task"]["snapshot"]["agentKey"].as_str());
+    assert_eq!(
+        routed_agent,
+        Some(expected_explicit.as_str()),
+        "Created task agentKey must be target project's Explicit Agent: {res}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
