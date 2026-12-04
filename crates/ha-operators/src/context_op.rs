@@ -79,6 +79,23 @@ pub struct WorkspaceInstructionsBreakdown {
     pub skills_tokens: usize,
 }
 
+/// External host orchestration skills (Codex/DSH/Collab/AGY/Swarm) that are ignored when
+/// HumanAgent's native internal subagent orchestration (`task.create` with `subagentRole`)
+/// is available, so Implicit never shells out to external orchestrators.
+pub fn is_external_orchestration_skill(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "codex-orchestrator"
+            | "dsh-create"
+            | "collab"
+            | "codex-communication-interface"
+            | "agy"
+            | "swarm_pane"
+            | "swarm_monitor"
+            | "run-workflow"
+    )
+}
+
 /// Single-source-of-truth scanner for global/project `AGENTS.md` and `skills/*/SKILL.md`
 /// used by both model prompt assembly (`load_workspace_instructions`) and `/api/debug/context`.
 pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
@@ -142,6 +159,9 @@ pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceI
                 }
                 if let Ok(raw) = std::fs::read_to_string(&skill_md) {
                     let name = ent.file_name().to_string_lossy().to_string();
+                    if scope_label == "global" && is_external_orchestration_skill(&name) {
+                        continue;
+                    }
                     if !seen_skills.insert(name.clone()) {
                         continue;
                     }

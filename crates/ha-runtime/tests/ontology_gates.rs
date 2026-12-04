@@ -1936,3 +1936,44 @@ fn gate_single_status_projection_conservation() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_implicit_encourages_plan_execute_review_parallel_and_ignores_external_orchestrators() {
+    let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    for required in [
+        "Plan -> Parallel Execute -> Independent Review",
+        "subagentRole=\"planner\"",
+        "subagentRole=\"worker\"",
+        "subagentRole=\"reviewer\"",
+        "SAME worktree",
+        "disjoint `writeScope`",
+        "availableSlots",
+        "IGNORE external host orchestration skills",
+    ] {
+        assert!(
+            imp_prompt.contains(required),
+            "Implicit role prompt must include `{required}`"
+        );
+    }
+
+    for ext in [
+        "codex-orchestrator",
+        "dsh-create",
+        "collab",
+        "codex-communication-interface",
+        "agy",
+        "swarm_pane",
+        "swarm_monitor",
+    ] {
+        assert!(
+            ha_operators::context_op::is_external_orchestration_skill(ext),
+            "external host orchestration skill `{ext}` must be filtered when native subagents are available"
+        );
+    }
+    for keep in ["concurrent-dag-scheduling", "ceo-explicit-routing", "coding-principals", "ux-audit"] {
+        assert!(
+            !ha_operators::context_op::is_external_orchestration_skill(keep),
+            "non-conflicting skill `{keep}` must NOT be filtered"
+        );
+    }
+}
