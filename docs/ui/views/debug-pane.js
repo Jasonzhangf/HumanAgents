@@ -402,8 +402,11 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
   `;
 
   const focusLabel = taskObj ? `${taskObj.title.slice(0, 14)}${taskObj.title.length > 14 ? '…' : ''} (${effTaskId})` : (scopeAgents.find((x) => x.agent.key === ctxAgentKey)?.agent.name || agent.name);
+  if (document.activeElement && debugPaneEl.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') {
+    return;
+  }
   const prevDebugFolds = captureFoldState(debugPaneEl);
-  debugPaneEl.innerHTML = `
+  const nextDebugHtml = `
     <div class="debug-pane-head">
       <span class="debug-pane-title">实时上下文（Debug）</span>
       <span class="debug-pane-controls">
@@ -445,6 +448,9 @@ export async function renderDebugPane(debugPaneEl, agent, taskId) {
       ${respStruct ? `<div class="reg-tree">${renderRegistryTree(`原始 Response 结构 (${reqIdLabel})`, respStruct, false)}</div>` : '<div class="muted" style="font-size:11px;">暂无响应结构记录</div>'}
     </section>
   `;
+  if (debugPaneEl.dataset.lastHtml === nextDebugHtml) return;
+  debugPaneEl.dataset.lastHtml = nextDebugHtml;
+  debugPaneEl.innerHTML = nextDebugHtml;
   restoreFoldState(debugPaneEl, prevDebugFolds);
   document.getElementById('debug-session-select')?.addEventListener('change', (ev) => {
     state.debugSessionFilter = ev.target.value || 'all';

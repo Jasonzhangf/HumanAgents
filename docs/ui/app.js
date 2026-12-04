@@ -147,6 +147,15 @@ function renderView() {
 
 let refreshInFlight = false;
 let refreshQueued = false;
+let sseRefreshTimer = null;
+
+function scheduleBackgroundRefresh(delayMs = 500) {
+  if (sseRefreshTimer) return;
+  sseRefreshTimer = setTimeout(() => {
+    sseRefreshTimer = null;
+    void refreshAll();
+  }, delayMs);
+}
 
 async function refreshAll() {
   if (refreshInFlight) {
@@ -188,7 +197,7 @@ async function refreshAll() {
     refreshInFlight = false;
     if (refreshQueued) {
       refreshQueued = false;
-      void refreshAll();
+      scheduleBackgroundRefresh(450);
     }
   }
 }
@@ -212,13 +221,13 @@ registerDomEvents({
 });
 
 const sse = new EventSource('/api/events');
-sse.addEventListener('snapshot', () => { void refreshAll(); });
-sse.addEventListener('update', () => { void refreshAll(); });
+sse.addEventListener('snapshot', () => { scheduleBackgroundRefresh(300); });
+sse.addEventListener('update', () => { scheduleBackgroundRefresh(500); });
 sse.onerror = () => { els.livenessBadgeEl.textContent = '重连中'; };
 window.addEventListener('beforeunload', () => { sse.close(); });
 setInterval(() => {
   const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
-  if (hasActive || sse.readyState !== EventSource.OPEN) void refreshAll();
-}, 2000);
+  if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
+}, 3000);
 
 void refreshAll();

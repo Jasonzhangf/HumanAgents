@@ -371,10 +371,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       </div>
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
+  if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
+  const cachedStreamInner = focusedTask
+    ? (state.focusedJournalHtmlByTask.get(focusedTask.taskId)
+      || `<div class="live-stream-head"><span>任务 / Subagent 实时执行会话流（${esc(focusedTask.taskId)}）</span><span class="muted">加载中…</span></div>`)
+    : '';
   const focusedJournalPlaceholder = focusedTask
-    ? `<section class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}">
-        <div class="live-stream-head"><span>任务 / Subagent 实时执行会话流（${esc(focusedTask.taskId)}）</span><span class="muted">加载中…</span></div>
-      </section>`
+    ? `<section class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}">${cachedStreamInner}</section>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -395,10 +398,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     }
     return;
   }
-  const chatFolds = captureFoldState(chatFeedEl);
-  chatFeedEl.innerHTML = itemsHtml;
-  restoreFoldState(chatFeedEl, chatFolds);
-  restoreWaitingInputFocus(chatFeedEl, chatFocus);
+  if (chatFeedEl.dataset.lastHtml !== itemsHtml) {
+    chatFeedEl.dataset.lastHtml = itemsHtml;
+    const chatFolds = captureFoldState(chatFeedEl);
+    chatFeedEl.innerHTML = itemsHtml;
+    restoreFoldState(chatFeedEl, chatFolds);
+    restoreWaitingInputFocus(chatFeedEl, chatFocus);
+  }
   if (focusedTask) {
     const targetTid = focusedTask.taskId;
     void apiClient.getTaskJournal(targetTid).then((res) => {
@@ -437,15 +443,20 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
         }
       }
-      const prevStreamFolds = captureFoldState(container);
-      container.innerHTML = `
+      const nextStreamInner = `
         <div class="live-stream-head">
           <span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(targetTid)}</span>
           <span class="muted">共 ${rows.length} 步 · 最近活动 ${esc(agoLabel)}</span>
         </div>
         <div class="live-stream-list">${rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">尚无模型输出或工具调用记录（等待执行启动）</div>'}</div>
       `;
-      restoreFoldState(container, prevStreamFolds);
+      state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);
+      if (container.dataset.lastStreamHtml !== nextStreamInner) {
+        container.dataset.lastStreamHtml = nextStreamInner;
+        const prevStreamFolds = captureFoldState(container);
+        container.innerHTML = nextStreamInner;
+        restoreFoldState(container, prevStreamFolds);
+      }
     }).catch(() => {});
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';

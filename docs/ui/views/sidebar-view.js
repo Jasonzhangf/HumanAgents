@@ -170,8 +170,12 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
-  globalProjListEl.innerHTML = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
-  workspaceTreeEl.innerHTML = state.workspaces.map((ws) => `
+  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
+  if (globalProjListEl.dataset.lastHtml !== nextGlobalHtml) {
+    globalProjListEl.dataset.lastHtml = nextGlobalHtml;
+    globalProjListEl.innerHTML = nextGlobalHtml;
+  }
+  const nextWsHtml = state.workspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">
         <span class="ws-name">${esc(ws.name)}${ws.machineId ? ` <span class="subtle-btn" style="font-size:10px;padding:0 5px;" title="跨机器 Workspace（${esc(ws.machineId)}）">@${esc(ws.machineName || ws.machineId)}</span>` : ''}</span>
@@ -187,4 +191,8 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </div>
     </div>
   `).join('');
+  if (workspaceTreeEl.dataset.lastHtml !== nextWsHtml) {
+    workspaceTreeEl.dataset.lastHtml = nextWsHtml;
+    workspaceTreeEl.innerHTML = nextWsHtml;
+  }
 }
