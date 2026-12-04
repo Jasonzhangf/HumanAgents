@@ -352,23 +352,14 @@ impl KernelRuntime {
                 ExplicitIntakeDecision::Dispatch {
                     title,
                     directive,
-                    target_agent_key,
+                    target_agent_key: _,
                 } => {
-                    let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
-                    let eff_target = target_agent_key
-                        .filter(|k| {
-                            !matches!(
-                                ha_types::ConsoleAgentRole::from_agent_key(k),
-                                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            if matches!(eff_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
-                                ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
-                            } else {
-                                eff_agent.to_string()
-                            }
-                        });
+                    // Strict Human -> Explicit/CEO -> Implicit Hierarchy:
+                    // User chat sent to CEO or a project's Explicit Agent ALWAYS lands on that
+                    // Explicit/CEO agent first so it can inspect state, answer questions directly,
+                    // route to a project Explicit via ticket.create, or explicitly delegate to
+                    // `:implicit` via task.create. Never bypass Explicit/CEO straight into `:implicit`.
+                    let eff_target = eff_agent.to_string();
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
                     let created = self.create_task(
@@ -376,7 +367,7 @@ impl KernelRuntime {
                             title,
                             directive,
                             project_id: proj_id,
-                            creator_id: Some(eff_agent.to_string()),
+                            creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),
                             agent_key: Some(eff_target),
                             workspace_cwd: proj_cwd,
@@ -391,19 +382,18 @@ impl KernelRuntime {
             }
         }
 
-        let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
-        let fallback_target = if matches!(eff_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
-            ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
-        } else {
-            eff_agent.to_string()
-        };
+        let fallback_target = eff_agent.to_string();
+        let fallback_proj = fallback_target.split(':').next().map(ToString::to_string);
+        let fallback_cwd = fallback_proj.as_deref().and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(
             TaskCreateInput {
                 title: text.chars().take(60).collect(),
                 directive: text.to_string(),
-                creator_id: Some(eff_agent.to_string()),
+                project_id: fallback_proj,
+                creator_id: Some("user".to_string()),
                 initial_owner: Some(fallback_target.clone()),
                 agent_key: Some(fallback_target),
+                workspace_cwd: fallback_cwd,
                 provider_id: chosen_provider,
                 images,
                 ..Default::default()

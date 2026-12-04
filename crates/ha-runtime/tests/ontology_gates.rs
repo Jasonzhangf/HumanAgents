@@ -425,10 +425,11 @@ async fn gate_ceo_dispatch_defaults_to_implicit_and_keeps_analysis_tools() {
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
 
-    // Unrouted dispatch at CEO must default to CEO's Implicit Agent (gp-mvp:implicit), NEVER gp-mvp:ceo
+    // User chat sent to CEO or Explicit MUST land on that CEO/Explicit agent first
+    // (never silently bypassing CEO/Explicit straight into `:implicit`).
     let global_res = rt
         .receive_chat(
-            "整理一份全局季度进度汇总报告",
+            "告诉我你当前的派发逻辑和进度",
             Some(ha_types::DEFAULT_CEO_AGENT_KEY),
             None,
             Vec::new(),
@@ -438,12 +439,15 @@ async fn gate_ceo_dispatch_defaults_to_implicit_and_keeps_analysis_tools() {
     assert_eq!(global_res["decision"]["kind"], "dispatch");
     assert_eq!(
         global_res["task"]["agentKey"],
+        ha_types::DEFAULT_CEO_AGENT_KEY
+    );
+    assert_ne!(
+        global_res["task"]["agentKey"],
         ha_types::sibling_agent_key(
             ha_types::DEFAULT_CEO_AGENT_KEY,
             ha_types::ConsoleAgentRole::Implicit
         )
     );
-    assert_ne!(global_res["task"]["agentKey"], ha_types::DEFAULT_CEO_AGENT_KEY);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
