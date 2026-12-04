@@ -268,3 +268,141 @@ fn gate_ontology_implicit_allowlist_excludes_task_close() {
     assert!(tools.contains(&"read_file"));
     assert!(tools.contains(&"exec_command"));
 }
+
+#[test]
+fn gate_dag_rejects_missing_dep_and_cycle() {
+    let dir = std::env::temp_dir().join(format!("ha-dag-cycle-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let err = rt.create_task(
+        TaskCreateInput {
+            title: "Bad dep".into(),
+            directive: "Run".into(),
+            depends_on: vec!["nonexistent-task".into()],
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(err.is_err(), "missing dependsOn must be rejected");
+
+    let mut tasks = std::collections::HashMap::new();
+    let t1 = rt
+        .create_task(
+            TaskCreateInput { title: "A".into(), directive: "A".into(), ..Default::default() },
+            false,
+        )
+        .unwrap();
+    let t2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "B".into(),
+                directive: "B".into(),
+                depends_on: vec![t1.snapshot.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    tasks.insert(t1.snapshot.task_id.clone(), t1.snapshot.clone());
+    tasks.insert(t2.snapshot.task_id.clone(), t2.snapshot.clone());
+    let cycle = ha_operators::dag_sched_op::validate_dag_dependencies(
+        Some(&t1.snapshot.task_id),
+        &[t2.snapshot.task_id.clone()],
+        &tasks,
+    );
+    assert!(cycle.is_err(), "cycle A -> B -> A must be rejected");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_dag_write_scope_mutex_bottleneck_and_failure_prop() {
+    let dir = std::env::temp_dir().join(format!("ha-dag-sched-{}", uuid::Uuid::new_v4().simple()));
+    let store = JsonlStore::new(&dir);
+    let mut active = std::collections::HashSet::new();
+    let mut map = std::collections::HashMap::new();
+
+    let t_run = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Running writer".into(),
+            directive: "Edit runtime".into(),
+            write_scope: vec!["crates/ha-runtime".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut t_run = t_run;
+    t_run.status = ha_types::TaskStatus::Running;
+    active.insert(t_run.task_id.clone());
+
+    let mut t_conflict = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Conflicting writer".into(),
+            directive: "Edit lib.rs".into(),
+            write_scope: vec!["crates/ha-runtime/src/lib.rs".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_conflict.status = ha_types::TaskStatus::Queued;
+
+    let mut t_bottleneck = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Bottleneck node".into(),
+            directive: "Edit server".into(),
+            write_scope: vec!["crates/ha-server".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_bottleneck.status = ha_types::TaskStatus::Queued;
+
+    let mut t_down = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Downstream".into(),
+            directive: "Wait for bottleneck".into(),
+            depends_on: vec![t_bottleneck.task_id.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_down.status = ha_types::TaskStatus::Queued;
+
+    let mut t_failed_up = task_create_op(
+        &store,
+        TaskCreateInput { title: "Failed upstream".into(), directive: "Fail".into(), ..Default::default() },
+    )
+    .unwrap();
+    t_failed_up.status = ha_types::TaskStatus::Failed;
+
+    let mut t_blocked_down = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Blocked by failure".into(),
+            directive: "Wait".into(),
+            depends_on: vec![t_failed_up.task_id.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_blocked_down.status = ha_types::TaskStatus::Queued;
+
+    for s in [t_run, t_conflict.clone(), t_bottleneck.clone(), t_down, t_failed_up, t_blocked_down.clone()] {
+        map.insert(s.task_id.clone(), s);
+    }
+
+    let summary = ha_operators::dag_sched_op::summarize_dag_state(&map, &active);
+    assert!(summary.write_conflict_deferred_ids.contains(&t_conflict.task_id));
+    assert!(summary.ready_ids.contains(&t_bottleneck.task_id));
+    assert_eq!(summary.bottlenecks[0].task_id, t_bottleneck.task_id);
+    assert_eq!(summary.blocked_by_failure.len(), 1);
+    assert_eq!(summary.blocked_by_failure[0].task_id, t_blocked_down.task_id);
+    let _ = std::fs::remove_dir_all(&dir);
+}

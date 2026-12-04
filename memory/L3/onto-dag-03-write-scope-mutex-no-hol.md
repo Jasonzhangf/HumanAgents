@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-dag-03-write-scope-mutex-no-hol","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Defer writeScope-conflicting tasks and dispatch later non-conflicting ready tasks"],"axis":"state","axis_id":"onto-dag-03-write-scope-mutex-no-hol","clause_id":"clause-onto-dag-03-write-scope-mutex-no-hol","effects":["Defer writeScope-conflicting tasks and dispatch later non-conflicting ready tasks"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T17:17:10-08:00)"],"forbidden_actions":["Never run overlapping writeScope tasks concurrently or cause head-of-line blocking"],"governance":"appsdk-gate","owner":"crates/ha-runtime/src/lib.rs","scenario":"Ontology: Framework writeScope mutex without head-of-line blocking","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"drain_queue selecting next runnable tasks"}},"source_refs":[],"tags":["concurrency","dag","mutex","mvp","ontology"],"updated_at":""} -->
+
+# Ontology: Framework writeScope mutex without head-of-line blocking
+
+drain_queue 调度时，与运行中任务 writeScope 存在相等或父子路径包含的待派发任务自动互斥延后，并继续扫描放行队尾无写域冲突的就绪任务。
+<!-- project-memory:end -->

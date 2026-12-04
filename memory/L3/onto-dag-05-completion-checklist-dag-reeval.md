@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-dag-05-completion-checklist-dag-reeval","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Emit dag.reevaluated summary and wake parent orchestrator to re-check DAG changes"],"axis":"behavior","axis_id":"onto-dag-05-completion-checklist-dag-reeval","clause_id":"clause-onto-dag-05-completion-checklist-dag-reeval","effects":["Emit dag.reevaluated summary and wake parent orchestrator to re-check DAG changes"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T17:17:10-08:00)"],"forbidden_actions":["Never blindly continue stale DAG plans after completion or checklist progress"],"governance":"appsdk-gate","owner":"crates/ha-runtime/src/lib.rs","scenario":"Ontology: DAG re-evaluation on task completion and checklist check-off","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Subtask terminal transition or checklist step marked done"}},"source_refs":[],"tags":["checklist","dag","mvp","ontology","reevaluation"],"updated_at":""} -->
+
+# Ontology: DAG re-evaluation on task completion and checklist check-off
+
+每次子任务完结或 plan.update 勾选步骤完成时，框架重算 DAG 摘要并广播/通知父编排者，由 Skill 驱动检查 DAG 拓扑与瓶颈是否变更后再继续拉满并发。
+<!-- project-memory:end -->

@@ -369,6 +369,30 @@ _Empty._
 - tags: `autoname`, `mvp`, `ontology`, `project`, `ui`, `workspace`
 - details: [L3/onto-20261203-18-workspace-cwd-and-project-autoname.md](L3/onto-20261203-18-workspace-cwd-and-project-autoname.md)
 
+### Ontology: DAG acyclicity, valid dependencies, and explicit writeScope
+- tags: `concurrency`, `dag`, `mvp`, `ontology`, `write-scope`
+- details: [L3/onto-dag-01-validity-and-write-scope.md](L3/onto-dag-01-validity-and-write-scope.md)
+
+### Ontology: Skill-driven scenario-based parallel task splitting
+- tags: `concurrency`, `dag`, `mvp`, `ontology`, `skill`
+- details: [L3/onto-dag-02-skill-driven-parallel-splitting.md](L3/onto-dag-02-skill-driven-parallel-splitting.md)
+
+### Ontology: Framework writeScope mutex without head-of-line blocking
+- tags: `concurrency`, `dag`, `mutex`, `mvp`, `ontology`
+- details: [L3/onto-dag-03-write-scope-mutex-no-hol.md](L3/onto-dag-03-write-scope-mutex-no-hol.md)
+
+### Ontology: Bottleneck-first slot priority and upstream failure propagation
+- tags: `bottleneck`, `dag`, `failure`, `mvp`, `ontology`
+- details: [L3/onto-dag-04-bottleneck-priority-and-failure-prop.md](L3/onto-dag-04-bottleneck-priority-and-failure-prop.md)
+
+### Ontology: DAG re-evaluation on task completion and checklist check-off
+- tags: `checklist`, `dag`, `mvp`, `ontology`, `reevaluation`
+- details: [L3/onto-dag-05-completion-checklist-dag-reeval.md](L3/onto-dag-05-completion-checklist-dag-reeval.md)
+
+### Ontology: Project-level concurrency configuration and bottleneck visibility
+- tags: `concurrency`, `dag`, `mvp`, `ontology`, `ui`
+- details: [L3/onto-dag-06-project-concurrency-visibility.md](L3/onto-dag-06-project-concurrency-visibility.md)
+
 ### Goal ontology review: evidence and pending decisions
 - tags: `goal`, `ontology`, `pending-decision`, `review`
 - details: [L3/ontology-goal-review-20261121.md](L3/ontology-goal-review-20261121.md)

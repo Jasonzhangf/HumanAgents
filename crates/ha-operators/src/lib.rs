@@ -2,6 +2,7 @@ pub mod checkpoint_op;
 pub mod codec_anthropic;
 pub mod codec_responses;
 pub mod context_op;
+pub mod dag_sched_op;
 pub mod intake_op;
 pub mod projection_op;
 pub mod retry_op;

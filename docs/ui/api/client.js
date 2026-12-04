@@ -40,6 +40,11 @@ export const apiClient = {
     method: 'DELETE',
   }),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
+  setProjectConcurrency: (projId, payload) => requestJson(`/api/projects/${encodeURIComponent(projId)}/concurrency`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
   getChatHistory: (agentKey) => requestJson(
     agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(agentKey)}` : '/api/chat/history',
   ),

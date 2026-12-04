@@ -137,6 +137,9 @@ impl KernelRuntime {
             "task.updated",
             json!({ "taskId": task_id, "planUpdated": true }),
         );
+        if merged.iter().any(|s| s.status == ha_types::PlanStepStatus::Done) {
+            self.notify_dag_reevaluation(task_id, "checklist_checked");
+        }
         Ok(self.get_task(task_id).unwrap())
     }
 

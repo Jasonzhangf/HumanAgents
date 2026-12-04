@@ -380,6 +380,11 @@ impl KernelRuntime {
         input: TaskCreateInput,
         auto_dispatch: bool,
     ) -> Result<ProjectedTask, KernelError> {
+        if !input.depends_on.is_empty() {
+            let st = self.state.read().unwrap();
+            ha_operators::dag_sched_op::validate_dag_dependencies(None, &input.depends_on, &st.tasks)
+                .map_err(KernelError::Invalid)?;
+        }
         let snap = task_create_op(&self.store, input)?;
         let tid = snap.task_id.clone();
         self.state.write().unwrap().tasks.insert(tid.clone(), snap.clone());
@@ -505,7 +510,7 @@ impl KernelRuntime {
         Ok(self.get_task(task_id).unwrap())
     }
 
-    /// DAG `depends_on` + two-level (global & per-project) concurrency scheduler.
+    /// DAG `depends_on` + `writeScope` mutex + bottleneck-first two-level concurrency scheduler.
     pub(crate) fn drain_queue(self: &Arc<Self>) {
         loop {
             let next_task_id = {
@@ -513,7 +518,12 @@ impl KernelRuntime {
                 if st.active.len() >= self.config.max_concurrent_tasks || st.queue.is_empty() {
                     None
                 } else {
-                    let mut chosen_idx = None;
+                    let active_scopes: Vec<Vec<String>> = st
+                        .active
+                        .iter()
+                        .filter_map(|aid| st.tasks.get(aid).map(|t| t.write_scope.clone()))
+                        .collect();
+                    let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
                     for (idx, tid) in st.queue.iter().enumerate() {
                         let Some(snap) = st.tasks.get(tid) else {
                             continue;
@@ -527,15 +537,25 @@ impl KernelRuntime {
                         if !deps_ok {
                             continue;
                         }
+                        if active_scopes
+                            .iter()
+                            .any(|s| ha_operators::dag_sched_op::write_scopes_conflict(&snap.write_scope, s))
+                        {
+                            continue;
+                        }
                         if let Some(pid) = snap.project_id.as_deref() {
-                            let proj_limit = self
-                                .config
-                                .project_concurrency
+                            let proj_cfg = st
+                                .project_overrides
                                 .get(pid)
+                                .or_else(|| self.config.project_concurrency.get(pid));
+                            let high_c = proj_cfg
+                                .map(|c| c.high_concurrency)
+                                .unwrap_or(self.config.default_project_high_concurrency);
+                            let max_c = proj_cfg
                                 .map(|c| c.max_concurrency)
-                                .or_else(|| st.project_overrides.get(pid).map(|c| c.max_concurrency))
                                 .unwrap_or(self.config.default_project_max_concurrency)
                                 .clamp(1, self.config.max_concurrent_tasks);
+                            let proj_limit = if high_c { max_c } else { 1 };
                             let proj_busy = st
                                 .active
                                 .iter()
@@ -550,10 +570,12 @@ impl KernelRuntime {
                                 continue;
                             }
                         }
-                        chosen_idx = Some(idx);
-                        break;
+                        let score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
+                        if best.map(|(_, s)| score > s).unwrap_or(true) {
+                            best = Some((idx, score));
+                        }
                     }
-                    chosen_idx.and_then(|i| {
+                    best.and_then(|(i, _)| {
                         let tid = st.queue.remove(i)?;
                         st.active.insert(tid.clone());
                         Some(tid)
@@ -564,8 +586,58 @@ impl KernelRuntime {
             let rt = Arc::clone(self);
             tokio::spawn(async move {
                 rt.run_task(&tid).await;
+                rt.notify_dag_reevaluation(&tid, "task_completed");
                 rt.drain_queue();
             });
+        }
+    }
+
+    pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
+        let (summary, parent_owner, task_title, task_status) = {
+            let st = self.state.read().unwrap();
+            let snap = st.tasks.get(trigger_task_id);
+            let proj_id = snap.and_then(|s| s.project_id.clone());
+            let scoped: HashMap<String, TaskSnapshot> = st
+                .tasks
+                .iter()
+                .filter(|(_, t)| proj_id.is_none() || t.project_id == proj_id)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let summary = ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active);
+            let parent_owner = snap
+                .and_then(|s| s.parent_task_id.as_deref())
+                .and_then(|pid| st.tasks.get(pid))
+                .and_then(|p| p.current_owner.clone().or_else(|| p.creator_id.clone()));
+            (
+                summary,
+                parent_owner,
+                snap.map(|s| s.title.clone()).unwrap_or_default(),
+                snap.map(|s| s.status),
+            )
+        };
+        self.broadcast_update(
+            "dag.reevaluated",
+            json!({
+                "triggerTaskId": trigger_task_id,
+                "triggerKind": trigger_kind,
+                "dagSummary": summary,
+            }),
+        );
+        if let Some(parent_key) = parent_owner {
+            if !summary.blocked_by_failure.is_empty()
+                || matches!(task_status, Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Blocked))
+            {
+                let body = format!(
+                    "任务 {}（{}）触发 DAG 重评（{}）：就绪 {} 个、运行中 {} 个、受上游失败阻塞 {} 个。",
+                    task_title,
+                    trigger_task_id,
+                    trigger_kind,
+                    summary.ready_ids.len(),
+                    summary.active_ids.len(),
+                    summary.blocked_by_failure.len()
+                );
+                let _ = self.send_agent_comm("dag-scheduler", &parent_key, "DAG 重评通知", &body);
+            }
         }
     }
 
@@ -622,10 +694,19 @@ impl KernelRuntime {
             .iter()
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created))
             .count();
+        let dag_summary = {
+            let st = self.state.read().unwrap();
+            let scoped: HashMap<String, TaskSnapshot> = tasks
+                .iter()
+                .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
+                .collect();
+            ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active)
+        };
         json!({
             "scope": project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
             "project": proj_meta,
+            "dagSummary": dag_summary,
             "stats": {
                 "total": tasks.len(),
                 "succeeded": succeeded_count,
