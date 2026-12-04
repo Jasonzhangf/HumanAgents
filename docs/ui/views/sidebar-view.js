@@ -1,5 +1,11 @@
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import {
+  computeStatusSnapshot,
+  isLiveTaskStatus,
+  selectAgentStatus,
+  selectProjectStatus,
+} from '../operators/status-selector.js';
 
 export function taskBelongsToProject(t, p, isGlobal) {
   if (isGlobal) {
@@ -16,20 +22,18 @@ export function taskBelongsToProject(t, p, isGlobal) {
   return false;
 }
 
-export function renderProjectCard(scopeType, p) {
+export function renderProjectCard(scopeType, p, statusSnap) {
   const isProjSel = state.viewMode === 'project' && state.projId === p.id;
   const isGlobal = scopeType === 'global';
   if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
   if (!state.prevBusyProjIds) state.prevBusyProjIds = new Set();
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
   const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
-  const projTasks = state.allTasks.filter((t) => taskBelongsToProject(t, p, isGlobal));
-  const projLiveFromTasks = projTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
-  const projWaitingCount = projTasks.filter((t) => ['waiting', 'blocked'].includes(t.status)).length;
-  const projLiveCount = state.allTasks.length > 0
-    ? projLiveFromTasks
-    : (typeof p.liveTaskCount === 'number' ? p.liveTaskCount : 0);
-  const isBusyProj = projLiveCount > 0 || projWaitingCount > 0;
+  const snap = statusSnap || computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const projStatus = selectProjectStatus(snap, p.id);
+  const projLiveCount = projStatus.liveCount;
+  const projWaitingCount = projStatus.waitingCount;
+  const isBusyProj = projStatus.isBusy;
   // Auto-expand whenever a project transitions into busy state; idle projects stay collapsible/collapsed.
   if (!isGlobal) {
     if (isBusyProj && !state.prevBusyProjIds.has(p.id)) {
@@ -69,32 +73,16 @@ export function renderProjectCard(scopeType, p) {
       <div class="agent-stack">
         ${p.agents.map((a) => {
           const isImplicit = a.role === 'implicit';
-          const agentOwnedTasks = projTasks.filter((t) =>
-            t.agentKey === a.key || t.currentOwner === a.key,
-          );
-          const liveAgentTasks = agentOwnedTasks
-            .filter((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status))
-            .sort((x, y) => {
-              const xBusy = ['running', 'queued'].includes(x.status) ? 0 : 1;
-              const yBusy = ['running', 'queued'].includes(y.status) ? 0 : 1;
-              if (xBusy !== yBusy) return xBusy - yBusy;
-              return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
-            });
-          const liveRtCount = state.allTasks.length > 0
-            ? agentOwnedTasks.filter((t) => ['running', 'queued'].includes(t.status)).length
-            : (typeof a.liveTaskCount === 'number' ? a.liveTaskCount : 0);
+          const agentStatus = selectAgentStatus(snap, a);
+          const liveAgentTasks = agentStatus.activeTasks;
+          const liveRtCount = agentStatus.liveCount;
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
-          const baseRtStatus = a.runtimeStatus || (a.live ? 'idle' : 'offline');
-          const rtStatus = liveRtCount > 0
-            ? 'busy'
-            : (baseRtStatus === 'offline' ? 'offline' : 'idle');
-          const statusLabel = rtStatus === 'offline'
-            ? '离线'
-            : (liveRtCount > 0 ? `忙碌 (${liveRtCount})` : '空闲');
+          const rtStatus = agentStatus.runtimeStatus;
+          const statusLabel = agentStatus.shortLabel;
           const nestedRts = liveAgentTasks.length > 0
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const rtBusy = ['running', 'queued'].includes(rt.status);
+                const rtBusy = isLiveTaskStatus(rt.status);
                 const dotCls = rtBusy ? 'rt-dot live' : 'rt-dot ok';
                 const rtStatusText = rtBusy ? '忙碌' : (rt.status === 'waiting' ? '等待' : '受阻');
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
@@ -132,8 +120,9 @@ export function renderProjectCard(scopeType, p) {
 }
 
 export function renderSidebar(globalProjListEl, workspaceTreeEl) {
-  const globalLiveCount = state.allTasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
-  const globalBlockedCount = state.allTasks.filter((t) => ['blocked', 'waiting'].includes(t.status)).length;
+  const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const globalLiveCount = statusSnap.globalLiveCount;
+  const globalBlockedCount = statusSnap.globalWaitingCount;
   const isDashSel = state.viewMode === 'global-dashboard';
   const dashCard = `
     <div class="proj-node ${isDashSel ? 'selected-proj' : ''}" style="margin-top:6px;">
@@ -170,7 +159,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
-  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p)).join('') + dashCard;
+  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + dashCard;
   if (globalProjListEl.dataset.lastHtml !== nextGlobalHtml) {
     globalProjListEl.dataset.lastHtml = nextGlobalHtml;
     globalProjListEl.innerHTML = nextGlobalHtml;
@@ -187,7 +176,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </div>
       <div class="ws-cwd">${esc(ws.cwd)}</div>
       <div class="proj-list">
-        ${ws.projects.map((p) => renderProjectCard('workspace', p)).join('')}
+        ${ws.projects.map((p) => renderProjectCard('workspace', p, statusSnap)).join('')}
       </div>
     </div>
   `).join('');

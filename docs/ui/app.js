@@ -2,6 +2,7 @@ import { apiClient } from './api/client.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
 import { renderSidebar } from './views/sidebar-view.js';
+import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
 import { openPanel, closePanel } from './views/inspector-panels.js';
 import { renderTaskHistoryView } from './views/task-history-view.js';
@@ -126,14 +127,9 @@ function renderView() {
     const scopePrefix = state.scopeType === 'global' ? '全局' : (ws?.name || 'Workspace');
     els.headerTitleEl.textContent = `${scopePrefix} / ${proj?.name || ''} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    const agentLiveCount = typeof agent.liveTaskCount === 'number'
-      ? agent.liveTaskCount
-      : state.tasks.filter((t) => ['running', 'queued'].includes(t.status)).length;
-    const rt = (agent.runtimeStatus === 'offline' || !agent.live)
-      ? 'offline'
-      : (agentLiveCount > 0 ? 'busy' : (agent.runtimeStatus || 'idle'));
-    const rtText = rt === 'offline' ? '离线 (OFFLINE)' : (rt === 'busy' ? `忙碌 (BUSY · ${agentLiveCount})` : '空闲 (IDLE)');
-    els.livenessBadgeEl.textContent = `Runtime：${rtText} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
+    const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+    const agentStatus = selectAgentStatus(statusSnap, agent);
+    els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     els.toggleRuntimeBtn.textContent = agent.live ? '停止 Runtime' : '启动 Runtime';
   }
   els.debugBarEl.classList.toggle('hidden', !state.debug);

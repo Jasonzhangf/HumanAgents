@@ -8,63 +8,51 @@ use ha_types::{
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
         let mut reg = self.state.read().unwrap().workspaces.clone();
-        let projected_tasks = self.list_tasks(None);
-        let agent_live_count = |agent_key: &str, proj_id: &str, is_global: bool| -> usize {
-            projected_tasks
-                .iter()
-                .filter(|t| {
-                    matches!(
-                        t.snapshot.status,
-                        ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                    ) && (t.snapshot.agent_key.as_deref() == Some(agent_key)
-                        || t.snapshot.current_owner.as_deref() == Some(agent_key))
-                        && (is_global || self.task_belongs_to_project(&t.snapshot, proj_id))
-                })
-                .count()
-        };
+        let projected_tasks: Vec<ha_types::TaskSnapshot> = self
+            .list_tasks(None)
+            .into_iter()
+            .map(|t| t.snapshot)
+            .collect();
+        let mut known_projects = std::collections::HashSet::new();
+        let mut known_agents = std::collections::HashSet::new();
+        for p in &reg.global_projects {
+            known_projects.insert(p.id.clone());
+            for a in &p.agents {
+                known_agents.insert(a.key.clone());
+            }
+        }
+        for w in &reg.workspaces {
+            for p in &w.projects {
+                known_projects.insert(p.id.clone());
+                for a in &p.agents {
+                    known_agents.insert(a.key.clone());
+                }
+            }
+        }
+        let summary = ha_operators::status_projection_op::project_registry_status(
+            &projected_tasks,
+            &known_projects,
+            &known_agents,
+        );
         for p in &mut reg.global_projects {
-            p.live_task_count = projected_tasks
-                .iter()
-                .filter(|t| {
-                    matches!(
-                        t.snapshot.status,
-                        ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                    ) && self.task_belongs_to_project(&t.snapshot, &p.id)
-                })
-                .count();
+            p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
             for a in &mut p.agents {
-                let cnt = agent_live_count(&a.key, &p.id, false);
+                let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
                 a.live_task_count = cnt;
-                a.runtime_status = Some(if !a.live {
-                    AgentRuntimeStatus::Offline
-                } else if cnt > 0 {
-                    AgentRuntimeStatus::Busy
-                } else {
-                    AgentRuntimeStatus::Idle
-                });
+                a.runtime_status = Some(
+                    ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                );
             }
         }
         for w in &mut reg.workspaces {
             for p in &mut w.projects {
-                p.live_task_count = projected_tasks
-                    .iter()
-                    .filter(|t| {
-                        matches!(
-                            t.snapshot.status,
-                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                        ) && self.task_belongs_to_project(&t.snapshot, &p.id)
-                    })
-                    .count();
+                p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
                 for a in &mut p.agents {
-                    let cnt = agent_live_count(&a.key, &p.id, false);
+                    let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
                     a.live_task_count = cnt;
-                    a.runtime_status = Some(if !a.live {
-                        AgentRuntimeStatus::Offline
-                    } else if cnt > 0 {
-                        AgentRuntimeStatus::Busy
-                    } else {
-                        AgentRuntimeStatus::Idle
-                    });
+                    a.runtime_status = Some(
+                        ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                    );
                 }
             }
         }

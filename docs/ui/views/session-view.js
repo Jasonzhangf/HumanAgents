@@ -1,5 +1,6 @@
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection } from '../state/store.js';
+import { selectTaskTreeStatus } from '../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
@@ -591,16 +592,21 @@ export function renderTaskPills(taskPillBarEl) {
     return;
   }
 
+  const allTaskList = Array.from(allById.values());
   const pillsHtml = visibleRoots.map((root) => {
     const descendants = collectDescendants(root.taskId);
     const liveDescendants = descendants.filter((d) => isLiveStatus(d.task.status));
-    const hasRunning = root.status === 'running' || descendants.some((d) => d.task.status === 'running');
-    const hasBlocked = root.status === 'blocked' || descendants.some((d) => d.task.status === 'blocked');
+    const treeStatus = selectTaskTreeStatus(root, allTaskList);
+    const hasRunning = treeStatus.isLive;
+    const hasBlocked = treeStatus.effectiveStatus === 'blocked';
     const dot = hasRunning
       ? '<span class="pulse-dot"></span>'
       : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
+    const activeTimerAnchor = root.status === 'running'
+      ? root.createdAt
+      : (liveDescendants[0]?.task?.updatedAt || liveDescendants[0]?.task?.createdAt || root.updatedAt || root.createdAt);
     const timer = hasRunning
-      ? `<span class="live-timer" data-started-at="${esc(root.createdAt)}">${formatElapsed(root.createdAt)}</span>`
+      ? `<span class="live-timer" data-started-at="${esc(activeTimerAnchor)}">${formatElapsed(activeTimerAnchor)}</span>`
       : '';
     const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
     const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
@@ -610,7 +616,12 @@ export function renderTaskPills(taskPillBarEl) {
       ? `<span class="task-pill-badge">${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务</span>`
       : '';
     const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
-    return `<button type="button" class="task-pill ${esc(hasRunning ? 'running' : root.status)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(root.semanticStage || root.status)}</span>${timer}${caret}</button>`;
+    const pillStageText = hasRunning
+      ? '执行中'
+      : (treeStatus.effectiveStatus === 'blocked'
+        ? '受阻待协调'
+        : (treeStatus.effectiveStatus === 'waiting' ? '等待补充信息' : (root.semanticStage || root.status)));
+    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${timer}${caret}</button>`;
   }).join('');
 
   const openTask = state.openPillTaskId

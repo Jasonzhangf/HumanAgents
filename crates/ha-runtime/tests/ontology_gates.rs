@@ -1836,3 +1836,98 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_single_status_projection_conservation() {
+    let dir = std::env::temp_dir().join(format!("ha-status-truth-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ProjA", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+
+    // Create a running task with an unregistered/deleted projectId (the exact bug that previously
+    // caused globalLiveCount=1 while EVERY project & agent displayed IDLE!).
+    let ghost_proj_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Orphan project live task".into(),
+                directive: "Run".into(),
+                project_id: Some("proj-unregistered-deleted".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    // Create a normal project queued task
+    let proj_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Normal project queued task".into(),
+                directive: "Run".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit)),
+                initial_owner: Some(ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit)),
+                agent_key: Some(ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit)),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // Mark both as live via direct operator projection test (Running + Queued)
+    let mut s1 = ghost_proj_task.snapshot.clone();
+    s1.status = ha_types::TaskStatus::Running;
+    let mut s2 = proj_task.snapshot.clone();
+    s2.status = ha_types::TaskStatus::Queued;
+
+    let reg = rt.list_workspaces();
+    let mut known_projects = std::collections::HashSet::new();
+    let mut known_agents = std::collections::HashSet::new();
+    for p in &reg.global_projects {
+        known_projects.insert(p.id.clone());
+        for a in &p.agents {
+            known_agents.insert(a.key.clone());
+        }
+    }
+    for w in &reg.workspaces {
+        for p in &w.projects {
+            known_projects.insert(p.id.clone());
+            for a in &p.agents {
+                known_agents.insert(a.key.clone());
+            }
+        }
+    }
+
+    let summary = ha_operators::status_projection_op::project_registry_status(
+        &[s1, s2],
+        &known_projects,
+        &known_agents,
+    );
+    let sum_proj_live: usize = summary.project_live_counts.values().sum();
+    let sum_agent_live: usize = summary.agent_live_counts.values().sum();
+
+    // Strict Conservation Law: global_live == sum(projects) == sum(agents)
+    assert_eq!(summary.global_live_count, 2);
+    assert_eq!(
+        sum_proj_live, summary.global_live_count,
+        "global live count must equal sum of project live counts (zero phantom live tasks)"
+    );
+    assert_eq!(
+        sum_agent_live, summary.global_live_count,
+        "global live count must equal sum of agent live counts (never busy globally while all agents idle)"
+    );
+    assert_eq!(summary.project_live_counts.get("gp-mvp").copied(), Some(1));
+    assert_eq!(summary.agent_live_counts.get("gp-mvp:implicit").copied(), Some(1));
+    assert_eq!(summary.project_live_counts.get(&proj_id).copied(), Some(1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
