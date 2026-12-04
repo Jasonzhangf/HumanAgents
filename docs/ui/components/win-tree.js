@@ -26,24 +26,32 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', headHtml = ''
   `;
 }
 
-export function renderPlanChecklistHtml(planSteps, isTaskLive = true) {
+export function renderPlanChecklistHtml(planSteps, isTaskLive = true, taskStatus = '') {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
+  const isTerminalTask = !isTaskLive || ['succeeded', 'completed', 'failed', 'stopped'].includes(taskStatus);
   const renderStepRow = (s) => {
-    const st = s.status || 'pending';
+    const rawSt = s.status || 'pending';
+    // When a task has already terminated, any historical open step (pending/in_progress/edited)
+    // is reconciled visually as closed/skipped rather than appearing stuck open.
+    const st = (isTerminalTask && ['pending', 'in_progress', 'edited'].includes(rawSt))
+      ? 'skipped'
+      : rawSt;
     const icon = st === 'done'
       ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
       : (st === 'in_progress'
-        ? (isTaskLive
-          ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
-          : '<span class="plan-icon pending" aria-label="未收口">•</span>')
+        ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
         : (st === 'removed'
           ? '<span class="plan-icon removed" aria-label="已移除">×</span>'
-          : (st === 'failed'
-            ? '<span class="plan-icon failed" aria-label="失败">!</span>'
-            : '<span class="plan-icon pending" aria-label="待执行">○</span>')));
+          : (st === 'skipped'
+            ? '<span class="plan-icon removed" aria-label="任务已结束">–</span>'
+            : (st === 'failed'
+              ? '<span class="plan-icon failed" aria-label="失败">!</span>'
+              : '<span class="plan-icon pending" aria-label="待执行">○</span>'))));
     const badge = st === 'removed'
       ? '<span class="plan-tag removed">已移除</span>'
-      : ((st === 'edited' || s.previousTitle) ? `<span class="plan-tag edited" title="原步骤：${esc(s.previousTitle || '')}">已编辑</span>` : '');
+      : (st === 'skipped'
+        ? '<span class="plan-tag removed">已结束</span>'
+        : ((rawSt === 'edited' || s.previousTitle) ? `<span class="plan-tag edited" title="原步骤：${esc(s.previousTitle || '')}">已编辑</span>` : ''));
     return `<div class="plan-step-row status-${esc(st)}">
       ${icon}
       <span class="plan-step-title">${esc(s.title)}</span>

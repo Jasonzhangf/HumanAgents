@@ -805,6 +805,7 @@ impl KernelRuntime {
         }
         self.broadcast_update("task.stopped", json!({ "taskId": task_id, "reason": reason }));
         if reason != "steered" {
+            self.reconcile_plan_steps_on_terminal(task_id, "stopped");
             self.notify_dag_reevaluation(task_id, "task_stopped");
             let _ = self.inspect_task_anomalies();
             self.drain_queue();

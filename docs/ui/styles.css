@@ -297,9 +297,12 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   white-space: pre-wrap;
   word-break: break-word;
 }
-.msg.user { align-self: flex-end; background: var(--surface-2); max-width: 78%; }
-.msg.assistant { align-self: flex-start; max-width: 88%; }
+.msg.user { align-self: flex-end; background: var(--surface-2); color: #f8fafc; max-width: 78%; }
+.msg.assistant { align-self: flex-start; color: #f8fafc; max-width: 88%; }
+.msg.assistant .md-body { color: #f8fafc; }
 .msg.system { align-self: flex-start; background: transparent; color: var(--muted); font-size: 12px; padding: 2px; }
+.msg.system.formal-report { align-self: flex-start; background: var(--surface); color: #f8fafc; font-size: 14px; padding: 10px 14px; border-radius: 10px; max-width: 90%; }
+.msg.system.formal-report .md-body { color: #f8fafc; }
 .msg-actions { display: flex; gap: 4px; margin-top: 4px; opacity: 0.72; flex-wrap: wrap; }
 .msg:hover .msg-actions { opacity: 1; }
 .msg-actions .subtle-btn { padding: 2px 6px; font-size: 11px; }

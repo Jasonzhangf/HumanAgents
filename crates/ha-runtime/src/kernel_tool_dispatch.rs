@@ -443,6 +443,7 @@ impl KernelRuntime {
                 } else {
                     &[]
                 };
+                self.reconcile_plan_steps_on_terminal(tid, outcome);
                 match task_close_op(&self.store, tid, holder, close_roles, outcome, summary) {
                     Ok(s) => {
                         let abort_tx = {
@@ -979,6 +980,8 @@ impl KernelRuntime {
                         0,
                         self.config.context_window_tokens,
                     );
+                    // Reconcile any remaining open plan steps before returning ownership
+                    self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                     // Return ownership back to creator on succeeded / failed / stopped so no task stalls orphaned
                     let _ = self.return_ownership_to_creator(
                         task_id,

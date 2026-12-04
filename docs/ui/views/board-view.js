@@ -74,7 +74,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       `;
       const bodyHtml = `
         ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
-        ${renderPlanChecklistHtml(t.planSteps)}
+        ${renderPlanChecklistHtml(t.planSteps, isLiveTaskStatus(t.status), t.status)}
       `;
       return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: true });
     }
@@ -96,7 +96,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
         ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
-      ${renderPlanChecklistHtml(t.planSteps)}
+      ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
     `;
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: true });
   };

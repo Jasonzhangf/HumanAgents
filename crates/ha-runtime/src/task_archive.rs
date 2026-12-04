@@ -147,6 +147,55 @@ impl KernelRuntime {
         Ok(self.get_task(task_id).unwrap())
     }
 
+    /// Reconcile any still-open plan steps (`pending` / `in_progress` / `edited`) when a task
+    /// terminates so a finished/closed task never displays dangling unfinished checklist items.
+    pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {
+        let current_steps = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks.get(task_id).map(|t| t.plan_steps.clone())
+        };
+        let Some(mut steps) = current_steps else {
+            return;
+        };
+        let mut changed = false;
+        let terminal_status = if outcome == "succeeded" {
+            ha_types::PlanStepStatus::Done
+        } else {
+            ha_types::PlanStepStatus::Skipped
+        };
+        for step in &mut steps {
+            if matches!(
+                step.status,
+                ha_types::PlanStepStatus::Pending
+                    | ha_types::PlanStepStatus::InProgress
+                    | ha_types::PlanStepStatus::Edited
+            ) {
+                step.status = terminal_status.clone();
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let mut data = BTreeMap::new();
+        if let Ok(v) = serde_json::to_value(&steps) {
+            data.insert("steps".into(), v);
+        }
+        if self
+            .store
+            .append(&self.store.journal_path(task_id), "task.plan_updated", data)
+            .is_ok()
+        {
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(task_id.to_string(), rebuilt);
+            }
+        }
+    }
+
     pub fn get_task_detail(&self, task_id: &str, detail_id: &str) -> Option<Value> {
         let trace = self.store.replay(&self.store.trace_path(task_id));
         for entry in trace.into_iter().rev() {
@@ -177,6 +226,7 @@ impl KernelRuntime {
         actor: &str,
         note: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
+        self.reconcile_plan_steps_on_terminal(task_id, "succeeded");
         let closed = ha_operators::task_ops::task_close_op(
             &self.store,
             task_id,

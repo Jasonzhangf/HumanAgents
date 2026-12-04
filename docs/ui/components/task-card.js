@@ -298,7 +298,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
   const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId, opts.taskPool));
-  const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask);
+  const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const canEnterDirect = state.selectedTaskId !== t.taskId;
   return `

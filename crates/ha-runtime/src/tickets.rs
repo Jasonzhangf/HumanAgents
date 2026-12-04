@@ -263,7 +263,7 @@ impl KernelRuntime {
             &cb_msg,
         );
         self.append_chat(
-            "system",
+            "assistant",
             &cb_msg,
             Some(&updated.from_agent_key),
             updated.from_task_id.as_deref(),

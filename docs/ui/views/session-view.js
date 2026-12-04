@@ -136,7 +136,14 @@ export function renderMessageHtml(m) {
   const imagesHtml = msgImages.length > 0
     ? `<div class="msg-images">${msgImages.map((img) => `<a class="msg-image-link" href="${esc(img.dataUrl || '')}" target="_blank" rel="noopener"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></a>`).join('')}</div>`
     : '';
-  return `<div class="msg ${esc(role)}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  const isFormalReport = role === 'system' && (
+    Boolean(m.data?.isTaskConclusion)
+    || content.startsWith('[跨项目 Ticket 结案回执')
+    || content.startsWith('[任务结论')
+    || (content.length > 180 && content.includes('\n') && !content.startsWith('[启动自检'))
+  );
+  const formalClass = isFormalReport ? ' formal-report' : '';
+  return `<div class="msg ${esc(role)}${formalClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 export function captureWaitingInputFocus(container) {
@@ -271,15 +278,25 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const createdMs = Date.parse(t.createdAt || '') || 0;
     syntheticCallerItems.push({ kind: 'message', sortMs: Math.max(0, createdMs - 2), order: -1, html });
   }
+  const roleRank = (item) => {
+    if (item.kind === 'task') return 1;
+    if (item.role === 'user') return 0;
+    if (item.role === 'system') return 2;
+    return 3;
+  };
   const timeline = [
     ...visibleMessages.map((m, idx) => {
       const sortMs = Date.parse(m.ts || '') || 0;
-      return { kind: 'message', sortMs, order: idx, html: renderMessageHtml(m) };
+      const role = m.data?.role || 'system';
+      return { kind: 'message', role, sortMs, order: idx, html: renderMessageHtml(m) };
     }),
-    ...syntheticCallerItems,
+    ...syntheticCallerItems.map((it) => ({ ...it, role: 'user' })),
     ...stableTasks.map((t, idx) => ({
       kind: 'task',
-      sortMs: Date.parse(t.updatedAt || t.createdAt || '') || 0,
+      role: 'task',
+      // Place completed task cards chronologically at creation (above their final conclusion messages),
+      // never sinking below the final reply at the bottom of the session.
+      sortMs: Date.parse(t.createdAt || t.updatedAt || '') || 0,
       order: idx,
       html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
         expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
@@ -287,7 +304,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
-    if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
+    const ra = roleRank(a);
+    const rb = roleRank(b);
+    if (ra !== rb) return ra - rb;
     return a.order - b.order;
   });
 
