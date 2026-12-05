@@ -116,6 +116,18 @@ pub enum PatrolTickOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TimerScheduleRecord {
+    pub timer_id: String,
+    pub holder_agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub delay_secs: u64,
+    pub reason: String,
+    pub fire_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PatrolSubscription {
     pub subscription_id: String,
     pub subscriber_agent: String,
@@ -1605,7 +1617,103 @@ impl KernelRuntime {
         }
     }
 
+    /// Built-in one-shot timer wakeup (replaces shell `sleep` for waits > 2 minutes).
+    /// Respects busy-deferral: if `holder_agent` is busy when the timer fires, defers until idle.
+    pub fn schedule_timer(
+        self: &Arc<Self>,
+        holder_agent: &str,
+        task_id: Option<String>,
+        delay_secs: u64,
+        reason: &str,
+    ) -> TimerScheduleRecord {
+        let clamped_secs = delay_secs.clamp(5, 86_400);
+        let timer_id = format!("tmr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let fire_at = (chrono::Utc::now() + chrono::Duration::seconds(clamped_secs as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let rec = TimerScheduleRecord {
+            timer_id: timer_id.clone(),
+            holder_agent: holder_agent.to_string(),
+            task_id: task_id.clone(),
+            delay_secs: clamped_secs,
+            reason: reason.to_string(),
+            fire_at,
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(self);
+            let holder_s = holder_agent.to_string();
+            let reason_s = reason.to_string();
+            let tid_opt = task_id;
+            let tmr_id = timer_id;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(clamped_secs)).await;
+                while rt.is_agent_busy(&holder_s) {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                }
+                let notice = format!(
+                    "[内置定时器唤醒 {tmr_id}] 定时等待（{clamped_secs} 秒）已到期。等待原因：{reason_s}。请立即继续推进任务。"
+                );
+                let _ = rt.send_agent_comm("timer-wakeup", &holder_s, "内置定时器到期唤醒", &notice);
+                rt.append_chat("system", &notice, Some(&holder_s), tid_opt.as_deref(), &[]);
+                if let Some(ref tid) = tid_opt {
+                    let should_wake = {
+                        let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.get(tid).map(|t| {
+                            !t.archived
+                                && t.stage != Some(TaskStage::Closed)
+                                && !st.active.contains(tid)
+                                && !st.queue.iter().any(|q| q == tid)
+                        })
+                    }
+                    .unwrap_or(false);
+                    if should_wake {
+                        let mut upd = BTreeMap::new();
+                        upd.insert("directive".into(), Value::String(notice.clone()));
+                        upd.insert("progressNote".into(), Value::String(format!("内置定时器 {tmr_id} 到期唤醒")));
+                        let _ = rt.store.append(&rt.store.journal_path(tid), "task.updated", upd);
+                        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(tid) {
+                            rt.state
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .tasks
+                                .insert(tid.clone(), rebuilt);
+                        }
+                        let _ = rt.enqueue(tid);
+                    }
+                }
+                rt.broadcast_update(
+                    "timer.fired",
+                    json!({ "timerId": tmr_id, "holderAgent": holder_s, "taskId": tid_opt }),
+                );
+            });
+        }
+        rec
+    }
+
+    /// Returns the timestamp of the latest REAL progress entry in `tid`'s journal
+    /// (excluding framework `task.stall_self_wake` nudges so self-wakes never fake progress).
+    fn last_real_progress_timestamp(
+        &self,
+        tid: &str,
+        fallback_updated_at: &str,
+    ) -> Option<(chrono::DateTime<chrono::Utc>, String)> {
+        let entries = self.store.replay(&self.store.journal_path(tid));
+        if let Some(ts_str) = entries
+            .iter()
+            .rev()
+            .find(|e| !matches!(e.kind.as_str(), "task.stall_self_wake" | "task.queued"))
+            .map(|e| e.ts.as_str())
+        {
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts_str) {
+                return Some((dt.with_timezone(&chrono::Utc), ts_str.to_string()));
+            }
+        }
+        chrono::DateTime::parse_from_rfc3339(fallback_updated_at)
+            .ok()
+            .map(|dt| (dt.with_timezone(&chrono::Utc), fallback_updated_at.to_string()))
+    }
+
     /// Framework-level active subagent stall detector (zero LLM tokens, no patrol required).
+    /// Max tolerated Running period without real progress is 5 minutes (300s).
     pub fn detect_stalled_active_tasks(
         self: &Arc<Self>,
         stall_threshold_secs: u64,
@@ -1613,15 +1721,16 @@ impl KernelRuntime {
         self.detect_stalled_active_tasks_at(stall_threshold_secs, chrono::Utc::now())
     }
 
-    /// Deterministic stall detector parameterized by `now` for zero-sleep verification.
-    /// Detects tasks in `st.active` (or `Running` subagents) whose `updated_at` has not advanced
-    /// for `stall_threshold_secs`, notifies their parent/dispatcher, and wakes an idle parent task.
+    /// Deterministic real-progress stall detector parameterized by `now` for zero-sleep verification.
+    /// Checks actual journal progress (excluding `task.stall_self_wake`). Resets stall strike count
+    /// whenever real progress advances; otherwise performs Tier 1 self-wake (attempts 1..2) before
+    /// Tier 2 escalation to parent/dispatcher (attempt >= 3).
     pub fn detect_stalled_active_tasks_at(
         self: &Arc<Self>,
         stall_threshold_secs: u64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Vec<String> {
-        let stalled: Vec<(String, String, Option<String>, Option<String>, String, i64, String)> = {
+        let candidates: Vec<(String, String, Option<String>, Option<String>, String, String)> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.tasks
                 .values()
@@ -1632,13 +1741,6 @@ impl KernelRuntime {
                     let is_active_running =
                         st.active.contains(&t.task_id) || t.status == TaskStatus::Running;
                     if !is_active_running {
-                        return None;
-                    }
-                    let updated = chrono::DateTime::parse_from_rfc3339(&t.updated_at).ok()?;
-                    let idle_secs = now
-                        .signed_duration_since(updated.with_timezone(&chrono::Utc))
-                        .num_seconds();
-                    if idle_secs < stall_threshold_secs as i64 {
                         return None;
                     }
                     let holder = t
@@ -1652,12 +1754,35 @@ impl KernelRuntime {
                         t.creator_id.clone(),
                         t.parent_task_id.clone(),
                         t.title.clone(),
-                        idle_secs,
                         t.updated_at.clone(),
                     ))
                 })
                 .collect()
         };
+
+        let mut stalled = Vec::new();
+        for (tid, holder, creator_opt, parent_tid_opt, title, fallback_updated_at) in candidates {
+            let Some((last_dt, last_ts)) = self.last_real_progress_timestamp(&tid, &fallback_updated_at) else {
+                continue;
+            };
+            let idle_secs = now.signed_duration_since(last_dt).num_seconds();
+            let progress_key = format!("stall-last-progress:{tid}");
+            let count_key = format!("stall-count:{tid}");
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let prev_ts = st.patrol_woken_parents.get(&progress_key).cloned();
+                if prev_ts.as_deref() != Some(last_ts.as_str()) {
+                    st.patrol_woken_parents.insert(progress_key, last_ts.clone());
+                    if prev_ts.is_some() {
+                        // Real progress advanced -> reset consecutive stall strike count!
+                        st.patrol_woken_parents.remove(&count_key);
+                    }
+                }
+            }
+            if idle_secs >= stall_threshold_secs as i64 {
+                stalled.push((tid, holder, creator_opt, parent_tid_opt, title, idle_secs, last_ts));
+            }
+        }
 
         let mut alerted = Vec::new();
         for (tid, holder, creator_opt, parent_tid_opt, title, idle_secs, updated_at) in stalled {
@@ -1685,23 +1810,20 @@ impl KernelRuntime {
 
             if attempt < 3 {
                 // Tier 1 (attempts 1..2): wake the stalled task ITSELF first without disturbing parent.
+                // Logged as `task.stall_self_wake` so it does NOT falsely count as real progress.
                 let self_nudge = format!(
-                    "[框架自愈唤醒 第 {attempt}/2 次] 当前任务「{title}」（{tid}）已停滞 {idle_secs} 秒无进展。请立即检查当前执行状态并继续推进，若遇到外部阻塞请按合同回报派发方。"
+                    "[框架自愈唤醒 第 {attempt}/2 次] 当前任务「{title}」（{tid}）已停滞 {idle_secs} 秒无真实进展（最长容许 5 分钟）。请立即检查当前执行状态并继续推进，若遇到外部阻塞请按合同回报派发方。"
                 );
                 let mut upd = BTreeMap::new();
                 upd.insert("directive".into(), Value::String(self_nudge.clone()));
+                upd.insert("attempt".into(), Value::from(attempt as u64));
                 upd.insert(
                     "progressNote".into(),
-                    Value::String(format!("停滞 {idle_secs} 秒，框架已发起第 {attempt} 次自愈唤醒")),
+                    Value::String(format!("停滞 {idle_secs} 秒无真实进展，框架已发起第 {attempt} 次自愈唤醒")),
                 );
-                let _ = self.store.append(&self.store.journal_path(&tid), "task.updated", upd);
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
-                        .insert(tid.clone(), rebuilt);
-                }
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(&tid), "task.stall_self_wake", upd);
                 let _ = self.enqueue(&tid);
                 self.broadcast_update(
                     "task.stall_self_wake",

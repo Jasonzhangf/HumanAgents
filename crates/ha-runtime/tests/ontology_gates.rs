@@ -3720,6 +3720,11 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
             .contains(&sub.snapshot.task_id)
     );
 
+    // 1.5 Built-in one-shot timer (`timer.schedule`) works for waits > 2 minutes without shell `sleep`
+    let timer_rec = rt.schedule_timer(&implicit_key, Some(parent.snapshot.task_id.clone()), 180, "等待外部构建完成");
+    assert!(timer_rec.timer_id.starts_with("tmr-"));
+    assert_eq!(timer_rec.delay_secs, 180);
+
     // 2. Patrol busy-deferral: while subscriber agent is busy (subagent Running), patrol MUST defer and NOT send
     let patrol = rt.subscribe_patrol(&implicit_key, 60, vec![], "定时外部环境检查");
     assert!(rt.is_agent_busy(&implicit_key));

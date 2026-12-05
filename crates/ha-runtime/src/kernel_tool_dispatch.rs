@@ -108,6 +108,27 @@ impl KernelRuntime {
             semantic: None,
         };
         match call.name.as_str() {
+            "timer.schedule" => {
+                let delay_secs = call
+                    .arguments
+                    .get("delaySecs")
+                    .or_else(|| call.arguments.get("delay_secs"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(180);
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("定时唤醒复查");
+                let target_tid = call
+                    .arguments
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+                    .or_else(|| Some(task_id.to_string()));
+                let rec = self.schedule_timer(holder, target_tid, delay_secs, reason);
+                Some(ok(json!(rec).to_string()))
+            }
             "patrol.status" => {
                 let subs = self.list_patrol_subscriptions();
                 let report = self.inspect_task_anomalies();

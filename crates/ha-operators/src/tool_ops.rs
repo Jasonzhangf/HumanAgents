@@ -665,6 +665,19 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "timer.schedule".into(),
+            description: "Schedule a built-in one-shot timer to wake this agent/task after delaySecs. MANDATORY for any wait longer than 2 minutes (120s) instead of shell `sleep` (automatically defers if agent is busy).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "delaySecs": { "type": "integer", "description": "Seconds until timer wakeup (5..86400). Use for any wait > 120s instead of shell sleep." },
+                    "reason": { "type": "string", "description": "What anchor/condition to check when woken." },
+                    "taskId": { "type": "string", "description": "Optional taskId to wake when the timer fires." }
+                },
+                "required": ["delaySecs", "reason"]
+            }),
+        },
+        ToolDefinition {
             name: "patrol.status".into(),
             description: "Inspect active patrol subscriptions and run a framework state-anomaly check.".into(),
             parameters: json!({ "type": "object", "properties": {} }),
