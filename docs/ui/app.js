@@ -1,4 +1,5 @@
 import { apiClient, buildDaemonUrl } from './api/client.js';
+import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
 import { renderSidebar } from './views/sidebar-view.js';
@@ -60,6 +61,8 @@ state.selectedUserSeq = null;
 state.selectedRequestId = null;
 state.debugReqIndex = null;
 state.rerunFromSeq = null;
+state.clusterNodes = [];
+const nodePool = createNodePool();
 
 function showOverviewShell(hideAgentControls = true) {
   els.toggleRuntimeBtn.classList.toggle('hidden', hideAgentControls);
@@ -221,7 +224,7 @@ async function refreshAll() {
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
-    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes, memPendingRes] = await Promise.all([
+    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes, memPendingRes, clusterNodes] = await Promise.all([
       apiClient.getChatHistory(state.agentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
@@ -229,17 +232,20 @@ async function refreshAll() {
       apiClient.getZTermMachines().catch(() => null),
       apiClient.getClusterStatus().catch(() => null),
       apiClient.getMemoryPending().catch(() => null),
+      nodePool.discoverNodes().catch(() => []),
     ]);
     const memItems = Array.isArray(memPendingRes?.items)
       ? memPendingRes.items
       : (Array.isArray(memPendingRes?.grouped)
         ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : []))
         : []);
+    const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
     const memByProj = new Map();
     for (const item of memItems) {
-      const pid = item?.projectId || 'gp-mvp';
+      const pid = item?.projectId || defaultGlobalProjId;
       memByProj.set(pid, (memByProj.get(pid) || 0) + 1);
     }
+    state.clusterNodes = Array.isArray(clusterNodes) ? clusterNodes : [];
     state.pendingMemoryTotal = memItems.length;
     state.pendingMemoryByProject = memByProj;
     state.ztermInfo = ztermRes;
@@ -278,6 +284,7 @@ setInterval(() => {
 
 registerDomEvents({
   els,
+  nodePool,
   refreshAll,
   renderView,
   renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),

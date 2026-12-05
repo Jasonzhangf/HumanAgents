@@ -384,7 +384,7 @@ impl KernelRuntime {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
             .to_string();
-        let mem_agent = format!("{pid}:memory");
+        let mem_agent = ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Memory);
         let scope_str = entry
             .get("scope")
             .and_then(|v| v.as_str())

@@ -95,6 +95,18 @@ async function requestJson(url, options = {}) {
 
 export const apiClient = {
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
+  getNodes: () => requestJson('/api/nodes').catch(() => null),
+  getDaemonReleases: () => requestJson('/api/daemon/releases').catch(() => null),
+  rollbackDaemon: (restart = true) => requestJson('/api/daemon/rollback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ restart: Boolean(restart) }),
+  }),
+  rescueNode: (nodeId, action, deviceId = null) => requestJson(`/api/nodes/${encodeURIComponent(nodeId)}/rescue`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action, ...(deviceId ? { deviceId } : {}) }),
+  }),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),

@@ -1,4 +1,4 @@
-import { apiClient } from './api/client.js';
+import { apiClient, setDaemonBaseUrl } from './api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from './state/store.js';
 import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
@@ -44,6 +44,7 @@ function findProjectById(projId) {
 export function registerDomEvents(ctx) {
   const {
     els,
+    nodePool,
     refreshAll,
     renderView,
     renderSidebar,
@@ -65,6 +66,23 @@ export function registerDomEvents(ctx) {
   } = els;
 
   document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => sidebarEl.classList.toggle('open'));
+  sidebarEl?.addEventListener('click', (ev) => {
+    const resetBtn = ev.target.closest('button[data-reset-daemon-node]');
+    if (resetBtn) {
+      setDaemonBaseUrl('');
+      window.location.reload();
+      return;
+    }
+    const switchBtn = ev.target.closest('button[data-switch-daemon-node]');
+    if (switchBtn && nodePool) {
+      const targetNodeId = switchBtn.getAttribute('data-switch-daemon-node');
+      if (!targetNodeId) return;
+      const transport = nodePool.resolveNodeTransport(targetNodeId);
+      if (transport.mode === 'self') return;
+      setDaemonBaseUrl(transport.baseUrl);
+      window.location.reload();
+    }
+  });
   document.getElementById('close-panel-btn')?.addEventListener('click', closePanel);
   document.getElementById('back-to-session-tab-btn')?.addEventListener('click', closePanel);
   document.getElementById('open-context-btn')?.addEventListener('click', () => void openPanel('context'));

@@ -29,6 +29,192 @@ pub fn permissions_setup_path(data_root: &Path) -> PathBuf {
     data_root.join("permissions-setup.json")
 }
 
+pub fn releases_dir(data_root: &Path) -> PathBuf {
+    data_root.join("releases")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonReleaseEntry {
+    pub release_id: String,
+    pub version: String,
+    pub binary_path: String,
+    pub installed_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonReleaseManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub history: Vec<DaemonReleaseEntry>,
+}
+
+fn read_release_manifest(data_root: &Path) -> DaemonReleaseManifest {
+    std::fs::read_to_string(releases_dir(data_root).join("manifest.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<DaemonReleaseManifest>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_release_manifest(data_root: &Path, manifest: &DaemonReleaseManifest) -> Result<(), String> {
+    let dir = releases_dir(data_root);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create releases dir: {e}"))?;
+    let body = serde_json::to_string_pretty(manifest)
+        .map_err(|e| format!("failed to serialize release manifest: {e}"))?;
+    let tmp = dir.join(format!("manifest.json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, body).map_err(|e| format!("failed to write temp manifest: {e}"))?;
+    std::fs::rename(&tmp, dir.join("manifest.json"))
+        .map_err(|e| format!("failed to commit release manifest: {e}"))
+}
+
+fn atomic_replace_symlink(link_path: &Path, target: &Path) -> Result<(), String> {
+    if let Some(parent) = link_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create symlink parent: {e}"))?;
+    }
+    let tmp = link_path.with_extension(format!("tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, &tmp)
+        .map_err(|e| format!("failed to create temp symlink {}: {e}", tmp.display()))?;
+    #[cfg(not(unix))]
+    std::fs::copy(target, &tmp)
+        .map_err(|e| format!("failed to copy target {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, link_path)
+        .map_err(|e| format!("failed to atomically swap {}: {e}", link_path.display()))
+}
+
+pub fn list_daemon_releases(data_root: &Path) -> Value {
+    let dir = releases_dir(data_root);
+    let manifest = read_release_manifest(data_root);
+    let current_target = std::fs::read_link(dir.join("current"))
+        .ok()
+        .map(|p| p.display().to_string());
+    let previous_target = std::fs::read_link(dir.join("previous"))
+        .ok()
+        .map(|p| p.display().to_string());
+    json!({
+        "ok": true,
+        "releasesDir": dir.display().to_string(),
+        "currentVersion": env!("CARGO_PKG_VERSION"),
+        "currentReleaseId": manifest.current_release_id,
+        "previousReleaseId": manifest.previous_release_id,
+        "currentTarget": current_target,
+        "previousTarget": previous_target,
+        "canRollback": previous_target.is_some(),
+        "updatedAt": manifest.updated_at,
+        "history": manifest.history,
+    })
+}
+
+/// Stages a new daemon binary into `<data_root>/releases/<release_id>/humanagent-rs` and
+/// atomically rotates `previous` <- old `current` and `current` <- new binary.
+pub fn stage_and_activate_release(
+    data_root: &Path,
+    source_binary: &Path,
+    version_label: Option<&str>,
+) -> Result<Value, String> {
+    if !source_binary.is_file() {
+        return Err(format!("source binary does not exist: {}", source_binary.display()));
+    }
+    let dir = releases_dir(data_root);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create releases dir: {e}"))?;
+
+    let ver = version_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_string();
+    let ts = unix_now_string();
+    let short_uid = &uuid::Uuid::new_v4().simple().to_string()[..6];
+    let safe_ver: String = ver
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let release_id = format!("rel-{safe_ver}-{ts}-{short_uid}");
+    let rel_dir = dir.join(&release_id);
+    std::fs::create_dir_all(&rel_dir).map_err(|e| format!("failed to create release dir: {e}"))?;
+    let dest_bin = rel_dir.join("humanagent-rs");
+    std::fs::copy(source_binary, &dest_bin)
+        .map_err(|e| format!("failed to copy binary into {}: {e}", dest_bin.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let current_link = dir.join("current");
+    let previous_link = dir.join("previous");
+    let old_current_target = std::fs::read_link(&current_link).ok();
+    if let Some(ref old_target) = old_current_target {
+        atomic_replace_symlink(&previous_link, old_target)?;
+    }
+    atomic_replace_symlink(&current_link, &dest_bin)?;
+
+    let mut manifest = read_release_manifest(data_root);
+    manifest.previous_release_id = manifest.current_release_id.take();
+    manifest.current_release_id = Some(release_id.clone());
+    manifest.updated_at = Some(ts.clone());
+    manifest.history.insert(
+        0,
+        DaemonReleaseEntry {
+            release_id: release_id.clone(),
+            version: ver.clone(),
+            binary_path: dest_bin.display().to_string(),
+            installed_at: ts,
+        },
+    );
+    manifest.history.truncate(20);
+    write_release_manifest(data_root, &manifest)?;
+
+    Ok(json!({
+        "ok": true,
+        "releaseId": release_id,
+        "version": ver,
+        "currentTarget": dest_bin.display().to_string(),
+        "previousTarget": old_current_target.map(|p| p.display().to_string()),
+        "canRollback": manifest.previous_release_id.is_some(),
+    }))
+}
+
+/// Atomically rolls `current` symlink back to `previous` (Last Known Good).
+pub fn rollback_daemon_release(data_root: &Path) -> Result<Value, String> {
+    let dir = releases_dir(data_root);
+    let current_link = dir.join("current");
+    let previous_link = dir.join("previous");
+    let prev_target = std::fs::read_link(&previous_link)
+        .map_err(|_| "no previous release available for rollback".to_string())?;
+    if !prev_target.exists() {
+        return Err(format!("previous release target missing: {}", prev_target.display()));
+    }
+    let old_current_target = std::fs::read_link(&current_link).ok();
+    atomic_replace_symlink(&current_link, &prev_target)?;
+    if let Some(ref old_cur) = old_current_target {
+        let _ = atomic_replace_symlink(&previous_link, old_cur);
+    }
+
+    let mut manifest = read_release_manifest(data_root);
+    let old_cur_id = manifest.current_release_id.take();
+    let new_cur_id = manifest.previous_release_id.take();
+    manifest.current_release_id = new_cur_id.clone();
+    manifest.previous_release_id = old_cur_id.clone();
+    manifest.updated_at = Some(unix_now_string());
+    write_release_manifest(data_root, &manifest)?;
+
+    Ok(json!({
+        "ok": true,
+        "rolledBack": true,
+        "currentReleaseId": new_cur_id,
+        "previousReleaseId": old_cur_id,
+        "currentTarget": prev_target.display().to_string(),
+    }))
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionsSetupState {
@@ -877,6 +1063,16 @@ pub fn run_daemon_subcommand(
                 Err("unsupported OS".into())
             }
         }
+        "releases" => Ok(list_daemon_releases(data_root)),
+        "rollback" => {
+            let rb = rollback_daemon_release(data_root)?;
+            let restarted = run_daemon_subcommand("restart", data_root, ui_root, port, None, None).ok();
+            Ok(json!({
+                "ok": true,
+                "rollback": rb,
+                "restart": restarted,
+            }))
+        }
         "status" => {
             let ident = read_node_identity(data_root);
             let installed = if cfg!(target_os = "macos") {
@@ -900,7 +1096,7 @@ pub fn run_daemon_subcommand(
             }))
         }
         other => Err(format!(
-            "unknown daemon subcommand: {other} (expected install|status|restart|uninstall)"
+            "unknown daemon subcommand: {other} (expected install|status|restart|uninstall|releases|rollback|upgrade)"
         )),
     }
 }
@@ -932,6 +1128,25 @@ mod tests {
         assert!(perms["items"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
         let done = complete_daemon_permissions_setup(&dir).unwrap();
         assert_eq!(done["permissions"]["setupCompleted"], serde_json::json!(true));
+
+        // Atomic release staging & rollback (v1 -> v2 -> rollback to v1)
+        let src_v1 = dir.join("bin-v1");
+        let src_v2 = dir.join("bin-v2");
+        std::fs::write(&src_v1, b"#!/bin/sh\necho v1\n").unwrap();
+        std::fs::write(&src_v2, b"#!/bin/sh\necho v2\n").unwrap();
+        let r1 = stage_and_activate_release(&dir, &src_v1, Some("0.1.0")).unwrap();
+        assert_eq!(r1["canRollback"], serde_json::json!(false));
+        let r2 = stage_and_activate_release(&dir, &src_v2, Some("0.2.0")).unwrap();
+        assert_eq!(r2["canRollback"], serde_json::json!(true));
+        let listed = list_daemon_releases(&dir);
+        assert_eq!(listed["canRollback"], serde_json::json!(true));
+        assert_eq!(listed["currentReleaseId"], r2["releaseId"]);
+        assert_eq!(listed["previousReleaseId"], r1["releaseId"]);
+        let rb = rollback_daemon_release(&dir).unwrap();
+        assert_eq!(rb["rolledBack"], serde_json::json!(true));
+        assert_eq!(rb["currentReleaseId"], r1["releaseId"]);
+        assert_eq!(rb["previousReleaseId"], r2["releaseId"]);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

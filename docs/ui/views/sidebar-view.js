@@ -1,4 +1,5 @@
 import { state } from '../state/store.js';
+import { getDaemonBaseUrl } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 import {
   computeStatusSnapshot,
@@ -190,7 +191,31 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </div>
     `
     : '';
-  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard;
+  const clusterNodes = Array.isArray(state.clusterNodes) ? state.clusterNodes : [];
+  const activeRemoteBase = getDaemonBaseUrl();
+  const clusterNodesCard = (clusterNodes.length > 1 || activeRemoteBase)
+    ? `
+      <div class="proj-node" style="margin-top:6px;padding:6px 8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+          <span class="muted" style="font-size:10.5px;font-weight:600;">集群节点 (${clusterNodes.length || 1})</span>
+          ${activeRemoteBase ? '<button type="button" class="subtle-btn" data-reset-daemon-node="1" style="font-size:10px;padding:1px 6px;">返回默认</button>' : ''}
+        </div>
+        ${clusterNodes.map((n) => {
+          const modeLabel = n.connectionMode === 'self' ? '当前' : (n.connectionMode === 'direct' ? '直连' : '代理');
+          const roleLabel = n.role === 'active_ceo' ? '总控' : '本地';
+          const verLabel = n.daemonVersion ? ` v${n.daemonVersion}` : '';
+          return `<button type="button" class="history-row ${n.isSelf ? 'active' : ''}" data-switch-daemon-node="${esc(n.nodeId)}" title="${esc(n.endpointUrl || n.proxyBase || n.nodeId)}" style="margin-top:2px;">
+            <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;">
+              <span class="acct-dot ${n.online ? 'ok' : 'off'}" style="width:6px;height:6px;flex-shrink:0;"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;">${esc(n.nodeId)}</span>
+            </span>
+            <span class="muted" style="font-size:10px;white-space:nowrap;">${esc(roleLabel)}·${esc(modeLabel)}${esc(verLabel)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+    `
+    : '';
+  const nextGlobalHtml = accountCard + clusterNodesCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard;
   if (globalProjListEl.dataset.lastHtml !== nextGlobalHtml) {
     globalProjListEl.dataset.lastHtml = nextGlobalHtml;
     globalProjListEl.innerHTML = nextGlobalHtml;

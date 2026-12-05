@@ -61,7 +61,7 @@ async fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
     if matches!(cmd, "--help" | "-h" | "help") {
-        println!("Usage: humanagent-rs <serve|acp|doctor|daemon <install|status|restart|uninstall>> [--port N] [--host HOST] [--headless] [--ceo-url URL] [--advertise-url URL] [--data-root PATH] [--ui-root PATH] [--node-id NAME] [--role active_ceo|local_president]");
+        println!("Usage: humanagent-rs <serve|acp|doctor|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--port N] [--host HOST] [--headless] [--ceo-url URL] [--advertise-url URL] [--binary PATH] [--version TAG] [--data-root PATH] [--ui-root PATH] [--node-id NAME] [--role active_ceo|local_president]");
         return;
     }
 
@@ -100,6 +100,68 @@ async fn main() {
 
     if cmd == "daemon" {
         let sub = args.get(1).map(String::as_str).unwrap_or("status");
+        if sub == "upgrade" {
+            let Some(bin_path) = read_arg(&args, "--binary").map(PathBuf::from) else {
+                eprintln!("Daemon upgrade error: --binary <PATH> is required");
+                std::process::exit(1);
+            };
+            let ver_tag = read_arg(&args, "--version");
+            match ha_server::daemon::stage_and_activate_release(&cfg.data_root, &bin_path, ver_tag.as_deref()) {
+                Ok(staged) => {
+                    let restart_res = ha_server::daemon::run_daemon_subcommand(
+                        "restart",
+                        &cfg.data_root,
+                        &ui_root,
+                        cfg.port,
+                        None,
+                        None,
+                    );
+                    let healthy = restart_res
+                        .as_ref()
+                        .ok()
+                        .and_then(|v| v.get("health"))
+                        .map(|h| !h.is_null())
+                        .unwrap_or(false);
+                    if !healthy && staged.get("canRollback").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        let rb = ha_server::daemon::rollback_daemon_release(&cfg.data_root).ok();
+                        let _ = ha_server::daemon::run_daemon_subcommand(
+                            "restart",
+                            &cfg.data_root,
+                            &ui_root,
+                            cfg.port,
+                            None,
+                            None,
+                        );
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": false,
+                                "autoRolledBack": true,
+                                "reason": "health_probe_failed_after_upgrade",
+                                "staged": staged,
+                                "rollback": rb,
+                            }))
+                            .unwrap_or_default()
+                        );
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "staged": staged,
+                            "restart": restart_res.ok(),
+                        }))
+                        .unwrap_or_default()
+                    );
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Daemon upgrade error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         let node_id_ov = read_arg(&args, "--node-id");
         let role_ov = read_arg(&args, "--role");
         match ha_server::daemon::run_daemon_subcommand(

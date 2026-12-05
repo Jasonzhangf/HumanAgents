@@ -237,3 +237,111 @@ pub async fn proxy_to_node(
             .into_response(),
     }
 }
+
+pub async fn get_daemon_releases(State(st): State<AppState>) -> Json<Value> {
+    Json(crate::daemon::list_daemon_releases(&st.runtime.config.data_root))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonRollbackBody {
+    #[serde(default)]
+    restart: bool,
+}
+
+pub async fn post_daemon_rollback(
+    State(st): State<AppState>,
+    body: Option<Json<DaemonRollbackBody>>,
+) -> Response {
+    let should_restart = body.map(|b| b.0.restart).unwrap_or(false);
+    match crate::daemon::rollback_daemon_release(&st.runtime.config.data_root) {
+        Ok(res) => {
+            if should_restart {
+                let data_root = st.runtime.config.data_root.clone();
+                let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+                let port = st.runtime.config.port;
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let _ = crate::daemon::run_daemon_subcommand("restart", &data_root, &ui_root, port, None, None);
+                });
+            }
+            Json(json!({
+                "ok": true,
+                "restartScheduled": should_restart,
+                "rollback": res,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeRescueBody {
+    /// Strict allowlist: "status" | "logs" | "rollback" | "restart"
+    pub action: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
+}
+
+/// Cross-machine rescue over out-of-band ZTerm CLI so a healthy node can diagnose or roll back
+/// a peer whose Daemon process has crashed or become HTTP-unreachable.
+pub async fn post_node_rescue(
+    AxumPath(node_id): AxumPath<String>,
+    Json(body): Json<NodeRescueBody>,
+) -> Response {
+    let remote_cmd = match body.action.trim() {
+        "status" => "humanagent-rs daemon status",
+        "logs" => "tail -n 80 ~/.humanagent/logs/daemon.err.log ~/.humanagent/logs/daemon.out.log 2>/dev/null || true",
+        "rollback" => "humanagent-rs daemon rollback",
+        "restart" => "humanagent-rs daemon restart",
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error": format!("unsupported rescue action `{other}` (expected status|logs|rollback|restart)"),
+                })),
+            )
+                .into_response();
+        }
+    };
+    let target_device = body
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(node_id.as_str());
+
+    match tokio::process::Command::new("zterm")
+        .args(["exec", "--device", target_device, "--", "sh", "-lc", remote_cmd])
+        .output()
+        .await
+    {
+        Ok(out) => Json(json!({
+            "ok": out.status.success(),
+            "nodeId": node_id,
+            "deviceId": target_device,
+            "action": body.action,
+            "exitCode": out.status.code(),
+            "stdout": String::from_utf8_lossy(&out.stdout).to_string(),
+            "stderr": String::from_utf8_lossy(&out.stderr).to_string(),
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "nodeId": node_id,
+                "action": body.action,
+                "error": format!("failed to invoke zterm rescue channel: {err}"),
+            })),
+        )
+            .into_response(),
+    }
+}
