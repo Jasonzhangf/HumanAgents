@@ -1,7 +1,10 @@
+pub mod acp;
+pub mod auth;
 pub mod daemon;
 pub mod macos_tcc;
 mod routes;
 
+use axum::middleware;
 use axum::routing::{get, patch, post};
 use axum::Router;
 use ha_runtime::KernelRuntime;
@@ -11,12 +14,32 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub runtime: Arc<KernelRuntime>,
-    pub ui_root: PathBuf,
+    pub ui_root: Option<PathBuf>,
+    pub auth: Arc<dyn auth::AuthPolicy>,
 }
 
 pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
-    let state = AppState { runtime, ui_root };
+    build_router_with_options(runtime, Some(ui_root), Arc::new(auth::AllowAllPolicy))
+}
+
+pub fn build_headless_router(runtime: Arc<KernelRuntime>) -> Router {
+    build_router_with_options(runtime, None, Arc::new(auth::AllowAllPolicy))
+}
+
+pub fn build_router_with_options(
+    runtime: Arc<KernelRuntime>,
+    ui_root: Option<PathBuf>,
+    auth_policy: Arc<dyn auth::AuthPolicy>,
+) -> Router {
+    let state = AppState {
+        runtime,
+        ui_root,
+        auth: auth_policy,
+    };
     Router::new()
+        .route("/api/meta", get(acp::get_meta))
+        .route("/acp", post(acp::post_acp_rpc))
+        .route("/acp/events", get(acp::get_acp_events))
         .route("/api/health", get(routes::api::health))
         .route("/api/daemon/permissions", get(routes::api::get_daemon_permissions))
         .route("/api/daemon/permissions/activate", post(routes::api::post_daemon_permission_activate))
@@ -128,6 +151,10 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/app.js", get(routes::ui::serve_app_js))
         .route("/styles.css", get(routes::ui::serve_styles_css))
         .fallback(routes::ui::serve_ui_fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::cors_and_auth_middleware,
+        ))
         .with_state(state)
 }
 
@@ -234,5 +261,91 @@ mod tests {
 
         handle.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn headless_acp_and_multi_node_ceo_url_sync_end_to_end() {
+        let dir_ceo = std::env::temp_dir().join(format!("ha-ceo-{}", uuid::Uuid::new_v4().simple()));
+        let dir_worker = std::env::temp_dir().join(format!("ha-worker-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir_ceo).unwrap();
+        fs::create_dir_all(&dir_worker).unwrap();
+        fs::write(
+            dir_ceo.join("node.json"),
+            json!({ "nodeId": "node-ceo", "role": "active_ceo", "leaseEpoch": 1 }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir_worker.join("node.json"),
+            json!({ "nodeId": "node-worker-1", "role": "local_president", "leaseEpoch": 1 }).to_string(),
+        )
+        .unwrap();
+
+        let cfg_ceo = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir_ceo.clone()),
+            provider: Some("fake".into()),
+            headless: Some(true),
+            ..Default::default()
+        }));
+        let rt_ceo = KernelRuntime::new(cfg_ceo, false);
+        let app_ceo = build_headless_router(rt_ceo.clone());
+        let listener_ceo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ceo_base = format!("http://{}", listener_ceo.local_addr().unwrap());
+        let h_ceo = tokio::spawn(async move {
+            let _ = axum::serve(listener_ceo, app_ceo).await;
+        });
+
+        let client = reqwest::Client::new();
+        // 1. Headless root & /api/meta return JSON descriptor + CORS headers without any UI dir
+        let meta_resp = client.get(format!("{ceo_base}/api/meta")).send().await.unwrap();
+        assert_eq!(meta_resp.headers().get("access-control-allow-origin").unwrap(), "*");
+        assert_eq!(meta_resp.headers().get("x-ha-api-version").unwrap(), "v1");
+        let meta: Value = meta_resp.json().await.unwrap();
+        assert_eq!(meta["mode"], "headless");
+        assert_eq!(meta["nodeId"], "node-ceo");
+        assert_eq!(meta["acp"]["protocolVersion"], 1);
+        assert_eq!(meta["authMethods"], json!([]));
+
+        // 2. Standard ACP JSON-RPC initialize + session/new + session/load
+        let init_res: Value = client
+            .post(format!("{ceo_base}/acp"))
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(init_res["result"]["protocolVersion"], 1);
+        assert_eq!(init_res["result"]["agentInfo"]["name"], "humanagent-daemon");
+        assert_eq!(init_res["result"]["_meta"]["humanagent"]["mode"], "headless");
+
+        let sess_res: Value = client
+            .post(format!("{ceo_base}/acp"))
+            .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sess_res["result"]["sessionId"], ha_types::DEFAULT_CEO_AGENT_KEY);
+
+        // 3. Second headless worker daemon configured with --ceo-url connects directly to CEO
+        let cfg_worker = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir_worker.clone()),
+            provider: Some("fake".into()),
+            headless: Some(true),
+            ceo_url: Some(ceo_base.clone()),
+            ..Default::default()
+        }));
+        let rt_worker = KernelRuntime::new(cfg_worker, false);
+        let sync_res = rt_worker.sync_with_ceo_url(&ceo_base).await.unwrap();
+        assert_eq!(sync_res["ok"], true);
+        let ceo_cluster = rt_ceo.cluster_status();
+        assert!(ceo_cluster.peers.contains_key("node-worker-1"));
+
+        h_ceo.abort();
+        let _ = fs::remove_dir_all(&dir_ceo);
+        let _ = fs::remove_dir_all(&dir_worker);
     }
 }

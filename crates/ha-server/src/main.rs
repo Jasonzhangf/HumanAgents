@@ -1,7 +1,9 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_runtime::KernelRuntime;
-use ha_server::build_router;
+use ha_server::auth::AllowAllPolicy;
+use ha_server::{build_router_with_options};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn read_arg(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -59,7 +61,7 @@ async fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
     if matches!(cmd, "--help" | "-h" | "help") {
-        println!("Usage: humanagent-rs <serve|doctor|daemon <install|status|restart|uninstall>> [--port N] [--host HOST] [--data-root PATH] [--ui-root PATH] [--node-id NAME] [--role active_ceo|local_president]");
+        println!("Usage: humanagent-rs <serve|acp|doctor|daemon <install|status|restart|uninstall>> [--port N] [--host HOST] [--headless] [--ceo-url URL] [--advertise-url URL] [--data-root PATH] [--ui-root PATH] [--node-id NAME] [--role active_ceo|local_president]");
         return;
     }
 
@@ -69,6 +71,11 @@ async fn main() {
     }
 
     let port_ov = read_arg(&args, "--port").and_then(|s| s.parse::<u16>().ok());
+    let headless_flag = if args.iter().any(|a| a == "--headless") {
+        Some(true)
+    } else {
+        None
+    };
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: read_arg(&args, "--data-root").map(PathBuf::from),
         rcc_base_url: read_arg(&args, "--rcc-url"),
@@ -76,6 +83,9 @@ async fn main() {
         provider: read_arg(&args, "--provider"),
         port: port_ov,
         host: read_arg(&args, "--host"),
+        headless: headless_flag,
+        ceo_url: read_arg(&args, "--ceo-url"),
+        advertise_url: read_arg(&args, "--advertise-url"),
     }));
 
     if cmd == "doctor" {
@@ -111,6 +121,12 @@ async fn main() {
         }
     }
 
+    if cmd == "acp" {
+        let runtime = KernelRuntime::new(cfg.clone(), false);
+        ha_server::acp::run_acp_stdio(runtime, Arc::new(AllowAllPolicy)).await;
+        return;
+    }
+
     let _ = ha_server::daemon::ensure_node_identity(&cfg.data_root, None, None, cfg.port);
 
     let _runtime_lock = match acquire_runtime_lock(&cfg.data_root) {
@@ -123,14 +139,16 @@ async fn main() {
 
     // Strictly ONE KernelRuntime instance per serve process.
     let runtime = KernelRuntime::new(cfg.clone(), false);
-    let app = build_router(runtime, ui_root);
+    let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
+    let app = build_router_with_options(runtime, effective_ui_root, Arc::new(AllowAllPolicy));
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
         .expect("failed to bind TCP listener");
     let local = listener.local_addr().unwrap();
+    let mode_label = if cfg.headless { "headless" } else { "embedded-ui" };
     println!(
-        "HumanAgent Rust Kernel listening on http://{local} [concurrency: {}, context: {}]",
+        "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",
         cfg.max_concurrent_tasks, cfg.context_window_tokens
     );
     axum::serve(listener, app).await.expect("axum server failed");

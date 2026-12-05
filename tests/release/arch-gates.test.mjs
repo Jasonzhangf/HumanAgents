@@ -173,6 +173,10 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   assert.ok(formattedBullets.includes('\n- task-a1b2c3'));
   assert.ok(formattedBullets.includes('\n- task-d4e5f6'));
 
+  const apiMod = await import(new URL('../../docs/ui/api/client.js', import.meta.url).href);
+  assert.equal(apiMod.buildDaemonUrl('/api/meta', 'http://100.64.0.1:10086/'), 'http://100.64.0.1:10086/api/meta');
+  assert.equal(apiMod.buildDaemonUrl('/acp', ''), '/acp');
+
   const ckptView = await import(new URL('../../docs/ui/operators/checkpoint-view.js', import.meta.url).href);
   assert.ok(ckptView.renderMarkdown('**hi**').includes('<strong>hi</strong>'));
   assert.ok(ckptView.renderExpandableMd('a'.repeat(250), 100).includes('<details'));

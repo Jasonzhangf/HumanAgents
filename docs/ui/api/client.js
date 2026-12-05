@@ -1,16 +1,101 @@
-async function requestJson(url, options = {}) {
-  const res = await fetch(url, options);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data.error || `HTTP ${res.status}`);
-    err.status = res.status;
-    err.data = data;
-    throw err;
+const DAEMON_URL_STORAGE_KEY = 'ha.daemonBaseUrl';
+const DAEMON_TOKEN_STORAGE_KEY = 'ha.daemonToken';
+
+function normalizeBaseUrl(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '');
+}
+
+export function getDaemonBaseUrl() {
+  if (typeof window !== 'undefined') {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      if (params.has('daemon')) {
+        const q = normalizeBaseUrl(params.get('daemon'));
+        if (!q || q === 'local') {
+          window.localStorage?.removeItem(DAEMON_URL_STORAGE_KEY);
+          return '';
+        }
+        window.localStorage?.setItem(DAEMON_URL_STORAGE_KEY, q);
+        return q;
+      }
+      const saved = normalizeBaseUrl(window.localStorage?.getItem(DAEMON_URL_STORAGE_KEY));
+      if (saved) return saved;
+    } catch {
+      // Ignore storage/URL access errors in non-browser runtimes
+    }
   }
-  return data;
+  return '';
+}
+
+export function setDaemonBaseUrl(url) {
+  const clean = normalizeBaseUrl(url);
+  if (typeof window !== 'undefined') {
+    try {
+      if (!clean || clean === 'local') window.localStorage?.removeItem(DAEMON_URL_STORAGE_KEY);
+      else window.localStorage?.setItem(DAEMON_URL_STORAGE_KEY, clean);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return clean;
+}
+
+export function getDaemonToken() {
+  if (typeof window !== 'undefined') {
+    try {
+      return String(window.localStorage?.getItem(DAEMON_TOKEN_STORAGE_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function buildDaemonUrl(path, explicitBaseUrl = null) {
+  const base = explicitBaseUrl !== null ? normalizeBaseUrl(explicitBaseUrl) : getDaemonBaseUrl();
+  if (!base || /^https?:\/\//i.test(path)) return path;
+  const suffix = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${suffix}`;
+}
+
+export function createNodeClient(baseUrl = null, token = null) {
+  const req = async (url, options = {}) => {
+    const resolvedUrl = buildDaemonUrl(url, baseUrl);
+    const tok = token !== null ? String(token || '').trim() : getDaemonToken();
+    const headers = { ...(options.headers || {}) };
+    if (tok && !headers.Authorization && !headers.authorization) {
+      headers.Authorization = `Bearer ${tok}`;
+    }
+    const res = await fetch(resolvedUrl, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  };
+  return {
+    requestJson: req,
+    getDaemonMeta: () => req('/api/meta').catch(() => null),
+    acpCall: (method, params = {}) => req('/acp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
+    }),
+  };
+}
+
+const defaultNode = createNodeClient(null, null);
+
+async function requestJson(url, options = {}) {
+  return defaultNode.requestJson(url, options);
 }
 
 export const apiClient = {
+  getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
+  acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
   resolveStartupGate: (allowInference) => requestJson('/api/runtime/startup-gate/resolve', {

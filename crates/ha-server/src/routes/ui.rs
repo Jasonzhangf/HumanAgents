@@ -1,7 +1,9 @@
+use crate::acp::build_daemon_meta;
 use crate::AppState;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 use std::fs;
 use std::path::PathBuf;
 
@@ -20,18 +22,33 @@ pub fn serve_static(ui_root: &PathBuf, file: &str, content_type: &'static str) -
 }
 
 pub async fn serve_index(State(st): State<AppState>) -> Response {
-    serve_static(&st.ui_root, "index.html", "text/html; charset=utf-8")
+    let Some(ref ui_root) = st.ui_root else {
+        return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
+    };
+    if !ui_root.join("index.html").exists() {
+        return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
+    }
+    serve_static(ui_root, "index.html", "text/html; charset=utf-8")
 }
 
 pub async fn serve_app_js(State(st): State<AppState>) -> Response {
-    serve_static(&st.ui_root, "app.js", "application/javascript; charset=utf-8")
+    let Some(ref ui_root) = st.ui_root else {
+        return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
+    };
+    serve_static(ui_root, "app.js", "application/javascript; charset=utf-8")
 }
 
 pub async fn serve_styles_css(State(st): State<AppState>) -> Response {
-    serve_static(&st.ui_root, "styles.css", "text/css; charset=utf-8")
+    let Some(ref ui_root) = st.ui_root else {
+        return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
+    };
+    serve_static(ui_root, "styles.css", "text/css; charset=utf-8")
 }
 
 pub async fn serve_ui_fallback(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
+    let Some(ref ui_root) = st.ui_root else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
     let raw_path = uri.path().trim_start_matches('/');
     let is_static_ext = raw_path.ends_with(".js")
         || raw_path.ends_with(".mjs")
@@ -61,5 +78,5 @@ pub async fn serve_ui_fallback(State(st): State<AppState>, uri: axum::http::Uri)
     } else {
         "application/octet-stream"
     };
-    serve_static(&st.ui_root, raw_path, content_type)
+    serve_static(ui_root, raw_path, content_type)
 }

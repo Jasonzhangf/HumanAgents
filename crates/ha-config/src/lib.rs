@@ -75,6 +75,12 @@ pub struct KernelRuntimeConfig {
     pub plugin_manifest: PathBuf,
     pub port: u16,
     pub host: String,
+    #[serde(default)]
+    pub headless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceo_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertise_url: Option<String>,
     pub max_concurrent_tasks: usize,
     pub context_window_tokens: usize,
     pub default_project_high_concurrency: bool,
@@ -101,6 +107,9 @@ pub struct ConfigOverrides {
     pub provider: Option<String>,
     pub port: Option<u16>,
     pub host: Option<String>,
+    pub headless: Option<bool>,
+    pub ceo_url: Option<String>,
+    pub advertise_url: Option<String>,
 }
 
 /// Lightweight TOML key-value & [section] parser compatible with ~/.humanagent/config.toml.
@@ -251,6 +260,18 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut default_provider_id: Option<String> = None;
     let mut default_model_id: Option<String> = None;
     let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
+    let mut headless = std::env::var("HUMANAGENT_HEADLESS")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let mut ceo_url = std::env::var("HUMANAGENT_CEO_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    let mut advertise_url = std::env::var("HUMANAGENT_ADVERTISE_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
         let internal = parse_simple_toml(&raw);
@@ -274,6 +295,23 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             }
             if let Some(h) = get_str(serve, "host") {
                 host = h.to_string();
+            }
+            if let Some(hl) = get_bool(serve, "headless") {
+                headless = hl;
+            }
+        }
+        if let Some(Value::Object(cluster)) = toml.get("cluster") {
+            if let Some(u) = get_str(cluster, "ceoUrl").or_else(|| get_str(cluster, "ceo_url")) {
+                let trimmed = u.trim().trim_end_matches('/');
+                if !trimmed.is_empty() {
+                    ceo_url = Some(trimmed.to_string());
+                }
+            }
+            if let Some(u) = get_str(cluster, "advertiseUrl").or_else(|| get_str(cluster, "advertise_url")) {
+                let trimmed = u.trim().trim_end_matches('/');
+                if !trimmed.is_empty() {
+                    advertise_url = Some(trimmed.to_string());
+                }
             }
         }
         if let Some(Value::Object(exec)) = toml.get("execution") {
@@ -484,6 +522,17 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     if let Some(h) = ov.host {
         host = h;
     }
+    if let Some(hl) = ov.headless {
+        headless = hl;
+    }
+    if let Some(u) = ov.ceo_url {
+        let trimmed = u.trim().trim_end_matches('/').to_string();
+        ceo_url = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
+    if let Some(u) = ov.advertise_url {
+        let trimmed = u.trim().trim_end_matches('/').to_string();
+        advertise_url = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
     if let Some(u) = ov.rcc_base_url {
         rcc_base_url = u;
     }
@@ -585,6 +634,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         plugin_manifest,
         port,
         host,
+        headless,
+        ceo_url,
+        advertise_url,
         max_concurrent_tasks,
         context_window_tokens,
         default_project_high_concurrency,

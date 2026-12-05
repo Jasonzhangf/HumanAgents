@@ -672,10 +672,47 @@ impl KernelRuntime {
         }
     }
 
+    /// Pushes local `InfraSyncSnapshot` directly to the configured central CEO HTTP endpoint (`--ceo-url`).
+    pub async fn sync_with_ceo_url(&self, ceo_url: &str) -> Result<Value, String> {
+        let base = ceo_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Err("ceo_url is empty".into());
+        }
+        let snap = self.build_local_infra_envelope(ClusterEnvelopeKind::InfraSyncSnapshot, None);
+        let url = format!("{base}/api/cluster/envelope");
+        let resp = self
+            .client
+            .post(&url)
+            .header("x-ha-node-id", &snap.from_node_id)
+            .json(&snap)
+            .send()
+            .await
+            .map_err(|e| format!("ceo_url post failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("ceo_url returned HTTP {}", resp.status()));
+        }
+        let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({ "ok": true }));
+        let now = now_epoch_ms();
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.cluster.last_ceo_heartbeat_ms = now;
+            if let Some(ceo_id) = body
+                .get("activeCeoNodeId")
+                .or_else(|| body.get("localNodeId"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                st.cluster.active_ceo_node_id = Some(ceo_id.to_string());
+            }
+        }
+        Ok(body)
+    }
+
     /// Background Infrastructure Sync & Heartbeat loop (every 15s, zero LLM tokens):
     /// - Active CEO broadcasts `CeoHeartbeat` with local project summary to all online peers.
     /// - Local President monitors 45s lease TTL (auto-promoting on Active CEO loss) and
-    ///   pushes `InfraSyncSnapshot` (project registry + task counts) to Active CEO.
+    ///   pushes `InfraSyncSnapshot` (project registry + task counts) to Active CEO via
+    ///   direct `--ceo-url` HTTP (when configured) and/or ZTerm relay.
     pub(crate) fn spawn_cluster_infra_loop(self: &Arc<Self>) {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
@@ -687,6 +724,9 @@ impl KernelRuntime {
             ));
             loop {
                 interval.tick().await;
+                if let Some(ref ceo_url) = rt.config.ceo_url {
+                    let _ = rt.sync_with_ceo_url(ceo_url).await;
+                }
                 let now = now_epoch_ms();
                 let (role, active_ceo, should_elect) = {
                     let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
@@ -701,7 +741,7 @@ impl KernelRuntime {
                         elect,
                     )
                 };
-                if role == ClusterNodeRole::LocalPresident && should_elect {
+                if role == ClusterNodeRole::LocalPresident && should_elect && rt.config.ceo_url.is_none() {
                     let _ = rt.promote_local_to_active_ceo();
                     continue;
                 }

@@ -1,4 +1,4 @@
-import { apiClient } from './api/client.js';
+import { apiClient, buildDaemonUrl } from './api/client.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
 import { renderSidebar } from './views/sidebar-view.js';
@@ -274,7 +274,7 @@ registerDomEvents({
   closePanel: () => closePanel(els),
 });
 
-const sse = new EventSource('/api/events');
+const sse = new EventSource(buildDaemonUrl('/api/events'));
 sse.addEventListener('snapshot', () => { scheduleBackgroundRefresh(300); });
 sse.addEventListener('update', () => { scheduleBackgroundRefresh(500); });
 sse.onerror = () => { els.livenessBadgeEl.textContent = '重连中'; };
@@ -282,7 +282,7 @@ const flushPendingRejectionsOnLeave = () => {
   if (!state.hasUnflushedMemoryRejections) return;
   state.hasUnflushedMemoryRejections = false;
   if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-    navigator.sendBeacon('/api/memory/rejection-reflection/flush');
+    navigator.sendBeacon(buildDaemonUrl('/api/memory/rejection-reflection/flush'));
   } else {
     void apiClient.flushMemoryRejectionReflection();
   }
