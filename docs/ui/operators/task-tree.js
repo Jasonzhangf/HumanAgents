@@ -147,9 +147,9 @@ export function resolveAgentAddress(agentKey, stateObj) {
 export function formatInboxBodyMarkdown(raw) {
   let text = String(raw || '').trim();
   if (!text) return '';
-  // Split compact inline bullet lists (`： - `, `。 - `, or ` - task-...`) onto separate Markdown lines
+  // Split compact inline bullet lists (`： - `, `。 - `, or ` - task-...`) onto separate Markdown lines (no lookbehind for full WebKit compatibility)
   text = text
-    .replace(/(?<=[:：;；。.)）])\s*-\s+(?=[^\s-])/g, '\n- ')
+    .replace(/([:：;；。.)）])\s*-\s+(?=[^\s-])/g, '$1\n- ')
     .replace(/\s+-\s+(?=task-[a-z0-9]|\[)/gi, '\n- ');
   // Pretty-print trailing JSON payload if present
   const jsonIdx = text.lastIndexOf('{');

@@ -284,6 +284,8 @@ async function refreshAll() {
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
     renderView();
     if (state.activePanel) await openPanel(state.activePanel, state.selectedTaskId, els);
+  } catch (err) {
+    if (els.livenessBadgeEl) els.livenessBadgeEl.textContent = `连接异常: ${err?.message || err}`;
   } finally {
     refreshInFlight = false;
     if (refreshQueued) {

@@ -143,6 +143,16 @@
   <div id="changes-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="文件变更详情"></div>
   <div id="ws-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="工作区与项目管理"></div>
 
+  <script>
+    window.addEventListener('error', function (e) {
+      var b = document.getElementById('liveness-badge');
+      if (b) b.textContent = 'JS错误: ' + (e.message || 'load failed');
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      var b = document.getElementById('liveness-badge');
+      if (b) b.textContent = '请求失败: ' + ((e.reason && e.reason.message) || String(e.reason || 'unknown'));
+    });
+  </script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>
