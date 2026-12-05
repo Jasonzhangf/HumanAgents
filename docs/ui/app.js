@@ -1,4 +1,4 @@
-import { apiClient, buildDaemonUrl } from './api/client.js';
+import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl } from './api/client.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -211,7 +211,17 @@ async function refreshAll() {
   }
   refreshInFlight = true;
   try {
-    const wsRes = await apiClient.getWorkspaces();
+    let wsRes;
+    try {
+      wsRes = await apiClient.getWorkspaces();
+    } catch (err) {
+      if (getDaemonBaseUrl()) {
+        setDaemonBaseUrl('');
+        wsRes = await apiClient.getWorkspaces();
+      } else {
+        throw err;
+      }
+    }
     state.globalProjects = wsRes.globalProjects || [];
     state.workspaces = wsRes.workspaces || [];
     const sel = findCurrentSelection();

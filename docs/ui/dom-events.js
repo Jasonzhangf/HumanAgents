@@ -66,7 +66,7 @@ export function registerDomEvents(ctx) {
   } = els;
 
   document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => sidebarEl.classList.toggle('open'));
-  sidebarEl?.addEventListener('click', (ev) => {
+  sidebarEl?.addEventListener('click', async (ev) => {
     const resetBtn = ev.target.closest('button[data-reset-daemon-node]');
     if (resetBtn) {
       setDaemonBaseUrl('');
@@ -79,8 +79,23 @@ export function registerDomEvents(ctx) {
       if (!targetNodeId) return;
       const transport = nodePool.resolveNodeTransport(targetNodeId);
       if (transport.mode === 'self') return;
-      setDaemonBaseUrl(transport.baseUrl);
-      window.location.reload();
+      if (switchBtn.disabled) return;
+      switchBtn.disabled = true;
+      const origTitle = switchBtn.title;
+      switchBtn.title = '正在探测远端 HumanAgent Daemon...';
+      try {
+        const meta = await nodePool.requestNode(targetNodeId, '/api/meta');
+        if (!meta || meta.ok === false || !meta.apiVersion) {
+          throw new Error('目标节点未返回有效的 HumanAgent Daemon 握手信息');
+        }
+        const finalTransport = nodePool.resolveNodeTransport(targetNodeId);
+        setDaemonBaseUrl(finalTransport.baseUrl);
+        window.location.reload();
+      } catch (err) {
+        switchBtn.disabled = false;
+        switchBtn.title = origTitle;
+        window.alert(`无法切换到节点 ${targetNodeId}：${err?.message || '远端未运行 HumanAgent Daemon 或网络不可达'}`);
+      }
     }
   });
   document.getElementById('close-panel-btn')?.addEventListener('click', closePanel);

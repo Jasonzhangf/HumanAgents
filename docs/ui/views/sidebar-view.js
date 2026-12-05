@@ -204,10 +204,11 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           const modeLabel = n.connectionMode === 'self' ? '当前' : (n.connectionMode === 'direct' ? '直连' : '代理');
           const roleLabel = n.role === 'active_ceo' ? '总控' : '本地';
           const verLabel = n.daemonVersion ? ` v${n.daemonVersion}` : '';
+          const nodeLabel = n.displayName || n.nodeId;
           return `<button type="button" class="history-row ${n.isSelf ? 'active' : ''}" data-switch-daemon-node="${esc(n.nodeId)}" title="${esc(n.endpointUrl || n.proxyBase || n.nodeId)}" style="margin-top:2px;">
             <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;">
               <span class="acct-dot ${n.online ? 'ok' : 'off'}" style="width:6px;height:6px;flex-shrink:0;"></span>
-              <span style="overflow:hidden;text-overflow:ellipsis;">${esc(n.nodeId)}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;">${esc(nodeLabel)}</span>
             </span>
             <span class="muted" style="font-size:10px;white-space:nowrap;">${esc(roleLabel)}·${esc(modeLabel)}${esc(verLabel)}</span>
           </button>`;

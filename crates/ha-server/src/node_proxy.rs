@@ -78,7 +78,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         }));
     }
 
-    // Merge online ZTerm peers logged into the same account so zero-config NAT nodes appear immediately.
+    // Merge ONLY online ZTerm peers that have actively registered the `humanagent` daemon app.
     let zt_machines = st.runtime.zterm_list_machines().await;
     if let Some(arr) = zt_machines.get("machines").and_then(|v| v.as_array()) {
         for m in arr {
@@ -88,18 +88,28 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .unwrap_or("");
+            let is_local = m.get("isLocal").and_then(|v| v.as_bool()).unwrap_or(false);
             let online = m.get("online").and_then(|v| v.as_bool()).unwrap_or(false);
-            if !online {
+            let has_ha = m.get("hasHumanAgent").and_then(|v| v.as_bool()).unwrap_or(false);
+            if is_local || !online || !has_ha {
                 continue;
             }
             if dev_id.is_empty() || !seen_ids.insert(dev_id.to_string()) {
                 continue;
             }
+            let display_name = m
+                .get("deviceName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(dev_id);
             nodes.push(json!({
                 "nodeId": dev_id,
+                "displayName": display_name,
                 "isSelf": false,
                 "role": "local_president",
-                "online": online,
+                "online": true,
+                "hasHumanAgent": true,
                 "endpointUrl": Value::Null,
                 "daemonVersion": Value::Null,
                 "os": m.get("os").and_then(|v| v.as_str()).unwrap_or("unknown"),
@@ -107,7 +117,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 "liveTasks": 0,
                 "waitingTasks": 0,
                 "openTickets": 0,
-                "projects": [],
+                "projects": m.get("projects").cloned().unwrap_or_else(|| json!([])),
                 "proxyBase": format!("/api/nodes/{}/proxy", dev_id),
                 "ztermTunnel": true,
             }));
