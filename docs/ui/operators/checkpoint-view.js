@@ -9,7 +9,14 @@ export function formatElapsed(iso) {
   return `${m}m${s}s`;
 }
 
-const DOC_PATH_RE = /(?:(?:~|\/)[A-Za-z0-9._\-\/]+|[A-Za-z0-9._\-]+(?:\/[A-Za-z0-9._\-]+)+)\.(?:md|markdown|txt|json|ya?ml|toml)(?::\d+(?:-\d+)?)?/g;
+const FILE_EXT_GROUP = 'md|markdown|mdx|txt|json|jsonl|ya?ml|toml|rs|ts|tsx|js|jsx|mjs|cjs|py|sh|zsh|bash|css|scss|html?|xml|sql|go|java|kt|swift|c|cc|cpp|h|hpp|ini|conf|cfg|log|csv|diff|patch|lock|proto';
+const DOC_PATH_RE = new RegExp(
+  `(?:(?:~|\\\/)[A-Za-z0-9._\\-\\/]+|[A-Za-z0-9._\\-]+(?:\\/[A-Za-z0-9._\\-]+)+)\\.(?:${FILE_EXT_GROUP})(?:(?::|#L)\\d+(?:-(?:L)?\\d+)?)?`,
+  'g',
+);
+const EXACT_FILE_PATH_RE = new RegExp(
+  `^(?:(?:~|\\\/)[A-Za-z0-9._\\-\\/]+|[A-Za-z0-9._\\-]+(?:\\/[A-Za-z0-9._\\-]+)+)\\.(?:${FILE_EXT_GROUP})(?:(?::|#L)\\d+(?:-(?:L)?\\d+)?)?$`,
+);
 
 export function extractDocPaths(rawText) {
   const src = String(rawText || '');
@@ -26,33 +33,72 @@ export function extractDocPaths(rawText) {
   return found;
 }
 
-function renderDocChipHtml(pathStr) {
-  return `<button type="button" class="doc-path-chip" data-open-doc-path="${esc(pathStr)}" title="点击在右侧预览文档">${esc(pathStr)}</button>`;
+function normalizeFileTarget(rawTarget) {
+  let target = String(rawTarget || '').trim();
+  if (target.startsWith('file://')) {
+    target = target.slice('file://'.length);
+    try {
+      target = decodeURIComponent(target);
+    } catch {}
+  }
+  return target;
+}
+
+function fileLinkIconSvg(pathStr) {
+  const clean = String(pathStr || '').split('#')[0].split(':')[0].toLowerCase();
+  if (/\.(json|jsonl|ya?ml|toml|xml|ini|conf|cfg)$/.test(clean)) {
+    return '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5C4.5 3.5 4 4.2 4 5v1.8c0 .7-.4 1.2-1 1.2.6 0 1 .5 1 1.2V11c0 .8.5 1.5 1.5 1.5M10.5 3.5c1 0 1.5.7 1.5 1.5v1.8c0 .7.4 1.2 1 1.2-.6 0-1 .5-1 1.2V11c0 .8-.5 1.5-1.5 1.5"/></svg>';
+  }
+  return '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.2L12.5 5.8V13a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8z"/><path d="M9 2.5V6h3.5"/></svg>';
+}
+
+function renderDocChipHtml(pathStr, labelOverride = null) {
+  const cleanTarget = normalizeFileTarget(pathStr);
+  const labelText = labelOverride != null && String(labelOverride).trim()
+    ? String(labelOverride).trim()
+    : cleanTarget;
+  return `<a href="#" class="file-preview-link" data-open-doc-path="${esc(cleanTarget)}" title="点击预览文件：${esc(cleanTarget)}">${fileLinkIconSvg(cleanTarget)}<span class="file-link-text">${esc(labelText)}</span></a>`;
 }
 
 export function formatInlineMd(escapedText) {
-  const codeTokens = [];
-  let s = escapedText.replace(/`([^`\n]+)`/g, (_, inner) => {
-    const idx = codeTokens.length;
-    const trimmed = inner.trim();
-    if (/^(?:(?:~|\/)[A-Za-z0-9._\-\/]+|[A-Za-z0-9._\-]+(?:\/[A-Za-z0-9._\-]+)+)\.(?:md|markdown|txt|json|ya?ml|toml)(?::\d+(?:-\d+)?)?$/.test(trimmed)) {
-      codeTokens.push(renderDocChipHtml(trimmed));
-    } else {
-      codeTokens.push(`<code>${inner}</code>`);
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+  // 1. Markdown hyperlinks: [label](target) — local/file:// links open in-app preview; http(s) open externally.
+  let s = escapedText.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, rawLabel, rawTarget) => {
+    const target = String(rawTarget || '').replace(/&amp;/g, '&').trim();
+    const cleanLabel = String(rawLabel || '').replace(/`/g, '').trim();
+    if (/^https?:\/\//i.test(target)) {
+      return stash(`<a href="${esc(target)}" class="md-ext-link" target="_blank" rel="noopener noreferrer">${esc(cleanLabel || target)}</a>`);
     }
-    return `\u0000CODE${idx}\u0000`;
+    if (target.startsWith('file://') || target.startsWith('/') || target.startsWith('~/') || target.startsWith('./') || target.startsWith('../') || EXACT_FILE_PATH_RE.test(target)) {
+      return stash(renderDocChipHtml(target, cleanLabel || target));
+    }
+    return `[${rawLabel}](${rawTarget})`;
   });
+  // 2. Inline code spans: turn file paths inside backticks into blue preview links.
+  s = s.replace(/`([^`\n]+)`/g, (_, inner) => {
+    const trimmed = inner.trim();
+    if (EXACT_FILE_PATH_RE.test(trimmed)) {
+      return stash(renderDocChipHtml(trimmed));
+    }
+    return stash(`<code>${inner}</code>`);
+  });
+  // 3. Bare workspace/absolute file paths in prose.
   s = s.replace(DOC_PATH_RE, (match, offset, full) => {
     const before = full.slice(Math.max(0, offset - 8), offset);
     if (before.endsWith('://') || before.endsWith('http:') || before.endsWith('https:')) {
       return match;
     }
-    return renderDocChipHtml(match);
+    return stash(renderDocChipHtml(match));
   });
   s = s
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
+    .replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || '');
   return s;
 }
 

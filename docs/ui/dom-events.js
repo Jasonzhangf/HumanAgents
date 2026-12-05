@@ -331,7 +331,7 @@ export function registerDomEvents(ctx) {
   } = els;
 
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
-  const isPhoneViewport = () => window.innerWidth <= 640;
+  const isPhoneViewport = () => window.innerWidth <= 520;
   const setSidebarOpen = (open) => {
     if (!isPhoneViewport()) {
       sidebarEl?.classList.remove('open');
@@ -1488,6 +1488,31 @@ export function registerDomEvents(ctx) {
       const docCwd = openDocBtn.getAttribute('data-doc-cwd') || '';
       if (docPath) {
         void openPanel('doc', { path: docPath, cwd: docCwd });
+      }
+      return;
+    }
+    const copyDocBtn = e.target.closest('[data-copy-doc-preview]');
+    if (copyDocBtn) {
+      e.preventDefault();
+      const srcEl = panelContentEl?.querySelector('.doc-preview-copy-source');
+      const text = String(srcEl?.value || '').trim();
+      if (text) {
+        let copied = false;
+        if (navigator.clipboard?.writeText) {
+          try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+        }
+        if (!copied) {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { copied = document.execCommand('copy'); } catch {}
+          ta.remove();
+        }
+        copyDocBtn.textContent = copied ? '已复制' : '复制失败';
+        setTimeout(() => { copyDocBtn.textContent = '复制'; }, 1500);
       }
       return;
     }

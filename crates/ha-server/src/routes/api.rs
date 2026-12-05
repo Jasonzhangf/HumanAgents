@@ -930,12 +930,21 @@ fn resolve_doc_path_in_workspaces(
     raw_path: &str,
     hint_cwd: Option<&str>,
 ) -> Option<std::path::PathBuf> {
-    let trimmed = raw_path.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
+    let trimmed = raw_path
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'');
+    let trimmed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
     if trimmed.is_empty() {
         return None;
     }
-    // Strip optional :line or :line-line suffix (e.g. docs/foo.md:65)
-    let clean = trimmed
+    // Strip optional #L10-L20 anchor or :line / :line-line suffix (e.g. docs/foo.md:65 or foo.rs#L10-L20)
+    let without_hash = trimmed
+        .split_once('#')
+        .map(|(left, _)| left)
+        .unwrap_or(trimmed);
+    let clean = without_hash
         .split_once(':')
         .and_then(|(left, right)| {
             if !left.is_empty()
@@ -948,7 +957,7 @@ fn resolve_doc_path_in_workspaces(
                 None
             }
         })
-        .unwrap_or(trimmed);
+        .unwrap_or(without_hash);
     let expanded = if let Some(rest) = clean.strip_prefix("~/") {
         std::env::var("HOME")
             .map(|h| std::path::PathBuf::from(h).join(rest))

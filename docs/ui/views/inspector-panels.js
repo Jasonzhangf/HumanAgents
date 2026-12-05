@@ -104,28 +104,48 @@ export async function openPanel(kind, taskId, els) {
     debugPaneEl?.classList.add('hidden');
     const docPath = docReq.path || state.activeDocPreview?.path || '';
     const docCwd = docReq.cwd || state.activeDocPreview?.cwd || '';
-    const shortName = docPath.split('/').pop() || docPath || '文档';
-    panelTitleEl.textContent = `文档 · ${shortName}`;
-    panelContentEl.innerHTML = '<div class="muted">正在读取文档...</div>';
+    const lineMatch = docPath.match(/(?::|#L)(\d+)(?:-(?:L)?(\d+))?$/);
+    const hlStart = lineMatch ? Number(lineMatch[1]) : null;
+    const hlEnd = lineMatch ? Number(lineMatch[2] || lineMatch[1]) : null;
+    const displayFile = docPath.replace(/(?::|#L)\d+(?:-(?:L)?\d+)?$/, '');
+    const shortName = displayFile.split('/').pop() || displayFile || '文件';
+    panelTitleEl.textContent = hlStart ? `预览 · ${shortName}:${hlStart}` : `预览 · ${shortName}`;
+    panelContentEl.innerHTML = '<div class="muted">正在读取文件...</div>';
     try {
       const res = await apiClient.readFile(docPath, docCwd);
       if (!res?.ok) {
-        panelContentEl.innerHTML = `<div class="task-error">${esc(res?.error || '无法读取文档')}</div>`;
+        panelContentEl.innerHTML = `<div class="task-error">${esc(res?.error || '无法读取文件')}</div>`;
         return;
       }
-      const bodyContent = res.isMarkdown
-        ? `<div class="doc-preview-body md-body">${renderMarkdown(res.content || '')}</div>`
-        : `<pre class="doc-preview-code"><code>${esc(res.content || '')}</code></pre>`;
+      const rawContent = String(res.content || '');
+      let bodyContent = '';
+      if (res.isMarkdown) {
+        bodyContent = `<div class="doc-preview-body md-body">${renderMarkdown(rawContent)}</div>`;
+      } else {
+        const lines = rawContent.split('\n');
+        const rowsHtml = lines.map((line, i) => {
+          const ln = i + 1;
+          const isHl = hlStart != null && ln >= hlStart && ln <= (hlEnd ?? hlStart);
+          return `<div class="doc-code-line${isHl ? ' is-highlight' : ''}" data-doc-line="${ln}"><span class="doc-code-ln">${ln}</span><span class="doc-code-txt">${esc(line)}</span></div>`;
+        }).join('');
+        bodyContent = `<div class="doc-preview-code-lines">${rowsHtml}</div>`;
+      }
       panelContentEl.innerHTML = `
         <div class="doc-preview-toolbar">
           <span class="doc-preview-path" title="${esc(res.path || docPath)}">${esc(res.path || docPath)}</span>
+          <button type="button" class="subtle-btn" data-copy-doc-preview="true">复制</button>
           <button type="button" class="subtle-btn" data-system-open-doc="${esc(res.path || docPath)}" data-doc-cwd="${esc(docCwd)}">用系统打开</button>
         </div>
-        ${res.truncated ? '<div class="muted" style="font-size:11.5px;margin-bottom:8px;">文档超过 512 KB，仅预览前 512 KB</div>' : ''}
+        <textarea class="doc-preview-copy-source" hidden readonly aria-hidden="true">${esc(rawContent)}</textarea>
+        ${res.truncated ? '<div class="muted" style="font-size:11.5px;margin-bottom:8px;">文件超过 512 KB，仅预览前 512 KB</div>' : ''}
         ${bodyContent}
       `;
+      if (hlStart != null) {
+        const targetRow = panelContentEl.querySelector(`[data-doc-line="${hlStart}"]`);
+        targetRow?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
     } catch (err) {
-      panelContentEl.innerHTML = `<div class="task-error">读取文档失败：${esc(err?.message || String(err))}</div>`;
+      panelContentEl.innerHTML = `<div class="task-error">读取文件失败：${esc(err?.message || String(err))}</div>`;
     }
     return;
   }
