@@ -1,3 +1,4 @@
+mod agy_backend;
 mod checkpoint_mgmt;
 mod cluster;
 pub mod codex_oauth;
@@ -3178,6 +3179,41 @@ impl KernelRuntime {
             "startupGate": self.get_startup_inference_gate(),
             "tasks": tasks,
         })
+    }
+
+    /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)
+    /// to invoke HumanAgent's built-in orchestration and context tools (`task.create`,
+    /// `ticket.create`, `scope.status`, `checkpoint.read`, `board.read`, `ask.agent`, etc.).
+    pub async fn invoke_kernel_tool_http(
+        self: &Arc<Self>,
+        task_id: &str,
+        tool_name: &str,
+        arguments: BTreeMap<String, Value>,
+    ) -> Result<ha_types::ToolResult, KernelError> {
+        let snap = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let holder = snap
+            .current_owner
+            .clone()
+            .or_else(|| snap.agent_key.clone())
+            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+        let call = ha_types::ToolCall {
+            call_id: format!("http-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            name: tool_name.trim().to_string(),
+            arguments,
+        };
+        match self.handle_kernel_tool(task_id, &snap, &holder, &call, &[]).await {
+            Some(res) => Ok(res),
+            None => Err(KernelError::Invalid(format!(
+                "不支持通过 kernel-tool 桥接调用工具：{tool_name}"
+            ))),
+        }
     }
 
     pub fn get_provider_pool_config(&self) -> Value {

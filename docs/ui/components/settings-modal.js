@@ -74,6 +74,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     models: [],
     headers: [],
     effort: kind === 'agy' ? 'medium' : '',
+    promptMode: kind === 'agy' ? 'humanagent' : '',
   });
 
   const headersArrayToMap = (arr) => {
@@ -232,7 +233,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 p.baseUrl || 'https://chatgpt.com/backend-api',
               ].filter(Boolean).join(' · ')
             : (p.kind === 'agy'
-              ? [p.effort ? `档位 ${p.effort}` : '二期预留', `${mList.length} 个模型`].join(' · ')
+              ? [p.promptMode === 'native' ? 'AGY 默认模式 + 内置工具桥' : 'HumanAgent 角色提示词', p.effort ? `档位 ${p.effort}` : '', `${mList.length} 个模型`].filter(Boolean).join(' · ')
               : [p.protocol || 'responses', `${mList.length} 个模型`, p.baseUrl || ''].filter(Boolean).join(' · '));
           const rowProbe = rowProbeResults[p.id] || null;
           const rowProbeHtml = rowProbe
@@ -345,7 +346,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="subtle-btn ${isCodex ? 'active-approve' : ''}" data-wiz-kind="codex-oauth" style="font-size:11.5px;padding:4px 10px;">Codex OAuth 订阅（分步激活）</button>
           <button type="button" class="subtle-btn ${isHttp ? 'active-approve' : ''}" data-wiz-kind="http" style="font-size:11.5px;padding:4px 10px;">HTTP 兼容接口（Anthropic / Responses / RCC）</button>
-          <button type="button" class="subtle-btn ${isAgy ? 'active-approve' : ''}" data-wiz-kind="agy" style="font-size:11.5px;padding:4px 10px;">AGY 订阅（二期预留）</button>
+          <button type="button" class="subtle-btn ${isAgy ? 'active-approve' : ''}" data-wiz-kind="agy" style="font-size:11.5px;padding:4px 10px;">AGY CLI 托管后端</button>
         </div>
       `;
 
@@ -465,15 +466,22 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         `;
       } else {
         inner = `
-          <div class="muted" style="font-size:12px;">AGY 订阅后端属于第二期接入，当前可先登记占位 ID 与推理档位。</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+          <div class="muted" style="font-size:12px;">每轮 Live Run 启动独立 AGY 会话（结束后由 HumanAgent 压缩 Checkpoint 并丢弃旧上下文）；支持切换 HumanAgent 角色提示词或 AGY 默认提示词 + 内置编排工具桥。</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <label class="ws-modal-field">
               <span>唯一 Provider ID</span>
-              <input type="text" id="prov-id" class="ws-modal-input" placeholder="例如：agy-flash" value="${esc(draft.id)}" ${isEdit ? 'readonly' : ''} required />
+              <input type="text" id="prov-id" class="ws-modal-input" placeholder="例如：agy-neon" value="${esc(draft.id)}" ${isEdit ? 'readonly' : ''} required />
             </label>
             <label class="ws-modal-field">
               <span>显示名称</span>
-              <input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：AGY Flash" value="${esc(draft.label)}" />
+              <input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：AGY Gemini 4" value="${esc(draft.label)}" />
+            </label>
+            <label class="ws-modal-field">
+              <span>提示词与工具模式</span>
+              <select id="prov-prompt-mode" class="ws-modal-input">
+                <option value="humanagent" ${!draft.promptMode || draft.promptMode === 'humanagent' ? 'selected' : ''}>HumanAgent 角色提示词 + 压缩上下文</option>
+                <option value="native" ${draft.promptMode === 'native' ? 'selected' : ''}>AGY 默认提示词 + HumanAgent 内置工具桥</option>
+              </select>
             </label>
             <label class="ws-modal-field">
               <span>默认推理档位</span>
@@ -481,11 +489,17 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 <option value="low" ${draft.effort === 'low' ? 'selected' : ''}>low</option>
                 <option value="medium" ${!draft.effort || draft.effort === 'medium' ? 'selected' : ''}>medium</option>
                 <option value="high" ${draft.effort === 'high' ? 'selected' : ''}>high</option>
+                <option value="xhigh" ${draft.effort === 'xhigh' ? 'selected' : ''}>xhigh</option>
               </select>
             </label>
           </div>
-          ${renderModelsEditorBlock(false)}
-          <div class="ws-modal-footer" style="margin-top:2px;">
+          ${renderModelsEditorBlock(true)}
+          ${renderProbeBanner()}
+          <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${(draft.models || []).length > 0 ? `<select id="prov-probe-model" class="ws-modal-input" style="width:auto;min-width:140px;padding:4px 8px;font-size:11.5px;">${draft.models.map((m) => `<option value="${esc(m)}" ${(probeSelectedModel || draft.models[0]) === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
+              <button type="button" class="subtle-btn" id="prov-probe-btn" ${probeState?.running ? 'disabled' : ''}>${probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
+            </div>
             <button type="button" class="send-btn" id="prov-save-btn">${isEdit ? '确认保存修改' : '确认添加到配置池'}</button>
           </div>
         `;
@@ -814,6 +828,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         if (keyEl) draft.apiKey = keyEl.value.trim();
         const effEl = document.getElementById('prov-effort');
         if (effEl) draft.effort = effEl.value;
+        const pmEl = document.getElementById('prov-prompt-mode');
+        if (pmEl) draft.promptMode = pmEl.value;
         modal.querySelectorAll('[data-hdr-k]').forEach((el) => {
           const idx = Number(el.getAttribute('data-hdr-k'));
           if (draft.headers[idx]) draft.headers[idx].k = el.value;
@@ -1102,6 +1118,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           models: draft.models,
           headers: headersArrayToMap(draft.headers),
           effort: draft.effort || undefined,
+          promptMode: draft.kind === 'agy' ? (draft.promptMode || 'humanagent') : undefined,
         };
         try {
           const next = await apiClient.upsertProvider(payload);
@@ -1194,6 +1211,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             models: modelsForProvider(pool, id),
             headers: Object.entries(target.headers || {}).map(([k, v]) => ({ k, v })),
             effort: target.effort || '',
+            promptMode: target.promptMode || (target.kind === 'agy' ? 'humanagent' : ''),
           };
           codexAuthState = target.oauthStatus || null;
           codexStep = target.oauthStatus?.authorized ? 3 : 2;

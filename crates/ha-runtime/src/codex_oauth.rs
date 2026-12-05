@@ -393,12 +393,24 @@ impl KernelRuntime {
             }));
         }
         if kind == "agy" {
-            return Ok(json!({
-                "ok": true,
-                "source": "pending",
-                "models": [],
-                "note": "AGY 后端接入属于第二期计划",
-            }));
+            match crate::agy_backend::list_agy_models().await {
+                Ok(models) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "source": "agy-cli",
+                        "models": models,
+                        "note": "已从本机 `agy models` 拉取实时可用模型列表",
+                    }));
+                }
+                Err(e) => {
+                    return Ok(json!({
+                        "ok": false,
+                        "source": "agy-cli",
+                        "models": [],
+                        "error": e,
+                    }));
+                }
+            }
         }
         let stored_entry = req
             .id
@@ -568,7 +580,28 @@ impl KernelRuntime {
                 extra_headers,
             }
         } else if kind == "agy" {
-            return Err(KernelError::Invalid("AGY 后端接入属于第二期计划，暂不支持探针验证".into()));
+            let model = req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.model.as_deref()))
+                .ok_or_else(|| KernelError::Invalid("请先从 `agy models` 选择要测试的模型".into()))?;
+            let effort = stored_entry
+                .as_ref()
+                .and_then(|e| e.effort.as_deref());
+            match crate::agy_backend::probe_agy_model(model, effort).await {
+                Ok((preview, latency_ms)) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "model": model,
+                        "latencyMs": latency_ms,
+                        "replyPreview": preview,
+                    }));
+                }
+                Err(e) => return Err(KernelError::Invalid(format!("AGY 探针失败：{e}"))),
+            }
         } else {
             let proto_str = req
                 .protocol
@@ -932,10 +965,30 @@ impl KernelRuntime {
         }
 
         if entry.kind == "agy" {
-            return Err(format!(
-                "AGY provider '{}' 后端接入属于第二期计划，当前请先选用 HTTP 或 Codex OAuth Provider。",
-                entry.id
-            ));
+            let model = chosen_model
+                .or_else(|| entry.models.first().cloned())
+                .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                .ok_or_else(|| format!("AGY provider '{}' 未配置模型，请先拉取 `agy models` 并选择模型", entry.id))?;
+            let pm = entry
+                .prompt_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("humanagent");
+            let eff = entry
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("medium");
+            return Ok(ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: format!("agy://{pm}?effort={eff}"),
+                api_key: None,
+                model,
+                timeout_ms: entry.timeout_ms,
+                extra_headers: BTreeMap::new(),
+            });
         }
 
         let protocol = match entry.protocol.as_deref() {
