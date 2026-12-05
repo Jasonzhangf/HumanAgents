@@ -12,6 +12,17 @@ pub const CODEX_OAUTH_SCOPE: &str = "openid profile email offline_access";
 pub const CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 pub const CODEX_JWT_AUTH_CLAIM: &str = "https://api.openai.com/auth";
 
+/// Authoritative OpenAI Codex OAuth model catalog (aligned with DSH `@earendil-works/pi-ai` `openai-codex.json`).
+pub const CODEX_CATALOG_MODELS: &[&str] = &[
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.5",
+    "gpt-5.3-codex-spark",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+];
+
 /// Stored OAuth credential for a `codex-oauth` provider pool entry (persisted under `~/.humanagent/oauth/<id>.json`).
 /// NEVER serialize this struct into public HTTP API responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +463,96 @@ pub async fn refresh_codex_oauth_token(
         .map_err(|e| format!("Codex OAuth refresh invalid JSON: {e}"))?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     parse_oauth_token_response(&json, now_ms, "oauth-refresh")
+}
+
+/// Interrogate an HTTP OpenAI/Anthropic-compatible provider's model listing endpoint (`GET /v1/models` or `GET /models`),
+/// aligned with DSH `llm-pi-ai/src/discovery.ts`.
+pub async fn discover_http_models(
+    client: &Client,
+    protocol: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("Base URL 不能为空".into());
+    }
+    let is_anthropic = protocol.eq_ignore_ascii_case("anthropic");
+    let url = if is_anthropic {
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        format!("{root}/v1/models?limit=1000")
+    } else if base.ends_with("/v1") {
+        format!("{base}/models")
+    } else {
+        format!("{base}/v1/models")
+    };
+
+    let mut req = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(12));
+    if is_anthropic {
+        req = req.header("anthropic-version", "2023-06-01");
+        if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("x-api-key", k);
+        }
+    } else if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("authorization", format!("Bearer {k}"));
+    }
+    for (hk, hv) in headers {
+        if !hk.trim().is_empty() {
+            req = req.header(hk.trim(), hv.trim());
+        }
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("拉取模型列表网络失败 ({url}): {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "拉取模型列表失败 (HTTP {status} {url}): {}",
+            body.chars().take(240).collect::<String>()
+        ));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("模型列表响应不是有效 JSON: {e}"))?;
+
+    let mut out = Vec::new();
+    let mut push_id = |raw: &str| {
+        let t = raw.trim();
+        if !t.is_empty() && !out.iter().any(|x| x == t) {
+            out.push(t.to_string());
+        }
+    };
+    if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                push_id(id);
+            }
+        }
+    }
+    if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| item.get("name").and_then(|v| v.as_str()))
+            {
+                push_id(id);
+            }
+        }
+    }
+    if let Some(obj) = json.get("models").and_then(|v| v.as_object()) {
+        for k in obj.keys() {
+            push_id(k);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

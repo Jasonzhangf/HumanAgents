@@ -37,6 +37,10 @@ pub struct ProviderPoolEntry {
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +84,8 @@ pub struct KernelRuntimeConfig {
     pub provider_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model_id: Option<String>,
     pub default_endpoint: ModelEndpointConfig,
     pub endpoints: BTreeMap<String, ModelEndpointConfig>,
     pub providers: BTreeMap<String, ModelEndpointConfig>,
@@ -125,7 +131,15 @@ pub fn parse_simple_toml(raw: &str) -> BTreeMap<String, Value> {
         let val = if (val_raw.starts_with('"') && val_raw.ends_with('"') && val_raw.len() >= 2)
             || (val_raw.starts_with('\'') && val_raw.ends_with('\'') && val_raw.len() >= 2)
         {
-            Value::String(val_raw[1..val_raw.len() - 1].to_string())
+            let inner = &val_raw[1..val_raw.len() - 1];
+            if val_raw.starts_with('"') {
+                serde_json::from_str::<String>(val_raw).unwrap_or_else(|_| inner.to_string())
+            } else {
+                inner.to_string()
+            }
+            .into()
+        } else if val_raw.starts_with('[') && val_raw.ends_with(']') {
+            serde_json::from_str::<Value>(val_raw).unwrap_or_else(|_| Value::String(val_raw.to_string()))
         } else if val_raw == "true" {
             Value::Bool(true)
         } else if val_raw == "false" {
@@ -235,6 +249,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut named_providers = BTreeMap::<String, ModelEndpointConfig>::new();
     let mut provider_pool = BTreeMap::<String, ProviderPoolEntry>::new();
     let mut default_provider_id: Option<String> = None;
+    let mut default_model_id: Option<String> = None;
     let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
@@ -317,6 +332,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             if let Some(dp) = get_str(prov, "defaultProvider").or_else(|| get_str(prov, "default_provider")) {
                 default_provider_id = Some(dp.to_string());
             }
+            if let Some(dm) = get_str(prov, "defaultModel").or_else(|| get_str(prov, "default_model")) {
+                default_model_id = Some(dm.to_string());
+            }
             if let Some(u) = get_str(prov, "baseUrl") {
                 rcc_base_url = u.to_string();
             }
@@ -364,6 +382,25 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                         None
                     }
                 });
+                let parsed_models: Vec<String> = match sec.get("models") {
+                    Some(Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect(),
+                    Some(Value::String(s)) => s
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(ToString::to_string)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let parsed_headers: BTreeMap<String, String> = get_str(sec, "headersJson")
+                    .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(raw).ok())
+                    .unwrap_or_default();
                 let pool_entry = ProviderPoolEntry {
                     id: pid.to_string(),
                     kind: kind.clone(),
@@ -374,6 +411,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     api_key: get_str(sec, "apiKey").map(ToString::to_string),
                     profile: get_str(sec, "profile").map(ToString::to_string),
                     model: get_str(sec, "model").map(ToString::to_string),
+                    models: parsed_models,
+                    headers: parsed_headers.clone(),
                     effort: get_str(sec, "effort").map(ToString::to_string),
                     timeout_ms: sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0),
                 };
@@ -394,7 +433,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                             api_key: get_str(sec, "apiKey").map(ToString::to_string),
                             model: get_str(sec, "model").unwrap_or(&model).to_string(),
                             timeout_ms: Some(sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0).unwrap_or(timeout_ms)),
-                            extra_headers: BTreeMap::new(),
+                            extra_headers: parsed_headers,
                         },
                     );
                 }
@@ -495,6 +534,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         api_key: None,
         profile: None,
         model: Some(default_endpoint.model.clone()),
+        models: vec![default_endpoint.model.clone()],
+        headers: BTreeMap::new(),
         effort: None,
         timeout_ms: default_endpoint.timeout_ms,
     });
@@ -508,6 +549,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         api_key: None,
         profile: None,
         model: Some(default_endpoint.model.clone()),
+        models: vec![default_endpoint.model.clone()],
+        headers: BTreeMap::new(),
         effort: None,
         timeout_ms: default_endpoint.timeout_ms,
     });
@@ -550,6 +593,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         sandbox,
         provider_mode,
         default_provider_id,
+        default_model_id,
         default_endpoint,
         endpoints,
         providers,
@@ -563,6 +607,10 @@ fn format_toml_value(val: &Value) -> String {
         Value::String(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
+        Value::Array(arr) => {
+            let items: Vec<String> = arr.iter().map(format_toml_value).collect();
+            format!("[{}]", items.join(", "))
+        }
         _ => format!("\"{}\"", val.to_string().replace('\\', "\\\\").replace('"', "\\\"")),
     }
 }
@@ -685,6 +733,24 @@ pub fn upsert_provider_in_config_toml(
     if let Some(ref model) = entry.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sec.insert("model".into(), Value::String((*model).to_string()));
     }
+    let clean_models: Vec<String> = entry
+        .models
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if !clean_models.is_empty() {
+        sec.insert(
+            "models".into(),
+            Value::Array(clean_models.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    if !entry.headers.is_empty() {
+        if let Ok(hj) = serde_json::to_string(&entry.headers) {
+            sec.insert("headersJson".into(), Value::String(hj));
+        }
+    }
     if let Some(ref effort) = entry.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sec.insert("effort".into(), Value::String((*effort).to_string()));
     }
@@ -715,26 +781,37 @@ pub fn delete_provider_from_config_toml(data_root: &Path, provider_id: &str) -> 
     Ok(removed)
 }
 
-/// Updates `[provider] defaultProvider` and `[subagents.<role>]` in `<data_root>/config.toml`.
+/// Updates `[provider] defaultProvider` / `defaultModel` and `[subagents.<role>]` in `<data_root>/config.toml`.
 pub fn update_provider_defaults_in_config_toml(
     data_root: &Path,
     default_provider: Option<&str>,
+    default_model: Option<&str>,
     subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
 ) -> Result<(), String> {
     let mut root = fs::read_to_string(data_root.join("config.toml"))
         .map(|raw| parse_simple_toml(&raw))
         .unwrap_or_default();
 
-    if let Some(dp) = default_provider {
+    if default_provider.is_some() || default_model.is_some() {
         let entry = root
             .entry("provider".to_string())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Value::Object(map) = entry {
-            let trimmed = dp.trim();
-            if trimmed.is_empty() {
-                map.remove("defaultProvider");
-            } else {
-                map.insert("defaultProvider".into(), Value::String(trimmed.to_string()));
+            if let Some(dp) = default_provider {
+                let trimmed = dp.trim();
+                if trimmed.is_empty() {
+                    map.remove("defaultProvider");
+                } else {
+                    map.insert("defaultProvider".into(), Value::String(trimmed.to_string()));
+                }
+            }
+            if let Some(dm) = default_model {
+                let trimmed = dm.trim();
+                if trimmed.is_empty() {
+                    map.remove("defaultModel");
+                } else {
+                    map.insert("defaultModel".into(), Value::String(trimmed.to_string()));
+                }
             }
         }
     }
@@ -876,6 +953,8 @@ model = "claude-sonnet-4-6"
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
+        let mut custom_headers = BTreeMap::new();
+        custom_headers.insert("X-Tenant".into(), "demo".into());
         upsert_provider_in_config_toml(
             &dir,
             &ProviderPoolEntry {
@@ -887,7 +966,9 @@ model = "claude-sonnet-4-6"
                 base_url: None,
                 api_key: None,
                 profile: None,
-                model: Some("gpt-5.4".into()),
+                model: None,
+                models: vec!["gpt-5.4".into(), "gpt-5.4-mini".into(), "gpt-5.5".into()],
+                headers: custom_headers,
                 effort: None,
                 timeout_ms: None,
             },
@@ -905,6 +986,8 @@ model = "claude-sonnet-4-6"
                 api_key: None,
                 profile: None,
                 model: Some("gemini-3.8-flash".into()),
+                models: vec!["gemini-3.8-flash".into()],
+                headers: BTreeMap::new(),
                 effort: Some("medium".into()),
                 timeout_ms: None,
             },
@@ -916,10 +999,10 @@ model = "claude-sonnet-4-6"
             "worker".into(),
             SubagentDefaultConfig {
                 provider: Some("codex-oauth-main".into()),
-                model: Some("gpt-5.4".into()),
+                model: Some("gpt-5.4-mini".into()),
             },
         );
-        update_provider_defaults_in_config_toml(&dir, Some("codex-oauth-main"), &subs).unwrap();
+        update_provider_defaults_in_config_toml(&dir, Some("codex-oauth-main"), Some("gpt-5.4"), &subs).unwrap();
 
         let reloaded = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
@@ -928,10 +1011,13 @@ model = "claude-sonnet-4-6"
         assert!(reloaded.provider_pool.contains_key("rcc-anthropic"));
         assert!(reloaded.provider_pool.contains_key("rcc-responses"));
         assert_eq!(reloaded.default_provider_id.as_deref(), Some("codex-oauth-main"));
+        assert_eq!(reloaded.default_model_id.as_deref(), Some("gpt-5.4"));
         let codex = reloaded.provider_pool.get("codex-oauth-main").unwrap();
         assert_eq!(codex.kind, "codex-oauth");
         assert_eq!(codex.protocol.as_deref(), Some("codex-responses"));
         assert_eq!(codex.base_url.as_deref(), Some("https://chatgpt.com/backend-api"));
+        assert_eq!(codex.models, vec!["gpt-5.4", "gpt-5.4-mini", "gpt-5.5"]);
+        assert_eq!(codex.headers.get("X-Tenant").map(String::as_str), Some("demo"));
         let agy = reloaded.provider_pool.get("agy-flash").unwrap();
         assert_eq!(agy.kind, "agy");
         assert_eq!(agy.effort.as_deref(), Some("medium"));

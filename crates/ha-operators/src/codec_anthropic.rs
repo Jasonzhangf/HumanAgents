@@ -144,6 +144,9 @@ pub async fn anthropic_codec_op(
     if let Some(key) = &req.endpoint.api_key {
         builder = builder.header("x-api-key", key);
     }
+    for (hk, hv) in &req.endpoint.extra_headers {
+        builder = builder.header(hk, hv);
+    }
 
     let resp = match builder.json(&body).send().await {
         Ok(r) => r,

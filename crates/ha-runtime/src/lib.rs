@@ -1,6 +1,6 @@
 mod checkpoint_mgmt;
 mod cluster;
-mod codex_oauth;
+pub mod codex_oauth;
 mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
@@ -171,6 +171,7 @@ pub(crate) struct RuntimeState {
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     pub(crate) default_provider_id: Option<String>,
+    pub(crate) default_model_id: Option<String>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
 }
@@ -230,6 +231,7 @@ impl KernelRuntime {
         let initial_provider_pool = config.provider_pool.clone();
         let initial_subagent_defaults = config.subagent_defaults.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
+        let initial_default_model_id = config.default_model_id.clone();
         let runtime = Arc::new(Self {
             config,
             store,
@@ -250,6 +252,7 @@ impl KernelRuntime {
                 provider_pool: initial_provider_pool,
                 subagent_defaults: initial_subagent_defaults,
                 default_provider_id: initial_default_provider_id,
+                default_model_id: initial_default_model_id,
                 cluster: initial_cluster,
                 startup_inference_gate: StartupInferenceGateState::default(),
             }),
@@ -3024,6 +3027,8 @@ impl KernelRuntime {
                     "baseUrl": e.base_url,
                     "hasApiKey": e.api_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
                     "model": e.model,
+                    "models": e.models,
+                    "headers": e.headers,
                     "effort": e.effort,
                     "timeoutMs": e.timeout_ms,
                     "oauthStatus": oauth_status,
@@ -3042,10 +3047,16 @@ impl KernelRuntime {
                     "rcc-responses".to_string()
                 }
             });
+        let default_model = st
+            .default_model_id
+            .clone()
+            .unwrap_or_else(|| self.config.default_endpoint.model.clone());
         json!({
             "ok": true,
             "configPath": self.config.data_root.join("config.toml").display().to_string(),
             "defaultProvider": default_provider,
+            "defaultModel": default_model,
+            "hasLocalCodexAuth": codex_oauth::has_local_codex_auth_file(),
             "pool": pool,
             "subagentDefaults": st.subagent_defaults,
         })
@@ -3084,11 +3095,13 @@ impl KernelRuntime {
     pub fn update_provider_defaults(
         &self,
         default_provider: Option<String>,
+        default_model: Option<String>,
         subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     ) -> Result<Value, KernelError> {
         ha_config::update_provider_defaults_in_config_toml(
             &self.config.data_root,
             default_provider.as_deref(),
+            default_model.as_deref(),
             &subagent_defaults,
         )
         .map_err(KernelError::Invalid)?;
@@ -3097,6 +3110,10 @@ impl KernelRuntime {
             if let Some(dp) = default_provider {
                 let t = dp.trim();
                 st.default_provider_id = if t.is_empty() { None } else { Some(t.to_string()) };
+            }
+            if let Some(dm) = default_model {
+                let t = dm.trim();
+                st.default_model_id = if t.is_empty() { None } else { Some(t.to_string()) };
             }
             for (role, cfg) in subagent_defaults {
                 if cfg.provider.as_deref().map(str::trim).unwrap_or("").is_empty()
