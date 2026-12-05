@@ -12,6 +12,7 @@ import { renderMemoryApprovalsView } from './views/memory-approvals.js';
 import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { registerDomEvents } from './dom-events.js';
+import { openPermissionsModal } from './components/permissions-modal.js';
 
 const els = {
   sidebarEl: document.getElementById('sidebar'),
@@ -187,7 +188,14 @@ function scheduleBackgroundRefresh(delayMs = 500) {
   if (sseRefreshTimer) return;
   sseRefreshTimer = setTimeout(() => {
     sseRefreshTimer = null;
-    void refreshAll();
+    void refreshAll().then(async () => {
+  const params = new URLSearchParams(window.location.search || '');
+  const forceOpen = params.get('setup') === 'permissions';
+  const perms = await apiClient.getDaemonPermissions().catch(() => null);
+  if (forceOpen || (perms && !perms.setupCompleted && (perms.pendingSystemCount || 0) > 0)) {
+    void openPermissionsModal({ initialData: perms });
+  }
+});
   }, delayMs);
 }
 
@@ -282,4 +290,11 @@ setInterval(() => {
   if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
 }, 3000);
 
-void refreshAll();
+void refreshAll().then(async () => {
+  const params = new URLSearchParams(window.location.search || '');
+  const forceOpen = params.get('setup') === 'permissions';
+  const perms = await apiClient.getDaemonPermissions().catch(() => null);
+  if (forceOpen || (perms && !perms.setupCompleted && (perms.pendingSystemCount || 0) > 0)) {
+    void openPermissionsModal({ initialData: perms });
+  }
+});

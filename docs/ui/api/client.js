@@ -13,6 +13,15 @@ async function requestJson(url, options = {}) {
 export const apiClient = {
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
   getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
+  getDaemonPermissions: () => requestJson('/api/daemon/permissions').catch(() => null),
+  activateDaemonPermission: (id) => requestJson('/api/daemon/permissions/activate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  }),
+  completeDaemonPermissionsSetup: () => requestJson('/api/daemon/permissions/complete', {
+    method: 'POST',
+  }),
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',

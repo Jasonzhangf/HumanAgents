@@ -161,7 +161,10 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           <div class="muted" style="font-size:10px;">${ztLoggedIn ? `跨机在线 ${ztOnlineCnt}/${ztMachines.length}` : (zt?.daemonAvailable ? '点击登录跨机互联' : 'Daemon 未连接')}</div>
         </div>
       </div>
-      <button type="button" class="subtle-btn" data-open-account-modal="1">${ztLoggedIn ? '账号' : '登录'}</button>
+      <span style="display:inline-flex;align-items:center;gap:4px;">
+        <button type="button" class="subtle-btn" data-open-permissions-modal="1" title="查看并激活守护进程系统权限">权限</button>
+        <button type="button" class="subtle-btn" data-open-account-modal="1">${ztLoggedIn ? '账号' : '登录'}</button>
+      </span>
     </div>
   `;
   const brakePanel = `

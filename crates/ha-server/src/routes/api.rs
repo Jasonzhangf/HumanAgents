@@ -39,6 +39,32 @@ pub async fn get_cluster_status(State(st): State<AppState>) -> Json<Value> {
     Json(json!(st.runtime.cluster_status()))
 }
 
+pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
+    Json(crate::daemon::probe_daemon_permissions(&st.runtime.config.data_root))
+}
+
+#[derive(Deserialize)]
+pub struct ActivatePermissionReq {
+    pub id: String,
+}
+
+pub async fn post_daemon_permission_activate(
+    State(st): State<AppState>,
+    Json(req): Json<ActivatePermissionReq>,
+) -> Response {
+    match crate::daemon::activate_daemon_permission(&st.runtime.config.data_root, &req.id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Response {
+    match crate::daemon::complete_daemon_permissions_setup(&st.runtime.config.data_root) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({
