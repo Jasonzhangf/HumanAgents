@@ -53,6 +53,16 @@ export const apiClient = {
   disconnectProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth`, {
     method: 'DELETE',
   }),
+  discoverProviderModels: (payload) => requestJson('/api/providers/discover-models', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  probeProvider: (payload) => requestJson('/api/providers/probe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',

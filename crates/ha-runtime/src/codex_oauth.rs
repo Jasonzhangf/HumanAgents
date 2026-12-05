@@ -1,17 +1,63 @@
 use crate::{write_file_atomic, KernelError, KernelRuntime};
 use ha_operators::codex_oauth_op::{
-    create_codex_pkce_flow, exchange_codex_oauth_code, parse_local_codex_auth_json,
-    refresh_codex_oauth_token, CodexOAuthStatusView, CodexOAuthToken, CODEX_DEFAULT_BASE_URL,
-    CODEX_OAUTH_CALLBACK_PORT, CODEX_OAUTH_REDIRECT_URI,
+    create_codex_pkce_flow, discover_http_models, exchange_codex_oauth_code,
+    parse_local_codex_auth_json, refresh_codex_oauth_token, CodexOAuthStatusView, CodexOAuthToken,
+    CODEX_CATALOG_MODELS, CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_CALLBACK_PORT,
+    CODEX_OAUTH_REDIRECT_URI,
 };
-use ha_types::{ModelEndpointConfig, ProviderProtocol, SubagentRole, TaskSnapshot};
+use ha_types::{
+    MessageRole, ModelEndpointConfig, ModelEvent, ModelMessage, ModelRequest, ProviderProtocol,
+    SubagentRole, TaskSnapshot,
+};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderDiscoverReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProbeReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+pub fn has_local_codex_auth_file() -> bool {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".codex").join("auth.json").is_file()
+}
 
 fn set_owner_only_permissions(path: &std::path::Path) {
     #[cfg(unix)]
@@ -282,8 +328,252 @@ impl KernelRuntime {
         Ok(refreshed)
     }
 
+    /// Discovers available models for a provider draft (catalog for Codex OAuth, `/v1/models` for HTTP).
+    pub async fn discover_provider_models(&self, req: &ProviderDiscoverReq) -> Result<Value, KernelError> {
+        let kind = req.kind.trim().to_ascii_lowercase();
+        if kind == "codex-oauth" || kind == "codex" {
+            let oauth_status = req
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|id| self.codex_oauth_status(id));
+            let models: Vec<String> = CODEX_CATALOG_MODELS.iter().map(|s| (*s).to_string()).collect();
+            return Ok(json!({
+                "ok": true,
+                "source": "catalog",
+                "models": models,
+                "oauthStatus": oauth_status,
+                "hasLocalCodexAuth": has_local_codex_auth_file(),
+            }));
+        }
+        if kind == "agy" {
+            return Ok(json!({
+                "ok": true,
+                "source": "pending",
+                "models": [],
+                "note": "AGY 后端接入属于第二期计划",
+            }));
+        }
+        let stored_entry = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|id| {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.provider_pool.get(id).cloned()
+            });
+        let protocol = req
+            .protocol
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| stored_entry.as_ref().and_then(|e| e.protocol.as_deref()))
+            .unwrap_or("responses");
+        let base_url = req
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| stored_entry.as_ref().and_then(|e| e.base_url.as_deref()))
+            .unwrap_or(&self.config.default_endpoint.base_url);
+        let api_key = req
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| stored_entry.as_ref().and_then(|e| e.api_key.as_deref()));
+        let mut headers = stored_entry
+            .as_ref()
+            .map(|e| e.headers.clone())
+            .unwrap_or_default();
+        for (k, v) in &req.headers {
+            if !k.trim().is_empty() {
+                headers.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+        let models = discover_http_models(&self.client, protocol, base_url, api_key, &headers)
+            .await
+            .map_err(KernelError::Invalid)?;
+        Ok(json!({
+            "ok": true,
+            "source": "endpoint",
+            "models": models,
+        }))
+    }
+
+    /// Runs a minimal live 1-message probe against a provider draft to verify connectivity, auth, and protocol.
+    pub async fn probe_provider(&self, req: &ProviderProbeReq) -> Result<Value, KernelError> {
+        let started = Instant::now();
+        let kind = req.kind.trim().to_ascii_lowercase();
+        let stored_entry = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|id| {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.provider_pool.get(id).cloned()
+            });
+
+        let endpoint = if kind == "codex-oauth" || kind == "codex" {
+            let pid = req
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| KernelError::Invalid("请先填写唯一 Provider ID 并完成 OAuth 授权后再探针验证".into()))?;
+            let token = self
+                .get_fresh_codex_oauth_token(pid)
+                .await
+                .map_err(KernelError::Invalid)?;
+            let account_id = token
+                .account_id
+                .clone()
+                .ok_or_else(|| KernelError::Invalid("Codex OAuth 令牌缺少 chatgpt_account_id".into()))?;
+            let mut extra_headers = stored_entry
+                .as_ref()
+                .map(|e| e.headers.clone())
+                .unwrap_or_default();
+            for (k, v) in &req.headers {
+                if !k.trim().is_empty() {
+                    extra_headers.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+            extra_headers.insert("chatgpt-account-id".into(), account_id);
+            let model = req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
+                .unwrap_or("gpt-5.4")
+                .to_string();
+            let base_url = req
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.base_url.as_deref()))
+                .unwrap_or(CODEX_DEFAULT_BASE_URL)
+                .to_string();
+            ModelEndpointConfig {
+                protocol: ProviderProtocol::CodexResponses,
+                base_url,
+                api_key: Some(token.access_token),
+                model,
+                timeout_ms: Some(25_000),
+                extra_headers,
+            }
+        } else if kind == "agy" {
+            return Err(KernelError::Invalid("AGY 后端接入属于第二期计划，暂不支持探针验证".into()));
+        } else {
+            let proto_str = req
+                .protocol
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.protocol.as_deref()))
+                .unwrap_or("responses");
+            let protocol = match proto_str {
+                "anthropic" => ProviderProtocol::Anthropic,
+                "codex-responses" => ProviderProtocol::CodexResponses,
+                _ => ProviderProtocol::Responses,
+            };
+            let base_url = req
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.base_url.as_deref()))
+                .unwrap_or(&self.config.default_endpoint.base_url)
+                .to_string();
+            let api_key = req
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.api_key.clone()));
+            let model = req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.model.as_deref()))
+                .unwrap_or(&self.config.default_endpoint.model)
+                .to_string();
+            let mut extra_headers = stored_entry
+                .as_ref()
+                .map(|e| e.headers.clone())
+                .unwrap_or_default();
+            for (k, v) in &req.headers {
+                if !k.trim().is_empty() {
+                    extra_headers.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+            ModelEndpointConfig {
+                protocol,
+                base_url,
+                api_key,
+                model,
+                timeout_ms: Some(25_000),
+                extra_headers,
+            }
+        };
+
+        let model_name = endpoint.model.clone();
+        let probe_req = ModelRequest {
+            endpoint,
+            messages: vec![ModelMessage {
+                role: MessageRole::User,
+                content: "Reply with OK only.".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            }],
+            tools: vec![],
+            stream: true,
+            cache_key: None,
+        };
+
+        let mut reply = String::new();
+        let mut err_msg: Option<String> = None;
+        ha_operators::invoke_model_codec(&self.client, &probe_req, |ev| match ev {
+            ModelEvent::TextDelta { delta } => reply.push_str(&delta),
+            ModelEvent::Completed { text, .. } => {
+                if reply.is_empty() {
+                    reply = text;
+                }
+            }
+            ModelEvent::Error { code, message, .. } => {
+                err_msg = Some(format!("[{code}] {message}"));
+            }
+            _ => {}
+        })
+        .await;
+
+        let latency_ms = started.elapsed().as_millis() as u64;
+        if let Some(err) = err_msg {
+            return Ok(json!({
+                "ok": false,
+                "model": model_name,
+                "latencyMs": latency_ms,
+                "error": err,
+            }));
+        }
+        Ok(json!({
+            "ok": true,
+            "model": model_name,
+            "latencyMs": latency_ms,
+            "replyPreview": reply.trim().chars().take(80).collect::<String>(),
+        }))
+    }
+
     /// Single authoritative live endpoint resolver for any task turn.
-    /// Reads live `provider_pool` + `subagent_defaults` + `default_provider_id`, and resolves Codex OAuth tokens on demand.
+    /// Reads live `provider_pool` + `subagent_defaults` + `default_provider_id`/`default_model_id`, and resolves Codex OAuth tokens on demand.
     pub async fn resolve_live_endpoint_for_task(
         &self,
         snap: &TaskSnapshot,
@@ -294,7 +584,7 @@ impl KernelRuntime {
             SubagentRole::Worker => "worker",
         });
 
-        let (entry_opt, role_model_override) = {
+        let (entry_opt, chosen_model) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let role_cfg = role_key.and_then(|rk| st.subagent_defaults.get(rk));
             let role_model = role_cfg
@@ -327,7 +617,14 @@ impl KernelRuntime {
                     .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
                     .cloned()
             });
-            (found, role_model)
+            let fallback_model = role_model.or_else(|| {
+                st.default_model_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+            (found, fallback_model)
         };
 
         let Some(entry) = entry_opt else {
@@ -356,9 +653,10 @@ impl KernelRuntime {
                     entry.id
                 )
             })?;
-            let mut extra_headers = BTreeMap::new();
+            let mut extra_headers = entry.headers.clone();
             extra_headers.insert("chatgpt-account-id".to_string(), account_id);
-            let model = role_model_override
+            let model = chosen_model
+                .or_else(|| entry.models.first().cloned())
                 .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
                 .unwrap_or_else(|| "gpt-5.4".to_string());
             let base_url = entry
@@ -394,7 +692,8 @@ impl KernelRuntime {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
-        let model = role_model_override
+        let model = chosen_model
+            .or_else(|| entry.models.first().cloned())
             .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| self.config.default_endpoint.model.clone());
         Ok(ModelEndpointConfig {
@@ -403,7 +702,7 @@ impl KernelRuntime {
             api_key: entry.api_key.clone(),
             model,
             timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
-            extra_headers: BTreeMap::new(),
+            extra_headers: entry.headers.clone(),
         })
     }
 }

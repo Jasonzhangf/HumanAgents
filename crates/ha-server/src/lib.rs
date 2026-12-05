@@ -33,6 +33,8 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/runtime/status", get(routes::api::runtime_status))
         .route("/api/providers", get(routes::api::get_providers).post(routes::api::post_provider))
         .route("/api/providers/defaults", post(routes::api::post_provider_defaults))
+        .route("/api/providers/discover-models", post(routes::api::post_provider_discover_models))
+        .route("/api/providers/probe", post(routes::api::post_provider_probe))
         .route("/api/providers/{id}", axum::routing::delete(routes::api::delete_provider))
         .route("/api/providers/{id}/oauth/start", post(routes::api::post_provider_oauth_start))
         .route("/api/providers/{id}/oauth/import-local", post(routes::api::post_provider_oauth_import_local))

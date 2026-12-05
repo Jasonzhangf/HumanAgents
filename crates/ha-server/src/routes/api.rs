@@ -97,6 +97,7 @@ pub async fn delete_provider(
 #[serde(rename_all = "camelCase")]
 pub struct ProviderDefaultsReq {
     pub default_provider: Option<String>,
+    pub default_model: Option<String>,
     #[serde(default)]
     pub subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
 }
@@ -105,7 +106,30 @@ pub async fn post_provider_defaults(
     State(st): State<AppState>,
     Json(req): Json<ProviderDefaultsReq>,
 ) -> Response {
-    match st.runtime.update_provider_defaults(req.default_provider, req.subagent_defaults) {
+    match st
+        .runtime
+        .update_provider_defaults(req.default_provider, req.default_model, req.subagent_defaults)
+    {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_provider_discover_models(
+    State(st): State<AppState>,
+    Json(req): Json<ha_runtime::codex_oauth::ProviderDiscoverReq>,
+) -> Response {
+    match st.runtime.discover_provider_models(&req).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_provider_probe(
+    State(st): State<AppState>,
+    Json(req): Json<ha_runtime::codex_oauth::ProviderProbeReq>,
+) -> Response {
+    match st.runtime.probe_provider(&req).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
