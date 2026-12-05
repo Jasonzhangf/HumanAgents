@@ -121,12 +121,24 @@ export function renderTaskConclusion(t, checkpoints, steps) {
     t.progressNote,
     t.error?.message,
   ].find((v) => typeof v === 'string' && v.trim() && v.trim() !== '已完成')
-    || (stepNames.length > 0 ? `已执行 ${stepNames.length} 个步骤，但模型未返回文字总结（可展开上方执行过程查看详情）` : (t.semanticStage || '已完成'));
+    || (stepNames.length > 0 ? `已执行 ${stepNames.length} 个步骤（可展开下方执行详情查看完整轨迹）` : (t.semanticStage || '已完成'));
+  const explicitNext = [
+    t.checkpoint?.compressed?.nextStep,
+    t.checkpoint?.compressed?.recommendation,
+    t.blockerDiagnosis?.guidance,
+  ].find((v) => typeof v === 'string' && v.trim());
+  const defaultNext = t.status === 'failed' || t.status === 'stopped'
+    ? '建议核查失败/停止原因后点击「继续执行」，或直接输入新指令调整方案。'
+    : (t.status === 'ready_for_review'
+      ? '待显式 Agent / CEO 复核证据后正式验收关闭；如有补充要求可直接发送消息。'
+      : '本轮交付已落盘并生成检查点，可直接下达下一步任务或展开下方检查点核对细节。');
+  const nextStepText = explicitNext || defaultNext;
   return `
-    <div class="task-conclusion">
-      <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><span>${esc(goal)}</span></div>
+    <div class="task-conclusion codex-recap">
+      <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(goal)}</div></div>
       <div class="task-conclusion-row"><span class="task-conclusion-label">过程</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(doneText)}</div></div>
-      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;">${renderExpandableMd(rawResult, 220)}</div></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(rawResult)}</div></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">下一步建议</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(nextStepText)}</div></div>
     </div>
   `;
 }
@@ -309,7 +321,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     ? '<span class="pulse-dot"></span>'
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
-  const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
+  const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked'].includes(t.status);
   const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
   const hasLiveSubtasks = subtasks.some((s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s.status));
   const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
@@ -320,6 +332,49 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const canEnterDirect = state.selectedTaskId !== t.taskId;
+
+  // Codex-Style Clean Finished Card: when a task is no longer live (succeeded / ready_for_review /
+  // stopped / failed), render clean untruncated summary (Goal / Process / Result / Next Steps)
+  // and tuck Checkpoint + Subtasks + Steps into a single compact collapsible footer bar — no heavy
+  // duplicated checkpoint boxes or loud primary CTA buttons.
+  if (!isLiveTask && !showApprovalCard) {
+    const ckptCount = checkpoints.length;
+    const subCount = subtasks.length;
+    const footerSummaryParts = [
+      t.status === 'succeeded' ? '✓ 已完成' : (t.status === 'ready_for_review' ? '✓ 已交回待验收' : (t.status === 'failed' ? '✕ 已失败' : '■ 已停止')),
+      ckptCount > 0 ? `${ckptCount} 个检查点` : null,
+      subCount > 0 ? `${subCount} 个子任务` : null,
+    ].filter(Boolean).join(' · ');
+    const detailsBody = `${planChecklistHtml}${subtasksHtml}${ckptTreeHtml}${stepsHtml}${editedFilesHtml}`;
+    const collapsibleFooter = detailsBody
+      ? `<details class="stable-steps-fold" data-fold-key="recap:${esc(t.taskId)}" style="margin-top:8px;">
+          <summary style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>${esc(footerSummaryParts)} · 查看检查点与执行详情</span>
+          </summary>
+          <div style="margin-top:8px;">${detailsBody}</div>
+        </details>`
+      : '';
+    return `
+      <article class="task-card ${borderClass}${isFocus} codex-finished-card" data-task-id="${esc(t.taskId)}">
+        <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击查看任务详情"` : ''}>
+          <span class="task-title">${esc(t.title)}</span>
+          <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '已完成')}</span></span>
+        </div>
+        ${!hasSpokenConclusion ? conclusionHtml : ''}
+        ${errHtml}
+        ${collapsibleFooter}
+        <div class="task-actions" style="margin-top:8px;">
+          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+          <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+          ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
+          ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button>` : ''}
+          <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
+        </div>
+      </article>
+    `;
+  }
+
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>

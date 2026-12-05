@@ -266,10 +266,14 @@ export function restoreWaitingInputFocus(container, focusInfo) {
   }
 }
 
-const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'];
+const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked'];
 
 function isLiveSessionTaskStatus(status) {
   return LIVE_SESSION_STATUSES.includes(status);
+}
+
+function isHumanAttentionTask(t) {
+  return Boolean(t && isAttentionTaskStatus(t.status) && t?.pendingApproval?.requiresHuman !== false);
 }
 
 function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
@@ -285,7 +289,7 @@ function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
   const relayedIds = new Set();
   for (const t of agentActive) {
     if (!t || t.archived || excludeIds.has(t.taskId) || relayedIds.has(t.taskId)) continue;
-    if (!isAttentionTaskStatus(t.status)) continue;
+    if (!isHumanAttentionTask(t)) continue;
     relayedIds.add(t.taskId);
     relayedApprovals.push(t);
   }
@@ -295,7 +299,7 @@ function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
-    if (!isLiveSessionTaskStatus(t.status)) return;
+    if (!['created', 'queued', 'running'].includes(t.status)) return;
     seenDelegated.add(t.taskId);
     delegatedCandidates.push(t);
   };
@@ -383,7 +387,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
       .map((m) => m.data.taskId),
   );
-  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(s);
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
   const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
   const topLevelTasks = focusedTask
     ? visibleTasks

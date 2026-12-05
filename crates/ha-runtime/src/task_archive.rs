@@ -232,6 +232,13 @@ impl KernelRuntime {
         note: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
         self.reconcile_plan_steps_on_terminal(task_id, "succeeded");
+        self.ensure_terminal_checkpoint_and_summary(
+            task_id,
+            "succeeded",
+            note,
+            "完成验收并关闭任务",
+            &[],
+        );
         let closed = ha_operators::task_ops::task_close_op(
             &self.store,
             task_id,
