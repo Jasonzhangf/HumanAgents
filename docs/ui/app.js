@@ -45,11 +45,13 @@ state.waitingDrafts = new Map();
 state.debug = true;
 state.debugCollapsed = false;
 state.debugAgentKey = null;
+state.debugSelectedAgentKey = null;
+state.debugSelectedTaskId = null;
 state.debugScopeOverride = null;
 state.debugSessionFilter = 'all';
-state.debugLocked = false;
+state.debugLocked = true;
 state.debugShowDiff = true;
-state.debugStickToBottom = true;
+state.debugStickToBottom = false;
 state.sessionStickToBottom = true;
 state.selectedUserSeq = null;
 state.selectedRequestId = null;
@@ -91,10 +93,10 @@ function renderView() {
   if (state.viewMode === 'history') {
     const isCeoHistory = state.historyScope?.kind === 'ceo';
     els.headerTitleEl.textContent = isCeoHistory ? '全局 MVP 总控 / CEO 任务历史' : `${ws ? `${ws.name} / ` : ''}${proj?.name || '项目'} / 任务历史`;
-    els.livenessBadgeEl.textContent = isCeoHistory ? '总控任务与跨项目汇报' : '项目已完成任务历史';
+    els.livenessBadgeEl.textContent = isCeoHistory ? '总控进行中与历史任务' : '项目进行中与历史任务';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
-    renderTaskHistoryView(els.projectOverviewEl, { scope: state.historyScope, proj, ws, allTasks: state.allTasks });
+    void renderTaskHistoryView(els.projectOverviewEl, state.historyScope);
     return;
   }
 

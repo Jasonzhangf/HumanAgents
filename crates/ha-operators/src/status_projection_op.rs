@@ -57,8 +57,14 @@ pub fn attribute_task_scope(
     let final_agent = if project_id_from_agent_key(&effective_agent) == effective_project {
         effective_agent
     } else {
-        let same_proj_explicit = format!("{effective_project}:explicit");
-        let same_proj_ceo = format!("{effective_project}:ceo");
+        let same_proj_explicit = ha_types::agent_key_for_project(
+            &effective_project,
+            ha_types::ConsoleAgentRole::Explicit,
+        );
+        let same_proj_ceo = ha_types::agent_key_for_project(
+            &effective_project,
+            ha_types::ConsoleAgentRole::Ceo,
+        );
         if known_agent_keys.contains(&same_proj_explicit) {
             same_proj_explicit
         } else if known_agent_keys.contains(&same_proj_ceo) {

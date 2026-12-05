@@ -248,6 +248,44 @@ impl KernelRuntime {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
             });
+            // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
+            // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
+            // ALWAYS see the user's latest decision and never re-ask an already-answered question.
+            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+            let mut followup_inputs: Vec<String> = Vec::new();
+            let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
+            for entry in &journal_entries {
+                if entry.kind == "task.input" {
+                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                        let t = txt.trim();
+                        if !t.is_empty() && t != snap.directive.trim() {
+                            followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                        }
+                    }
+                    if let Some(imgs_val) = entry.data.get("images") {
+                        if let Ok(imgs) = serde_json::from_value::<Vec<ha_types::ImageAttachment>>(
+                            imgs_val.clone(),
+                        ) {
+                            followup_images.extend(imgs);
+                        }
+                    }
+                }
+            }
+            if !followup_inputs.is_empty() {
+                let tail_start = followup_inputs.len().saturating_sub(8);
+                let recent_inputs = followup_inputs[tail_start..].join("\n\n");
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
+                        followup_inputs.len() - tail_start,
+                        recent_inputs
+                    ),
+                    images: followup_images,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
 
             let endpoint = snap
                 .provider_id

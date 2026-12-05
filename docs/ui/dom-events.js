@@ -1,5 +1,5 @@
 import { apiClient } from './api/client.js';
-import { state, findCurrentSelection } from './state/store.js';
+import { state, findCurrentSelection, resolveProjectAgentKey } from './state/store.js';
 import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from './components/changes-modal.js';
@@ -284,17 +284,26 @@ export function registerDomEvents(ctx) {
     state.waitingDrafts.delete(taskId);
     const targetTask = state.tasks.find((t) => t.taskId === taskId)
       || state.allTasks.find((t) => t.taskId === taskId);
+    const curSel = findCurrentSelection();
+    const isExplicitRole = (key) => {
+      if (!key) return false;
+      const allProjs = [...(state.globalProjects || []), ...(state.workspaces || []).flatMap((w) => w.projects || [])];
+      for (const p of allProjs) {
+        const matched = (p.agents || []).find((a) => a.key === key);
+        if (matched) return matched.role === 'ceo' || matched.role === 'explicit';
+      }
+      return false;
+    };
     const candidates = [
-      findCurrentSelection().agent?.key,
+      curSel.agent?.key,
       targetTask?.proxyAgent,
       targetTask?.pendingAsk?.askedBy,
       targetTask?.creatorId,
     ].filter(Boolean);
-    const isExplicitOrCeo = (k) => k.endsWith(':ceo') || k.endsWith(':explicit');
-    let targetAgentKey = candidates.find(isExplicitOrCeo);
-    if (!targetAgentKey && candidates[0]) {
-      const pid = candidates[0].split(':')[0];
-      targetAgentKey = pid === 'gp-mvp' ? 'gp-mvp:ceo' : `${pid}:explicit`;
+    let targetAgentKey = candidates.find(isExplicitRole);
+    if (!targetAgentKey) {
+      const pid = targetTask?.projectId || curSel.proj?.id;
+      targetAgentKey = resolveProjectAgentKey(pid, 'explicit') || resolveProjectAgentKey(pid, 'ceo') || curSel.agent?.key;
     }
     await apiClient.sendChat({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) });
     await refreshAll();
@@ -375,17 +384,47 @@ export function registerDomEvents(ctx) {
       if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
       return;
     }
+    const debugPickTaskBtn = e.target.closest('button[data-debug-pick-task]');
+    if (debugPickTaskBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = debugPickTaskBtn.getAttribute('data-debug-pick-task');
+      const akey = debugPickTaskBtn.getAttribute('data-debug-pick-agent');
+      if (tid && akey) {
+        state.debugSelectedAgentKey = akey;
+        state.debugSelectedTaskId = tid;
+        state.debugAgentKey = akey;
+        state.debugReqIndex = null;
+        state.debugLocked = true;
+        const sel = findCurrentSelection();
+        void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
     const debugPickAgentBtn = e.target.closest('button[data-debug-pick-agent]');
     if (debugPickAgentBtn) {
+      e.preventDefault();
+      e.stopPropagation();
       const akey = debugPickAgentBtn.getAttribute('data-debug-pick-agent');
       if (akey) {
+        state.debugSelectedAgentKey = akey;
+        state.debugSelectedTaskId = null;
         state.debugAgentKey = akey;
         state.debugSessionFilter = 'all';
         state.debugLocked = true;
         state.debugReqIndex = null;
         const sel = findCurrentSelection();
-        if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, null);
+        void renderDebugPane(debugPaneEl, sel.agent, null);
       }
+      return;
+    }
+    if (e.target.closest('button[data-debug-clear-selection]')) {
+      state.debugSelectedAgentKey = null;
+      state.debugSelectedTaskId = null;
+      state.debugAgentKey = null;
+      state.debugReqIndex = null;
+      const sel = findCurrentSelection();
+      void renderDebugPane(debugPaneEl, sel.agent, null);
       return;
     }
     const debugNavBtn = e.target.closest('button[data-debug-nav]');
@@ -475,7 +514,7 @@ export function registerDomEvents(ctx) {
       if (target?.agentKey) state.agentKey = target.agentKey;
       if (target?.projectId) {
         state.projId = target.projectId;
-        state.scopeType = target.projectId === 'gp-mvp' ? 'global' : 'workspace';
+        state.scopeType = (state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace';
         state.expandedProjIds.add(target.projectId);
       }
       state.debugLocked = false;
@@ -1051,7 +1090,7 @@ export function registerDomEvents(ctx) {
           if (subTask?.agentKey) state.agentKey = subTask.agentKey;
           if (subTask?.projectId) {
             state.projId = subTask.projectId;
-            state.scopeType = subTask.projectId === 'gp-mvp' ? 'global' : 'workspace';
+            state.scopeType = (state.globalProjects || []).some((gp) => gp.id === subTask.projectId) ? 'global' : 'workspace';
             state.expandedProjIds.add(subTask.projectId);
           }
           state.debugLocked = false;

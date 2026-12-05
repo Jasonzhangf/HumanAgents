@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderMarkdown } from '../../docs/ui/operators/checkpoint-view.js';
+import { renderPendingMemoryGroupsHtml } from '../../docs/ui/views/memory-approvals.js';
 
 test('renderMarkdown renders headings, lists, blockquotes, and tables cleanly for approval cards', () => {
   const sample = [
@@ -26,4 +27,27 @@ test('renderMarkdown renders headings, lists, blockquotes, and tables cleanly fo
   assert.match(html, /<td>哨兵统一化<\/td><td>已落本地 main<\/td>/);
   assert.doesNotMatch(html, /## 一、/);
   assert.doesNotMatch(html, /\|---\|---\|---\|/);
+});
+
+test('renderPendingMemoryGroupsHtml renders Rust /api/memory/pending schema with real candidate IDs', () => {
+  const html = renderPendingMemoryGroupsHtml([
+    {
+      group: '项目记忆 · routecodex',
+      items: [
+        {
+          id: 'mem-577fefef',
+          title: 'RouteCodex OpenAI Chat [DONE] sentinel 真源口径最终裁定',
+          content: '## 裁定结论\n- 唯一真源 `seal_done_sentinel`',
+          projectId: 'proj--Users-fanzhang-Document',
+          scope: 'project_memory',
+          taskId: 'task-0062f312',
+          createdAt: '2026-12-04T16:52:31.637365+00:00',
+        },
+      ],
+    },
+  ]);
+  assert.match(html, /data-mem-id="mem-577fefef"/);
+  assert.match(html, /data-approve-mem="mem-577fefef"/);
+  assert.match(html, /data-remove-mem="mem-577fefef"/);
+  assert.match(html, /<h2>裁定结论<\/h2>/);
 });

@@ -479,7 +479,7 @@ impl KernelRuntime {
                     .snapshot
                     .project_id
                     .as_deref()
-                    .unwrap_or("gp-mvp");
+                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
                 format!(
                     "> - [{} | {} | projectId={} | {} | {:?}] {}",
                     weight, ts, t_proj, t.snapshot.task_id, t.snapshot.status, t.snapshot.title
