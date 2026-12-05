@@ -20,7 +20,7 @@ export function closePermissionsModal() {
 
 function permissionsSignature(data) {
   if (!data || !Array.isArray(data.items)) return '';
-  return JSON.stringify(data.items.map((it) => `${it.id}:${it.status}`)) + `|${data.setupCompleted}|${data.binaryPath}`;
+  return JSON.stringify(data.items.map((it) => `${it.id}:${it.status}:${Boolean(it.needsRestart)}`)) + `|${data.setupCompleted}|${data.binaryPath}`;
 }
 
 export async function openPermissionsModal({ initialData = null, onCompleted = null } = {}) {
@@ -49,7 +49,9 @@ export async function openPermissionsModal({ initialData = null, onCompleted = n
     const renderRow = (it) => {
       const isOk = it.status === 'granted';
       const dotCls = isOk ? 'ok' : (it.required ? 'warn' : 'off');
-      const statusText = isOk ? '已授权' : (it.status === 'unavailable' ? '未就绪' : '未授权');
+      const statusText = isOk
+        ? (it.needsRestart ? '已授权（需重启生效）' : '已授权')
+        : (it.status === 'unavailable' ? '未就绪' : '未授权');
       const actionBtn = it.canActivate
         ? `<button type="button" class="${isOk ? 'subtle-btn' : 'send-btn'}" data-activate-perm="${esc(it.id)}" style="padding:3px 10px;font-size:11.5px;white-space:nowrap;">${isOk ? '已开启' : '去激活'}</button>`
         : `<span class="muted" style="font-size:11px;white-space:nowrap;">${esc(statusText)}</span>`;
@@ -92,7 +94,7 @@ export async function openPermissionsModal({ initialData = null, onCompleted = n
           <div class="acct-section-head">
             <span>一、系统权限实时状态（${sysItems.length}）</span>
             <span style="display:inline-flex;gap:6px;">
-              <button type="button" class="subtle-btn" id="perm-restart-btn" ${restarting ? 'disabled' : ''}>${restarting ? '正在重启…' : '重启守护进程生效'}</button>
+              <button type="button" class="${data?.anyNeedsRestart ? 'send-btn' : 'subtle-btn'}" id="perm-restart-btn" ${restarting ? 'disabled' : ''}>${restarting ? '正在重启…' : '重启守护进程生效'}</button>
               <button type="button" class="subtle-btn" id="perm-refresh-btn">立即检测</button>
             </span>
           </div>

@@ -63,6 +63,11 @@ async fn main() {
         return;
     }
 
+    if cmd == "probe-tcc" {
+        println!("{}", ha_server::daemon::probe_tcc_in_current_process());
+        return;
+    }
+
     let port_ov = read_arg(&args, "--port").and_then(|s| s.parse::<u16>().ok());
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: read_arg(&args, "--data-root").map(PathBuf::from),

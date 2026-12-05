@@ -47,6 +47,8 @@ pub struct PermissionCheckItem {
     pub category: String, // "system_permission" | "runtime_service"
     pub required: bool,
     pub status: String, // "granted" | "needs_approval" | "unavailable"
+    #[serde(default)]
+    pub needs_restart: bool,
     pub reason: String,
     pub action_hint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +219,31 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
     Ok(dest_bin)
 }
 
+pub fn probe_tcc_in_current_process() -> Value {
+    json!({
+        "fullDiskAccess": probe_macos_full_disk_access(),
+        "filesAndFolders": probe_files_and_folders(),
+        "accessibility": crate::macos_tcc::probe_accessibility(),
+        "automation": crate::macos_tcc::probe_automation(),
+        "screenRecording": crate::macos_tcc::probe_screen_recording(),
+    })
+}
+
+fn probe_tcc_fresh_subprocess() -> Option<Value> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    if exe.file_name().and_then(|s| s.to_str()) != Some("humanagent-rs") {
+        return None;
+    }
+    let out = Command::new(&exe).arg("probe-tcc").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&out.stdout).ok()
+}
+
 pub fn probe_daemon_permissions(data_root: &Path) -> Value {
     let setup = read_permissions_setup(data_root);
     let is_macos = cfg!(target_os = "macos");
@@ -232,65 +259,95 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
     let mut items: Vec<PermissionCheckItem> = Vec::new();
 
     if is_macos {
-        let fda_ok = probe_macos_full_disk_access();
+        let in_proc_fda = probe_macos_full_disk_access();
+        let in_proc_folders = probe_files_and_folders();
+        let in_proc_acc = crate::macos_tcc::probe_accessibility();
+        let in_proc_auto = crate::macos_tcc::probe_automation();
+        let in_proc_screen = crate::macos_tcc::probe_screen_recording();
+
+        // Spawn a fresh same-signed subprocess (`humanagent-rs probe-tcc`) so macOS TCC
+        // returns uncached real-time grant states even before the long-lived daemon restarts.
+        let fresh = probe_tcc_fresh_subprocess();
+        let fda_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("fullDiskAccess").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_fda);
+        let folders_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("filesAndFolders").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_folders);
+        let acc_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("accessibility").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_acc);
+        let auto_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("automation").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_auto);
+        let screen_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("screenRecording").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_screen);
+
         items.push(PermissionCheckItem {
             id: "full_disk_access".into(),
             name: "完全磁盘访问权限".into(),
             category: "system_permission".into(),
             required: true,
             status: if fda_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: fda_ok && !in_proc_fda,
             reason: "后台守护进程读写项目目录、外接磁盘和配置文件时不再触发权限拦截。".into(),
             action_hint: "点击「去激活」将同时打开「完全磁盘访问权限」与访达中的 HumanAgent 应用，将其拖入列表并开启开关后点击重启生效。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into()),
             can_activate: true,
         });
 
-        let folders_ok = probe_files_and_folders();
         items.push(PermissionCheckItem {
             id: "files_and_folders".into(),
             name: "桌面与文稿目录访问".into(),
             category: "system_permission".into(),
             required: true,
             status: if folders_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: folders_ok && !in_proc_folders,
             reason: "允许任务读写桌面、文稿与工作区中的项目源码和文档。".into(),
             action_hint: "点击「去激活」将直接触发系统目录授权弹窗并自动注册到「文件和文件夹」列表。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into()),
             can_activate: true,
         });
 
-        let acc_ok = crate::macos_tcc::probe_accessibility();
         items.push(PermissionCheckItem {
             id: "accessibility".into(),
             name: "辅助功能权限".into(),
             category: "system_permission".into(),
             required: false,
             status: if acc_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: acc_ok && !in_proc_acc,
             reason: "用于桌面窗口控制、终端自动化与界面交互操作，提前开启避免执行中途中断。".into(),
             action_hint: "点击「去激活」将自动把 HumanAgent 注册进「辅助功能」列表并弹出系统授权提示，勾选开关后自动变为已授权。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()),
             can_activate: true,
         });
 
-        let auto_ok = crate::macos_tcc::probe_automation();
         items.push(PermissionCheckItem {
             id: "automation".into(),
             name: "应用自动化控制".into(),
             category: "system_permission".into(),
             required: false,
             status: if auto_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: auto_ok && !in_proc_auto,
             reason: "允许守护进程通过系统事件协同终端、访达或浏览器完成本地任务。".into(),
             action_hint: "点击「去激活」将直接弹出系统自动化授权框并自动写入「自动化」列表，点击「允许」后自动变为已授权。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation".into()),
             can_activate: true,
         });
 
-        let screen_ok = crate::macos_tcc::probe_screen_recording();
         items.push(PermissionCheckItem {
             id: "screen_recording".into(),
             name: "屏幕录制与截图权限".into(),
             category: "system_permission".into(),
             required: false,
             status: if screen_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: screen_ok && !in_proc_screen,
             reason: "用于前端验收、界面截图取证与视觉排障。".into(),
             action_hint: "点击「去激活」将自动把 HumanAgent 注册进「录屏与系统录音」列表并弹出系统提示，勾选后点击重启生效。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into()),
@@ -303,6 +360,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             category: "system_permission".into(),
             required: true,
             status: if probe_files_and_folders() { "granted".into() } else { "needs_approval".into() },
+            needs_restart: false,
             reason: "允许守护进程读写当前用户主目录与项目工作区。".into(),
             action_hint: "请确认运行守护进程的系统用户对工作区目录具备读写权限。".into(),
             settings_url: None,
@@ -317,6 +375,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
         category: "runtime_service".into(),
         required: false,
         status: if zterm_ok { "granted".into() } else { "unavailable".into() },
+        needs_restart: false,
         reason: "用于多机心跳、底层状态同步与跨机器任务派发。".into(),
         action_hint: "请确保本机已安装并登录 ZTerm Daemon（~/.zterm/daemon-runtime.json）。".into(),
         settings_url: None,
@@ -330,6 +389,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
         category: "runtime_service".into(),
         required: true,
         status: if rcc_ok { "granted".into() } else { "unavailable".into() },
+        needs_restart: false,
         reason: "为后台 Agent 推理提供可用的模型路由配置。".into(),
         action_hint: "请确认 ~/.rcc 已完成初始化配置。".into(),
         settings_url: None,
@@ -340,6 +400,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
         .iter()
         .filter(|it| it.category == "system_permission" && it.status != "granted")
         .count();
+    let any_needs_restart = items.iter().any(|it| it.needs_restart);
 
     json!({
         "ok": true,
@@ -348,6 +409,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
         "bundledApp": is_macos && app_bundle.exists(),
         "setupCompleted": setup.setup_completed,
         "pendingSystemCount": pending_system_count,
+        "anyNeedsRestart": any_needs_restart,
         "items": items,
     })
 }
@@ -713,10 +775,19 @@ pub fn run_daemon_subcommand(
                 let _ = Command::new("launchctl")
                     .args(["bootout", &target])
                     .output();
-                let boot = Command::new("launchctl")
+                // launchctl bootout tears down asynchronously; wait briefly before bootstrap
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let mut boot = Command::new("launchctl")
                     .args(["bootstrap", &domain, &plist.display().to_string()])
                     .output()
                     .map_err(|e| format!("launchctl bootstrap failed: {e}"))?;
+                if !boot.status.success() {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    boot = Command::new("launchctl")
+                        .args(["bootstrap", &domain, &plist.display().to_string()])
+                        .output()
+                        .map_err(|e| format!("launchctl bootstrap retry failed: {e}"))?;
+                }
                 if !boot.status.success() {
                     let _ = Command::new("launchctl")
                         .args(["load", "-w", &plist.display().to_string()])
