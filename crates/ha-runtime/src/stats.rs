@@ -1,0 +1,296 @@
+use crate::KernelRuntime;
+use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
+use ha_operators::stats_op::{
+    aggregate_usage_stats, StatsFilter, UsageLedgerRecord,
+};
+use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStatsQuery {
+    /// `"today"` | `"last_week"` | `"custom"`
+    #[serde(default)]
+    pub range: Option<String>,
+    /// Inclusive start date `YYYY-MM-DD` (UTC / local date string).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Inclusive end date `YYYY-MM-DD`.
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub agent_category: Option<String>,
+    #[serde(default)]
+    pub work_role: Option<String>,
+}
+
+pub fn classify_task_agent_and_role(
+    holder: &str,
+    snap: &TaskSnapshot,
+) -> (&'static str, &'static str) {
+    let role = ConsoleAgentRole::from_agent_key(holder);
+    let agent_category = if role == ConsoleAgentRole::Memory {
+        "memory"
+    } else if snap.subagent_role.is_some() || snap.parent_task_id.is_some() {
+        "subagent"
+    } else {
+        match role {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+        }
+    };
+    let work_role = match snap.subagent_role {
+        Some(SubagentRole::Planner) => "planner",
+        Some(SubagentRole::Worker) => "worker",
+        Some(SubagentRole::Reviewer) => "reviewer",
+        None => match role {
+            ConsoleAgentRole::Memory => "memory",
+            ConsoleAgentRole::Implicit => "orchestration",
+            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => "interaction",
+        },
+    };
+    (agent_category, work_role)
+}
+
+fn parse_date_bounds(
+    range: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> (i64, i64, String) {
+    let now = Utc::now();
+    let today_start = Utc
+        .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 0, 0)
+        .single()
+        .unwrap_or(now);
+
+    match range.unwrap_or("today").trim().to_ascii_lowercase().as_str() {
+        "last_week" | "7d" | "week" => {
+            let start = today_start - Duration::days(6);
+            (start.timestamp_millis(), now.timestamp_millis(), "day".into())
+        }
+        "custom" => {
+            let start_dt = from
+                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .map(|ndt| Utc.from_utc_datetime(&ndt))
+                .unwrap_or(today_start);
+            let end_dt = to
+                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                .and_then(|d| d.and_hms_opt(23, 59, 59))
+                .map(|ndt| Utc.from_utc_datetime(&ndt) + Duration::milliseconds(999))
+                .unwrap_or(now);
+            let span_hours = (end_dt.timestamp_millis() - start_dt.timestamp_millis()) / 3_600_000;
+            let unit = if span_hours <= 48 { "hour" } else { "day" };
+            (start_dt.timestamp_millis(), end_dt.timestamp_millis(), unit.into())
+        }
+        _ => {
+            // "today"
+            (today_start.timestamp_millis(), now.timestamp_millis(), "hour".into())
+        }
+    }
+}
+
+impl KernelRuntime {
+    pub fn usage_ledger_path(&self) -> PathBuf {
+        self.config.data_root.join("stats").join("usage.jsonl")
+    }
+
+    pub fn record_model_usage(&self, rec: &UsageLedgerRecord) {
+        let path = self.usage_ledger_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(line) = serde_json::to_string(rec) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
+    fn load_historical_debug_records(&self, cutoff_ms: i64) -> Vec<UsageLedgerRecord> {
+        let debug_dir = self.config.data_root.join("debug");
+        let Ok(entries) = std::fs::read_dir(&debug_dir) else {
+            return Vec::new();
+        };
+        let task_map: BTreeMap<String, (String, String, Option<String>)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .iter()
+                .map(|(tid, snap)| {
+                    let owner = snap
+                        .current_owner
+                        .as_deref()
+                        .or(snap.agent_key.as_deref())
+                        .unwrap_or("gp-mvp:ceo");
+                    let (cat, wr) = classify_task_agent_and_role(owner, snap);
+                    (
+                        tid.clone(),
+                        (cat.to_string(), wr.to_string(), snap.provider_id.clone()),
+                    )
+                })
+                .collect()
+        };
+
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for line in raw.lines() {
+                if !line.contains("\"debug.exchange\"") {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if v.get("kind").and_then(|x| x.as_str()) != Some("debug.exchange") {
+                    continue;
+                }
+                let ts_str = v.get("ts").and_then(|x| x.as_str()).unwrap_or("");
+                let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts_str) else {
+                    continue;
+                };
+                let ts_ms = dt.timestamp_millis();
+                if ts_ms >= cutoff_ms {
+                    continue;
+                }
+                let Some(data) = v.get("data") else { continue };
+                let Some(usage) = data.get("response").and_then(|r| r.get("usage")) else {
+                    continue;
+                };
+                if usage.is_null() {
+                    continue;
+                }
+                let input_tokens = usage.get("inputTokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                let output_tokens = usage.get("outputTokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                let cached_input_tokens = usage
+                    .get("cachedInputTokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                let total_tokens = usage
+                    .get("totalTokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(input_tokens + output_tokens);
+                let agent_key = data
+                    .get("agentKey")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("gp-mvp:ceo")
+                    .to_string();
+                let task_id = data.get("taskId").and_then(|x| x.as_str()).map(ToString::to_string);
+                let model = data
+                    .get("model")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                let project_id = ha_types::project_id_from_agent_key(&agent_key).to_string();
+                let (agent_category, work_role, task_pid) = task_id
+                    .as_deref()
+                    .and_then(|tid| task_map.get(tid))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let role = ConsoleAgentRole::from_agent_key(&agent_key);
+                        match role {
+                            ConsoleAgentRole::Ceo => ("ceo".into(), "interaction".into(), None),
+                            ConsoleAgentRole::Explicit => ("explicit".into(), "interaction".into(), None),
+                            ConsoleAgentRole::Implicit => ("implicit".into(), "orchestration".into(), None),
+                            ConsoleAgentRole::Memory => ("memory".into(), "memory".into(), None),
+                        }
+                    });
+                let provider_id = task_pid
+                    .as_deref()
+                    .map(ha_config::canonical_provider_id)
+                    .unwrap_or("rcc-responses")
+                    .to_string();
+
+                out.push(UsageLedgerRecord {
+                    ts: ts_str.to_string(),
+                    ts_ms,
+                    provider_id,
+                    key_id: "no-key".into(),
+                    model,
+                    project_id,
+                    agent_key,
+                    agent_category,
+                    work_role,
+                    task_id,
+                    ok: true,
+                    error_code: None,
+                    input_tokens,
+                    output_tokens,
+                    cached_input_tokens,
+                    total_tokens,
+                    latency_ms: 0,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn query_usage_stats(&self, q: &UsageStatsQuery) -> Value {
+        let (start_ms, end_ms, bucket_unit) =
+            parse_date_bounds(q.range.as_deref(), q.from.as_deref(), q.to.as_deref());
+
+        let mut records = Vec::<UsageLedgerRecord>::new();
+        let mut earliest_ledger_ms = i64::MAX;
+        if let Ok(raw) = std::fs::read_to_string(self.usage_ledger_path()) {
+            for line in raw.lines() {
+                if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
+                    if rec.ts_ms < earliest_ledger_ms {
+                        earliest_ledger_ms = rec.ts_ms;
+                    }
+                    records.push(rec);
+                }
+            }
+        }
+        // Backfill older historical usage from debug traces strictly prior to ledger start
+        if start_ms < earliest_ledger_ms {
+            let historical = self.load_historical_debug_records(earliest_ledger_ms);
+            records.extend(historical);
+        }
+
+        let mut project_names = BTreeMap::<String, String>::new();
+        project_names.insert("gp-mvp".into(), "全局 MVP 总控".into());
+        {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            for ws in &st.workspaces.workspaces {
+                for p in &ws.projects {
+                    project_names.insert(p.id.clone(), format!("{} / {}", ws.name, p.name));
+                }
+            }
+        }
+
+        let filter = StatsFilter {
+            start_ms,
+            end_ms,
+            bucket_unit,
+            provider_id: q.provider_id.clone().filter(|s| !s.trim().is_empty()),
+            model: q.model.clone().filter(|s| !s.trim().is_empty()),
+            project_id: q.project_id.clone().filter(|s| !s.trim().is_empty()),
+            agent_category: q.agent_category.clone().filter(|s| !s.trim().is_empty()),
+            work_role: q.work_role.clone().filter(|s| !s.trim().is_empty()),
+        };
+
+        let report = aggregate_usage_stats(&records, &filter, &project_names);
+        serde_json::to_value(report).unwrap_or_else(|_| serde_json::json!({ "ok": false }))
+    }
+}

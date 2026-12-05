@@ -175,6 +175,13 @@ pub async fn get_provider_quota(
     }
 }
 
+pub async fn get_usage_stats(
+    State(st): State<AppState>,
+    Query(q): Query<ha_runtime::stats::UsageStatsQuery>,
+) -> Json<Value> {
+    Json(st.runtime.query_usage_stats(&q))
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({

@@ -661,6 +661,69 @@ impl KernelRuntime {
         }))
     }
 
+    /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
+    pub async fn resolve_live_endpoint_with_meta_for_task(
+        &self,
+        snap: &TaskSnapshot,
+    ) -> Result<(ModelEndpointConfig, String, String), String> {
+        let ep = self.resolve_live_endpoint_for_task(snap).await?;
+        let role_key = snap.subagent_role.map(|r| match r {
+            SubagentRole::Planner => "planner",
+            SubagentRole::Reviewer => "reviewer",
+            SubagentRole::Worker => "worker",
+        });
+        let (provider_id, kind) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let role_cfg = role_key.and_then(|rk| st.subagent_defaults.get(rk));
+            let effective_pid = snap
+                .provider_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    role_cfg
+                        .and_then(|c| c.provider.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    st.default_provider_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(ha_config::canonical_provider_id)
+                .unwrap_or_else(|| {
+                    if ep.protocol == ProviderProtocol::Anthropic {
+                        "rcc-anthropic"
+                    } else if ep.protocol == ProviderProtocol::CodexResponses {
+                        "codex-oauth"
+                    } else {
+                        "rcc-responses"
+                    }
+                });
+            let k = st
+                .provider_pool
+                .get(effective_pid)
+                .map(|e| e.kind.clone())
+                .unwrap_or_else(|| {
+                    if ep.protocol == ProviderProtocol::CodexResponses {
+                        "codex-oauth".to_string()
+                    } else {
+                        "http".to_string()
+                    }
+                });
+            (effective_pid.to_string(), k)
+        };
+        let acct = ep.extra_headers.get("chatgpt-account-id").map(String::as_str);
+        let key_id = ha_operators::stats_op::redact_key_identifier(
+            &kind,
+            ep.api_key.as_deref(),
+            acct,
+        );
+        Ok((ep, provider_id, key_id))
+    }
+
     /// Single authoritative live endpoint resolver for any task turn.
     /// Reads live `provider_pool` + `subagent_defaults` + `default_provider_id`/`default_model_id`, and resolves Codex OAuth tokens on demand.
     pub async fn resolve_live_endpoint_for_task(

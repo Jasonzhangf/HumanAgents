@@ -1,0 +1,394 @@
+import { apiClient } from '../api/client.js';
+import { state } from '../state/store.js';
+import { esc } from '../operators/task-tree.js';
+
+const uiState = {
+  range: 'today', // 'today' | 'last_week' | 'custom'
+  from: new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10),
+  to: new Date().toISOString().slice(0, 10),
+  providerId: '',
+  model: '',
+  projectId: '',
+  agentCategory: '',
+  workRole: '',
+  activeDetailTab: 'provider-key-model', // 'provider-key-model' | 'project' | 'agent-role'
+};
+
+function fmtNum(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num)) return '0';
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
+  return num.toLocaleString('en-US');
+}
+
+function fmtExact(n) {
+  return Number(n || 0).toLocaleString('en-US');
+}
+
+function fmtPct(v) {
+  const num = Number(v || 0);
+  return `${Number.isFinite(num) ? num.toFixed(1) : '0.0'}%`;
+}
+
+function buildQueryParams() {
+  const params = { range: uiState.range };
+  if (uiState.range === 'custom') {
+    if (uiState.from) params.from = uiState.from;
+    if (uiState.to) params.to = uiState.to;
+  }
+  if (uiState.providerId) params.providerId = uiState.providerId;
+  if (uiState.model) params.model = uiState.model;
+  if (uiState.projectId) params.projectId = uiState.projectId;
+  if (uiState.agentCategory) params.agentCategory = uiState.agentCategory;
+  if (uiState.workRole) params.workRole = uiState.workRole;
+  return params;
+}
+
+function renderTimeChart(series, bucketUnit) {
+  if (!Array.isArray(series) || series.length === 0) {
+    return '<div class="muted" style="padding:24px 0;text-align:center;font-size:12px;">当前时间段内暂无 Token 消耗记录。</div>';
+  }
+  const maxTok = Math.max(1, ...series.map((p) => Number(p.totalTokens || 0)));
+  const bars = series.map((p) => {
+    const total = Number(p.totalTokens || 0);
+    const cached = Math.min(total, Number(p.cachedInputTokens || 0));
+    const output = Math.min(Math.max(0, total - cached), Number(p.outputTokens || 0));
+    const uncachedIn = Math.max(0, total - cached - output);
+    const totalPct = Math.max(2, Math.round((total / maxTok) * 100));
+    const cachedPct = total > 0 ? Math.round((cached / total) * 100) : 0;
+    const outPct = total > 0 ? Math.round((output / total) * 100) : 0;
+    const inPct = Math.max(0, 100 - cachedPct - outPct);
+    const tip = `${p.label}\n总 Token: ${fmtExact(total)}\n输入: ${fmtExact(p.inputTokens)} (缓存命中 ${fmtExact(p.cachedInputTokens)})\n输出: ${fmtExact(p.outputTokens)}\n调用: ${p.calls} 次 · 错误: ${p.errors} 次`;
+    const shortLabel = bucketUnit === 'hour' ? String(p.label || '').slice(-5) : String(p.label || '').slice(5);
+    return `
+      <div title="${esc(tip)}" style="flex:1;min-width:22px;display:flex;flex-direction:column;align-items:center;gap:4px;">
+        <div style="font-size:10px;color:#94a3b8;white-space:nowrap;">${total > 0 ? esc(fmtNum(total)) : ''}</div>
+        <div style="width:100%;max-width:34px;height:130px;display:flex;align-items:flex-end;background:rgba(255,255,255,0.03);border-radius:4px;overflow:hidden;">
+          <div style="width:100%;height:${totalPct}%;display:flex;flex-direction:column-reverse;border-radius:4px 4px 0 0;overflow:hidden;">
+            ${cachedPct > 0 ? `<div style="height:${cachedPct}%;background:#22c55e;" title="缓存命中 Token"></div>` : ''}
+            ${inPct > 0 ? `<div style="height:${inPct}%;background:#3b82f6;" title="非缓存输入 Token"></div>` : ''}
+            ${outPct > 0 ? `<div style="height:${outPct}%;background:#a855f7;" title="输出 Token"></div>` : ''}
+          </div>
+        </div>
+        <div style="font-size:10px;color:#94a3b8;white-space:nowrap;">${esc(shortLabel)}</div>
+        ${p.errors > 0 ? `<div style="font-size:9.5px;color:#f87171;">err:${p.errors}</div>` : '<div style="font-size:9.5px;opacity:0;">.</div>'}
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div style="display:flex;align-items:center;gap:14px;font-size:11px;margin-bottom:8px;flex-wrap:wrap;" class="muted">
+      <span><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#22c55e;margin-right:4px;"></span>缓存命中 Input</span>
+      <span><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#3b82f6;margin-right:4px;"></span>非缓存 Input</span>
+      <span><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#a855f7;margin-right:4px;"></span>Output</span>
+      <span>· 粒度：${bucketUnit === 'hour' ? '按小时' : '按天'}（悬停柱条查看精确数值）</span>
+    </div>
+    <div style="display:flex;align-items:flex-end;gap:6px;overflow-x:auto;padding:4px 2px 2px;">${bars}</div>
+  `;
+}
+
+function renderShareBars(rows, labelFn, palette) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return '<div class="muted" style="font-size:12px;padding:10px 0;">暂无数据</div>';
+  }
+  return `<div style="display:flex;flex-direction:column;gap:8px;">
+    ${rows.map((r, i) => {
+      const color = palette[i % palette.length];
+      const pct = Math.max(0, Math.min(100, Number(r.sharePercent || 0)));
+      return `
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;">
+            <span style="font-weight:600;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(labelFn(r))}</span>
+            <span style="flex-shrink:0;color:#cbd5e1;font-size:11.5px;">
+              ${esc(fmtNum(r.totalTokens))} tok · <strong>${esc(fmtPct(pct))}</strong>
+              <span class="muted"> · ${r.calls} 次 · 均值 ${esc(fmtNum(r.avgTokensPerCall))} · 缓存 ${esc(fmtPct(r.cacheHitRate))}${r.errorCalls > 0 ? ` · <span style="color:#f87171;">错误 ${r.errorCalls}</span>` : ''}</span>
+            </span>
+          </div>
+          <div style="width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+            <div style="width:${Math.max(pct > 0 ? 1 : 0, pct)}%;height:100%;background:${color};"></div>
+          </div>
+        </div>
+      `;
+    }).join('')}
+  </div>`;
+}
+
+function renderDetailTable(data) {
+  const thStyle = 'text-align:left;padding:7px 9px;font-size:11px;color:#94a3b8;border-bottom:1px solid rgba(255,255,255,0.1);white-space:nowrap;';
+  const tdStyle = 'padding:7px 9px;font-size:12px;border-bottom:1px solid rgba(255,255,255,0.06);white-space:nowrap;';
+  const numStyle = `${tdStyle}text-align:right;font-variant-numeric:tabular-nums;`;
+
+  if (uiState.activeDetailTab === 'provider-key-model') {
+    const rows = Array.isArray(data?.byProviderKeyModel) ? data.byProviderKeyModel : [];
+    if (rows.length === 0) return '<div class="muted" style="font-size:12px;padding:12px 0;">暂无 Provider / Key / Model 明细数据</div>';
+    return `<div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead><tr>
+          <th style="${thStyle}">Provider</th>
+          <th style="${thStyle}">Key / 账号指纹</th>
+          <th style="${thStyle}">Model</th>
+          <th style="${thStyle}text-align:right;">调用次数</th>
+          <th style="${thStyle}text-align:right;">总 Token</th>
+          <th style="${thStyle}text-align:right;">平均 Token</th>
+          <th style="${thStyle}text-align:right;">缓存命中率</th>
+          <th style="${thStyle}text-align:right;">错误次数</th>
+          <th style="${thStyle}text-align:right;">占比</th>
+        </tr></thead>
+        <tbody>
+          ${rows.map((r) => `<tr>
+            <td style="${tdStyle}"><code style="font-size:11px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.08);">${esc(r.providerId)}</code></td>
+            <td style="${tdStyle}"><span class="muted" style="font-size:11.5px;">${esc(r.keyId)}</span></td>
+            <td style="${tdStyle}"><strong>${esc(r.model)}</strong></td>
+            <td style="${numStyle}">${fmtExact(r.calls)}</td>
+            <td style="${numStyle}" title="输入 ${fmtExact(r.inputTokens)} / 输出 ${fmtExact(r.outputTokens)} / 缓存 ${fmtExact(r.cachedInputTokens)}">${fmtExact(r.totalTokens)}</td>
+            <td style="${numStyle}">${fmtExact(r.avgTokensPerCall)}</td>
+            <td style="${numStyle};color:#86efac;">${fmtPct(r.cacheHitRate)}</td>
+            <td style="${numStyle};color:${r.errorCalls > 0 ? '#f87171' : '#94a3b8'};">${r.errorCalls} (${fmtPct(r.errorRate)})</td>
+            <td style="${numStyle}">${fmtPct(r.sharePercent)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  if (uiState.activeDetailTab === 'project') {
+    const rows = Array.isArray(data?.byProject) ? data.byProject : [];
+    if (rows.length === 0) return '<div class="muted" style="font-size:12px;padding:12px 0;">暂无项目维度数据</div>';
+    return `<div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead><tr>
+          <th style="${thStyle}">项目名称</th>
+          <th style="${thStyle}text-align:right;">调用次数</th>
+          <th style="${thStyle}text-align:right;">输入 Token</th>
+          <th style="${thStyle}text-align:right;">输出 Token</th>
+          <th style="${thStyle}text-align:right;">总 Token</th>
+          <th style="${thStyle}text-align:right;">平均 Token</th>
+          <th style="${thStyle}text-align:right;">缓存命中率</th>
+          <th style="${thStyle}text-align:right;">错误次数</th>
+          <th style="${thStyle}text-align:right;">占比</th>
+        </tr></thead>
+        <tbody>
+          ${rows.map((r) => `<tr>
+            <td style="${tdStyle}"><strong>${esc(r.projectName)}</strong></td>
+            <td style="${numStyle}">${fmtExact(r.calls)}</td>
+            <td style="${numStyle}">${fmtExact(r.inputTokens)}</td>
+            <td style="${numStyle}">${fmtExact(r.outputTokens)}</td>
+            <td style="${numStyle}">${fmtExact(r.totalTokens)}</td>
+            <td style="${numStyle}">${fmtExact(r.avgTokensPerCall)}</td>
+            <td style="${numStyle};color:#86efac;">${fmtPct(r.cacheHitRate)}</td>
+            <td style="${numStyle};color:${r.errorCalls > 0 ? '#f87171' : '#94a3b8'};">${r.errorCalls}</td>
+            <td style="${numStyle}">${fmtPct(r.sharePercent)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  const rows = Array.isArray(data?.byProjectAgentRole) ? data.byProjectAgentRole : [];
+  if (rows.length === 0) return '<div class="muted" style="font-size:12px;padding:12px 0;">暂无项目 × Agent × 工作角色明细数据</div>';
+  return `<div style="overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;">
+      <thead><tr>
+        <th style="${thStyle}">项目</th>
+        <th style="${thStyle}">Agent 类型</th>
+        <th style="${thStyle}">工作角色</th>
+        <th style="${thStyle}text-align:right;">调用次数</th>
+        <th style="${thStyle}text-align:right;">总 Token</th>
+        <th style="${thStyle}text-align:right;">平均 Token</th>
+        <th style="${thStyle}text-align:right;">缓存命中率</th>
+        <th style="${thStyle}text-align:right;">错误次数</th>
+        <th style="${thStyle}text-align:right;">占比</th>
+      </tr></thead>
+      <tbody>
+        ${rows.map((r) => `<tr>
+          <td style="${tdStyle}"><strong>${esc(r.projectName)}</strong></td>
+          <td style="${tdStyle}"><span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;">${esc(r.agentCategoryLabel)}</span></td>
+          <td style="${tdStyle}"><span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#93c5fd;">${esc(r.workRoleLabel)}</span></td>
+          <td style="${numStyle}">${fmtExact(r.calls)}</td>
+          <td style="${numStyle}">${fmtExact(r.totalTokens)}</td>
+          <td style="${numStyle}">${fmtExact(r.avgTokensPerCall)}</td>
+          <td style="${numStyle};color:#86efac;">${fmtPct(r.cacheHitRate)}</td>
+          <td style="${numStyle};color:${r.errorCalls > 0 ? '#f87171' : '#94a3b8'};">${r.errorCalls}</td>
+          <td style="${numStyle}">${fmtPct(r.sharePercent)}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+export async function renderUsageStatsView(containerEl) {
+  if (!containerEl) return;
+  const alreadyMounted = Boolean(containerEl.querySelector('.usage-stats-root'));
+  if (!alreadyMounted) {
+    containerEl.innerHTML = '<div class="msg system">正在加载用量统计…</div>';
+  }
+  const data = await apiClient.getUsageStats(buildQueryParams()).catch((err) => ({ ok: false, error: err?.message || String(err) }));
+  if (state.viewMode !== 'usage-stats') return;
+
+  const s = data?.summary || {};
+  const providers = Array.isArray(data?.availableProviders) ? data.availableProviders : [];
+  const models = Array.isArray(data?.availableModels) ? data.availableModels : [];
+  const projects = Array.isArray(data?.availableProjects) ? data.availableProjects : [];
+
+  const cardStyle = 'padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.09);background:rgba(255,255,255,0.025);';
+  const kpiStyle = `${cardStyle}display:flex;flex-direction:column;gap:4px;`;
+
+  containerEl.innerHTML = `<div class="usage-stats-root" style="display:flex;flex-direction:column;gap:14px;padding:4px 2px 24px;">
+    <div style="${cardStyle}display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="subtle-btn ${uiState.range === 'today' ? 'active-approve' : ''}" data-stats-range="today" style="padding:5px 12px;font-size:12px;">今天</button>
+        <button type="button" class="subtle-btn ${uiState.range === 'last_week' ? 'active-approve' : ''}" data-stats-range="last_week" style="padding:5px 12px;font-size:12px;">上一周（7天）</button>
+        <button type="button" class="subtle-btn ${uiState.range === 'custom' ? 'active-approve' : ''}" data-stats-range="custom" style="padding:5px 12px;font-size:12px;">自定义日期</button>
+        ${uiState.range === 'custom' ? `
+          <input type="date" id="stats-from" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;" value="${esc(uiState.from)}" />
+          <span class="muted">至</span>
+          <input type="date" id="stats-to" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;" value="${esc(uiState.to)}" />
+        ` : ''}
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <select id="stats-filter-provider" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">全部 Provider</option>
+          ${providers.map((p) => `<option value="${esc(p)}" ${uiState.providerId === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+        </select>
+        <select id="stats-filter-model" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">全部 Model</option>
+          ${models.map((m) => `<option value="${esc(m)}" ${uiState.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+        </select>
+        <select id="stats-filter-project" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">全部项目</option>
+          ${projects.map(([pid, pname]) => `<option value="${esc(pid)}" ${uiState.projectId === pid ? 'selected' : ''}>${esc(pname)}</option>`).join('')}
+        </select>
+        <select id="stats-filter-agent" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">全部 Agent</option>
+          <option value="ceo" ${uiState.agentCategory === 'ceo' ? 'selected' : ''}>总控 CEO</option>
+          <option value="explicit" ${uiState.agentCategory === 'explicit' ? 'selected' : ''}>显式 Agent</option>
+          <option value="implicit" ${uiState.agentCategory === 'implicit' ? 'selected' : ''}>隐式编排 Agent</option>
+          <option value="subagent" ${uiState.agentCategory === 'subagent' ? 'selected' : ''}>子 Agent</option>
+          <option value="memory" ${uiState.agentCategory === 'memory' ? 'selected' : ''}>记忆 Agent</option>
+        </select>
+        <select id="stats-filter-role" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">全部工作角色</option>
+          <option value="planner" ${uiState.workRole === 'planner' ? 'selected' : ''}>Planner（规划）</option>
+          <option value="worker" ${uiState.workRole === 'worker' ? 'selected' : ''}>Worker（执行）</option>
+          <option value="reviewer" ${uiState.workRole === 'reviewer' ? 'selected' : ''}>Reviewer（审查）</option>
+          <option value="orchestration" ${uiState.workRole === 'orchestration' ? 'selected' : ''}>隐式编排</option>
+          <option value="interaction" ${uiState.workRole === 'interaction' ? 'selected' : ''}>显式对话 / 总控</option>
+          <option value="memory" ${uiState.workRole === 'memory' ? 'selected' : ''}>记忆整理</option>
+        </select>
+        <button type="button" class="send-btn" id="stats-refresh-btn" style="padding:5px 12px;font-size:12px;">刷新</button>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
+      <div style="${kpiStyle}">
+        <span class="muted" style="font-size:11.5px;">总消耗 Token</span>
+        <strong style="font-size:22px;color:#f8fafc;">${esc(fmtNum(s.totalTokens))}</strong>
+        <span class="muted" style="font-size:11px;">输入 ${esc(fmtNum(s.inputTokens))} · 输出 ${esc(fmtNum(s.outputTokens))}</span>
+      </div>
+      <div style="${kpiStyle}">
+        <span class="muted" style="font-size:11.5px;">总调用次数</span>
+        <strong style="font-size:22px;color:#93c5fd;">${esc(fmtExact(s.calls))}</strong>
+        <span class="muted" style="font-size:11px;">成功 ${esc(fmtExact(s.successCalls))} · 平均延迟 ${esc(s.avgLatencyMs || 0)}ms</span>
+      </div>
+      <div style="${kpiStyle}">
+        <span class="muted" style="font-size:11.5px;">平均每次调用 Token</span>
+        <strong style="font-size:22px;color:#c4b5fd;">${esc(fmtNum(s.avgTokensPerCall))}</strong>
+        <span class="muted" style="font-size:11px;">精确均值 ${esc(fmtExact(s.avgTokensPerCall))}</span>
+      </div>
+      <div style="${kpiStyle}">
+        <span class="muted" style="font-size:11.5px;">缓存命中率</span>
+        <strong style="font-size:22px;color:#4ade80;">${esc(fmtPct(s.cacheHitRate))}</strong>
+        <span class="muted" style="font-size:11px;">命中 ${esc(fmtNum(s.cachedInputTokens))} Token</span>
+      </div>
+      <div style="${kpiStyle}">
+        <span class="muted" style="font-size:11.5px;">错误次数 / 错误率</span>
+        <strong style="font-size:22px;color:${(s.errorCalls || 0) > 0 ? '#f87171' : '#86efac'};">${esc(fmtExact(s.errorCalls))}</strong>
+        <span class="muted" style="font-size:11px;">错误率 ${esc(fmtPct(s.errorRate))}</span>
+      </div>
+    </div>
+
+    <div style="${cardStyle}">
+      <div style="font-size:13px;font-weight:600;margin-bottom:6px;">按时间 Token 消耗趋势</div>
+      ${renderTimeChart(data?.timeSeries || [], data?.bucketUnit || 'hour')}
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">
+      <div style="${cardStyle}">
+        <div style="font-size:13px;font-weight:600;margin-bottom:10px;">各 Model 用量与占比</div>
+        ${renderShareBars(data?.byModel || [], (r) => r.model, ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#06b6d4'])}
+      </div>
+      <div style="${cardStyle}">
+        <div style="font-size:13px;font-weight:600;margin-bottom:10px;">按项目消耗与占比</div>
+        ${renderShareBars(data?.byProject || [], (r) => r.projectName, ['#22c55e', '#3b82f6', '#f59e0b', '#a855f7', '#06b6d4', '#f43f5e'])}
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">
+      <div style="${cardStyle}">
+        <div style="font-size:13px;font-weight:600;margin-bottom:10px;">按 Agent 类型分布（显式 / 隐式 / 子 Agent / 记忆）</div>
+        ${renderShareBars(data?.byAgentCategory || [], (r) => r.label, ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185'])}
+      </div>
+      <div style="${cardStyle}">
+        <div style="font-size:13px;font-weight:600;margin-bottom:10px;">按工作角色分布（Planner / Worker / Reviewer 等）</div>
+        ${renderShareBars(data?.byWorkRole || [], (r) => r.label, ['#60a5fa', '#c084fc', '#4ade80', '#facc15', '#f472b6', '#2dd4bf'])}
+      </div>
+    </div>
+
+    <div style="${cardStyle}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'provider-key-model' ? 'active-approve' : ''}" data-stats-detail-tab="provider-key-model" style="padding:4px 10px;font-size:12px;">Provider × Key × Model 明细</button>
+          <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'project' ? 'active-approve' : ''}" data-stats-detail-tab="project" style="padding:4px 10px;font-size:12px;">项目汇总表</button>
+          <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'agent-role' ? 'active-approve' : ''}" data-stats-detail-tab="agent-role" style="padding:4px 10px;font-size:12px;">项目 × Agent × 工作角色明细</button>
+        </div>
+      </div>
+      ${renderDetailTable(data)}
+    </div>
+  </div>`;
+
+  // Bind controls
+  containerEl.querySelectorAll('[data-stats-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.range = btn.getAttribute('data-stats-range') || 'today';
+      void renderUsageStatsView(containerEl);
+    });
+  });
+  containerEl.querySelectorAll('[data-stats-detail-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      uiState.activeDetailTab = btn.getAttribute('data-stats-detail-tab') || 'provider-key-model';
+      void renderUsageStatsView(containerEl);
+    });
+  });
+  containerEl.querySelector('#stats-from')?.addEventListener('change', (e) => {
+    uiState.from = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-to')?.addEventListener('change', (e) => {
+    uiState.to = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-filter-provider')?.addEventListener('change', (e) => {
+    uiState.providerId = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-filter-model')?.addEventListener('change', (e) => {
+    uiState.model = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-filter-project')?.addEventListener('change', (e) => {
+    uiState.projectId = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-filter-agent')?.addEventListener('change', (e) => {
+    uiState.agentCategory = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-filter-role')?.addEventListener('change', (e) => {
+    uiState.workRole = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-refresh-btn')?.addEventListener('click', () => {
+    void renderUsageStatsView(containerEl);
+  });
+}

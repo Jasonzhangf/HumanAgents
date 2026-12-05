@@ -130,6 +130,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const globalLiveCount = statusSnap.globalLiveCount;
   const globalBlockedCount = statusSnap.globalWaitingCount;
   const isDashSel = state.viewMode === 'global-dashboard';
+  const isStatsSel = state.viewMode === 'usage-stats';
   const isInboxSel = state.viewMode === 'approval-inbox';
   const inboxCard = `
     <div class="proj-node ${isInboxSel ? 'selected-proj' : ''} ${globalBlockedCount > 0 ? 'needs-attention' : ''}" style="margin-top:6px;">
@@ -144,6 +145,12 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       <button type="button" class="history-row ${isDashSel ? 'active' : ''}" data-open-global-dashboard="1">
         <span><strong>全局 Dashboard</strong></span>
         <span class="muted">${globalLiveCount > 0 && globalBlockedCount > 0 ? `运行 ${globalLiveCount} · 待审 ${globalBlockedCount}` : (globalLiveCount > 0 ? `运行 ${globalLiveCount}` : (globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '全项目总览'))}</span>
+      </button>
+    </div>
+    <div class="proj-node ${isStatsSel ? 'selected-proj' : ''}" style="margin-top:6px;">
+      <button type="button" class="history-row ${isStatsSel ? 'active' : ''}" data-open-usage-stats="1">
+        <span><strong>用量统计</strong></span>
+        <span class="muted">Token · 缓存 · 项目</span>
       </button>
     </div>
   `;

@@ -723,6 +723,15 @@ export function registerDomEvents(ctx) {
       renderView();
       return;
     }
+    if (e.target.closest('[data-open-usage-stats]')) {
+      state.viewMode = 'usage-stats';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
     const openMemBtn = e.target.closest('[data-open-memory-approvals]');
     if (openMemBtn) {
       const scope = openMemBtn.getAttribute('data-open-memory-approvals');

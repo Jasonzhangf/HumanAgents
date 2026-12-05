@@ -5,6 +5,7 @@ mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
 mod memory;
+pub mod stats;
 mod storage;
 mod task_archive;
 mod tickets;

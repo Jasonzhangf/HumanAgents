@@ -527,7 +527,7 @@ pub async fn discover_codex_oauth_models(
 
     let mut visible = Vec::new();
     let mut all = Vec::new();
-    let mut push_unique = |target: &mut Vec<String>, raw: &str| {
+    let push_unique = |target: &mut Vec<String>, raw: &str| {
         let t = raw.trim();
         if !t.is_empty() && !target.iter().any(|x| x == t) {
             target.push(t.to_string());
