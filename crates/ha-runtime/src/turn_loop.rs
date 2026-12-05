@@ -307,17 +307,15 @@ impl KernelRuntime {
                             .append(&self.store.journal_path(task_id), "provider.failover", fm);
                         Some(fb_meta)
                     } else {
-                        let mut fm = BTreeMap::new();
-                        fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
-                        fm.insert("error".into(), Value::String(err_msg.clone()));
-                        fm.insert("message".into(), Value::String(err_msg.clone()));
-                        let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
                         let fail_summary = format!("任务「{}」因 Provider 解析失败而终止：{err_msg}", snap.title);
-                        self.ensure_terminal_checkpoint_and_summary(
+                        self.escalate_terminal_task_failure(
                             task_id,
-                            "failed",
-                            Some(&fail_summary),
-                            "Provider 解析失败收口",
+                            &snap,
+                            &holder,
+                            snap.provider_id.as_deref().unwrap_or("default"),
+                            "",
+                            "provider.resolve_failed",
+                            &fail_summary,
                             &[],
                         );
                         None
@@ -732,6 +730,33 @@ impl KernelRuntime {
 
                         if tool_calls.is_empty() && text.trim().is_empty() {
                             const MAX_EMPTY_RETRIES: u8 = 5;
+                            // If primary provider repeatedly returns empty responses (>=2), immediately fail over
+                            // to the backup provider instead of wasting retries on a broken primary.
+                            if empty_nudge_count >= 2 && !used_failover {
+                                if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                                    .resolve_fallback_endpoint_with_meta_for_task(
+                                        &snap,
+                                        &resolved_provider_id,
+                                    )
+                                    .await
+                                {
+                                    used_failover = true;
+                                    empty_nudge_count = 0;
+                                    let mut fm = BTreeMap::new();
+                                    fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                    fm.insert("error".into(), Value::String("consecutive_empty_responses".into()));
+                                    let _ = self
+                                        .store
+                                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                    endpoint = fb_ep;
+                                    resolved_provider_id = fb_pid;
+                                    resolved_key_id = fb_key;
+                                    continue;
+                                }
+                            }
                             if empty_nudge_count < MAX_EMPTY_RETRIES {
                                 empty_nudge_count += 1;
                                 let delay_secs = match empty_nudge_count {
@@ -778,57 +803,16 @@ impl KernelRuntime {
                                 MAX_EMPTY_RETRIES,
                                 turn_tool_trace.len()
                             );
-                            let mut em = BTreeMap::new();
-                            em.insert("code".into(), Value::String("UPSTREAM_EMPTY_RESPONSE".into()));
-                            em.insert("message".into(), Value::String(empty_err.clone()));
-                            let _ = self.store.append(&self.store.journal_path(task_id), "task.error", em);
-                            if let Ok(failed_ckpt) = commit_checkpoint(
-                                &self.store,
+                            self.escalate_terminal_task_failure(
                                 task_id,
-                                CommitCheckpointInput {
-                                    outcome: "failed".into(),
-                                    summary: empty_err.clone(),
-                                    turn_count: snap.turn_count + 1,
-                                    compressed: Some(CompressedCheckpoint {
-                                        summary: empty_err.clone(),
-                                        purpose: Some(snap.title.clone()),
-                                        process: Some(format!("执行 {} 次工具调用后上游连续 {} 次空响应", turn_tool_trace.len(), MAX_EMPTY_RETRIES)),
-                                        result: Some(empty_err.clone()),
-                                        key_facts: Vec::new(),
-                                        artifacts: Vec::new(),
-                                        file_changes: turn_file_changes.clone(),
-                                    }),
-                                    recovery_state: None,
-                                },
-                            ) {
-                                self.record_error_checkpoint_slot(
-                                    &holder,
-                                    task_id,
-                                    &failed_ckpt.checkpoint_id,
-                                    &failed_ckpt.title,
-                                );
-                            }
-                            let has_distinct_creator = snap
-                                .creator_id
-                                .as_deref()
-                                .map(|c| !c.trim().is_empty() && c != holder)
-                                .unwrap_or(false);
-                            if has_distinct_creator {
-                                let _ = self.return_ownership_to_creator(task_id, &snap, &holder, "failed", &empty_err);
-                            } else {
-                                let _ = self.escalate_task_blocked_with_options(
-                                    task_id,
-                                    ha_types::ApprovalKind::Feedback,
-                                    &empty_err,
-                                    &[
-                                        "重试继续执行".to_string(),
-                                        "切换模型后继续执行".to_string(),
-                                        "终止并关闭该任务".to_string(),
-                                    ],
-                                    &holder,
-                                );
-                            }
-                            self.append_chat("system", &empty_err, Some(&holder), Some(task_id), &[]);
+                                &snap,
+                                &holder,
+                                &resolved_provider_id,
+                                &endpoint.model,
+                                "UPSTREAM_EMPTY_RESPONSE",
+                                &empty_err,
+                                &turn_file_changes,
+                            );
                             break;
                         }
                         if !tool_calls.is_empty() && !pending_nudge_texts.is_empty() {
@@ -1325,23 +1309,10 @@ impl KernelRuntime {
                                 continue;
                             }
                         }
-                        let provider_label = snap
-                            .provider_id
-                            .as_deref()
-                            .unwrap_or(&endpoint.base_url);
                         let err_summary = format!(
                             "Provider 执行失败（provider={} model={} code={}）：{}",
-                            provider_label, endpoint.model, err.code, err.message
+                            resolved_provider_id, endpoint.model, err.code, err.message
                         );
-                        let mut m = BTreeMap::new();
-                        m.insert("code".into(), Value::String(err.code.clone()));
-                        m.insert("message".into(), Value::String(err.message.clone()));
-                        m.insert("providerId".into(), Value::String(provider_label.to_string()));
-                        m.insert("model".into(), Value::String(endpoint.model.clone()));
-                        m.insert("retryable".into(), Value::Bool(err.retryable));
-                        let _ = self
-                            .store
-                            .append(&self.store.journal_path(task_id), "task.error", m);
                         let now_utc = chrono::Utc::now();
                         self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
                             ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -1362,68 +1333,16 @@ impl KernelRuntime {
                             total_tokens: 0,
                             latency_ms: call_latency_ms,
                         });
-                        if let Ok(failed_ckpt) = commit_checkpoint(
-                            &self.store,
-                            task_id,
-                            CommitCheckpointInput {
-                                outcome: "failed".into(),
-                                summary: err_summary.clone(),
-                                turn_count: snap.turn_count + 1,
-                                compressed: Some(CompressedCheckpoint {
-                                    summary: err_summary.clone(),
-                                    purpose: Some(snap.title.clone()),
-                                    process: Some("模型调用遇到不可恢复错误或退避重试已耗尽".into()),
-                                    result: Some(err_summary.clone()),
-                                    key_facts: Vec::new(),
-                                    artifacts: Vec::new(),
-                                    file_changes: turn_file_changes.clone(),
-                                }),
-                                recovery_state: None,
-                            },
-                        ) {
-                            self.record_error_checkpoint_slot(
-                                &holder,
-                                task_id,
-                                &failed_ckpt.checkpoint_id,
-                                &failed_ckpt.title,
-                            );
-                        }
-                        // Automatic Provider Failure Escalation to Issuer:
-                        // Once backoff retries are exhausted, notify & wake the parent/issuer so it
-                        // can verify provider reachability, close the dead subagent, and re-dispatch
-                        // on an alternative healthy providerId.
-                        if let Some(ref parent_tid) = snap.parent_task_id {
-                            let escalate_msg = format!(
-                                "[Provider 失败自动上报 · 子任务 {task_id}]\n{err_summary}\n\n退避重试已耗尽。请先检查当前 provider（{}）是否可通信；若确认不可用，请关闭该失败子任务（task.close）并改派其他可用 provider（task.create 指定 providerId）继续推进。",
-                                provider_label
-                            );
-                            let mut pinp = BTreeMap::new();
-                            pinp.insert("text".into(), Value::String(escalate_msg));
-                            let _ = self
-                                .store
-                                .append(&self.store.journal_path(parent_tid), "task.input", pinp);
-                            if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
-                                self.state
-                                    .write()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .tasks
-                                    .insert(parent_tid.clone(), rebuilt_p);
-                            }
-                            let _ = self.enqueue(parent_tid);
-                        }
-                        let _ = self.return_ownership_to_creator(
+                        self.escalate_terminal_task_failure(
                             task_id,
                             &snap,
                             &holder,
-                            "failed",
+                            &resolved_provider_id,
+                            &endpoint.model,
+                            &err.code,
                             &err_summary,
+                            &turn_file_changes,
                         );
-                        self.append_chat("system", &err_summary, Some(&holder), Some(task_id), &[]);
-                        if let Some(creator) = snap.creator_id.as_deref() {
-                            if creator != holder {
-                                self.append_chat("system", &err_summary, Some(creator), Some(task_id), &[]);
-                            }
-                        }
                         break;
                     }
                 }
@@ -1461,6 +1380,105 @@ impl KernelRuntime {
             st.abort_txs.remove(task_id);
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+    }
+
+    /// Unified closed-loop terminal failure escalation operator.
+    /// Guarantees that ANY unrecovered error (provider resolution failure, exhausted retries after failover,
+    /// consecutive empty responses, or unexpected error) ALWAYS closes cleanly without ever silently dropping
+    /// ownership or masquerading as a human permission approval:
+    /// 1. Persists `task.error` + failed checkpoint (never creates a fake human approval).
+    /// 2. Wakes parent task (`parent_task_id`) with explicit 3-tier recovery instructions (backup provider -> role fallback -> self-execute).
+    /// 3. Returns execution ownership to creator (`return_ownership_to_creator(..., "failed", ...)`).
+    /// 4. Notifies `holder` and `creator_id` (and sends `comm` when top-level Implicit fails back to Explicit/CEO).
+    fn escalate_terminal_task_failure(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &ha_types::TaskSnapshot,
+        holder: &str,
+        provider_label: &str,
+        model: &str,
+        code: &str,
+        err_summary: &str,
+        turn_file_changes: &[FileChangeRecord],
+    ) {
+        let mut m = BTreeMap::new();
+        m.insert("code".into(), Value::String(code.to_string()));
+        m.insert("message".into(), Value::String(err_summary.to_string()));
+        m.insert("providerId".into(), Value::String(provider_label.to_string()));
+        m.insert("model".into(), Value::String(model.to_string()));
+        m.insert("retryable".into(), Value::Bool(false));
+        let _ = self
+            .store
+            .append(&self.store.journal_path(task_id), "task.error", m);
+
+        if let Ok(failed_ckpt) = commit_checkpoint(
+            &self.store,
+            task_id,
+            CommitCheckpointInput {
+                outcome: "failed".into(),
+                summary: err_summary.to_string(),
+                turn_count: snap.turn_count + 1,
+                compressed: Some(CompressedCheckpoint {
+                    summary: err_summary.to_string(),
+                    purpose: Some(snap.title.clone()),
+                    process: Some("主/备 Provider 均失败，已按闭合错误链终止并上报派发方".into()),
+                    result: Some(err_summary.to_string()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: turn_file_changes.to_vec(),
+                }),
+                recovery_state: None,
+            },
+        ) {
+            self.record_error_checkpoint_slot(
+                holder,
+                task_id,
+                &failed_ckpt.checkpoint_id,
+                &failed_ckpt.title,
+            );
+        }
+
+        if let Some(ref parent_tid) = snap.parent_task_id {
+            let role_hint = match snap.subagent_role {
+                Some(ha_types::SubagentRole::Planner) => "Planner",
+                Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
+                Some(ha_types::SubagentRole::Worker) => "Worker",
+                None => "子任务",
+            };
+            let escalate_msg = format!(
+                "[Provider 失败闭合上报 · {role_hint} 子任务 {task_id}]\n{err_summary}\n\n\
+                 主/备 Provider 均未能完成该请求（严禁将此错误作为人类审批上报）。请立即按三级兜底处理：\n\
+                 1) 关闭该失败子任务（task.close）；\n\
+                 2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
+                 3) 若子角色均不可用，由你直接接管完成，或将具体失败原因汇总上报给 Explicit/CEO。"
+            );
+            let mut pinp = BTreeMap::new();
+            pinp.insert("text".into(), Value::String(escalate_msg));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(parent_tid), "task.input", pinp);
+            if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
+                self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
+            }
+            let _ = self.enqueue(parent_tid);
+        } else if let Some(creator) = snap.creator_id.as_deref() {
+            if creator != holder && creator != "user" {
+                let _ = self.send_agent_comm(
+                    holder,
+                    creator,
+                    &format!("任务执行失败上报：{}", snap.title),
+                    &format!("{err_summary}\n\n主/备 Provider 均失败，已交回派发方处理（无需人类审批）。"),
+                );
+            }
+        }
+
+        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", err_summary);
+        self.append_chat("system", err_summary, Some(holder), Some(task_id), &[]);
+        if let Some(creator) = snap.creator_id.as_deref() {
+            if creator != holder {
+                self.append_chat("system", err_summary, Some(creator), Some(task_id), &[]);
+            }
+        }
     }
 
     /// Generates a strictly sequential, hierarchical, monotonically increasing request ID
