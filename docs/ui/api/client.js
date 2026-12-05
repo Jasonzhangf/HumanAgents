@@ -93,6 +93,7 @@ export const apiClient = {
   getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
   resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ items, actor }),
   }),
   getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),

@@ -673,15 +673,30 @@ export function registerDomEvents(ctx) {
             });
           }
         }
+        const origLabel = inboxSubmitBtn.textContent;
         inboxSubmitBtn.disabled = true;
         inboxSubmitBtn.textContent = '提交中...';
-        await apiClient.resolveApprovalInbox(payload, 'human');
-        for (const item of (tk.items || [])) {
-          state.inboxDrafts?.delete(item.taskId);
-        }
-        await refreshAll();
-        if (state.viewMode === 'approval-inbox') {
-          await renderApprovalInboxView(projectOverviewEl, true);
+        try {
+          const res = await apiClient.resolveApprovalInbox(payload, 'human');
+          if (res && res.ok === false) {
+            const firstErr = (res.results || []).find((r) => !r.ok)?.error || '部分审批项提交失败';
+            window.alert(`提交审批失败：${firstErr}`);
+          } else {
+            for (const item of (tk.items || [])) {
+              state.inboxDrafts?.delete(item.taskId);
+            }
+          }
+          await refreshAll();
+          if (state.viewMode === 'approval-inbox') {
+            await renderApprovalInboxView(projectOverviewEl, true);
+          }
+        } catch (err) {
+          window.alert(`提交审批失败：${err?.message || err}`);
+        } finally {
+          if (document.body.contains(inboxSubmitBtn)) {
+            inboxSubmitBtn.disabled = false;
+            inboxSubmitBtn.textContent = origLabel;
+          }
         }
       }
       return;
