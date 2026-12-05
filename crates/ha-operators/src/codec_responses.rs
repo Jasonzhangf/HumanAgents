@@ -16,6 +16,33 @@ fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
     }
 }
 
+/// Encodes dotted/non-conforming internal tool names (e.g. `file.read`, `code.search`) into
+/// OpenAI Codex Responses API-compliant names matching `^[a-zA-Z0-9_-]+$` (`file__read`).
+fn encode_codex_tool_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else if ch == '.' {
+            out.push_str("__");
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "tool".to_string()
+    } else {
+        out
+    }
+}
+
+fn decode_codex_tool_name(wire: &str, wire_to_internal: &BTreeMap<String, String>) -> String {
+    if let Some(orig) = wire_to_internal.get(wire) {
+        return orig.clone();
+    }
+    wire.replace("__", ".")
+}
+
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub async fn responses_codec_op(
     client: &Client,
@@ -23,6 +50,17 @@ pub async fn responses_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
+    let mut wire_to_internal = BTreeMap::<String, String>::new();
+    if is_codex {
+        for t in &req.tools {
+            wire_to_internal.insert(encode_codex_tool_name(&t.name), t.name.clone());
+        }
+        for m in &req.messages {
+            for c in &m.tool_calls {
+                wire_to_internal.insert(encode_codex_tool_name(&c.name), c.name.clone());
+            }
+        }
+    }
     let url = if is_codex {
         crate::codex_oauth_op::resolve_codex_responses_url(&req.endpoint.base_url)
     } else {
@@ -51,10 +89,15 @@ pub async fn responses_codec_op(
                 }
                 for c in &m.tool_calls {
                     let args_str = serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
+                    let wire_name = if is_codex {
+                        encode_codex_tool_name(&c.name)
+                    } else {
+                        c.name.clone()
+                    };
                     input.push(json!({
                         "type": "function_call",
                         "call_id": c.call_id,
-                        "name": c.name,
+                        "name": wire_name,
                         "arguments": args_str,
                     }));
                 }
@@ -113,9 +156,14 @@ pub async fn responses_codec_op(
             .tools
             .iter()
             .map(|t| {
+                let wire_name = if is_codex {
+                    encode_codex_tool_name(&t.name)
+                } else {
+                    t.name.clone()
+                };
                 json!({
                     "type": "function",
-                    "name": t.name,
+                    "name": wire_name,
                     "description": t.description,
                     "parameters": t.parameters,
                 })
@@ -215,9 +263,14 @@ pub async fn responses_codec_op(
                             item.get("name").and_then(|v| v.as_str()),
                         ) {
                             let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
+                            let decoded_name = if is_codex {
+                                decode_codex_tool_name(name, &wire_to_internal)
+                            } else {
+                                name.to_string()
+                            };
                             let call = ToolCall {
                                 call_id: call_id.to_string(),
-                                name: name.to_string(),
+                                name: decoded_name,
                                 arguments: safe_json_args(args_raw),
                             };
                             tool_calls.push(call.clone());
@@ -238,7 +291,9 @@ pub async fn responses_codec_op(
     }
 
     let mut full_text = String::new();
-    let mut pending_args: BTreeMap<String, (String, String)> = BTreeMap::new();
+    // Maps either `item_id` (official OpenAI/Codex Responses SSE key) or `call_id` -> (call_id, raw_name, args_buf).
+    let mut pending_args: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let mut emitted_call_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut usage: Option<ModelUsage> = None;
     let mut buf = String::new();
@@ -269,47 +324,134 @@ pub async fn responses_codec_op(
                 Some("response.output_item.added") => {
                     if let Some(item) = evt.get("item") {
                         if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
-                            if let (Some(cid), Some(name)) = (
-                                item.get("call_id").and_then(|v| v.as_str()),
-                                item.get("name").and_then(|v| v.as_str()),
-                            ) {
-                                pending_args.insert(cid.to_string(), (name.to_string(), String::new()));
+                            let call_id = item
+                                .get("call_id")
+                                .or_else(|| item.get("id"))
+                                .and_then(|v| v.as_str());
+                            let item_id = item.get("id").and_then(|v| v.as_str());
+                            let name = item.get("name").and_then(|v| v.as_str());
+                            if let (Some(cid), Some(name)) = (call_id, name) {
+                                let initial_args = item
+                                    .get("arguments")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                pending_args.insert(
+                                    cid.to_string(),
+                                    (cid.to_string(), name.to_string(), initial_args.clone()),
+                                );
+                                if let Some(iid) = item_id {
+                                    if iid != cid {
+                                        pending_args.insert(
+                                            iid.to_string(),
+                                            (cid.to_string(), name.to_string(), initial_args),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 Some("response.function_call_arguments.delta") => {
-                    if let (Some(cid), Some(delta)) = (
-                        evt.get("call_id").and_then(|v| v.as_str()),
-                        evt.get("delta").and_then(|v| v.as_str()),
-                    ) {
-                        if let Some(entry) = pending_args.get_mut(cid) {
-                            entry.1.push_str(delta);
+                    let key = evt
+                        .get("item_id")
+                        .or_else(|| evt.get("call_id"))
+                        .and_then(|v| v.as_str());
+                    if let (Some(k), Some(delta)) = (key, evt.get("delta").and_then(|v| v.as_str())) {
+                        if let Some(entry) = pending_args.get_mut(k) {
+                            entry.2.push_str(delta);
                         }
                     }
                 }
                 Some("response.function_call_arguments.done") => {
-                    if let Some(cid) = evt.get("call_id").and_then(|v| v.as_str()) {
-                        let entry = pending_args.remove(cid);
-                        let name = evt
-                            .get("name")
+                    let key = evt
+                        .get("item_id")
+                        .or_else(|| evt.get("call_id"))
+                        .and_then(|v| v.as_str());
+                    if let Some(k) = key {
+                        let entry = pending_args.remove(k);
+                        let call_id = evt
+                            .get("call_id")
                             .and_then(|v| v.as_str())
                             .map(ToString::to_string)
                             .or_else(|| entry.as_ref().map(|e| e.0.clone()))
-                            .unwrap_or_else(|| "unknown".to_string());
-                        let args_raw = evt
-                            .get("arguments")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                            .or_else(|| entry.map(|e| e.1))
-                            .unwrap_or_else(|| "{}".to_string());
-                        let call = ToolCall {
-                            call_id: cid.to_string(),
-                            name,
-                            arguments: safe_json_args(&args_raw),
-                        };
-                        tool_calls.push(call.clone());
-                        on_event(ModelEvent::ToolCall { call });
+                            .unwrap_or_else(|| k.to_string());
+                        if emitted_call_ids.insert(call_id.clone()) {
+                            let raw_name = evt
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                                .or_else(|| entry.as_ref().map(|e| e.1.clone()))
+                                .unwrap_or_else(|| "unknown".to_string());
+                            let name = if is_codex {
+                                decode_codex_tool_name(&raw_name, &wire_to_internal)
+                            } else {
+                                raw_name
+                            };
+                            let args_raw = evt
+                                .get("arguments")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                                .or_else(|| entry.map(|e| e.2))
+                                .unwrap_or_else(|| "{}".to_string());
+                            let call = ToolCall {
+                                call_id,
+                                name,
+                                arguments: safe_json_args(&args_raw),
+                            };
+                            tool_calls.push(call.clone());
+                            on_event(ModelEvent::ToolCall { call });
+                        }
+                    }
+                }
+                Some("response.output_item.done") => {
+                    if let Some(item) = evt.get("item") {
+                        match item.get("type").and_then(|v| v.as_str()) {
+                            Some("function_call") => {
+                                let call_id = item
+                                    .get("call_id")
+                                    .or_else(|| item.get("id"))
+                                    .and_then(|v| v.as_str())
+                                    .map(ToString::to_string);
+                                if let Some(cid) = call_id {
+                                    if emitted_call_ids.insert(cid.clone()) {
+                                        let raw_name = item
+                                            .get("name")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("unknown");
+                                        let name = if is_codex {
+                                            decode_codex_tool_name(raw_name, &wire_to_internal)
+                                        } else {
+                                            raw_name.to_string()
+                                        };
+                                        let args_raw = item
+                                            .get("arguments")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("{}");
+                                        let call = ToolCall {
+                                            call_id: cid,
+                                            name,
+                                            arguments: safe_json_args(args_raw),
+                                        };
+                                        tool_calls.push(call.clone());
+                                        on_event(ModelEvent::ToolCall { call });
+                                    }
+                                }
+                            }
+                            Some("message") if full_text.is_empty() => {
+                                if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
+                                    for p in parts {
+                                        if p.get("type").and_then(|v| v.as_str()) == Some("output_text") {
+                                            if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                                full_text.push_str(t);
+                                                on_event(ModelEvent::TextDelta { delta: t.to_string() });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Some("response.completed") | Some("response.done") => {

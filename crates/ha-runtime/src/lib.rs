@@ -1,3 +1,4 @@
+mod agy_backend;
 mod checkpoint_mgmt;
 mod cluster;
 pub mod codex_oauth;
@@ -698,7 +699,13 @@ impl KernelRuntime {
                 .or_else(|| effective.creator_id.clone())
                 .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
         }
+        // Never synthesize a fake human permission approval for a provider/runtime error (`effective.error.is_some()`).
+        // Provider errors must stay errors (triggering failover or reporting back to the parent/issuer), not masquerade as approvals.
+        let is_provider_error_without_approval = effective.error.is_some()
+            && effective.waiting_question.is_none()
+            && effective.pending_ask.is_none();
         if effective.pending_approval.is_none()
+            && !is_provider_error_without_approval
             && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
         {
             let kind = if effective.status == TaskStatus::Blocked {
@@ -3183,6 +3190,41 @@ impl KernelRuntime {
         })
     }
 
+    /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)
+    /// to invoke HumanAgent's built-in orchestration and context tools (`task.create`,
+    /// `ticket.create`, `scope.status`, `checkpoint.read`, `board.read`, `ask.agent`, etc.).
+    pub async fn invoke_kernel_tool_http(
+        self: &Arc<Self>,
+        task_id: &str,
+        tool_name: &str,
+        arguments: BTreeMap<String, Value>,
+    ) -> Result<ha_types::ToolResult, KernelError> {
+        let snap = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let holder = snap
+            .current_owner
+            .clone()
+            .or_else(|| snap.agent_key.clone())
+            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+        let call = ha_types::ToolCall {
+            call_id: format!("http-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            name: tool_name.trim().to_string(),
+            arguments,
+        };
+        match self.handle_kernel_tool(task_id, &snap, &holder, &call, &[]).await {
+            Some(res) => Ok(res),
+            None => Err(KernelError::Invalid(format!(
+                "不支持通过 kernel-tool 桥接调用工具：{tool_name}"
+            ))),
+        }
+    }
+
     pub fn get_provider_pool_config(&self) -> Value {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         let pool: Vec<Value> = st
@@ -3294,6 +3336,8 @@ impl KernelRuntime {
             for (role, cfg) in subagent_defaults {
                 if cfg.provider.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.model.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    && cfg.fallback_provider.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    && cfg.fallback_model.as_deref().map(str::trim).unwrap_or("").is_empty()
                 {
                     st.subagent_defaults.remove(&role);
                 } else {
@@ -4272,6 +4316,134 @@ mod tests {
             e.data.get("taskId").and_then(|v| v.as_str()) == Some(tid2.as_str())
                 && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
         }));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn framework_enforces_plan_worker_reviewer_contract_and_role_failover() {
+        let dir = std::env::temp_dir().join(format!("ha-rt-contract-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let mk_args = |val: Value| -> BTreeMap<String, Value> {
+            val.as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default()
+        };
+
+        // 1) Parent Implicit task dispatches a read-only audit mistakenly labeled `worker` ->
+        //    framework MUST force `Reviewer` role.
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "主编排任务".into(),
+                    directive: "完成功能修改".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let pid = parent.snapshot.task_id.clone();
+
+        let rev_res = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-classify".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "P1a 只读复核：验证算子边界",
+                        "directive": "独立复核代码改动",
+                        "subagentRole": "worker",
+                        "writeScope": [],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev_res.ok, "got: {}", rev_res.output);
+        let rev_json: Value = serde_json::from_str(&rev_res.output).unwrap();
+        let rev_tid = rev_json["taskId"].as_str().unwrap().to_string();
+        assert_eq!(
+            rt.get_task(&rev_tid).unwrap().snapshot.subagent_role,
+            Some(ha_types::SubagentRole::Reviewer),
+            "read-only review task must be framework-forced to Reviewer"
+        );
+
+        // 2) Dispatch a write-scoped worker -> `turn.end(succeeded)` MUST be rejected until Reviewer completes!
+        let w_res = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-write-worker".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "实现核心算子",
+                        "directive": "修改 src/lib.rs",
+                        "subagentRole": "worker",
+                        "writeScope": ["src/lib.rs"],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(w_res.ok);
+
+        let blocked_end = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-early-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "试图跳过 reviewer 直接结束",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!blocked_end.ok, "turn.end without completed reviewer must be rejected");
+        assert!(blocked_end.output.contains("reviewer"));
+
+        // 3) Complete the reviewer -> `turn.end(succeeded)` now succeeds!
+        let _ = rt.close_task_by_actor(&rev_tid, "gp-mvp:implicit", Some("独立复核通过"));
+        let allowed_end = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-valid-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "已完成编码与独立审查",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(allowed_end.ok, "turn.end after completed reviewer must succeed: {}", allowed_end.output);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

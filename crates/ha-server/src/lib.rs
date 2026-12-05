@@ -134,6 +134,7 @@ pub fn build_router_with_options(
         .route("/api/tasks/{id}", get(routes::api::get_task))
         .route("/api/tasks/{id}/remove", post(routes::api::post_task_remove))
         .route("/api/tasks/{id}/close", post(routes::api::post_task_close))
+        .route("/api/tasks/{id}/kernel-tool", post(routes::api::post_task_kernel_tool))
         .route("/api/tasks/{id}/detail/{detail_id}", get(routes::api::get_task_detail))
         .route("/api/tasks/{id}/archive", post(routes::api::post_task_archive))
         .route("/api/tasks/{id}/unarchive", post(routes::api::post_task_unarchive))

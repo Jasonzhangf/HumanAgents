@@ -1015,6 +1015,14 @@ impl KernelRuntime {
             .into_iter()
             .filter(|t| !t.snapshot.archived)
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            // Provider/runtime errors without an explicit approval or question are errors,
+            // NEVER human approvals (they trigger failover or escalate as errors to parent/issuer).
+            .filter(|t| {
+                !(t.snapshot.error.is_some()
+                    && t.snapshot.pending_approval.is_none()
+                    && t.snapshot.waiting_question.is_none()
+                    && t.snapshot.pending_ask.is_none())
+            })
             // Only surface approvals that genuinely require human approval (`requires_human != false`).
             // Internal Implicit -> Explicit/CEO triage requests stay with Explicit/CEO and do NOT
             // disturb the human Approval Inbox.
@@ -1142,10 +1150,34 @@ impl KernelRuntime {
                 .as_ref()
                 .map(|pa| pa.options.iter().map(|o| o.label.clone()).collect())
                 .unwrap_or_default();
+            let kind_str = ap
+                .map(|a| match a.kind {
+                    ApprovalKind::Permission => "permission",
+                    ApprovalKind::Feedback => "feedback",
+                })
+                .unwrap_or("feedback");
+            let kind_label = if kind_str == "permission" {
+                "权限审批"
+            } else if !options.is_empty() {
+                "方案裁决（多选）"
+            } else {
+                "信息补充 / 确认"
+            };
+            let role_label = match s.subagent_role {
+                Some(ha_types::SubagentRole::Planner) => Some("Planner（规划）"),
+                Some(ha_types::SubagentRole::Worker) => Some("Worker（执行）"),
+                Some(ha_types::SubagentRole::Reviewer) => Some("Reviewer（审查）"),
+                None => None,
+            };
+            let directive_summary: String = s.directive.trim().chars().take(240).collect();
             let item_val = json!({
                 "taskId": s.task_id,
                 "approvalId": ap.map(|a| a.approval_id.clone()).unwrap_or_else(|| format!("ask-{}", s.task_id)),
                 "kind": ap.map(|a| json!(a.kind)).unwrap_or_else(|| json!("feedback")),
+                "kindLabel": kind_label,
+                "subagentRoleLabel": role_label,
+                "directiveSummary": directive_summary,
+                "workspaceCwd": s.workspace_cwd,
                 "status": s.status,
                 "title": s.title,
                 "reason": reason,

@@ -74,6 +74,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     models: [],
     headers: [],
     effort: kind === 'agy' ? 'medium' : '',
+    promptMode: kind === 'agy' ? 'humanagent' : '',
   });
 
   const headersArrayToMap = (arr) => {
@@ -192,12 +193,22 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const enabledPool = pool.filter((p) => p.enabled !== false);
 
     if (!routingDraft) {
+      const mkSlot = (k) => ({
+        provider: subDefaults[k]?.provider || '',
+        model: subDefaults[k]?.model || '',
+        fallbackProvider: subDefaults[k]?.fallbackProvider || '',
+        fallbackModel: subDefaults[k]?.fallbackModel || '',
+        failoverStrategy: subDefaults[k]?.failoverStrategy || 'on_failure',
+      });
       routingDraft = {
         defaultProvider,
         defaultModel,
-        worker: { provider: subDefaults.worker?.provider || '', model: subDefaults.worker?.model || '' },
-        planner: { provider: subDefaults.planner?.provider || '', model: subDefaults.planner?.model || '' },
-        reviewer: { provider: subDefaults.reviewer?.provider || '', model: subDefaults.reviewer?.model || '' },
+        ceo: mkSlot('ceo'),
+        explicit: mkSlot('explicit'),
+        implicit: mkSlot('implicit'),
+        worker: mkSlot('worker'),
+        planner: mkSlot('planner'),
+        reviewer: mkSlot('reviewer'),
       };
     }
 
@@ -222,7 +233,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 p.baseUrl || 'https://chatgpt.com/backend-api',
               ].filter(Boolean).join(' · ')
             : (p.kind === 'agy'
-              ? [p.effort ? `档位 ${p.effort}` : '二期预留', `${mList.length} 个模型`].join(' · ')
+              ? [p.promptMode === 'native' ? 'AGY 默认模式 + 内置工具桥' : 'HumanAgent 角色提示词', p.effort ? `档位 ${p.effort}` : '', `${mList.length} 个模型`].filter(Boolean).join(' · ')
               : [p.protocol || 'responses', `${mList.length} 个模型`, p.baseUrl || ''].filter(Boolean).join(' · '));
           const rowProbe = rowProbeResults[p.id] || null;
           const rowProbeHtml = rowProbe
@@ -335,7 +346,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="subtle-btn ${isCodex ? 'active-approve' : ''}" data-wiz-kind="codex-oauth" style="font-size:11.5px;padding:4px 10px;">Codex OAuth 订阅（分步激活）</button>
           <button type="button" class="subtle-btn ${isHttp ? 'active-approve' : ''}" data-wiz-kind="http" style="font-size:11.5px;padding:4px 10px;">HTTP 兼容接口（Anthropic / Responses / RCC）</button>
-          <button type="button" class="subtle-btn ${isAgy ? 'active-approve' : ''}" data-wiz-kind="agy" style="font-size:11.5px;padding:4px 10px;">AGY 订阅（二期预留）</button>
+          <button type="button" class="subtle-btn ${isAgy ? 'active-approve' : ''}" data-wiz-kind="agy" style="font-size:11.5px;padding:4px 10px;">AGY CLI 托管后端</button>
         </div>
       `;
 
@@ -455,15 +466,22 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         `;
       } else {
         inner = `
-          <div class="muted" style="font-size:12px;">AGY 订阅后端属于第二期接入，当前可先登记占位 ID 与推理档位。</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+          <div class="muted" style="font-size:12px;">每轮 Live Run 启动独立 AGY 会话（结束后由 HumanAgent 压缩 Checkpoint 并丢弃旧上下文）；支持切换 HumanAgent 角色提示词或 AGY 默认提示词 + 内置编排工具桥。</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <label class="ws-modal-field">
               <span>唯一 Provider ID</span>
-              <input type="text" id="prov-id" class="ws-modal-input" placeholder="例如：agy-flash" value="${esc(draft.id)}" ${isEdit ? 'readonly' : ''} required />
+              <input type="text" id="prov-id" class="ws-modal-input" placeholder="例如：agy-neon" value="${esc(draft.id)}" ${isEdit ? 'readonly' : ''} required />
             </label>
             <label class="ws-modal-field">
               <span>显示名称</span>
-              <input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：AGY Flash" value="${esc(draft.label)}" />
+              <input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：AGY Gemini 4" value="${esc(draft.label)}" />
+            </label>
+            <label class="ws-modal-field">
+              <span>提示词与工具模式</span>
+              <select id="prov-prompt-mode" class="ws-modal-input">
+                <option value="humanagent" ${!draft.promptMode || draft.promptMode === 'humanagent' ? 'selected' : ''}>HumanAgent 角色提示词 + 压缩上下文</option>
+                <option value="native" ${draft.promptMode === 'native' ? 'selected' : ''}>AGY 默认提示词 + HumanAgent 内置工具桥</option>
+              </select>
             </label>
             <label class="ws-modal-field">
               <span>默认推理档位</span>
@@ -471,11 +489,17 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 <option value="low" ${draft.effort === 'low' ? 'selected' : ''}>low</option>
                 <option value="medium" ${!draft.effort || draft.effort === 'medium' ? 'selected' : ''}>medium</option>
                 <option value="high" ${draft.effort === 'high' ? 'selected' : ''}>high</option>
+                <option value="xhigh" ${draft.effort === 'xhigh' ? 'selected' : ''}>xhigh</option>
               </select>
             </label>
           </div>
-          ${renderModelsEditorBlock(false)}
-          <div class="ws-modal-footer" style="margin-top:2px;">
+          ${renderModelsEditorBlock(true)}
+          ${renderProbeBanner()}
+          <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${(draft.models || []).length > 0 ? `<select id="prov-probe-model" class="ws-modal-input" style="width:auto;min-width:140px;padding:4px 8px;font-size:11.5px;">${draft.models.map((m) => `<option value="${esc(m)}" ${(probeSelectedModel || draft.models[0]) === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
+              <button type="button" class="subtle-btn" id="prov-probe-btn" ${probeState?.running ? 'disabled' : ''}>${probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
+            </div>
             <button type="button" class="send-btn" id="prov-save-btn">${isEdit ? '确认保存修改' : '确认添加到配置池'}</button>
           </div>
         `;
@@ -513,7 +537,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       return `<div style="grid-column:2 / 4;font-size:11px;color:${q.limitReached ? '#fca5a5' : '#86efac'};margin-top:-3px;">订阅额度：${esc(parts.join(' · '))}</div>`;
     };
 
-    const renderRouteRow = (slotKey, title, selectedProv, selectedModel, allowFollowDefault) => {
+    const renderRouteRow = (slotKey, title, selectedProv, selectedModel, allowFollowDefault, slotObj = null) => {
       const effectiveProv = selectedProv || (allowFollowDefault ? routingDraft.defaultProvider : '');
       const availModels = modelsForProvider(pool, effectiveProv);
       const modelOptions = [
@@ -527,12 +551,33 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         ...(allowFollowDefault ? [`<option value="">（跟随全局默认）</option>`] : []),
         ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${selectedProv === p.id ? 'selected' : ''}>[${esc(p.id)}] ${esc(p.label || p.id)}</option>`),
       ].join('');
+      let fbRow = '';
+      if (allowFollowDefault && slotObj) {
+        const fbProv = slotObj.fallbackProvider || '';
+        const fbModel = slotObj.fallbackModel || '';
+        const fbModels = modelsForProvider(pool, fbProv);
+        const fbProvOpts = [
+          '<option value="">（无备用）</option>',
+          ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${fbProv === p.id ? 'selected' : ''}>[${esc(p.id)}] ${esc(p.label || p.id)}</option>`),
+        ].join('');
+        const fbModelOpts = [
+          `<option value="">${fbModels.length > 0 ? `（默认：${esc(fbModels[0])}）` : '（自动）'}</option>`,
+          ...fbModels.map((m) => `<option value="${esc(m)}" ${fbModel === m ? 'selected' : ''}>${esc(m)}</option>`),
+          ...(fbModel && !fbModels.includes(fbModel) ? [`<option value="${esc(fbModel)}" selected>${esc(fbModel)}</option>`] : []),
+        ].join('');
+        fbRow = `
+          <span style="font-size:11px;color:var(--muted);padding-left:10px;">↳ 失效备用</span>
+          <select class="ws-modal-input" data-route-fb-prov="${slotKey}" style="font-size:11.5px;opacity:0.88;">${fbProvOpts}</select>
+          <select class="ws-modal-input" data-route-fb-model="${slotKey}" style="font-size:11.5px;opacity:0.88;">${fbModelOpts}</select>
+        `;
+      }
       return `
-        <div style="display:grid;grid-template-columns:140px 1fr 1fr;gap:8px;align-items:center;">
+        <div style="display:grid;grid-template-columns:140px 1fr 1fr;gap:6px 8px;align-items:center;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.05);">
           <span style="font-size:12px;color:#cbd5e1;">${esc(title)}</span>
           <select class="ws-modal-input" data-route-prov="${slotKey}">${provOptions}</select>
           <select class="ws-modal-input" data-route-model="${slotKey}">${modelOptions}</select>
           ${renderInlineRouteQuota(effectiveProv)}
+          ${fbRow}
         </div>
       `;
     };
@@ -557,9 +602,12 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           <span>选用模型</span>
         </div>
         ${renderRouteRow('global', '全局默认', routingDraft.defaultProvider, routingDraft.defaultModel, false)}
-        ${renderRouteRow('worker', 'Worker 子 Agent', routingDraft.worker.provider, routingDraft.worker.model, true)}
-        ${renderRouteRow('planner', 'Planner 子 Agent', routingDraft.planner.provider, routingDraft.planner.model, true)}
-        ${renderRouteRow('reviewer', 'Reviewer 子 Agent', routingDraft.reviewer.provider, routingDraft.reviewer.model, true)}
+        ${renderRouteRow('ceo', 'CEO 显式总控', routingDraft.ceo.provider, routingDraft.ceo.model, true, routingDraft.ceo)}
+        ${renderRouteRow('explicit', '项目显式 Agent', routingDraft.explicit.provider, routingDraft.explicit.model, true, routingDraft.explicit)}
+        ${renderRouteRow('implicit', '隐式编排 Agent', routingDraft.implicit.provider, routingDraft.implicit.model, true, routingDraft.implicit)}
+        ${renderRouteRow('planner', 'Planner（框架强制）', routingDraft.planner.provider, routingDraft.planner.model, true, routingDraft.planner)}
+        ${renderRouteRow('worker', 'Worker（框架强制）', routingDraft.worker.provider, routingDraft.worker.model, true, routingDraft.worker)}
+        ${renderRouteRow('reviewer', 'Reviewer（框架强制）', routingDraft.reviewer.provider, routingDraft.reviewer.model, true, routingDraft.reviewer)}
         <div class="ws-modal-footer" style="margin-top:2px;">
           <button type="submit" class="send-btn">确认保存默认路由到 config.toml</button>
         </div>
@@ -780,6 +828,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         if (keyEl) draft.apiKey = keyEl.value.trim();
         const effEl = document.getElementById('prov-effort');
         if (effEl) draft.effort = effEl.value;
+        const pmEl = document.getElementById('prov-prompt-mode');
+        if (pmEl) draft.promptMode = pmEl.value;
         modal.querySelectorAll('[data-hdr-k]').forEach((el) => {
           const idx = Number(el.getAttribute('data-hdr-k'));
           if (draft.headers[idx]) draft.headers[idx].k = el.value;
@@ -1068,6 +1118,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           models: draft.models,
           headers: headersArrayToMap(draft.headers),
           effort: draft.effort || undefined,
+          promptMode: draft.kind === 'agy' ? (draft.promptMode || 'humanagent') : undefined,
         };
         try {
           const next = await apiClient.upsertProvider(payload);
@@ -1160,6 +1211,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             models: modelsForProvider(pool, id),
             headers: Object.entries(target.headers || {}).map(([k, v]) => ({ k, v })),
             effort: target.effort || '',
+            promptMode: target.promptMode || (target.kind === 'agy' ? 'humanagent' : ''),
           };
           codexAuthState = target.oauthStatus || null;
           codexStep = target.oauthStatus?.authorized ? 3 : 2;
@@ -1239,6 +1291,24 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           else if (routingDraft[slot]) routingDraft[slot].model = val;
         });
       });
+      modal.querySelectorAll('[data-route-fb-prov]').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const slot = sel.getAttribute('data-route-fb-prov');
+          const val = sel.value;
+          if (!routingDraft || !routingDraft[slot]) return;
+          routingDraft[slot].fallbackProvider = val;
+          routingDraft[slot].fallbackModel = '';
+          void renderModal(result.data);
+        });
+      });
+      modal.querySelectorAll('[data-route-fb-model]').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const slot = sel.getAttribute('data-route-fb-model');
+          const val = sel.value;
+          if (!routingDraft || !routingDraft[slot]) return;
+          routingDraft[slot].fallbackModel = val;
+        });
+      });
 
       document.getElementById('prov-defaults-form')?.addEventListener('submit', async (ev) => {
         ev.preventDefault();
@@ -1247,6 +1317,11 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           const out = {};
           if (s?.provider) out.provider = s.provider;
           if (s?.model) out.model = s.model;
+          if (s?.fallbackProvider) {
+            out.fallbackProvider = s.fallbackProvider;
+            out.failoverStrategy = s.failoverStrategy || 'on_failure';
+          }
+          if (s?.fallbackModel) out.fallbackModel = s.fallbackModel;
           return out;
         };
         try {
@@ -1254,6 +1329,9 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             defaultProvider: routingDraft.defaultProvider || '',
             defaultModel: routingDraft.defaultModel || '',
             subagentDefaults: {
+              ceo: cleanSlot(routingDraft.ceo),
+              explicit: cleanSlot(routingDraft.explicit),
+              implicit: cleanSlot(routingDraft.implicit),
               worker: cleanSlot(routingDraft.worker),
               planner: cleanSlot(routingDraft.planner),
               reviewer: cleanSlot(routingDraft.reviewer),

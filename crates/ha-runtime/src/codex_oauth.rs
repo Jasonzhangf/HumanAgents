@@ -393,12 +393,24 @@ impl KernelRuntime {
             }));
         }
         if kind == "agy" {
-            return Ok(json!({
-                "ok": true,
-                "source": "pending",
-                "models": [],
-                "note": "AGY 后端接入属于第二期计划",
-            }));
+            match crate::agy_backend::list_agy_models().await {
+                Ok(models) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "source": "agy-cli",
+                        "models": models,
+                        "note": "已从本机 `agy models` 拉取实时可用模型列表",
+                    }));
+                }
+                Err(e) => {
+                    return Ok(json!({
+                        "ok": false,
+                        "source": "agy-cli",
+                        "models": [],
+                        "error": e,
+                    }));
+                }
+            }
         }
         let stored_entry = req
             .id
@@ -568,7 +580,28 @@ impl KernelRuntime {
                 extra_headers,
             }
         } else if kind == "agy" {
-            return Err(KernelError::Invalid("AGY 后端接入属于第二期计划，暂不支持探针验证".into()));
+            let model = req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.model.as_deref()))
+                .ok_or_else(|| KernelError::Invalid("请先从 `agy models` 选择要测试的模型".into()))?;
+            let effort = stored_entry
+                .as_ref()
+                .and_then(|e| e.effort.as_deref());
+            match crate::agy_backend::probe_agy_model(model, effort).await {
+                Ok((preview, latency_ms)) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "model": model,
+                        "latencyMs": latency_ms,
+                        "replyPreview": preview,
+                    }));
+                }
+                Err(e) => return Err(KernelError::Invalid(format!("AGY 探针失败：{e}"))),
+            }
         } else {
             let proto_str = req
                 .protocol
@@ -673,47 +706,139 @@ impl KernelRuntime {
         }))
     }
 
+    fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
+        if let Some(r) = snap.subagent_role {
+            return match r {
+                SubagentRole::Planner => "planner",
+                SubagentRole::Reviewer => "reviewer",
+                SubagentRole::Worker => "worker",
+            };
+        }
+        let owner = snap
+            .current_owner
+            .as_deref()
+            .or(snap.agent_key.as_deref())
+            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+        match ha_types::ConsoleAgentRole::from_agent_key(owner) {
+            ha_types::ConsoleAgentRole::Ceo => "ceo",
+            ha_types::ConsoleAgentRole::Explicit => "explicit",
+            ha_types::ConsoleAgentRole::Implicit => "implicit",
+            ha_types::ConsoleAgentRole::Memory => "memory",
+        }
+    }
+
+    /// Resolves the configured backup (fallback) endpoint for a task's role when the primary
+    /// provider fails (`failover_strategy` defaults to `"on_failure"` whenever `fallback_provider`
+    /// is configured). Returns `Ok(None)` if no distinct fallback is configured.
+    pub async fn resolve_fallback_endpoint_with_meta_for_task(
+        &self,
+        snap: &TaskSnapshot,
+        failed_provider_id: &str,
+    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
+        let role_key = Self::role_routing_key_for_task(snap);
+        let fallback_spec = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let role_cfg = st.subagent_defaults.get(role_key);
+            let strategy = role_cfg
+                .and_then(|c| c.failover_strategy.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("on_failure");
+            if strategy.eq_ignore_ascii_case("disabled") || strategy.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                role_cfg
+                    .and_then(|c| c.fallback_provider.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|fp| {
+                        let canon = ha_config::canonical_provider_id(fp).to_string();
+                        let fm = role_cfg
+                            .and_then(|c| c.fallback_model.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        (canon, fm)
+                    })
+                    .or_else(|| {
+                        // Automatic global-default backup failover when role-specific fallback isn't explicitly set
+                        // and the failed provider differs from the global default healthy provider.
+                        let global_def = st
+                            .default_provider_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ha_config::canonical_provider_id)
+                            .unwrap_or("rcc-responses");
+                        let failed_canon = ha_config::canonical_provider_id(failed_provider_id);
+                        if global_def != failed_canon
+                            && st.provider_pool.get(global_def).map(|e| e.enabled).unwrap_or(false)
+                        {
+                            Some((global_def.to_string(), st.default_model_id.clone()))
+                        } else {
+                            None
+                        }
+                    })
+            }
+        };
+        let Some((fb_provider, fb_model)) = fallback_spec else {
+            return Ok(None);
+        };
+        if !failed_provider_id.is_empty()
+            && ha_config::canonical_provider_id(failed_provider_id) == fb_provider
+        {
+            return Ok(None);
+        }
+        let mut alt_snap = snap.clone();
+        alt_snap.subagent_role = None;
+        alt_snap.provider_id = Some(fb_provider.clone());
+        alt_snap.model_override = fb_model;
+        let (ep, pid, key_id) = self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await?;
+        Ok(Some((ep, pid, key_id)))
+    }
+
     /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
     pub async fn resolve_live_endpoint_with_meta_for_task(
         &self,
         snap: &TaskSnapshot,
     ) -> Result<(ModelEndpointConfig, String, String), String> {
         let ep = self.resolve_live_endpoint_for_task(snap).await?;
-        let role_key = snap.subagent_role.map(|r| match r {
-            SubagentRole::Planner => "planner",
-            SubagentRole::Reviewer => "reviewer",
-            SubagentRole::Worker => "worker",
-        });
+        let role_key = Self::role_routing_key_for_task(snap);
         let (provider_id, kind) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = role_key.and_then(|rk| st.subagent_defaults.get(rk));
-            let effective_pid = snap
+            let role_cfg = st.subagent_defaults.get(role_key);
+            // Framework-Forced Role Binding: for subagent roles (planner / reviewer / worker),
+            // configured role provider takes precedence over ad-hoc task providerId.
+            let role_provider = role_cfg
+                .and_then(|c| c.provider.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let snap_provider = snap
                 .provider_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    role_cfg
-                        .and_then(|c| c.provider.as_deref())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .or_else(|| {
-                    st.default_provider_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(ha_config::canonical_provider_id)
-                .unwrap_or_else(|| {
-                    if ep.protocol == ProviderProtocol::Anthropic {
-                        "rcc-anthropic"
-                    } else if ep.protocol == ProviderProtocol::CodexResponses {
-                        "codex-oauth"
-                    } else {
-                        "rcc-responses"
-                    }
-                });
+                .filter(|s| !s.is_empty());
+            let effective_pid = (if snap.subagent_role.is_some() {
+                role_provider.or(snap_provider)
+            } else {
+                snap_provider.or(role_provider)
+            })
+            .or_else(|| {
+                st.default_provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ha_config::canonical_provider_id)
+            .unwrap_or_else(|| {
+                if ep.protocol == ProviderProtocol::Anthropic {
+                    "rcc-anthropic"
+                } else if ep.protocol == ProviderProtocol::CodexResponses {
+                    "codex-oauth"
+                } else {
+                    "rcc-responses"
+                }
+            });
             let k = st
                 .provider_pool
                 .get(effective_pid)
@@ -742,38 +867,39 @@ impl KernelRuntime {
         &self,
         snap: &TaskSnapshot,
     ) -> Result<ModelEndpointConfig, String> {
-        let role_key = snap.subagent_role.map(|r| match r {
-            SubagentRole::Planner => "planner",
-            SubagentRole::Reviewer => "reviewer",
-            SubagentRole::Worker => "worker",
-        });
+        let role_key = Self::role_routing_key_for_task(snap);
 
         let (entry_opt, chosen_model) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = role_key.and_then(|rk| st.subagent_defaults.get(rk));
+            let role_cfg = st.subagent_defaults.get(role_key);
             let role_model = role_cfg
                 .and_then(|c| c.model.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-
-            let effective_pid = snap
+            let role_provider = role_cfg
+                .and_then(|c| c.provider.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let snap_provider = snap
                 .provider_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    role_cfg
-                        .and_then(|c| c.provider.as_deref())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .or_else(|| {
-                    st.default_provider_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                });
+                .filter(|s| !s.is_empty());
+
+            // Framework-Forced Role Binding: subagent roles (planner / reviewer / worker) strictly
+            // follow configured role provider over ad-hoc providerId.
+            let effective_pid = (if snap.subagent_role.is_some() {
+                role_provider.or(snap_provider)
+            } else {
+                snap_provider.or(role_provider)
+            })
+            .or_else(|| {
+                st.default_provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
 
             let found = effective_pid.and_then(|pid| {
                 st.provider_pool
@@ -839,10 +965,30 @@ impl KernelRuntime {
         }
 
         if entry.kind == "agy" {
-            return Err(format!(
-                "AGY provider '{}' 后端接入属于第二期计划，当前请先选用 HTTP 或 Codex OAuth Provider。",
-                entry.id
-            ));
+            let model = chosen_model
+                .or_else(|| entry.models.first().cloned())
+                .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                .ok_or_else(|| format!("AGY provider '{}' 未配置模型，请先拉取 `agy models` 并选择模型", entry.id))?;
+            let pm = entry
+                .prompt_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("humanagent");
+            let eff = entry
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("medium");
+            return Ok(ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: format!("agy://{pm}?effort={eff}"),
+                api_key: None,
+                model,
+                timeout_ms: entry.timeout_ms,
+                extra_headers: BTreeMap::new(),
+            });
         }
 
         let protocol = match entry.protocol.as_deref() {

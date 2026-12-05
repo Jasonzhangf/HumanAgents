@@ -43,6 +43,10 @@ pub struct ProviderPoolEntry {
     pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// For `kind = "agy"`: "humanagent" (inject HumanAgent role prompt & compressed context)
+    /// or "native" (use AGY default prompt + expose HumanAgent kernel tools via HTTP bridge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
 }
@@ -56,13 +60,20 @@ pub fn canonical_provider_id(raw: &str) -> &str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentDefaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+    /// Failover strategy: "on_failure" (default when fallback_provider is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_strategy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +463,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     models: parsed_models,
                     headers: parsed_headers.clone(),
                     effort: get_str(sec, "effort").map(ToString::to_string),
+                    prompt_mode: get_str(sec, "promptMode")
+                        .or_else(|| get_str(sec, "prompt_mode"))
+                        .map(ToString::to_string),
                     timeout_ms: sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0),
                 };
                 provider_pool.insert(pid.to_string(), pool_entry);
@@ -476,12 +490,24 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     );
                 }
             } else if let Some(s_role) = sec_name.strip_prefix("subagents.").map(str::trim) {
-                if matches!(s_role, "planner" | "reviewer" | "worker") {
+                if matches!(
+                    s_role,
+                    "planner" | "reviewer" | "worker" | "ceo" | "explicit" | "implicit" | "memory"
+                ) {
                     subagent_defaults.insert(
                         s_role.to_string(),
                         SubagentDefaultConfig {
                             provider: get_str(sec, "provider").map(ToString::to_string),
                             model: get_str(sec, "model").map(ToString::to_string),
+                            fallback_provider: get_str(sec, "fallbackProvider")
+                                .or_else(|| get_str(sec, "fallback_provider"))
+                                .map(ToString::to_string),
+                            fallback_model: get_str(sec, "fallbackModel")
+                                .or_else(|| get_str(sec, "fallback_model"))
+                                .map(ToString::to_string),
+                            failover_strategy: get_str(sec, "failoverStrategy")
+                                .or_else(|| get_str(sec, "failover_strategy"))
+                                .map(ToString::to_string),
                         },
                     );
                 }
@@ -586,6 +612,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         models: vec![default_endpoint.model.clone()],
         headers: BTreeMap::new(),
         effort: None,
+        prompt_mode: None,
         timeout_ms: default_endpoint.timeout_ms,
     });
     provider_pool.entry("rcc-responses".to_string()).or_insert_with(|| ProviderPoolEntry {
@@ -601,6 +628,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         models: vec![default_endpoint.model.clone()],
         headers: BTreeMap::new(),
         effort: None,
+        prompt_mode: None,
         timeout_ms: default_endpoint.timeout_ms,
     });
 
@@ -806,6 +834,9 @@ pub fn upsert_provider_in_config_toml(
     if let Some(ref effort) = entry.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sec.insert("effort".into(), Value::String((*effort).to_string()));
     }
+    if let Some(ref pm) = entry.prompt_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("promptMode".into(), Value::String((*pm).to_string()));
+    }
     if let Some(t) = entry.timeout_ms.filter(|&x| x > 0) {
         sec.insert("timeoutMs".into(), Value::Number(t.into()));
     }
@@ -868,7 +899,7 @@ pub fn update_provider_defaults_in_config_toml(
         }
     }
 
-    for role in ["worker", "planner", "reviewer"] {
+    for role in ["worker", "planner", "reviewer", "ceo", "explicit", "implicit", "memory"] {
         let sec_key = format!("subagents.{role}");
         if let Some(cfg) = subagent_defaults.get(role) {
             let mut map = serde_json::Map::new();
@@ -877,6 +908,15 @@ pub fn update_provider_defaults_in_config_toml(
             }
             if let Some(ref m) = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 map.insert("model".into(), Value::String((*m).to_string()));
+            }
+            if let Some(ref fp) = cfg.fallback_provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("fallbackProvider".into(), Value::String((*fp).to_string()));
+            }
+            if let Some(ref fm) = cfg.fallback_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("fallbackModel".into(), Value::String((*fm).to_string()));
+            }
+            if let Some(ref fs) = cfg.failover_strategy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("failoverStrategy".into(), Value::String((*fs).to_string()));
             }
             if map.is_empty() {
                 root.remove(&sec_key);
@@ -1022,6 +1062,7 @@ model = "claude-sonnet-4-6"
                 models: vec!["gpt-5.4".into(), "gpt-5.4-mini".into(), "gpt-5.5".into()],
                 headers: custom_headers,
                 effort: None,
+                prompt_mode: None,
                 timeout_ms: None,
             },
         )
@@ -1041,6 +1082,7 @@ model = "claude-sonnet-4-6"
                 models: vec!["gemini-3.8-flash".into()],
                 headers: BTreeMap::new(),
                 effort: Some("medium".into()),
+                prompt_mode: Some("native".into()),
                 timeout_ms: None,
             },
         )
@@ -1052,6 +1094,9 @@ model = "claude-sonnet-4-6"
             SubagentDefaultConfig {
                 provider: Some("codex-oauth-main".into()),
                 model: Some("gpt-5.4-mini".into()),
+                fallback_provider: Some("rcc-responses".into()),
+                fallback_model: Some("deepseek-v4.1-flash".into()),
+                failover_strategy: Some("on_failure".into()),
             },
         );
         update_provider_defaults_in_config_toml(&dir, Some("codex-oauth-main"), Some("gpt-5.4"), &subs).unwrap();

@@ -200,14 +200,7 @@ function scheduleBackgroundRefresh(delayMs = 500) {
   if (sseRefreshTimer) return;
   sseRefreshTimer = setTimeout(() => {
     sseRefreshTimer = null;
-    void refreshAll().then(async () => {
-  const params = new URLSearchParams(window.location.search || '');
-  const forceOpen = params.get('setup') === 'permissions';
-  const perms = await apiClient.getDaemonPermissions().catch(() => null);
-  if (forceOpen || (perms && !perms.setupCompleted && (perms.pendingSystemCount || 0) > 0)) {
-    void openSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
-  }
-});
+    void refreshAll();
   }, delayMs);
 }
 
@@ -323,8 +316,11 @@ setInterval(() => {
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');
   const forceOpen = params.get('setup') === 'permissions';
+  // Never stack the Settings permissions modal on top of the global startup-gate modal.
+  if (!forceOpen && document.getElementById('startup-gate-modal')) return;
   const perms = await apiClient.getDaemonPermissions().catch(() => null);
   if (forceOpen || (perms && !perms.setupCompleted && (perms.pendingSystemCount || 0) > 0)) {
+    if (!forceOpen && document.getElementById('startup-gate-modal')) return;
     void openSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
   }
 });

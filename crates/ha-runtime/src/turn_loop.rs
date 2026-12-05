@@ -289,26 +289,42 @@ impl KernelRuntime {
                 });
             }
 
+            let mut used_failover = false;
             let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
                 Ok(ep_meta) => Some(ep_meta),
                 Err(err_msg) => {
-                    let mut fm = BTreeMap::new();
-                    fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
-                    fm.insert("error".into(), Value::String(err_msg.clone()));
-                    fm.insert("message".into(), Value::String(err_msg.clone()));
-                    let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
-                    let fail_summary = format!("任务「{}」因 Provider 解析失败而终止：{err_msg}", snap.title);
-                    self.ensure_terminal_checkpoint_and_summary(
-                        task_id,
-                        "failed",
-                        Some(&fail_summary),
-                        "Provider 解析失败收口",
-                        &[],
-                    );
-                    None
+                    if let Ok(Some(fb_meta)) = self
+                        .resolve_fallback_endpoint_with_meta_for_task(&snap, "")
+                        .await
+                    {
+                        used_failover = true;
+                        let mut fm = BTreeMap::new();
+                        fm.insert("reason".into(), Value::String(err_msg));
+                        fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                        fm.insert("fallbackModel".into(), Value::String(fb_meta.0.model.clone()));
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                        Some(fb_meta)
+                    } else {
+                        let mut fm = BTreeMap::new();
+                        fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
+                        fm.insert("error".into(), Value::String(err_msg.clone()));
+                        fm.insert("message".into(), Value::String(err_msg.clone()));
+                        let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
+                        let fail_summary = format!("任务「{}」因 Provider 解析失败而终止：{err_msg}", snap.title);
+                        self.ensure_terminal_checkpoint_and_summary(
+                            task_id,
+                            "failed",
+                            Some(&fail_summary),
+                            "Provider 解析失败收口",
+                            &[],
+                        );
+                        None
+                    }
                 }
             };
-            let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
+            let Some((mut endpoint, mut resolved_provider_id, mut resolved_key_id)) = endpoint_opt else {
                 // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                     self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -341,6 +357,133 @@ impl KernelRuntime {
             loop {
                 if *abort_rx.borrow() {
                     break;
+                }
+                // Managed AGY CLI Execution Branch (`base_url = "agy://<prompt_mode>?effort=<effort>"`):
+                // Spawns a fresh AGY process per Live Run so HumanAgent owns Checkpoint + Summary compression.
+                if let Some((agy_prompt_mode, agy_effort)) =
+                    crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
+                {
+                    let agy_sys = messages
+                        .iter()
+                        .filter(|m| m.role == MessageRole::System)
+                        .map(|m| m.content.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    let agy_user = messages
+                        .iter()
+                        .filter(|m| m.role != MessageRole::System)
+                        .map(|m| m.content.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    match self
+                        .run_agy_turn(
+                            task_id,
+                            &snap,
+                            &holder,
+                            &endpoint.model,
+                            &agy_prompt_mode,
+                            agy_effort.as_deref(),
+                            &agy_sys,
+                            &agy_user,
+                            &mut abort_rx,
+                        )
+                        .await
+                    {
+                        Ok(agy_out) => {
+                            let now_utc = chrono::Utc::now();
+                            let (agy_agent_cat, agy_work_role) =
+                                crate::stats::classify_task_agent_and_role(&holder, &snap);
+                            let agy_project_id =
+                                ha_types::project_id_from_agent_key(&holder).to_string();
+                            self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                ts_ms: now_utc.timestamp_millis(),
+                                provider_id: resolved_provider_id.clone(),
+                                key_id: "agy-cli".to_string(),
+                                model: agy_out.effective_model.clone(),
+                                project_id: agy_project_id,
+                                agent_key: holder.clone(),
+                                agent_category: agy_agent_cat.to_string(),
+                                work_role: agy_work_role.to_string(),
+                                task_id: Some(task_id.to_string()),
+                                ok: true,
+                                error_code: None,
+                                input_tokens: agy_out.usage.input_tokens,
+                                output_tokens: agy_out.usage.output_tokens,
+                                cached_input_tokens: agy_out.usage.cached_input_tokens,
+                                total_tokens: agy_out.usage.total_tokens,
+                                latency_ms: agy_out.latency_ms,
+                            });
+                            let is_sub_or_implicit = snap.parent_task_id.is_some()
+                                || ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit;
+                            if is_sub_or_implicit {
+                                let _ = self.return_ownership_to_creator(
+                                    task_id,
+                                    &snap,
+                                    &holder,
+                                    "succeeded",
+                                    &agy_out.response_text,
+                                );
+                            } else {
+                                self.ensure_terminal_checkpoint_and_summary(
+                                    task_id,
+                                    "succeeded",
+                                    Some(&agy_out.response_text),
+                                    &format!("AGY ({agy_prompt_mode}) 单轮执行完成并收口"),
+                                    &[],
+                                );
+                                let _ = ha_operators::task_ops::task_close_op(
+                                    &self.store,
+                                    task_id,
+                                    &holder,
+                                    &[],
+                                    "succeeded",
+                                    Some(&agy_out.response_text),
+                                );
+                            }
+                            break;
+                        }
+                        Err(e) => {
+                            if !used_failover {
+                                if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                                    .resolve_fallback_endpoint_with_meta_for_task(
+                                        &snap,
+                                        &resolved_provider_id,
+                                    )
+                                    .await
+                                {
+                                    used_failover = true;
+                                    let mut fm = BTreeMap::new();
+                                    fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                    fm.insert("error".into(), Value::String(e.to_string()));
+                                    let _ = self
+                                        .store
+                                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                    endpoint = fb_ep;
+                                    resolved_provider_id = fb_pid;
+                                    resolved_key_id = fb_key;
+                                    continue;
+                                }
+                            }
+                            let err_summary = format!("AGY 执行失败（model={}）：{e}", endpoint.model);
+                            self.ensure_terminal_checkpoint_and_summary(
+                                task_id,
+                                "failed",
+                                Some(&err_summary),
+                                "AGY 执行失败收口",
+                                &[],
+                            );
+                            let mut fm = BTreeMap::new();
+                            fm.insert("code".into(), Value::String("agy.exec_failed".into()));
+                            fm.insert("error".into(), Value::String(err_summary.clone()));
+                            fm.insert("message".into(), Value::String(err_summary));
+                            let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
+                            break;
+                        }
+                    }
                 }
                 step_index += 1;
                 if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
@@ -456,8 +599,12 @@ impl KernelRuntime {
                     cache_key: cache_key.clone(),
                 };
                 let client = self.client.clone();
+                // Non-retryable errors (e.g. 400/401/403) halt immediately in `run_with_retry` and trigger
+                // instant backup-provider failover. For transient errors (429/502/503/504), retry primary
+                // up to 3 times before failing over to backup; once on backup (or no backup), retry up to 10 times.
+                let transient_retry_limit = if !used_failover { 3 } else { 10 };
                 let retry_fut = run_with_retry(
-                    10,
+                    transient_retry_limit,
                     500,
                     |_| {
                         let c = client.clone();
@@ -1134,6 +1281,50 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
+                        if !used_failover {
+                            if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                                .resolve_fallback_endpoint_with_meta_for_task(
+                                    &snap,
+                                    &resolved_provider_id,
+                                )
+                                .await
+                            {
+                                let now_utc = chrono::Utc::now();
+                                self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                                    ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                    ts_ms: now_utc.timestamp_millis(),
+                                    provider_id: resolved_provider_id.clone(),
+                                    key_id: resolved_key_id.clone(),
+                                    model: endpoint.model.clone(),
+                                    project_id: stat_project_id.clone(),
+                                    agent_key: holder.clone(),
+                                    agent_category: stat_agent_cat.to_string(),
+                                    work_role: stat_work_role.to_string(),
+                                    task_id: Some(task_id.to_string()),
+                                    ok: false,
+                                    error_code: Some(err.code.clone()),
+                                    input_tokens: 0,
+                                    output_tokens: 0,
+                                    cached_input_tokens: 0,
+                                    total_tokens: 0,
+                                    latency_ms: call_latency_ms,
+                                });
+                                used_failover = true;
+                                let mut fm = BTreeMap::new();
+                                fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                fm.insert("error".into(), Value::String(err.message.clone()));
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                endpoint = fb_ep;
+                                resolved_provider_id = fb_pid;
+                                resolved_key_id = fb_key;
+                                continue;
+                            }
+                        }
                         let provider_label = snap
                             .provider_id
                             .as_deref()

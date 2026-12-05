@@ -133,14 +133,30 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
                 <button type="button" class="subtle-btn ${draft.decision === 'approve' ? 'active-approve' : ''}" data-inbox-item-decision="approve" data-task-id="${esc(item.taskId)}">批准</button>
                 <button type="button" class="subtle-btn danger-btn ${draft.decision === 'reject' ? 'active-reject' : ''}" data-inbox-item-decision="reject" data-task-id="${esc(item.taskId)}">拒绝</button>
               </div>`;
+          const kindLabel = item.kindLabel || (hasOptions ? '方案裁决（多选）' : (item.kind === 'permission' ? '权限审批' : '信息补充 / 确认'));
+          const roleBadge = item.subagentRoleLabel ? `<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#93c5fd;">${esc(item.subagentRoleLabel)}</span>` : '';
+          const directiveHtml = item.directiveSummary && item.directiveSummary !== item.reason
+            ? `<div style="margin:6px 0 8px;padding:6px 9px;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);font-size:11.5px;color:#94a3b8;">
+                <span style="color:#cbd5e1;font-weight:600;">任务背景：</span>${esc(item.directiveSummary)}${item.directiveSummary.length >= 240 ? '…' : ''}
+              </div>`
+            : '';
+          const actionHint = hasOptions
+            ? '请从下方选择一个方案，提交后任务将按你的决定继续执行。'
+            : (item.kind === 'permission'
+              ? '批准：放行上述受限操作并继续执行；拒绝：阻止该操作并通知发起 Agent 调整方案。'
+              : '批准/补充意见后将把你的回复回传给发起 Agent 继续推进。');
           return `
             <div class="inbox-item-card" data-inbox-item-task="${esc(item.taskId)}">
               <div class="inbox-item-head">
                 <span class="inbox-item-idx">第 ${idx + 1} 项</span>
+                <span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#fbbf24;">${esc(kindLabel)}</span>
+                ${roleBadge}
                 <span class="inbox-item-title">${esc(item.title || item.taskId)}</span>
                 ${headerControl}
               </div>
+              ${directiveHtml}
               <div class="inbox-item-reason md-body">${renderMarkdown(item.reason || '请确认此项操作')}</div>
+              <div class="muted" style="font-size:11px;margin:4px 0 6px;">${esc(actionHint)}</div>
               ${hasOptions ? `
                 <div class="inbox-opt-list">
                   ${opts.map((opt, optIdx) => {

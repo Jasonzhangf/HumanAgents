@@ -934,6 +934,44 @@ fn resolve_doc_path_in_workspaces(
     None
 }
 
+pub async fn post_task_kernel_tool(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let tool_name = body
+        .get("tool")
+        .or_else(|| body.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if tool_name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "missing tool name" })),
+        )
+            .into_response();
+    }
+    let args: std::collections::BTreeMap<String, Value> = body
+        .get("arguments")
+        .and_then(|v| v.as_object())
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    match st.runtime.invoke_kernel_tool_http(&id, tool_name, args).await {
+        Ok(res) => Json(json!({
+            "ok": res.ok,
+            "tool": res.name,
+            "output": res.output,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn get_file_read(
     State(st): State<AppState>,
     Query(q): Query<std::collections::HashMap<String, String>>,
