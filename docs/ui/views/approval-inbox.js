@@ -73,16 +73,21 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
           ${(proj.tickets || []).map((tk) => {
             const isSel = selectedTicket && selectedTicket.ticketKey === tk.ticketKey;
             const timeText = tk.createdAt ? new Date(tk.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+            const issuedLabel = tk.issuedByLabel || formatOwnerLabel(tk.issuedBy || tk.originInitiator);
+            const reqLabel = tk.requestedByLabel || formatOwnerLabel(tk.requestedBy);
             return `
               <button type="button" class="inbox-ticket-row ${isSel ? 'active' : ''}" data-inbox-select-ticket="${esc(tk.ticketKey)}">
                 <div class="inbox-row-top">
-                  <span class="inbox-ticket-badge">${esc(tk.ticketKey)}</span>
-                  <span class="inbox-count-pill">${tk.itemCount} 项待审</span>
+                  <span class="inbox-row-title">${esc(tk.ticketTitle || tk.ticketKey)}</span>
+                  <span class="inbox-count-pill">${tk.itemCount} 项</span>
                 </div>
-                <div class="inbox-row-title">${esc(tk.ticketTitle || tk.ticketKey)}</div>
                 <div class="inbox-row-meta">
-                  <span>发起：${esc(formatOwnerLabel(tk.requestedBy))}</span>
+                  <span>来自：${esc(issuedLabel)}</span>
                   <span>${esc(timeText)}</span>
+                </div>
+                <div class="inbox-row-meta">
+                  <span>提出审批：${esc(reqLabel)}</span>
+                  <span class="inbox-ticket-id-muted">${esc(tk.ticketKey)}</span>
                 </div>
               </button>
             `;
@@ -97,8 +102,8 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
         <div>
           <div class="inbox-detail-badges">
             <span class="inbox-proj-tag">项目：${esc(selectedTicket.projectName || selectedTicket.projectId)}</span>
-            <span class="inbox-ticket-badge">Ticket：${esc(selectedTicket.ticketKey)}</span>
-            <span class="task-meta">发起角色：${esc(formatOwnerLabel(selectedTicket.requestedBy))}</span>
+            <span class="inbox-ticket-badge">来自：${esc(selectedTicket.issuedByLabel || formatOwnerLabel(selectedTicket.issuedBy || selectedTicket.originInitiator))}</span>
+            <span class="task-meta">提出审批：${esc(selectedTicket.requestedByLabel || formatOwnerLabel(selectedTicket.requestedBy))} · ${esc(selectedTicket.ticketKey)}</span>
           </div>
           <h3 style="margin:6px 0 0;font-size:15px;">${esc(selectedTicket.ticketTitle || selectedTicket.ticketKey)}</h3>
         </div>

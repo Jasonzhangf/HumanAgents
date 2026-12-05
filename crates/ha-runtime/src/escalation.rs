@@ -9,26 +9,101 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+fn extract_ticket_id_from_text(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if &bytes[i..i + 4] == b"tkt-" {
+            let mut end = i + 4;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_' | b'.'))
+            {
+                end += 1;
+            }
+            if end > i + 4 {
+                let raw = &text[i..end];
+                // Strip any sub-ticket suffix `.1` / `.2` to reach the root ticket key
+                let root = raw.split('.').next().unwrap_or(raw);
+                if root.len() > 4 {
+                    return Some(root.to_string());
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn clean_ticket_display_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("Ticket [") {
+        if let Some(idx) = rest.find(']') {
+            let after = rest[idx + 1..].trim();
+            if !after.is_empty() {
+                return after.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 impl KernelRuntime {
-    /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present,
-    /// otherwise root ancestor `task_id` via `parent_task_id` chain). Used both to group
-    /// multi-item approvals under one Ticket in the Approval Inbox and to enforce the
-    /// single-requester-role-per-chain invariant.
+    /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present
+    /// on the task, any ancestor, or embedded `tkt-...` tag in title; otherwise root ancestor
+    /// `task_id` via `parent_task_id` chain). Used both to group multi-item approvals under ONE
+    /// Ticket in the Approval Inbox and to enforce single-chain deduplication.
     pub fn resolve_lineage_root_key(&self, snap: &TaskSnapshot) -> (String, String) {
-        if let Some(start_tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let mut discovered_tkt = snap
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.split('.').next().unwrap_or(s).to_string())
+            .or_else(|| extract_ticket_id_from_text(&snap.title));
+
+        let (root_task_id, root_task_title) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let mut cur = snap;
+            let mut visited = HashSet::new();
+            visited.insert(cur.task_id.clone());
+            while let Some(pid) = cur.parent_task_id.as_deref() {
+                if !visited.insert(pid.to_string()) {
+                    break;
+                }
+                if let Some(parent) = st.tasks.get(pid) {
+                    if discovered_tkt.is_none() {
+                        discovered_tkt = parent
+                            .ticket_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.split('.').next().unwrap_or(s).to_string())
+                            .or_else(|| extract_ticket_id_from_text(&parent.title));
+                    }
+                    cur = parent;
+                } else {
+                    break;
+                }
+            }
+            (cur.task_id.clone(), cur.title.clone())
+        };
+
+        if let Some(start_tkt_id) = discovered_tkt {
             let tickets = self.list_structured_tickets(None);
             let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> = tickets
                 .iter()
                 .map(|t| (t.ticket_id.as_str(), t))
                 .collect();
-            let mut cur_id = start_tkt_id;
-            let mut root_id = start_tkt_id.to_string();
-            let mut root_title = snap.title.clone();
+            let mut cur_id: &str = start_tkt_id.as_str();
+            let mut root_id = start_tkt_id.clone();
+            let mut root_title = clean_ticket_display_title(&root_task_title);
             let mut seen = HashSet::new();
             while seen.insert(cur_id.to_string()) {
                 if let Some(rec) = by_id.get(cur_id) {
                     root_id = rec.ticket_id.clone();
-                    root_title = rec.title.clone();
+                    root_title = clean_ticket_display_title(&rec.title);
                     if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
                         cur_id = parent_tkt;
                         continue;
@@ -38,21 +113,7 @@ impl KernelRuntime {
             }
             return (root_id, root_title);
         }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut cur = snap;
-        let mut visited = HashSet::new();
-        visited.insert(cur.task_id.clone());
-        while let Some(pid) = cur.parent_task_id.as_deref() {
-            if !visited.insert(pid.to_string()) {
-                break;
-            }
-            if let Some(parent) = st.tasks.get(pid) {
-                cur = parent;
-            } else {
-                break;
-            }
-        }
-        (cur.task_id.clone(), cur.title.clone())
+        (root_task_id, clean_ticket_display_title(&root_task_title))
     }
 
     /// Resolve the SOLE legal target for an Implicit Agent's `ask.agent` call:
@@ -281,9 +342,9 @@ impl KernelRuntime {
                 if let Some(existing_ap) = other.pending_approval.as_ref() {
                     let existing_role =
                         ha_types::ConsoleAgentRole::from_agent_key(&existing_ap.requested_by);
-                    if existing_role != my_role {
+                    if existing_role != my_role || existing_ap.requested_by != requested_by {
                         return Err(KernelError::Invalid(format!(
-                            "单链单审批红线：同一 Ticket/任务链条（{}）上已有来自 {} 的待审批请求，同一链条不允许两个不同角色同时发起审批。",
+                            "单链单审批红线：同一 Ticket/任务链条（{}）上已有来自 {} 的待审批请求，同一链条不允许不同角色或跨作用域重复发起审批。",
                             my_root_key, existing_ap.requested_by
                         )));
                     }
@@ -781,9 +842,9 @@ impl KernelRuntime {
     }
 
     /// Unified Email-Style Approval Inbox:
-    /// Groups all pending approvals across all projects by `projectId` -> `ticketKey` (root ticket
-    /// or root task lineage) so single-item and multi-item (e.g. 5 items in one ticket) approvals
-    /// can be reviewed per-item and submitted together in one click.
+    /// Groups all pending approvals across all projects by canonical Project/Workspace name ->
+    /// canonical root Ticket (deduplicating cross-project CEO + project restart escalations
+    /// for the same Ticket) and clearly shows who issued the Ticket (`issuedBy`).
     pub fn list_approval_inbox(&self) -> Value {
         let pending_tasks: Vec<ProjectedTask> = self
             .list_tasks(None)
@@ -792,14 +853,58 @@ impl KernelRuntime {
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
             .collect();
 
-        let proj_names: std::collections::HashMap<String, String> = {
+        // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局 MVP 总控`)
+        // over truncated auto-generated project titles or raw `proj--...` IDs.
+        let (proj_names, registered_projs): (
+            std::collections::HashMap<String, String>,
+            HashSet<String>,
+        ) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.workspaces
-                .global_projects
-                .iter()
-                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                .map(|p| (p.id.clone(), p.name.clone()))
-                .collect()
+            let mut names = std::collections::HashMap::new();
+            let mut reg = HashSet::new();
+            for p in &st.workspaces.global_projects {
+                names.insert(p.id.clone(), p.name.clone());
+                reg.insert(p.id.clone());
+            }
+            for w in &st.workspaces.workspaces {
+                for p in &w.projects {
+                    let display = if !w.name.trim().is_empty() {
+                        w.name.clone()
+                    } else {
+                        p.name.clone()
+                    };
+                    names.insert(p.id.clone(), display);
+                    reg.insert(p.id.clone());
+                }
+            }
+            (names, reg)
+        };
+
+        let tickets_by_id: std::collections::HashMap<String, ha_types::TicketRecord> = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .map(|t| (t.ticket_id.clone(), t))
+            .collect();
+
+        let format_agent_readable = |agent_key: &str| -> String {
+            let trimmed = agent_key.trim();
+            if trimmed.is_empty() || trimmed == "user" {
+                return "用户".to_string();
+            }
+            if ha_types::is_ceo_agent(trimmed) {
+                return "CEO（全局总控）".to_string();
+            }
+            let pid = ha_types::project_id_from_agent_key(trimmed);
+            let pname = proj_names
+                .get(pid)
+                .cloned()
+                .unwrap_or_else(|| if ha_types::is_global_project(pid) { "全局总控".to_string() } else { "项目".to_string() });
+            match ha_types::ConsoleAgentRole::from_agent_key(trimmed) {
+                ha_types::ConsoleAgentRole::Ceo => "CEO（全局总控）".to_string(),
+                ha_types::ConsoleAgentRole::Explicit => format!("{pname} · 显式 Agent"),
+                ha_types::ConsoleAgentRole::Implicit => format!("{pname} · 隐式 Agent"),
+                ha_types::ConsoleAgentRole::Memory => format!("{pname} · 记忆 Agent"),
+            }
         };
 
         struct TicketGroupAcc {
@@ -807,7 +912,10 @@ impl KernelRuntime {
             ticket_title: String,
             project_id: String,
             project_name: String,
+            issued_by: String,
+            issued_by_label: String,
             requested_by: String,
+            requested_by_label: String,
             origin_initiator: String,
             created_at: String,
             items: Vec<Value>,
@@ -817,15 +925,23 @@ impl KernelRuntime {
         for pt in pending_tasks {
             let s = &pt.snapshot;
             let (ticket_key, ticket_title) = self.resolve_lineage_root_key(s);
-            let proj_id = s
-                .project_id
-                .clone()
-                .filter(|p| !p.trim().is_empty())
+            let canonical_tkt = tickets_by_id.get(&ticket_key);
+
+            // Resolve canonical target project (prefer registered project from TicketRecord or task)
+            let raw_proj = canonical_tkt
+                .map(|r| r.project_id.clone())
+                .filter(|p| registered_projs.contains(p))
+                .or_else(|| {
+                    s.project_id
+                        .clone()
+                        .filter(|p| registered_projs.contains(p))
+                })
                 .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
             let proj_name = proj_names
-                .get(&proj_id)
+                .get(&raw_proj)
                 .cloned()
-                .unwrap_or_else(|| proj_id.clone());
+                .unwrap_or_else(|| "全局 MVP 总控".to_string());
+
             let ap = s.pending_approval.as_ref();
             let requested_by = ap
                 .map(|a| a.requested_by.clone())
@@ -834,6 +950,12 @@ impl KernelRuntime {
             let origin_initiator = ap
                 .map(|a| a.origin_initiator.clone())
                 .unwrap_or_else(|| self.resolve_origin_initiator(s));
+            let issued_by = canonical_tkt
+                .map(|r| r.from_agent_key.clone())
+                .filter(|k| !k.trim().is_empty())
+                .unwrap_or_else(|| origin_initiator.clone());
+            let issued_by_label = format_agent_readable(&issued_by);
+            let requested_by_label = format_agent_readable(&requested_by);
             let created_at = ap
                 .map(|a| a.created_at.clone())
                 .unwrap_or_else(|| s.updated_at.clone());
@@ -855,14 +977,18 @@ impl KernelRuntime {
                 "reason": reason,
                 "options": options,
                 "requestedBy": requested_by,
+                "requestedByLabel": requested_by_label,
                 "createdAt": created_at,
             });
             let acc = by_ticket.entry(ticket_key.clone()).or_insert_with(|| TicketGroupAcc {
                 ticket_key: ticket_key.clone(),
                 ticket_title: ticket_title.clone(),
-                project_id: proj_id.clone(),
+                project_id: raw_proj.clone(),
                 project_name: proj_name.clone(),
+                issued_by: issued_by.clone(),
+                issued_by_label: issued_by_label.clone(),
                 requested_by: requested_by.clone(),
+                requested_by_label: requested_by_label.clone(),
                 origin_initiator: origin_initiator.clone(),
                 created_at: created_at.clone(),
                 items: Vec::new(),
@@ -881,7 +1007,10 @@ impl KernelRuntime {
                     "ticketTitle": g.ticket_title,
                     "projectId": g.project_id,
                     "projectName": g.project_name,
+                    "issuedBy": g.issued_by,
+                    "issuedByLabel": g.issued_by_label,
                     "requestedBy": g.requested_by,
+                    "requestedByLabel": g.requested_by_label,
                     "originInitiator": g.origin_initiator,
                     "createdAt": g.created_at,
                     "itemCount": g.items.len(),
