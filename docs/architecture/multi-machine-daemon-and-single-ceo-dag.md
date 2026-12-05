@@ -5,11 +5,11 @@
 
 ## 0. 核心设计不变量（审计红线）
 
-1. 单一活跃 CEO（Single Active CEO）：同一账号集群内，任意时刻只能有唯一 1 个节点持有 `Active CEO` 领导权租约（带单调递增 `leaseEpoch` fencing token）；其余节点必须处于 `Standby`，绝不允许双 CEO 并发派单。
-2. 执行体常驻与状态持久化：每个参与调度的机器必须安装对应架构的 `humanagent-rs` 并注册系统级用户 Daemon（macOS `launchd` LaunchAgent / Linux `systemd --user`），所有身份、登录绑定、任务 Journal 与集群同步位点持久化在 `~/.humanagent/`。
-3. CEO 任务严格区分本地与远程：每个 CEO 派发任务显式标记 `executionLocation = Local | Remote(targetNodeId, targetProjectId)`；本地任务直路由本机项目显式 Agent，远程任务经 ZTerm 通道派发给目标机器的 `humanagent-rs` 执行体并做双向状态同步。
-4. 跨项目封装不跨边界破坏：无论本地还是远程，CEO 都只能把业务项目任务发给目标项目的显式 Agent（`Explicit`），严禁绕过目标显式 Agent 直接派给 `gp-mvp:implicit` 或目标项目的 `Implicit`。
-5. 幂等与断线自愈：所有跨机派单、回执与审批转发携带 `idempotencyKey` 与 `leaseEpoch`；节点重启或断网重连后，通过 Journal 快照对账恢复，不丢单、不重复执行、不产生孤儿等待。
+1. 单一 Active CEO + 本地 President（Active CEO & Local President）：同一账号集群内，任意时刻只能有唯一 1 个节点持有 `Active CEO`（带单调递增 `leaseEpoch` fencing token）；其余机器上的本地 CEO 自动降级为 `Local President`（本地通信汇聚节点），负责与 `Active CEO` 沟通、维护跨网络连接管理与本机 Ticket 汇聚路由，绝不允许双 CEO 并发派单。
+2. 底层 Infrastructure 负责项目状态传输（Control/Data Plane 分离）：项目注册表、任务实时状态、进度增量、心跳与只读流水快照全部由底层 Rust Daemon + ZTerm Infrastructure（`ha.infra.sync.v1`）确定性同步与对账，零 LLM Token 消耗、不经由 Agent 轮次转述；Agent 层只传递高语义 Ticket 合同、阻塞报告与最终 `summary`。
+3. 执行体常驻与状态持久化：每个参与调度的机器必须安装对应架构的 `humanagent-rs` 并注册系统级用户 Daemon（macOS `launchd` LaunchAgent / Linux `systemd --user`），所有身份、登录绑定、任务 Journal 与集群同步位点持久化在 `~/.humanagent/`。
+4. 跨机 Ticket 封装与根发起方交互权：无论本地还是远程，`Active CEO` 派发的跨机 Ticket（`tkt-ceo-NNNN`）经目标节点的 `Local President` 路由到目标项目显式 Agent（`Explicit`）；远端显式/隐式/Sub-Agent 不直接接触用户，阻塞报告与最终 `summary` 经 `Local President` 交回 `Active CEO` 统一与用户交互。
+5. 幂等与断线自愈：所有跨机派单、回执与审批转发携带 `idempotencyKey` 与 `leaseEpoch`；节点重启或断网重连后，由底层 Infrastructure 通过 `syncVersion` 快照对账恢复，不丢单、不重复执行、不产生孤儿等待。
 
 ---
 
@@ -57,22 +57,22 @@ flowchart TD
   Boot(["节点 Daemon 启动"]):::boundary --> JoinCluster["读取本地 cluster-state.json 并监听集群心跳"]:::action
   JoinCluster --> RoleInit{"集群中存在有效 Active CEO 心跳 (TTL <= 45s)?"}:::decision
 
-  RoleInit -->|"是"| Standby["Standby CEO (只读投影 + 写请求转发 Active CEO)"]:::data
+  RoleInit -->|"是"| Standby["Local President（本地通信汇聚节点 · 跨网连接管理 + 与 Active CEO 通信）"]:::data
   RoleInit -->|"否 (无主或旧主超时)"| Elect["发起 ceo.elect(epoch = maxKnownEpoch + 1)"]:::action
 
-  Standby -->|"用户点击 [由本机接管 CEO]"| Handover["发送 ceo.handover_request(newEpoch)"]:::action
+  Standby -->|"用户点击 [晋升为 Active CEO]"| Handover["发送 ceo.handover_request(newEpoch)"]:::action
   Handover --> Elect
   Standby -->|"Active CEO 心跳超时 (> 45s)"| Elect
   Standby -->|"收到更高 epoch 心跳"| Standby
 
   Elect --> Quorum{"获得在线节点多数确认 或 仅本机在线?"}:::decision
   Quorum -->|"否 (发现更高 epoch 主节点)"| Standby
-  Quorum -->|"是"| ActiveCEO["Active CEO (持有 leaseEpoch，每 15s 广播心跳)"]:::success
+  Quorum -->|"是"| ActiveCEO["Active CEO (全局唯一总控 · 持有 leaseEpoch，每 15s 广播心跳)"]:::success
 
-  ActiveCEO --> SelfDiag["执行 4 步启动自诊断 + 拉取各远端节点在途任务对账"]:::action
-  SelfDiag --> ActiveRun(["唯一合法 CEO 领导态"]):::success
+  ActiveCEO --> SelfDiag["唤醒未关闭 Ticket + 底层 Infrastructure 拉取各节点状态对账"]:::action
+  SelfDiag --> ActiveRun(["唯一合法全局 Active CEO"]):::success
 
-  ActiveRun -->|"收到更高 epoch 心跳/接管指令 (防脑裂)"| Demote["立即停止本机 CEO 派单，释放领导权降级"]:::failure
+  ActiveRun -->|"收到更高 epoch 心跳/接管指令 (防脑裂)"| Demote["立即停止全局 CEO 派单，降级为 Local President"]:::failure
   Demote --> Standby
   ActiveRun -->|"本机网络断连/退出"| LeaseExpire(["租约 45s 后自然过期，触发其他在线节点接管"]):::failure
 
@@ -108,15 +108,15 @@ flowchart TD
   SendZTerm --> RemoteVerify{"远端校验 leaseEpoch >= localEpoch?"}:::decision
 
   RemoteVerify -->|"否 (旧主脑裂指令)"| RejectStale["拒绝执行并返回 stale_epoch(currentEpoch)"]:::failure
-  RemoteVerify -->|"是 (且幂等去重)"| RemoteExp["唤醒远端目标项目 Explicit -> 远端 Implicit/Worker"]:::action
-  RemoteExp --> AckBack["回传 ha.dispatch.ack(remoteTaskId) + 周期推送 ha.task.progress"]:::action
+  RemoteVerify -->|"是 (且幂等去重)"| RemotePres["远端 Local President 接单汇聚 -> 路由至目标项目显式 Agent -> 隐式/Sub-Agent"]:::action
+  RemotePres --> AckBack["Local President 回传 ha.dispatch.ack；底层 Infrastructure 持续同步项目/任务状态增量"]:::action
 
   AckBack --> RemoteEvent{"远端执行事件"}:::decision
-  RemoteEvent -->|"需要人类确认 (ask.user)"| RelayAsk["推送 ha.task.ask_user 到 Active CEO UI (Waiting)"]:::data
-  RelayAsk -->|"人类点击选项"| RelayReply["Active CEO 发送 ha.task.user_reply 回远端继续"]:::action
-  RelayReply --> RemoteExp
+  RemoteEvent -->|"需要人类确认 (ask.user)"| RelayAsk["Local President 将阻塞报告转交 Active CEO（唯一用户交互入口）"]:::data
+  RelayAsk -->|"人类点击选项"| RelayReply["Active CEO 发送 ha.task.user_reply 经 Local President 回远端继续"]:::action
+  RelayReply --> RemotePres
 
-  RemoteEvent -->|"目标项目 ticket.resolve / reject"| ResolveBack["推送 ha.ticket.resolved 回 Active CEO"]:::action
+  RemoteEvent -->|"目标项目 ticket.resolve / reject"| ResolveBack["Local President 将必填 summary 回传 Active CEO"]:::action
   ResolveBack --> WakeCeo["唤醒 Active CEO 影子任务验收并汇报用户"]:::action
   WakeCeo --> RemoteDone(["跨机任务正式 Closed"]):::success
 
