@@ -303,27 +303,89 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     sections.join("\n\n")
 }
 
-/// Pure frozen static system prompt composer (shared workspace AGENTS.md + skills FIRST,
-/// followed by role-specific prompt). Placing cross-role shared workspace instructions at byte 0
-/// maximizes KV-cache prefix reuse while keeping per-turn dynamic checkpoints/timestamps out.
+/// Pure frozen static system prompt composer following pi-style stability layering:
+///   1. Global cwd-independent instructions (`Global AGENTS.md` + global/humanagent Skills)
+///   2. Role-specific static prompt (`role_prompt`) — shared across different projects/worktrees
+///   3. Project/workspace-specific trailing block (`Project AGENTS.md` + workspace Skills)
+/// Keeping cwd-independent blocks ahead of project-specific blocks maximizes KV-cache prefix
+/// reuse across projects, worktrees, tasks, and turns.
 pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
-    let ws_ctx = load_workspace_instructions(workspace_cwd);
+    let bd = inspect_workspace_instructions(workspace_cwd);
+    let mut global_parts: Vec<String> = Vec::new();
+    let mut project_parts: Vec<String> = Vec::new();
+
+    for a in &bd.agents_md {
+        let block = format!("## {}\n{}", a.scope, a.content);
+        if a.scope == "Project AGENTS.md" {
+            project_parts.push(block);
+        } else {
+            global_parts.push(block);
+        }
+    }
+
+    let global_skills: Vec<String> = bd
+        .skills
+        .iter()
+        .filter(|s| s.scope != "workspace")
+        .map(|s| format!("- {}: {}", s.name, s.description))
+        .collect();
+    if !global_skills.is_empty() {
+        global_parts.push(format!("## Available Skills\n{}", global_skills.join("\n")));
+    }
+
+    let workspace_skills: Vec<String> = bd
+        .skills
+        .iter()
+        .filter(|s| s.scope == "workspace")
+        .map(|s| format!("- {}: {}", s.name, s.description))
+        .collect();
+    if !workspace_skills.is_empty() {
+        project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
+    }
+
     let mut parts: Vec<String> = Vec::new();
-    if !ws_ctx.is_empty() {
-        parts.push(ws_ctx);
+    if !global_parts.is_empty() {
+        parts.push(global_parts.join("\n\n"));
     }
     let role_trimmed = role_prompt.trim();
     if !role_trimmed.is_empty() {
         parts.push(role_trimmed.to_string());
     }
+    if !project_parts.is_empty() {
+        parts.push(project_parts.join("\n\n"));
+    }
     parts.join("\n\n")
+}
+
+/// Deterministic 64-character clamp for OpenAI Responses / Codex `prompt_cache_key`
+/// (aligned with `pi-ai`'s `clampOpenAIPromptCacheKey`). Short keys pass through unchanged;
+/// overlong keys preserve a readable prefix plus a 16-hex-char SHA-256 suffix.
+pub fn clamp_prompt_cache_key(raw: &str) -> String {
+    const MAX_LEN: usize = 64;
+    if raw.len() <= MAX_LEN {
+        return raw.to_string();
+    }
+    let digest = crate::codex_oauth_op::sha256(raw.as_bytes());
+    let mut hash16 = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hash16, "{b:02x}");
+    }
+    let prefix_budget = MAX_LEN - 1 - hash16.len(); // 47 chars
+    let prefix: String = raw
+        .chars()
+        .take(prefix_budget)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string();
+    format!("{prefix}-{hash16}")
 }
 
 /// Pure prompt cache key builder scoped by `(project, role/subagent_role, surface)`.
 /// Isolates distinct toolsets and system prompts (e.g. `explicit`, `implicit`, `memory`,
 /// `planner`, `reviewer`, `worker`, `intake`) so incompatible prefixes never collide or
 /// overwrite sticky routing state (`x-codex-turn-state`), while sharing cache across tasks
-/// of the same project and role.
+/// of the same project and role. Always clamped to `<= 64` characters.
 pub fn build_prompt_cache_key(
     project_scope: Option<&str>,
     role: ConsoleAgentRole,
@@ -346,11 +408,12 @@ pub fn build_prompt_cache_key(
         },
     };
     let surf = surface.trim();
-    if surf.is_empty() || surf == "turn" {
+    let raw = if surf.is_empty() || surf == "turn" {
         format!("ha-proj-{scope}-{role_tag}")
     } else {
         format!("ha-proj-{scope}-{surf}-{role_tag}")
-    }
+    };
+    clamp_prompt_cache_key(&raw)
 }
 
 /// Pure stable project memory reference message placed directly after the frozen system prompt
@@ -688,39 +751,46 @@ mod tests {
     }
 
     #[test]
-    fn static_system_prompt_places_shared_workspace_prefix_before_role_prompt() {
-        let tmp = std::env::temp_dir().join(format!(
-            "ha-prefix-order-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&tmp);
-        let _ = std::fs::write(tmp.join("AGENTS.md"), "SHARED_WORKSPACE_RULES_ANCHOR");
-        let p_explicit = assemble_static_system_prompt(
-            "ROLE_PROMPT_EXPLICIT",
-            Some(tmp.to_str().unwrap()),
-        );
-        let p_implicit = assemble_static_system_prompt(
-            "ROLE_PROMPT_IMPLICIT",
-            Some(tmp.to_str().unwrap()),
-        );
-        let _ = std::fs::remove_dir_all(&tmp);
+    fn static_system_prompt_layers_global_then_role_then_project_workspace() {
+        let tmp_a = std::env::temp_dir().join(format!("ha-layer-a-{}", std::process::id()));
+        let tmp_b = std::env::temp_dir().join(format!("ha-layer-b-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_a);
+        let _ = std::fs::create_dir_all(&tmp_b);
+        let _ = std::fs::write(tmp_a.join("AGENTS.md"), "PROJECT_A_ONLY_RULES");
+        let _ = std::fs::write(tmp_b.join("AGENTS.md"), "PROJECT_B_ONLY_RULES");
 
-        let idx_shared = p_explicit
-            .find("SHARED_WORKSPACE_RULES_ANCHOR")
-            .expect("shared workspace AGENTS.md must be present");
-        let idx_role = p_explicit
-            .find("ROLE_PROMPT_EXPLICIT")
-            .expect("role prompt must be present");
+        let p_a = assemble_static_system_prompt("ROLE_PROMPT_PLANNER", Some(tmp_a.to_str().unwrap()));
+        let p_b = assemble_static_system_prompt("ROLE_PROMPT_PLANNER", Some(tmp_b.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&tmp_a);
+        let _ = std::fs::remove_dir_all(&tmp_b);
+
+        let idx_role_a = p_a.find("ROLE_PROMPT_PLANNER").expect("role prompt present");
+        let idx_proj_a = p_a.find("PROJECT_A_ONLY_RULES").expect("project A AGENTS.md present");
         assert!(
-            idx_shared < idx_role,
-            "shared workspace instructions must precede role prompt for KV cache prefix reuse"
+            idx_role_a < idx_proj_a,
+            "cwd-independent role prompt must precede project-specific AGENTS.md (pi-style layering)"
         );
-        // Byte-identical prefix up to role prompt start
+        let role_end_a = idx_role_a + "ROLE_PROMPT_PLANNER".len();
+        let role_end_b = p_b.find("ROLE_PROMPT_PLANNER").unwrap() + "ROLE_PROMPT_PLANNER".len();
         assert_eq!(
-            &p_explicit[..idx_role],
-            &p_implicit[..p_implicit.find("ROLE_PROMPT_IMPLICIT").unwrap()],
-            "different roles in the same workspace must share an identical prefix"
+            &p_a[..role_end_a],
+            &p_b[..role_end_b],
+            "same role across different projects/worktrees must share byte-identical prefix through role prompt"
         );
+    }
+
+    #[test]
+    fn prompt_cache_key_clamps_to_64_chars_deterministically_without_collisions() {
+        let long_a = "proj--Volumes-extension-code-very-long-workspace-directory-name-alpha";
+        let long_b = "proj--Volumes-extension-code-very-long-workspace-directory-name-bravo";
+        let ka1 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake");
+        let ka2 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake");
+        let kb = build_prompt_cache_key(Some(long_b), ConsoleAgentRole::Explicit, None, "intake");
+
+        assert!(ka1.len() <= 64, "prompt_cache_key must be <= 64 chars, got {} ({ka1})", ka1.len());
+        assert!(kb.len() <= 64, "prompt_cache_key must be <= 64 chars, got {} ({kb})", kb.len());
+        assert_eq!(ka1, ka2, "clamped key must be deterministic");
+        assert_ne!(ka1, kb, "distinct long project scopes must not collide after clamping");
     }
 
     #[test]
