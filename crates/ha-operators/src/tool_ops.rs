@@ -4,7 +4,9 @@ use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use tokio::process::Command;
+use tokio::sync::watch;
 
 pub struct ToolContext<'a> {
     pub task_id: &'a str,
@@ -15,7 +17,9 @@ pub struct ToolContext<'a> {
 }
 
 fn strip_heredoc_bodies(cmd: &str) -> String {
-    let re = Regex::new(r#"<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).unwrap();
+    static HEREDOC_RE: OnceLock<Regex> = OnceLock::new();
+    let re = HEREDOC_RE
+        .get_or_init(|| Regex::new(r#"<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).unwrap());
     let mut out = Vec::new();
     let mut terminator: Option<String> = None;
     for line in cmd.lines() {
@@ -95,32 +99,47 @@ fn arg_usize(call: &ToolCall, key: &str) -> Option<usize> {
     call.arguments.get(key).and_then(|v| v.as_u64()).and_then(|n| usize::try_from(n).ok())
 }
 
-/// Builds a concise line-level diff (`+line` / `-line`) and returns `(added, removed, diff_text)`.
+/// Builds a concise line-level diff (`+line` / `-line`) trimming common prefix and suffix lines.
 pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecord {
     let old_lines: Vec<&str> = if before.is_empty() { Vec::new() } else { before.lines().collect() };
     let new_lines: Vec<&str> = if after.is_empty() { Vec::new() } else { after.lines().collect() };
-    let mut diff_lines: Vec<String> = vec![format!("--- {path}"), format!("+++ {path}")];
-    let mut added = 0usize;
-    let mut removed = 0usize;
-    let max_len = old_lines.len().max(new_lines.len());
-    for i in 0..max_len {
-        let o = old_lines.get(i).copied();
-        let n = new_lines.get(i).copied();
-        if o == n {
-            if let Some(line) = o {
-                diff_lines.push(format!(" {line}"));
-            }
-        } else {
-            if let Some(line) = o {
-                removed += 1;
-                diff_lines.push(format!("- {line}"));
-            }
-            if let Some(line) = n {
-                added += 1;
-                diff_lines.push(format!("+ {line}"));
-            }
-        }
+
+    let mut prefix = 0usize;
+    let min_len = old_lines.len().min(new_lines.len());
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
     }
+
+    let mut suffix = 0usize;
+    while suffix < (old_lines.len() - prefix)
+        && suffix < (new_lines.len() - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+    let removed = old_mid.len();
+    let added = new_mid.len();
+
+    let mut diff_lines: Vec<String> = vec![format!("--- {path}"), format!("+++ {path}")];
+    let ctx_start = prefix.saturating_sub(2);
+    for line in &old_lines[ctx_start..prefix] {
+        diff_lines.push(format!(" {line}"));
+    }
+    for line in old_mid {
+        diff_lines.push(format!("- {line}"));
+    }
+    for line in new_mid {
+        diff_lines.push(format!("+ {line}"));
+    }
+    let suf_start = old_lines.len() - suffix;
+    let suf_end = (suf_start + 2).min(old_lines.len());
+    for line in &old_lines[suf_start..suf_end] {
+        diff_lines.push(format!(" {line}"));
+    }
+
     FileChangeRecord {
         path: path.to_string(),
         added,
@@ -131,6 +150,17 @@ pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecor
 
 /// Pure tool execution operator for filesystem, shell (with Turbo guard), and in-process Rust code-intel.
 pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolResult {
+    run_tool_operator_with_cancel(ctx, call, None, None).await
+}
+
+/// Cancelable tool execution operator. Shell commands are never force-killed on an arbitrary
+/// default timer; a timeout applies only when explicitly requested via `timeoutMs` (call arg or override).
+pub async fn run_tool_operator_with_cancel(
+    ctx: &ToolContext<'_>,
+    call: &ToolCall,
+    mut abort_rx: Option<watch::Receiver<bool>>,
+    shell_timeout_ms: Option<u64>,
+) -> ToolResult {
     let name = call.name.as_str();
     let mut file_change: Option<FileChangeRecord> = None;
     let result: Result<String, String> = match name {
@@ -212,22 +242,68 @@ pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolRe
                     return fail_result(call, &format!("turbo safety guard blocked command: {reason}"));
                 }
             }
-            match Command::new("/bin/bash")
+            let explicit_timeout_ms = call
+                .arguments
+                .get("timeoutMs")
+                .and_then(|v| v.as_u64())
+                .or(shell_timeout_ms);
+            let mut cmd_builder = Command::new("/bin/bash");
+            cmd_builder
                 .arg("-lc")
                 .arg(cmd)
                 .current_dir(ctx.workspace_root)
-                .output()
-                .await
-            {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let combined = format!("{stdout}{stderr}").trim().to_string();
-                    if out.status.success() {
-                        Ok(if combined.is_empty() { "(no output)".into() } else { combined })
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            match cmd_builder.spawn() {
+                Ok(child) => {
+                    let wait_fut = async {
+                        if let Some(ms) = explicit_timeout_ms {
+                            match tokio::time::timeout(
+                                Duration::from_millis(ms.max(100)),
+                                child.wait_with_output(),
+                            )
+                            .await
+                            {
+                                Ok(Ok(out)) => Ok(out),
+                                Ok(Err(e)) => Err(format!("shell wait failed: {e}")),
+                                Err(_) => Err(format!("shell timed out after {ms}ms")),
+                            }
+                        } else {
+                            child
+                                .wait_with_output()
+                                .await
+                                .map_err(|e| format!("shell wait failed: {e}"))
+                        }
+                    };
+                    let outcome = if let Some(ref mut rx) = abort_rx {
+                        tokio::select! {
+                            biased;
+                            _ = async {
+                                while !*rx.borrow() {
+                                    if rx.changed().await.is_err() {
+                                        std::future::pending::<()>().await;
+                                    }
+                                }
+                            } => Err("shell cancelled: task aborted".to_string()),
+                            res = wait_fut => res,
+                        }
                     } else {
-                        let code = out.status.code().unwrap_or(-1);
-                        Err(format!("Command failed (exit code {code}):\n{combined}"))
+                        wait_fut.await
+                    };
+                    match outcome {
+                        Ok(out) => {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            let combined = format!("{stdout}{stderr}").trim().to_string();
+                            if out.status.success() {
+                                Ok(if combined.is_empty() { "(no output)".into() } else { combined })
+                            } else {
+                                let code = out.status.code().unwrap_or(-1);
+                                Err(format!("Command failed (exit code {code}):\n{combined}"))
+                            }
+                        }
+                        Err(e) => Err(e),
                     }
                 }
                 Err(e) => Err(format!("shell spawn failed: {e}")),
@@ -648,6 +724,47 @@ mod tests {
         assert!(res.ok);
         assert!(res.output.contains("alpha_fn"));
         assert!(logs.join("code-intel.jsonl").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cancels_blocking_shell_and_computes_minimal_top_insert_diff() {
+        let diff = build_line_diff("a.txt", "line1\nline2\nline3\n", "inserted\nline1\nline2\nline3\n");
+        assert_eq!(diff.added, 1);
+        assert_eq!(diff.removed, 0);
+
+        let dir = std::env::temp_dir().join(format!("ha-tool-cancel-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let sb = SandboxConfig::default();
+        let ctx = ToolContext {
+            task_id: "t-cancel",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+        let (tx, rx) = watch::channel(false);
+        let started = std::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = tx.send(true);
+        });
+        let mut args = BTreeMap::new();
+        args.insert("command".into(), Value::String("sleep 30".into()));
+        let res = run_tool_operator_with_cancel(
+            &ctx,
+            &ToolCall {
+                call_id: "c-cancel".into(),
+                name: "shell".into(),
+                arguments: args,
+            },
+            Some(rx),
+            None,
+        )
+        .await;
+        assert!(!res.ok);
+        assert!(res.output.contains("cancelled"));
+        assert!(started.elapsed() < Duration::from_secs(2));
         let _ = fs::remove_dir_all(&dir);
     }
 }

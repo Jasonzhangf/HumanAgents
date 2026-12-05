@@ -12,7 +12,14 @@ use std::sync::Arc;
 impl KernelRuntime {
     /// Walk up `parent_task_id` chain to find the original initiating agent (e.g. `gp-mvp:ceo` or `<proj>:explicit`).
     pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
-        let st = self.state.read().unwrap();
+        let st = self.read_state();
+        Self::resolve_origin_initiator_with_state(&st, snap)
+    }
+
+    pub(crate) fn resolve_origin_initiator_with_state(
+        st: &crate::RuntimeState,
+        snap: &TaskSnapshot,
+    ) -> String {
         let mut cur = snap;
         let mut visited = HashSet::new();
         visited.insert(cur.task_id.clone());
@@ -55,7 +62,18 @@ impl KernelRuntime {
         requested_by: &str,
         kind: &ApprovalKind,
     ) -> (Vec<String>, String, String, bool) {
-        let origin = self.resolve_origin_initiator(snap);
+        let st = self.read_state();
+        self.build_escalation_chain_with_state(&st, snap, requested_by, kind)
+    }
+
+    pub(crate) fn build_escalation_chain_with_state(
+        &self,
+        st: &crate::RuntimeState,
+        snap: &TaskSnapshot,
+        requested_by: &str,
+        kind: &ApprovalKind,
+    ) -> (Vec<String>, String, String, bool) {
+        let origin = Self::resolve_origin_initiator_with_state(st, snap);
         let mut chain: Vec<String> = Vec::new();
         let mut push_uniq = |s: String| {
             if !s.is_empty() && !chain.contains(&s) {
@@ -136,25 +154,17 @@ impl KernelRuntime {
             ApprovalKind::Permission => "task.blocked",
             ApprovalKind::Feedback => "task.waiting",
         };
-        self.store
-            .append(&self.store.journal_path(task_id), event_kind, m)?;
+        self.append_and_apply(task_id, event_kind, m)?;
 
         let tx_opt = {
-            let mut st = self.state.write().unwrap();
-            st.active.remove(task_id);
-            st.queue.retain(|id| id != task_id);
-            st.abort_txs.remove(task_id)
+            let mut st = self.write_state();
+            if st.queued_set.remove(task_id) {
+                st.queue.retain(|id| id != task_id);
+            }
+            st.active_runs.get(task_id).map(|r| r.abort_tx.clone())
         };
         if let Some(tx) = tx_opt {
             let _ = tx.send(true);
-        }
-
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
         }
 
         let notice = match kind {
@@ -278,14 +288,25 @@ impl KernelRuntime {
                 .map(|n| format!("审批被 {actor_label} 明确拒绝：{n}"))
                 .unwrap_or_else(|| format!("审批被 {actor_label} 明确拒绝，任务执行失败并关闭"));
 
-            let tx_opt = {
-                let mut st = self.state.write().unwrap();
-                st.active.remove(task_id);
-                st.queue.retain(|id| id != task_id);
-                st.abort_txs.remove(task_id)
+            let active_handles = {
+                let mut st = self.write_state();
+                if st.queued_set.remove(task_id) {
+                    st.queue.retain(|id| id != task_id);
+                }
+                st.active_runs
+                    .get(task_id)
+                    .map(|r| (r.abort_tx.clone(), r.done_rx.clone()))
             };
-            if let Some(tx) = tx_opt {
+            if let Some((tx, mut done_rx)) = active_handles {
                 let _ = tx.send(true);
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !*done_rx.borrow() {
+                        if done_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
             }
 
             let mut rm = BTreeMap::new();

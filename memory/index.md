@@ -75,6 +75,10 @@ _Empty._
 - tags: `gate`, `mia`, `mvp`, `ontology`, `user-perspective`
 - details: [L2/mvp-gates-mia-20261107.md](L2/mvp-gates-mia-20261107.md)
 
+### MVP 内核核心不变量基线（控制根隔离、双协议直连、10次退避重试、单轮Checkpoint与语义阶段）
+- tags: `checkpoint`, `codec`, `control-root`, `kernel`, `mvp`, `ontology`, `retry`
+- details: [L2/mvp-kernel-core-semantics-20261201.md](L2/mvp-kernel-core-semantics-20261201.md)
+
 ### 项目工作区与默认目录
 - tags: `mvp-ui-v1`, `ontology`
 - details: [L2/mvp-v1-01-project.md](L2/mvp-v1-01-project.md)
@@ -215,9 +219,21 @@ _Empty._
 - tags: `jenny`, `missing`, `mvp`, `ontology`, `patrol`
 - details: [L2/patrol-missing-rule.md](L2/patrol-missing-rule.md)
 
+### 项目挂载记忆 Agent（默认直入库 + 待审批持久驻留收件箱/待办）与独立周期巡检
+- tags: `approval`, `inbox`, `memory-agent`, `mvp`, `ontology`, `patrol`, `project`, `todo`
+- details: [L2/project-memory-agent-approval-and-patrol-20261201.md](L2/project-memory-agent-approval-and-patrol-20261201.md)
+
+### HumanAgent 核心行为语义（R-01 ~ R-06）
+- tags: `architecture`, `bounded-memory`, `cancellation`, `deadlock-free`, `mvp`, `ontology`, `single-owner`
+- details: [L2/runtime-behavioral-semantics-20261204.md](L2/runtime-behavioral-semantics-20261204.md)
+
 ### ~/.humanagent 是 runtime root，与开发工作区分开
 - tags: `humanagent-root`, `mvp`, `ontology`, `runtime-root`
 - details: [L2/runtime-root-20261107.md](L2/runtime-root-20261107.md)
+
+### 标准显隐接线、基于 taskId 的三权闭环与持久化原子锁断点恢复
+- tags: `ask`, `atomic-lock`, `handoff`, `mvp`, `ontology`, `ownership`, `recovery`, `relay`, `task`
+- details: [L2/task-persistent-atomic-ownership-and-wiring-20261201.md](L2/task-persistent-atomic-ownership-and-wiring-20261201.md)
 
 ### Ontology: Automatic backoff retry up to 10 times for transient errors
 - tags: `error`, `mia`, `mvp`, `ontology`, `retry`
@@ -227,25 +243,13 @@ _Empty._
 - tags: `checkpoint`, `context-tools`, `mvp`, `ontology`, `turn-context`
 - details: [L2/turn-context-checkpoint-plus-live-turn.md](L2/turn-context-checkpoint-plus-live-turn.md)
 
-### 用户界面只显示可理解的语义阶段名
-- tags: `mvp`, `ontology`, `stage-label`, `ux`
-- details: [L2/user-facing-stage-labels-20261108.md](L2/user-facing-stage-labels-20261108.md)
-
-### MVP 内核核心不变量基线（控制根隔离、双协议直连、10次退避重试、单轮Checkpoint与语义阶段）
-- tags: `checkpoint`, `codec`, `control-root`, `kernel`, `mvp`, `ontology`, `retry`
-- details: [L2/mvp-kernel-core-semantics-20261201.md](L2/mvp-kernel-core-semantics-20261201.md)
-
 ### 统一标准 Agent 骨架与声明式客制化（复用同一推理底座与算子表）
 - tags: `agent-template`, `config`, `customization`, `kernel`, `mvp`, `ontology`, `operators`, `skeleton`
 - details: [L2/unified-agent-skeleton-and-customization-20261201.md](L2/unified-agent-skeleton-and-customization-20261201.md)
 
-### 标准显隐接线、基于 taskId 的三权闭环与持久化原子锁断点恢复
-- tags: `ask`, `atomic-lock`, `handoff`, `mvp`, `ontology`, `ownership`, `recovery`, `relay`, `task`
-- details: [L2/task-persistent-atomic-ownership-and-wiring-20261201.md](L2/task-persistent-atomic-ownership-and-wiring-20261201.md)
-
-### 项目挂载记忆 Agent（默认直入库 + 待审批持久驻留收件箱/待办）与独立周期巡检
-- tags: `approval`, `inbox`, `memory-agent`, `mvp`, `ontology`, `patrol`, `project`, `todo`
-- details: [L2/project-memory-agent-approval-and-patrol-20261201.md](L2/project-memory-agent-approval-and-patrol-20261201.md)
+### 用户界面只显示可理解的语义阶段名
+- tags: `mvp`, `ontology`, `stage-label`, `ux`
+- details: [L2/user-facing-stage-labels-20261108.md](L2/user-facing-stage-labels-20261108.md)
 
 ## Level 3 — new or unreviewed
 

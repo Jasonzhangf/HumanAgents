@@ -97,14 +97,21 @@ pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceNode>,
 }
 
+pub(crate) struct ActiveRun {
+    pub(crate) run_id: String,
+    pub(crate) abort_tx: watch::Sender<bool>,
+    pub(crate) done_rx: watch::Receiver<bool>,
+}
+
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
-    pub(crate) active: HashSet<String>,
+    pub(crate) active_runs: HashMap<String, ActiveRun>,
     pub(crate) queue: VecDeque<String>,
-    pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
+    pub(crate) queued_set: HashSet<String>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
+    pub(crate) extra_allowed_paths: Vec<String>,
 }
 
 pub struct KernelRuntime {
@@ -122,18 +129,20 @@ impl KernelRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
         let sandbox_mode = config.sandbox.mode;
+        let extra_allowed_paths = config.sandbox.extra_allowed_paths.clone();
         let runtime = Arc::new(Self {
             config,
             store,
             client: Client::new(),
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
-                active: HashSet::new(),
+                active_runs: HashMap::new(),
                 queue: VecDeque::new(),
-                abort_txs: HashMap::new(),
+                queued_set: HashSet::new(),
                 project_overrides: HashMap::new(),
                 workspaces,
                 sandbox_mode,
+                extra_allowed_paths,
             }),
             event_tx,
             started_at: Instant::now(),
@@ -143,6 +152,32 @@ impl KernelRuntime {
             runtime.spawn_midnight_memory_consolidator();
         }
         runtime
+    }
+
+    pub(crate) fn read_state(&self) -> std::sync::RwLockReadGuard<'_, RuntimeState> {
+        self.state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
+        self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Append a journal entry under per-file store lock (outside global RuntimeState lock)
+    /// and apply it incrementally to the in-memory TaskSnapshot in O(1).
+    pub(crate) fn append_and_apply(
+        &self,
+        task_id: &str,
+        kind: &str,
+        data: BTreeMap<String, Value>,
+    ) -> Result<ha_types::JournalEntry, KernelError> {
+        let entry = self
+            .store
+            .append(&self.store.journal_path(task_id), kind, data)?;
+        let mut st = self.write_state();
+        if let Some(snap) = st.tasks.get_mut(task_id) {
+            ha_store::apply_journal_entry(snap, &entry);
+        }
+        Ok(entry)
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
@@ -182,21 +217,35 @@ impl KernelRuntime {
                     to_enqueue.push(tid.clone());
                 }
             }
-            self.state.write().unwrap().tasks.insert(tid, snap);
+            self.write_state().tasks.insert(tid, snap);
         }
-        for tid in to_enqueue {
-            self.state.write().unwrap().queue.push_back(tid);
+        {
+            let mut st = self.write_state();
+            for tid in to_enqueue {
+                if st.queued_set.insert(tid.clone()) {
+                    st.queue.push_back(tid);
+                }
+            }
         }
         if !skip_recovery && tokio::runtime::Handle::try_current().is_ok() {
             self.drain_queue();
         }
     }
 
-    /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
+    /// Framework-authoritative task projection: `active_runs` & `queued_set` override stale journal state.
     pub fn project_task(&self, snap: &TaskSnapshot) -> ProjectedTask {
-        let st = self.state.read().unwrap();
-        let is_active = st.active.contains(&snap.task_id) && snap.status != TaskStatus::Waiting;
-        let is_queued = st.queue.iter().any(|id| id == &snap.task_id) && !is_active;
+        let st = self.read_state();
+        self.project_task_with_state(&st, snap)
+    }
+
+    pub(crate) fn project_task_with_state(
+        &self,
+        st: &RuntimeState,
+        snap: &TaskSnapshot,
+    ) -> ProjectedTask {
+        let is_active =
+            st.active_runs.contains_key(&snap.task_id) && snap.status != TaskStatus::Waiting;
+        let is_queued = st.queued_set.contains(&snap.task_id) && !is_active;
         let mut effective = snap.clone();
         if is_active {
             effective.status = TaskStatus::Running;
@@ -233,7 +282,7 @@ impl KernelRuntime {
                 .or_else(|| effective.agent_key.clone())
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
             let (chain, origin, approver, req_human) =
-                self.build_escalation_chain(&effective, &req_by, &kind);
+                self.build_escalation_chain_with_state(st, &effective, &req_by, &kind);
             let reason = effective
                 .waiting_question
                 .clone()
@@ -273,6 +322,15 @@ impl KernelRuntime {
     }
 
     pub fn task_belongs_to_project(&self, task: &TaskSnapshot, project_id: &str) -> bool {
+        let st = self.read_state();
+        Self::task_belongs_to_project_with_state(&st, task, project_id)
+    }
+
+    pub(crate) fn task_belongs_to_project_with_state(
+        st: &RuntimeState,
+        task: &TaskSnapshot,
+        project_id: &str,
+    ) -> bool {
         if let Some(pid) = task.project_id.as_deref() {
             return pid == project_id;
         }
@@ -290,8 +348,20 @@ impl KernelRuntime {
         {
             return true;
         }
-        if let Some(proj_cwd) = self.find_project_cwd(project_id) {
-            if !proj_cwd.is_empty() && task.workspace_cwd.as_deref() == Some(proj_cwd.as_str()) {
+        let proj_cwd = st
+            .workspaces
+            .global_projects
+            .iter()
+            .chain(
+                st.workspaces
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| w.projects.iter()),
+            )
+            .find(|p| p.id == project_id)
+            .map(|p| p.cwd.as_str());
+        if let Some(cwd) = proj_cwd {
+            if !cwd.is_empty() && task.workspace_cwd.as_deref() == Some(cwd) {
                 return true;
             }
         }
@@ -307,22 +377,16 @@ impl KernelRuntime {
         project_id: Option<&str>,
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
-        let snaps: Vec<TaskSnapshot> = self
-            .state
-            .read()
-            .unwrap()
+        let st = self.read_state();
+        let mut out: Vec<ProjectedTask> = st
             .tasks
             .values()
-            .cloned()
-            .collect();
-        let mut out: Vec<ProjectedTask> = snaps
-            .iter()
             .filter(|t| include_archived || !t.archived)
             .filter(|t| match project_id {
                 None => true,
-                Some(pid) => self.task_belongs_to_project(t, pid),
+                Some(pid) => Self::task_belongs_to_project_with_state(&st, t, pid),
             })
-            .map(|s| self.project_task(s))
+            .map(|s| self.project_task_with_state(&st, s))
             .collect();
         out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
         out
@@ -369,8 +433,217 @@ impl KernelRuntime {
     }
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
-        let snap = self.state.read().unwrap().tasks.get(task_id).cloned()?;
-        Some(self.project_task(&snap))
+        let st = self.read_state();
+        let snap = st.tasks.get(task_id)?;
+        Some(self.project_task_with_state(&st, snap))
+    }
+
+    pub fn task_count(&self) -> usize {
+        self.read_state()
+            .tasks
+            .values()
+            .filter(|t| !t.archived)
+            .count()
+    }
+
+    pub fn read_task_journal_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+    ) -> Vec<ha_types::JournalEntry> {
+        self.store
+            .replay_tail(&self.store.journal_path(task_id), max_entries, 1024 * 1024)
+    }
+
+    pub fn read_task_trace_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+    ) -> Vec<ha_types::JournalEntry> {
+        let mut entries =
+            self.store
+                .replay_tail(&self.store.trace_path(task_id), max_entries, 1024 * 1024);
+        if entries.is_empty() {
+            entries = self.read_task_journal_tail(task_id, max_entries);
+        }
+        entries
+    }
+
+    pub fn read_checkpoint_index_layers(
+        &self,
+        task_id: &str,
+    ) -> Vec<ha_types::CheckpointIndexLayer> {
+        self.store.get_checkpoint_index_layers(task_id)
+    }
+
+    pub fn list_allowed_paths(&self) -> Vec<String> {
+        self.read_state().extra_allowed_paths.clone()
+    }
+
+    pub fn add_allowed_path(&self, raw_path: &str) -> Result<Vec<String>, KernelError> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::Invalid("path must not be empty".into()));
+        }
+        let mut st = self.write_state();
+        if !st.extra_allowed_paths.iter().any(|p| p == trimmed) {
+            st.extra_allowed_paths.push(trimmed.to_string());
+        }
+        Ok(st.extra_allowed_paths.clone())
+    }
+
+    pub fn send_agent_comm(
+        &self,
+        from_agent: &str,
+        to_agent: &str,
+        subject: &str,
+        body: &str,
+    ) -> Result<Value, KernelError> {
+        let to = to_agent.trim();
+        let msg = body.trim();
+        if to.is_empty() || msg.is_empty() {
+            return Err(KernelError::Invalid(
+                "toAgentKey and body are required".into(),
+            ));
+        }
+        let subj = if subject.trim().is_empty() {
+            "控制台投递"
+        } else {
+            subject.trim()
+        };
+        self.append_chat(
+            "system",
+            &format!("[来自 {from_agent} · {subj}] {msg}"),
+            Some(to),
+            None,
+            &[],
+        );
+        Ok(json!({ "ok": true, "from": from_agent, "to": to, "subject": subj }))
+    }
+
+    pub fn build_agent_debug_context(&self, key: &str, task_id: Option<&str>) -> Value {
+        let tasks = self.list_tasks_for_agent(Some(key));
+        let latest = task_id
+            .and_then(|tid| self.get_task(tid))
+            .or_else(|| tasks.first().cloned());
+        let role = ha_types::ConsoleAgentRole::from_agent_key(key);
+        let role_prompt = ha_config::role_system_prompt(role);
+        let allowed = ha_config::default_allowed_tools(role);
+        let tools: Vec<Value> = ha_operators::tool_ops::core_tool_definitions()
+            .into_iter()
+            .filter(|t| allowed.contains(&t.name.as_str()))
+            .map(|t| json!({ "name": t.name, "description": t.description }))
+            .collect();
+        let ckpts = latest
+            .as_ref()
+            .map(|t| t.snapshot.checkpoints.clone())
+            .unwrap_or_default();
+        let ckpt_count = ckpts.len();
+        let recent_reqs_raw =
+            self.store
+                .replay_tail(&self.agent_debug_trace_path(key), 8, 2 * 1024 * 1024);
+        let sys_tokens = 256usize;
+        let role_tokens = (role_prompt.len() / 4).max(32);
+        let tools_tokens = tools.len() * 48;
+        let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
+        let live_turn_tokens = recent_reqs_raw
+            .last()
+            .and_then(|r| r.data.get("response"))
+            .and_then(|resp| resp.get("usage"))
+            .and_then(|u| u.get("inputTokens"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize)
+            .unwrap_or(0);
+        let last_idx = recent_reqs_raw.len().saturating_sub(1);
+        let recent_reqs: Vec<Value> = recent_reqs_raw
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                ha_operators::projection_op::compact_debug_request(entry, i == last_idx)
+            })
+            .collect();
+        let compact_ckpts: Vec<_> = ckpts
+            .iter()
+            .rev()
+            .take(3)
+            .cloned()
+            .map(ha_operators::projection_op::compact_checkpoint)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let window_tokens = self.config.context_window_tokens.max(1);
+        let used_tokens = if live_turn_tokens > 0 {
+            live_turn_tokens
+        } else {
+            sys_tokens + role_tokens + tools_tokens + ckpt_tokens
+        };
+        let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
+
+        let task_layers = json!([
+            { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
+            { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
+            { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
+            { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": ckpt_tokens * 4, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
+            { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.as_ref().map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.as_ref().map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
+        ]);
+        json!({
+            "agentKey": key,
+            "requests": recent_reqs,
+            "taskLayers": task_layers,
+            "view": {
+                "staticSections": {
+                    "systemPrompt": "HumanAgent Rust Skeleton + Operators + Config Runtime",
+                    "rolePrompt": role_prompt,
+                    "agentsMd": [],
+                    "skills": [],
+                    "tools": tools,
+                },
+                "contextBudget": {
+                    "windowTokens": window_tokens,
+                    "usedTokens": used_tokens,
+                    "usedPercent": used_percent,
+                    "systemPromptTokens": sys_tokens,
+                    "rolePromptTokens": role_tokens,
+                    "agentsMdTokens": 0,
+                    "skillsTokens": 0,
+                    "toolsTokens": tools_tokens,
+                    "checkpointsTotalTokens": ckpt_tokens,
+                    "liveTurnTokens": live_turn_tokens,
+                },
+                "checkpoints": compact_ckpts,
+                "failedAttempts": [],
+                "liveTurn": [],
+            }
+        })
+    }
+
+    fn has_dependency_cycle(
+        tasks: &HashMap<String, TaskSnapshot>,
+        new_task_id: Option<&str>,
+        depends_on: &[String],
+    ) -> bool {
+        if let Some(tid) = new_task_id {
+            if depends_on.iter().any(|d| d == tid) {
+                return true;
+            }
+            let mut visited = HashSet::new();
+            let mut stack: Vec<&str> = depends_on.iter().map(String::as_str).collect();
+            while let Some(cur) = stack.pop() {
+                if cur == tid {
+                    return true;
+                }
+                if !visited.insert(cur) {
+                    continue;
+                }
+                if let Some(t) = tasks.get(cur) {
+                    for dep in &t.depends_on {
+                        stack.push(dep.as_str());
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub fn create_task(
@@ -378,9 +651,17 @@ impl KernelRuntime {
         input: TaskCreateInput,
         auto_dispatch: bool,
     ) -> Result<ProjectedTask, KernelError> {
+        if !input.depends_on.is_empty() {
+            let st = self.read_state();
+            if Self::has_dependency_cycle(&st.tasks, input.task_id.as_deref(), &input.depends_on) {
+                return Err(KernelError::Invalid(
+                    "cyclic task dependency detected in dependsOn".into(),
+                ));
+            }
+        }
         let snap = task_create_op(&self.store, input)?;
         let tid = snap.task_id.clone();
-        self.state.write().unwrap().tasks.insert(tid.clone(), snap.clone());
+        self.write_state().tasks.insert(tid.clone(), snap);
         self.broadcast_update("task.created", json!({ "taskId": tid }));
         if auto_dispatch {
             self.enqueue(&tid)?;
@@ -390,42 +671,61 @@ impl KernelRuntime {
 
     pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
         {
-            let mut st = self.state.write().unwrap();
+            let st = self.read_state();
             if !st.tasks.contains_key(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
-            if st.active.contains(task_id) || st.queue.iter().any(|id| id == task_id) {
+            if st.active_runs.contains_key(task_id) || st.queued_set.contains(task_id) {
                 return Ok(());
             }
-            let _ = self
-                .store
-                .append(&self.store.journal_path(task_id), "task.queued", BTreeMap::new());
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                st.tasks.insert(task_id.to_string(), rebuilt);
+        }
+        // Perform disk I/O outside RuntimeState write lock.
+        let entry = self
+            .store
+            .append(&self.store.journal_path(task_id), "task.queued", BTreeMap::new())?;
+        {
+            let mut st = self.write_state();
+            if !st.tasks.contains_key(task_id) {
+                return Err(KernelError::UnknownTask(task_id.to_string()));
             }
-            st.queue.push_back(task_id.to_string());
+            if let Some(snap) = st.tasks.get_mut(task_id) {
+                ha_store::apply_journal_entry(snap, &entry);
+            }
+            if !st.active_runs.contains_key(task_id) && st.queued_set.insert(task_id.to_string()) {
+                st.queue.push_back(task_id.to_string());
+            }
         }
         self.drain_queue();
         Ok(())
     }
 
     pub async fn stop_task(&self, task_id: &str, reason: &str) -> Result<ProjectedTask, KernelError> {
-        let tx_opt = {
-            let mut st = self.state.write().unwrap();
+        let active_handles = {
+            let mut st = self.write_state();
             if !st.tasks.contains_key(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
-            st.queue.retain(|id| id != task_id);
-            st.active.remove(task_id);
-            st.abort_txs.remove(task_id)
+            if st.queued_set.remove(task_id) {
+                st.queue.retain(|id| id != task_id);
+            }
+            st.active_runs
+                .get(task_id)
+                .map(|r| (r.abort_tx.clone(), r.done_rx.clone()))
         };
-        if let Some(tx) = tx_opt {
-            let _ = tx.send(true);
+        if let Some((abort_tx, mut done_rx)) = active_handles {
+            let _ = abort_tx.send(true);
+            // Wait for the active run to exit and release its slot before committing stopped checkpoint.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !*done_rx.borrow() {
+                    if done_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
         }
         let turn_count = self
-            .state
-            .read()
-            .unwrap()
+            .read_state()
             .tasks
             .get(task_id)
             .map(|t| t.turn_count)
@@ -442,7 +742,7 @@ impl KernelRuntime {
             },
         )?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state.write().unwrap().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
         }
         self.broadcast_update("task.stopped", json!({ "taskId": task_id, "reason": reason }));
         Ok(self.get_task(task_id).unwrap())
@@ -466,8 +766,7 @@ impl KernelRuntime {
             )),
         );
         upd.insert("stage".into(), Value::String("executing".into()));
-        self.store
-            .append(&self.store.journal_path(task_id), "task.updated", upd)?;
+        self.append_and_apply(task_id, "task.updated", upd)?;
 
         let mut inp = BTreeMap::new();
         inp.insert("text".into(), Value::String(corrected_directive.to_string()));
@@ -476,16 +775,18 @@ impl KernelRuntime {
                 inp.insert("images".into(), v);
             }
         }
-        self.store
-            .append(&self.store.journal_path(task_id), "task.input", inp)?;
+        self.append_and_apply(task_id, "task.input", inp)?;
 
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            let epoch = rebuilt.owner_epoch;
-            let owner = rebuilt
-                .agent_key
-                .clone()
-                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into());
-            let _ = task_handoff_op(
+        let handoff_meta = self.read_state().tasks.get(task_id).map(|t| {
+            (
+                t.owner_epoch,
+                t.agent_key
+                    .clone()
+                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            )
+        });
+        if let Some((epoch, owner)) = handoff_meta {
+            if let Ok(handed) = task_handoff_op(
                 &self.store,
                 task_id,
                 "explicit",
@@ -494,9 +795,8 @@ impl KernelRuntime {
                 TaskStage::Executing,
                 Some("steered"),
                 Some(corrected_directive),
-            );
-            if let Some(r2) = self.store.rebuild_task_snapshot(task_id) {
-                self.state.write().unwrap().tasks.insert(task_id.to_string(), r2);
+            ) {
+                self.write_state().tasks.insert(task_id.to_string(), handed);
             }
         }
         self.enqueue(task_id)?;
@@ -504,11 +804,47 @@ impl KernelRuntime {
     }
 
     /// DAG `depends_on` + two-level (global & per-project) concurrency scheduler.
+    /// Escalates downstream tasks immediately if an upstream dependency failed, stopped, or was deleted.
     pub(crate) fn drain_queue(self: &Arc<Self>) {
         loop {
-            let next_task_id = {
-                let mut st = self.state.write().unwrap();
-                if st.active.len() >= self.config.max_concurrent_tasks || st.queue.is_empty() {
+            let mut dead_deps: Vec<(String, String, String)> = Vec::new();
+            let next_dispatch = {
+                let mut st = self.write_state();
+
+                // First prune and collect any queued tasks whose upstream dependencies can never succeed.
+                let mut dead_indices = Vec::new();
+                for (idx, tid) in st.queue.iter().enumerate() {
+                    let Some(snap) = st.tasks.get(tid) else {
+                        dead_indices.push(idx);
+                        continue;
+                    };
+                    for dep_id in &snap.depends_on {
+                        let bad_reason = match st.tasks.get(dep_id) {
+                            None => Some(format!("前置依赖任务 {dep_id} 不存在或已被删除")),
+                            Some(d) if matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped) => {
+                                Some(format!("前置依赖任务 {dep_id} 已终止 ({:?})，无法继续执行", d.status))
+                            }
+                            _ => None,
+                        };
+                        if let Some(reason) = bad_reason {
+                            let owner = snap
+                                .current_owner
+                                .clone()
+                                .or_else(|| snap.agent_key.clone())
+                                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                            dead_deps.push((tid.clone(), reason, owner));
+                            dead_indices.push(idx);
+                            break;
+                        }
+                    }
+                }
+                for idx in dead_indices.into_iter().rev() {
+                    if let Some(tid) = st.queue.remove(idx) {
+                        st.queued_set.remove(&tid);
+                    }
+                }
+
+                if st.active_runs.len() >= self.config.max_concurrent_tasks || st.queue.is_empty() {
                     None
                 } else {
                     let mut chosen_idx = None;
@@ -535,8 +871,8 @@ impl KernelRuntime {
                                 .unwrap_or(self.config.default_project_max_concurrency)
                                 .clamp(1, self.config.max_concurrent_tasks);
                             let proj_busy = st
-                                .active
-                                .iter()
+                                .active_runs
+                                .keys()
                                 .filter(|aid| {
                                     st.tasks
                                         .get(*aid)
@@ -553,42 +889,71 @@ impl KernelRuntime {
                     }
                     chosen_idx.and_then(|i| {
                         let tid = st.queue.remove(i)?;
-                        st.active.insert(tid.clone());
-                        Some(tid)
+                        st.queued_set.remove(&tid);
+                        let run_id = format!("run-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                        let (abort_tx, abort_rx) = watch::channel(false);
+                        let (done_tx, done_rx) = watch::channel(false);
+                        st.active_runs.insert(
+                            tid.clone(),
+                            ActiveRun {
+                                run_id: run_id.clone(),
+                                abort_tx,
+                                done_rx,
+                            },
+                        );
+                        Some((tid, run_id, abort_rx, done_tx))
                     })
                 }
             };
-            let Some(tid) = next_task_id else { break };
+
+            for (tid, reason, owner) in dead_deps {
+                let _ = self.escalate_task_blocked(
+                    &tid,
+                    ha_types::ApprovalKind::Permission,
+                    &reason,
+                    &owner,
+                );
+            }
+
+            let Some((tid, run_id, abort_rx, done_tx)) = next_dispatch else {
+                break;
+            };
             let rt = Arc::clone(self);
             tokio::spawn(async move {
-                rt.run_task(&tid).await;
-                rt.drain_queue();
+                rt.run_task_guarded(&tid, &run_id, abort_rx, done_tx).await;
             });
         }
     }
 
-    pub fn runtime_status(&self) -> Value {
-        let st = self.state.read().unwrap();
-        let tasks = self.list_tasks(None);
+    pub fn liveness_status(&self) -> Value {
+        let st = self.read_state();
         json!({
             "ok": true,
             "engine": "rust",
             "uptimeMs": self.started_at.elapsed().as_millis() as u64,
-            "activeCount": st.active.len(),
+            "activeCount": st.active_runs.len(),
             "queuedCount": st.queue.len(),
             "maxConcurrent": self.config.max_concurrent_tasks,
             "maxConcurrentTasks": self.config.max_concurrent_tasks,
             "contextWindowTokens": self.config.context_window_tokens,
-            "sandboxMode": self.config.sandbox.mode,
-            "tasks": tasks,
+            "sandboxMode": st.sandbox_mode,
         })
+    }
+
+    pub fn runtime_status(&self) -> Value {
+        let mut base = self.liveness_status();
+        let tasks = self.list_tasks(None);
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert("tasks".into(), json!(tasks));
+        }
+        base
     }
 
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
         let tasks = self.list_tasks(project_id);
         let proj_cfg = self.get_project_concurrency(project_id);
-        let st = self.state.read().unwrap();
-        let global_busy = st.active.len();
+        let st = self.read_state();
+        let global_busy = st.active_runs.len();
         let project_busy = tasks
             .iter()
             .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
@@ -1015,5 +1380,97 @@ mod tests {
         assert!(!mem_tools.contains(&"shell"));
         assert!(mem_tools.contains(&"memory.propose_approval"));
         assert!(mem_tools.contains(&"comm.send"));
+    }
+
+    #[tokio::test]
+    async fn escalates_downstream_on_failed_dependency_rejects_cycles_and_isolates_waiting_chat() {
+        let dir = std::env::temp_dir().join(format!("ha-rt-p0-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        // 1. Self-cycle rejected at create_task
+        let cyc = rt.create_task(
+            TaskCreateInput {
+                task_id: Some("t-self".into()),
+                title: "self".into(),
+                directive: "self".into(),
+                depends_on: vec!["t-self".into()],
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(cyc.is_err(), "cyclic depends_on must be rejected");
+
+        // 2. Upstream failed dependency must escalate downstream to Blocked instead of starving in queue
+        let upstream = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "upstream".into(),
+                    directive: "run [block]".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let _ = rt
+            .escalate_task_blocked(&upstream.snapshot.task_id, ha_types::ApprovalKind::Permission, "deny", "p1:implicit")
+            .unwrap();
+        let _ = rt
+            .resolve_task_approval(&upstream.snapshot.task_id, "reject", "human", Some("no"))
+            .await
+            .unwrap();
+        let downstream = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "downstream".into(),
+                    directive: "after upstream".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    depends_on: vec![upstream.snapshot.task_id.clone()],
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let ds_after = rt.get_task(&downstream.snapshot.task_id).unwrap();
+        assert_eq!(ds_after.snapshot.status, TaskStatus::Blocked);
+        assert!(ds_after.snapshot.pending_approval.is_some());
+
+        // 3. Cross-project Waiting task must NOT be hijacked by another project's receive_chat
+        let p1_wait = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "p1-wait".into(),
+                    directive: "ask [ask]".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let _ = rt
+            .escalate_task_blocked(&p1_wait.snapshot.task_id, ha_types::ApprovalKind::Feedback, "need input", "p1:implicit")
+            .unwrap();
+        assert_eq!(rt.get_task(&p1_wait.snapshot.task_id).unwrap().snapshot.status, TaskStatus::Waiting);
+
+        let p2_res = rt
+            .receive_chat("hello?", Some("p2:explicit"), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(p2_res["decision"]["kind"], "answer");
+        // p1_wait must still be Waiting (not hijacked by p2:explicit)
+        assert_eq!(rt.get_task(&p1_wait.snapshot.task_id).unwrap().snapshot.status, TaskStatus::Waiting);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

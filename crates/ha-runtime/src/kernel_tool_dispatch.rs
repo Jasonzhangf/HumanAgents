@@ -185,7 +185,17 @@ impl KernelRuntime {
                 let reason = call.arguments.get("reason").and_then(|v| v.as_str());
                 let epoch = self.get_task(tid).map(|t| t.snapshot.owner_epoch).unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
-                    Ok(s) => Some(ok(json!(s).to_string())),
+                    Ok(s) => {
+                        self.write_state().tasks.insert(tid.to_string(), s.clone());
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": tid, "handoffTo": to }),
+                        );
+                        if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
+                            let _ = self.enqueue(tid);
+                        }
+                        Some(ok(json!(s).to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -202,7 +212,15 @@ impl KernelRuntime {
                     .unwrap_or("succeeded");
                 let summary = call.arguments.get("summary").and_then(|v| v.as_str());
                 match task_close_op(&self.store, tid, holder, &[], outcome, summary) {
-                    Ok(s) => Some(ok(json!(s).to_string())),
+                    Ok(s) => {
+                        self.write_state().tasks.insert(tid.to_string(), s.clone());
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": tid, "closed": true, "outcome": outcome }),
+                        );
+                        self.drain_queue();
+                        Some(ok(json!(s).to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }

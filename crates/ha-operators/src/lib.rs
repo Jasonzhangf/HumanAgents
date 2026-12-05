@@ -8,6 +8,23 @@ pub mod retry_op;
 pub mod task_ops;
 pub mod tool_ops;
 
+/// Pure deterministic operators with zero filesystem or network side effects.
+pub mod pure {
+    pub use crate::context_op;
+    pub use crate::intake_op;
+    pub use crate::projection_op;
+    pub use crate::retry_op;
+}
+
+/// Effectful execution operators (storage journal, shell/fs tools, and HTTP model codecs).
+pub mod effects {
+    pub use crate::checkpoint_op;
+    pub use crate::codec_anthropic;
+    pub use crate::codec_responses;
+    pub use crate::task_ops;
+    pub use crate::tool_ops;
+}
+
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 

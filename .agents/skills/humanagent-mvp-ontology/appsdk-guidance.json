@@ -62,6 +62,42 @@
       "severity": "forbidden",
       "description": "Active turn context = committed Checkpoints + current incomplete full Turn (tool-call history); on turn completion, converge to Checkpoint + user timeline input.",
       "ontology_clause": "clause-turn-context-checkpoint-plus-live-turn"
+    },
+    {
+      "rule_id": "runtime-single-owner-sese-r01",
+      "severity": "forbidden",
+      "description": "R-01: Every task has one global owner, single entry/exit, settled stop/steer handoff, and a single authoritative UI status projection source.",
+      "ontology_clause": "clause-runtime-behavioral-semantics-20261204"
+    },
+    {
+      "rule_id": "runtime-no-deadlock-error-owner-r02",
+      "severity": "forbidden",
+      "description": "R-02: Terminal failures must enter Failed and notify the initiator; cyclic or broken DAG dependencies must escalate immediately; panics must release slots cleanly.",
+      "ontology_clause": "clause-runtime-behavioral-semantics-20261204"
+    },
+    {
+      "rule_id": "runtime-no-arbitrary-caps-r03",
+      "severity": "forbidden",
+      "description": "R-03: No arbitrary turn-count cap or forced default shell kill; honor active cancellation, explicit caller timeoutMs, and background promotion for slow commands.",
+      "ontology_clause": "clause-runtime-behavioral-semantics-20261204"
+    },
+    {
+      "rule_id": "runtime-scoped-chat-no-swallow-r04",
+      "severity": "forbidden",
+      "description": "R-04: Chat waiting-task resumption is strictly scoped by project/agent and model errors must be surfaced directly without silent fallback.",
+      "ontology_clause": "clause-runtime-behavioral-semantics-20261204"
+    },
+    {
+      "rule_id": "runtime-live-controls-r05",
+      "severity": "forbidden",
+      "description": "R-05: Console sandbox mode switches, extra allowed paths, and cross-agent comm take effect immediately without restart.",
+      "ontology_clause": "clause-runtime-behavioral-semantics-20261204"
+    },
+    {
+      "rule_id": "runtime-bounded-footprint-r06",
+      "severity": "forbidden",
+      "description": "R-06: Debug trace logging is opt-in only; archived tasks keep slim RAM snapshots; task detail, journal, status, and pending memory reads remain bounded.",
+      "ontology_clause": "clause-runtime-behavioral-semantics-20261204"
     }
   ],
   "workflows": [],
@@ -73,7 +109,7 @@
         "name": "Project Member",
         "definition": "A named agent belonging to a HumanAgent project with independent config and canonical address.",
         "identity": "Canonical address machine.project.name",
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "attributes": [
           "role",
           "name",
@@ -97,7 +133,7 @@
         "name": "Runtime Node",
         "definition": "An explicit, implicit orchestration, or memory runtime instance associated with a Task.",
         "identity": "RuntimeId bound to Task and scope",
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "attributes": [
           "runtimeId",
           "kind",
@@ -120,13 +156,13 @@
         "name": "唯一显式入口与身份",
         "definition": "Distinguish projectless Alex from per-project Jenny; each project has exactly one manager.",
         "identity": "humanagent/explicit-identity",
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "attributes": [
           "Explicit session or project entry opened.",
           "User opens explicit entry",
           "Session bound to Alex or single project Jenny"
         ],
-        "perception": "Public observation via packages/config",
+        "perception": "Public observation via crates/ha-config",
         "must_have": [
           "Route projectless conversation to Alex",
           "Route project conversation to that project's single Jenny manager"
@@ -144,13 +180,13 @@
         "name": "成员配置与寻址",
         "definition": "Persist per-member prompt, provider, and model configuration; isolate parallel member outputs to their address.",
         "identity": "humanagent/member-config",
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "attributes": [
           "Member config saved or request dispatched.",
           "Member configured in project",
           "Runtime executes with member's own config and address"
         ],
-        "perception": "Public observation via packages/config",
+        "perception": "Public observation via crates/ha-config",
         "must_have": [
           "Load member-specific prompts, provider, and model",
           "Bind parallel outputs and tasks to member address"
@@ -167,13 +203,13 @@
         "name": "项目地址与人员地址",
         "definition": "Resolve local addresses unambiguously: Alex, project->Jenny, project.member->member; reject missing or ambiguous addresses.",
         "identity": "humanagent/addressing",
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "attributes": [
           "Address lookup.",
           "Unresolved address token",
           "Resolved target identity or explicit addressing error"
         ],
-        "perception": "Public observation via packages/runtime",
+        "perception": "Public observation via crates/ha-runtime",
         "must_have": [
           "Resolve Alex, project, or project.member within current host",
           "Reject missing or ambiguous address with explicit error"
@@ -190,13 +226,13 @@
         "name": "跨机器寻址与项目展开",
         "definition": "Represent machine.project and machine.project.member hierarchy in UI tree and show real disconnected status without misrouting locally.",
         "identity": "humanagent/remote-addressing",
-        "owner": "packages/ui",
+        "owner": "docs/ui",
         "attributes": [
           "Project tree render or remote address check.",
           "Multi-machine roster configured",
           "Tree renders real state; remote misrouting prevented"
         ],
-        "perception": "Public observation via packages/ui",
+        "perception": "Public observation via docs/ui",
         "must_have": [
           "Display machine->project->member hierarchy with real connection state",
           "Refuse local fallback for disconnected remote targets"
@@ -213,7 +249,7 @@
       {
         "id": "explicit-agent-addressing-tools",
         "name": "C05 · Agent 寻址工具模块",
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "precondition": [
           "Explicit agent resolves target member or project."
         ],
@@ -230,7 +266,7 @@
         "effects": [
           "Safe addressing tool contract"
         ],
-        "perception": "Public observation via packages/runtime",
+        "perception": "Public observation via crates/ha-runtime",
         "must_have": [
           "Resolve target via canonical addressing owner",
           "Return structured error when target is missing or ambiguous"
@@ -245,7 +281,7 @@
       {
         "id": "role-based-dispatch-fallback",
         "name": "自动分派的默认决定",
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "precondition": [
           "Explicit intake or orchestrator dispatches work."
         ],
@@ -262,7 +298,7 @@
         "effects": [
           "Deterministic routing receipt"
         ],
-        "perception": "Public observation via packages/runtime",
+        "perception": "Public observation via crates/ha-runtime",
         "must_have": [
           "Assign to matching role member in project roster",
           "Fall back to project Jenny when no role matches",
@@ -278,7 +314,7 @@
       {
         "id": "dual-prompt-member-creation",
         "name": "按模板新增成员",
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "precondition": [
           "Creating or editing a project member from a role template."
         ],
@@ -295,7 +331,7 @@
         "effects": [
           "Template and peer configs remain immutable"
         ],
-        "perception": "Public observation via packages/config",
+        "perception": "Public observation via crates/ha-config",
         "must_have": [
           "Copy system and role prompts independently",
           "Reject duplicate member name preserving existing member"
@@ -311,7 +347,7 @@
       {
         "id": "checkpoint-single-turn-summary-and-detail",
         "name": "Ontology: Single-turn Checkpoint summary/detail split with simple-QA fast path",
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "precondition": [
           "A single reasoning turn finishes and triggers the turn-end Checkpoint summary gate."
         ],
@@ -341,7 +377,7 @@
         ],
         "source": [
           "memory/L3/explicit-agent-context-tools-c07.md",
-          "packages/contracts/src/standard-turn-end.ts"
+          "crates/ha-types/src/lib.rs"
         ]
       }
     ],
@@ -354,7 +390,7 @@
         "kind": "governs",
         "direction": "directed",
         "cardinality": "one-to-many",
-        "perception": "Public observation via packages/runtime",
+        "perception": "Public observation via crates/ha-runtime",
         "must_have": [
           "Expose real runtime IDs linking explicit, implicit orchestration, and memory nodes",
           "Enforce default 8-slot limit on implicit orchestration runtimes only (downstream roles counted separately) and apply Settings updates live without restart",
@@ -385,7 +421,7 @@
           "Keep raw completed-turn tool-call streams in active context across turns instead of converging to Checkpoint + timeline input"
         ],
         "source": [
-          "packages/contracts/src/active-turn-context.ts",
+          "crates/ha-operators/src/context_op.rs",
           "memory/L3/phase-one-non-ui-design-20261122.md"
         ]
       }
@@ -411,7 +447,7 @@
         "effects": [
           "Safe addressing tool contract"
         ],
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -426,7 +462,7 @@
           "deny_case": "Guess or silently substitute a different target",
           "edge": "explicit-addressing-tool",
           "gate_kind": "identity",
-          "observation": "Public observation via packages/runtime"
+          "observation": "Public observation via crates/ha-runtime"
         }
       },
       {
@@ -450,7 +486,7 @@
         "effects": [
           "Identity, cwd, and task scope isolated per owner"
         ],
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -465,7 +501,7 @@
           "deny_case": "Create multiple managers for one project",
           "edge": "explicit-identity-binding",
           "gate_kind": "identity",
-          "observation": "Public observation via packages/config"
+          "observation": "Public observation via crates/ha-config"
         }
       },
       {
@@ -488,7 +524,7 @@
         "effects": [
           "Member isolation preserved"
         ],
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -503,7 +539,7 @@
           "deny_case": "Leak one member's prompt/provider/model or output into another member",
           "edge": "member-config-isolation",
           "gate_kind": "identity",
-          "observation": "Public observation via packages/config"
+          "observation": "Public observation via crates/ha-config"
         }
       },
       {
@@ -527,7 +563,7 @@
         "effects": [
           "Deterministic routing receipt"
         ],
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -542,7 +578,7 @@
           "deny_case": "Silently reroute an explicit unknown address to another member or project",
           "edge": "roster-dispatch-resolution",
           "gate_kind": "relation",
-          "observation": "Public observation via packages/runtime"
+          "observation": "Public observation via crates/ha-runtime"
         }
       },
       {
@@ -568,7 +604,7 @@
           "Traceable Task-to-runtime-to-memory topology",
           "Live-configurable implicit orchestration concurrency cap"
         ],
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -583,7 +619,7 @@
           "deny_case": "Downstream roles consume implicit orchestration slots or memory failure blocks MVP Task delivery",
           "edge": "task-runtime-observation",
           "gate_kind": "relation",
-          "observation": "Public observation via packages/runtime"
+          "observation": "Public observation via crates/ha-runtime"
         }
       },
       {
@@ -607,7 +643,7 @@
         "effects": [
           "Template and peer configs remain immutable"
         ],
-        "owner": "packages/config",
+        "owner": "crates/ha-config",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -622,7 +658,7 @@
           "deny_case": "Mutate shared template or other members when editing one member",
           "edge": "member-template-copy",
           "gate_kind": "effect",
-          "observation": "Public observation via packages/config"
+          "observation": "Public observation via crates/ha-config"
         }
       },
       {
@@ -645,7 +681,7 @@
         "effects": [
           "Zero cross-project misdelivery"
         ],
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -660,7 +696,7 @@
           "deny_case": "Cross-project misdelivery on missing local member",
           "edge": "local-address-resolution",
           "gate_kind": "identity",
-          "observation": "Public observation via packages/runtime"
+          "observation": "Public observation via crates/ha-runtime"
         }
       },
       {
@@ -683,7 +719,7 @@
         "effects": [
           "Remote identity separation preserved"
         ],
-        "owner": "packages/ui",
+        "owner": "docs/ui",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T22:26:33-08:00)",
@@ -698,7 +734,7 @@
           "deny_case": "Route disconnected remote address to same-named local member",
           "edge": "remote-address-isolation",
           "gate_kind": "identity",
-          "observation": "Public observation via packages/ui"
+          "observation": "Public observation via docs/ui"
         }
       },
       {
@@ -723,7 +759,7 @@
           "Checkpoint stores single-turn summary only",
           "Expandable history stores inspectable turn detail for on-demand model lookup"
         ],
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T23:15:34-08:00)",
@@ -731,7 +767,7 @@
         },
         "evidence": [
           "memory/L3/explicit-agent-context-tools-c07.md",
-          "packages/contracts/src/standard-turn-end.ts"
+          "crates/ha-types/src/lib.rs"
         ],
         "governance": {
           "allow_case": "Simple Q&A merges as a simple Checkpoint without extra forms; complex turn writes summary to Checkpoint and details to expandable history",
@@ -762,14 +798,14 @@
         "effects": [
           "Bounded active context window across turns while preserving expandable detail"
         ],
-        "owner": "packages/runtime",
+        "owner": "crates/ha-runtime",
         "approval": {
           "state": "approved",
           "source": "current conversation user approval (2026-11-27T23:15:34-08:00)",
           "text": "每个 checkpoint 只做单轮（概要+详情，详情入可展开历史）；每轮上下文=checkpoints+未完成完整turn，结束后变为checkpoint+用户时间线输入；拦截时提供简单问答选项，直接作为简单checkpoint并入无需填表"
         },
         "evidence": [
-          "packages/contracts/src/active-turn-context.ts",
+          "crates/ha-operators/src/context_op.rs",
           "memory/L3/phase-one-non-ui-design-20261122.md"
         ],
         "governance": {

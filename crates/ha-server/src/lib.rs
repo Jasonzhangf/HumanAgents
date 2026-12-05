@@ -40,6 +40,8 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/agents/{key}/runtime", post(routes::api::post_agent_runtime))
         .route("/api/agents/{key}/board", post(routes::api::post_agent_board))
         .route("/api/agents/{key}/tickets", post(routes::api::post_agent_ticket))
+        .route("/api/agents/{key}/comm", post(routes::api::post_agent_comm))
+        .route("/api/agents/{key}/paths", post(routes::api::post_agent_path))
         .route("/api/agents/{key}/session/remove", post(routes::api::post_session_remove))
         .route("/api/agents/{key}/session/rerun", post(routes::api::post_session_rerun))
         .route("/api/memory/pending", get(routes::api::get_memory_pending))

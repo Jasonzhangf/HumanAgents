@@ -72,8 +72,14 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
     }
   }
 
-  const appLines = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8').split('\n').length;
+  const appSrc = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
+  const appLines = appSrc.split('\n').length;
   assert.ok(appLines <= 2200, `docs/ui/app.js has ${appLines} lines; must be modularized`);
+  assert.equal(
+    /\bfetch\s*\(/.test(appSrc),
+    false,
+    'docs/ui/app.js must not call fetch() directly; use api/client.js',
+  );
 
   const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
   const blueTokens = ['#38bdf8', '#7dd3fc', '#4da3ff', '#93c5fd'];
@@ -93,4 +99,30 @@ test('gate_ci_single_truth: legacy TS dual-write packages are ablated and packag
   assert.ok(pkg.scripts?.test?.includes('test:rust'), 'pnpm test must run Rust workspace tests');
   assert.ok(pkg.scripts?.test?.includes('test:gates'), 'pnpm test must run arch gates');
   assert.equal(pkg.scripts?.ci, 'node scripts/run-ci.mjs');
+});
+
+test('gate_runtime_boundaries_and_lock_safety: ha-server never penetrates ha-store and ha-runtime uses poison-safe state locks', () => {
+  const serverRs = walkFiles(path.join(ROOT, 'crates', 'ha-server', 'src'), ['.rs']);
+  const storeLeaks = [];
+  for (const f of serverRs) {
+    const prod = stripRustTests(fs.readFileSync(f, 'utf8'));
+    if (/\bha_store\b|\.store\./.test(prod)) {
+      storeLeaks.push(path.relative(ROOT, f));
+    }
+  }
+  assert.deepEqual(storeLeaks, [], `ha-server must not access ha-store directly: ${storeLeaks.join(', ')}`);
+
+  const runtimeRs = walkFiles(path.join(ROOT, 'crates', 'ha-runtime', 'src'), ['.rs']);
+  const rawLockUnwraps = [];
+  for (const f of runtimeRs) {
+    const prod = stripRustTests(fs.readFileSync(f, 'utf8'));
+    if (/state\.(read|write)\(\)\.unwrap\(\)/.test(prod)) {
+      rawLockUnwraps.push(path.relative(ROOT, f));
+    }
+  }
+  assert.deepEqual(
+    rawLockUnwraps,
+    [],
+    `ha-runtime must use read_state()/write_state() instead of raw RwLock::unwrap(): ${rawLockUnwraps.join(', ')}`,
+  );
 });

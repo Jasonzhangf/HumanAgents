@@ -6,8 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::stream::Stream;
 use ha_operators::projection_op::{
-    compact_checkpoint, compact_debug_request, compact_snapshot_for_list,
-    enrich_task_projection_json, truncate_json_strings,
+    compact_snapshot_for_list, enrich_task_projection_json, truncate_json_strings,
 };
 use ha_types::ImageAttachment;
 use serde::Deserialize;
@@ -25,16 +24,12 @@ pub async fn health(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "engine": "rust",
-        "tasks": st.runtime.list_tasks(None).len(),
+        "tasks": st.runtime.task_count(),
     }))
 }
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
-    let mut v = st.runtime.runtime_status();
-    if let Some(obj) = v.as_object_mut() {
-        obj.remove("tasks");
-    }
-    Json(v)
+    Json(st.runtime.liveness_status())
 }
 
 pub async fn auth_session() -> Json<Value> {
@@ -42,7 +37,7 @@ pub async fn auth_session() -> Json<Value> {
 }
 
 pub async fn runtime_status(State(st): State<AppState>) -> Json<Value> {
-    let mut v = st.runtime.runtime_status();
+    let mut v = st.runtime.liveness_status();
     if let Some(obj) = v.as_object_mut() {
         let compact: Vec<Value> = st
             .runtime
@@ -77,7 +72,11 @@ pub async fn sse_events(
     let rx = st.runtime.subscribe_events();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
         Ok(val) => Some(Ok(Event::default().event("update").data(val.to_string()))),
-        Err(_) => None,
+        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
+            Some(Ok(Event::default()
+                .event("update")
+                .data(json!({ "kind": "resync", "data": { "skipped": skipped } }).to_string())))
+        }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -142,8 +141,8 @@ pub async fn create_task(
 pub async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     match st.runtime.get_task(&id) {
         Some(t) => {
-            let journal = st.runtime.store.replay(&st.runtime.store.journal_path(&id));
-            let trace = st.runtime.store.replay(&st.runtime.store.trace_path(&id));
+            let journal = st.runtime.read_task_journal_tail(&id, 200);
+            let trace = st.runtime.read_task_trace_tail(&id, 200);
             Json(json!({ "task": t, "journal": journal, "trace": trace })).into_response()
         }
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
@@ -161,16 +160,7 @@ pub async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<Stri
 }
 
 pub async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let mut entries = st
-        .runtime
-        .store
-        .replay_tail(&st.runtime.store.trace_path(&id), 120, 1024 * 1024);
-    if entries.is_empty() {
-        entries = st
-            .runtime
-            .store
-            .replay_tail(&st.runtime.store.journal_path(&id), 120, 1024 * 1024);
-    }
+    let entries = st.runtime.read_task_trace_tail(&id, 120);
     Json(json!({ "taskId": id, "trace": entries, "entries": entries }))
 }
 
@@ -296,6 +286,7 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
         "board": [],
         "tickets": [],
         "inbox": [],
+        "allowedPaths": st.runtime.list_allowed_paths(),
         "tasks": tasks,
         "approvals": approvals,
     }))
@@ -312,102 +303,10 @@ pub async fn get_agent_debug_context(
     AxumPath(key): AxumPath<String>,
     Query(q): Query<DebugContextQuery>,
 ) -> Json<Value> {
-    let tasks = st.runtime.list_tasks_for_agent(Some(&key));
-    let latest = q
-        .task_id
-        .as_deref()
-        .and_then(|tid| st.runtime.get_task(tid))
-        .or_else(|| tasks.first().cloned());
-    let role = ha_types::ConsoleAgentRole::from_agent_key(&key);
-    let role_prompt = ha_config::role_system_prompt(role);
-    let allowed = ha_config::default_allowed_tools(role);
-    let tools: Vec<Value> = ha_operators::tool_ops::core_tool_definitions()
-        .into_iter()
-        .filter(|t| allowed.contains(&t.name.as_str()))
-        .map(|t| json!({ "name": t.name, "description": t.description }))
-        .collect();
-    let ckpts = latest
-        .as_ref()
-        .map(|t| t.snapshot.checkpoints.clone())
-        .unwrap_or_default();
-    let ckpt_count = ckpts.len();
-    let recent_reqs_raw = st.runtime.store.replay_tail(
-        &st.runtime.agent_debug_trace_path(&key),
-        8,
-        2 * 1024 * 1024,
-    );
-    let sys_tokens = 256usize;
-    let role_tokens = (role_prompt.len() / 4).max(32);
-    let tools_tokens = tools.len() * 48;
-    let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
-    let live_turn_tokens = recent_reqs_raw
-        .last()
-        .and_then(|r| r.data.get("response"))
-        .and_then(|resp| resp.get("usage"))
-        .and_then(|u| u.get("inputTokens"))
-        .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
-        .unwrap_or(0);
-    let last_idx = recent_reqs_raw.len().saturating_sub(1);
-    let recent_reqs: Vec<Value> = recent_reqs_raw
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| compact_debug_request(entry, i == last_idx))
-        .collect();
-    let compact_ckpts: Vec<_> = ckpts
-        .iter()
-        .rev()
-        .take(3)
-        .cloned()
-        .map(compact_checkpoint)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let window_tokens = st.runtime.config.context_window_tokens.max(1);
-    let used_tokens = if live_turn_tokens > 0 {
-        live_turn_tokens
-    } else {
-        sys_tokens + role_tokens + tools_tokens + ckpt_tokens
-    };
-    let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
-
-    let task_layers = json!([
-        { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
-        { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
-        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
-        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": ckpt_tokens * 4, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
-        { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.as_ref().map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.as_ref().map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
-    ]);
-    Json(json!({
-        "agentKey": key,
-        "requests": recent_reqs,
-        "taskLayers": task_layers,
-        "view": {
-            "staticSections": {
-                "systemPrompt": "HumanAgent Rust Skeleton + Operators + Config Runtime",
-                "rolePrompt": role_prompt,
-                "agentsMd": [],
-                "skills": [],
-                "tools": tools,
-            },
-            "contextBudget": {
-                "windowTokens": window_tokens,
-                "usedTokens": used_tokens,
-                "usedPercent": used_percent,
-                "systemPromptTokens": sys_tokens,
-                "rolePromptTokens": role_tokens,
-                "agentsMdTokens": 0,
-                "skillsTokens": 0,
-                "toolsTokens": tools_tokens,
-                "checkpointsTotalTokens": ckpt_tokens,
-                "liveTurnTokens": live_turn_tokens,
-            },
-            "checkpoints": compact_ckpts,
-            "failedAttempts": [],
-            "liveTurn": [],
-        }
-    }))
+    Json(
+        st.runtime
+            .build_agent_debug_context(&key, q.task_id.as_deref()),
+    )
 }
 
 #[derive(Deserialize)]
@@ -484,6 +383,45 @@ pub async fn post_agent_ticket(
 ) -> Json<Value> {
     let ok = st.runtime.add_project_board_item(&key, &body.ticket, true);
     Json(json!({ "ok": ok }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCommBody {
+    to_agent_key: String,
+    #[serde(default)]
+    subject: String,
+    body: String,
+}
+
+pub async fn post_agent_comm(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<AgentCommBody>,
+) -> Response {
+    match st
+        .runtime
+        .send_agent_comm(&key, &body.to_agent_key, &body.subject, &body.body)
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AgentPathBody {
+    path: String,
+}
+
+pub async fn post_agent_path(
+    State(st): State<AppState>,
+    AxumPath(_key): AxumPath<String>,
+    Json(body): Json<AgentPathBody>,
+) -> Response {
+    match st.runtime.add_allowed_path(&body.path) {
+        Ok(paths) => Json(json!({ "ok": true, "paths": paths })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -789,7 +727,7 @@ pub async fn steer_task(
 pub async fn get_checkpoints(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     match st.runtime.get_task(&id) {
         Some(t) => {
-            let layers = st.runtime.store.get_checkpoint_index_layers(&id);
+            let layers = st.runtime.read_checkpoint_index_layers(&id);
             Json(json!({
                 "taskId": id,
                 "checkpoints": t.snapshot.checkpoints,
@@ -802,7 +740,7 @@ pub async fn get_checkpoints(State(st): State<AppState>, AxumPath(id): AxumPath<
 }
 
 pub async fn get_journal(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let entries = st.runtime.store.replay(&st.runtime.store.journal_path(&id));
+    let entries = st.runtime.read_task_journal_tail(&id, 500);
     Json(json!({ "taskId": id, "entries": entries }))
 }
 

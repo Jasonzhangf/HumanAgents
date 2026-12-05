@@ -359,7 +359,6 @@ dependencies = [
  "ha-config",
  "ha-operators",
  "ha-runtime",
- "ha-store",
  "ha-types",
  "reqwest",
  "serde",

@@ -9,9 +9,6 @@ members = [
   "crates/ha-runtime",
   "crates/ha-server",
 ]
-exclude = [
-  "packages/code-intel",
-]
 
 [workspace.package]
 version = "0.1.0"

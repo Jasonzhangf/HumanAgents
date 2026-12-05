@@ -10,7 +10,6 @@ path = "src/main.rs"
 [dependencies]
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
-ha-store = { path = "../ha-store" }
 ha-operators = { path = "../ha-operators" }
 ha-runtime = { path = "../ha-runtime" }
 serde.workspace = true

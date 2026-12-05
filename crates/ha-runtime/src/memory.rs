@@ -174,7 +174,7 @@ impl KernelRuntime {
     /// 2. Classifies lessons/facts/preferences into user_preference / global_memory / project_memory
     ///    and enqueues a pending approval item (read by default as [未审批] until approved or removed).
     pub fn scan_completed_task_for_memory(&self, task_id: &str) -> Option<MemoryEntry> {
-        let snap = self.state.read().unwrap().tasks.get(task_id).cloned()?;
+        let snap = self.read_state().tasks.get(task_id).cloned()?;
         if !matches!(
             snap.status,
             TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
@@ -258,7 +258,7 @@ impl KernelRuntime {
     /// Reconstruct all non-removed memory entries (both approved and unapproved/pending).
     pub fn list_active_memories(&self, project_id: Option<&str>) -> Vec<MemoryEntry> {
         let path = self.config.data_root.join("memory").join("pending.jsonl");
-        let entries = self.store.replay(&path);
+        let entries = self.store.replay_tail(&path, 500, 1024 * 1024);
         let mut approved_ids = HashSet::new();
         let mut removed_ids = HashSet::new();
         let mut raw_entries: Vec<MemoryEntry> = Vec::new();

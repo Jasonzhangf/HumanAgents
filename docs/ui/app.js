@@ -1029,7 +1029,7 @@ async function openPanel(kind, taskId) {
   if (kind === 'trace') {
     panelTitleEl.textContent = '只读观测';
     if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
-    const res = await fetch(`/api/tasks/${encodeURIComponent(targetTaskId)}/trace`).then((r) => r.json());
+    const res = await apiClient.getTaskTrace(targetTaskId);
     const entries = Array.isArray(res.entries) ? res.entries : [];
     panelContentEl.innerHTML = entries.length === 0
       ? '<div class="msg system">暂无步骤轨迹</div>'
@@ -1048,8 +1048,7 @@ async function openPanel(kind, taskId) {
   if (kind === 'context') {
     panelTitleEl.textContent = '上下文管理 · 请求与分层解析';
     if (!agent) { panelContentEl.innerHTML = '<div class="msg system">当前未选中 Agent</div>'; return; }
-    const q = targetTaskId ? `?taskId=${encodeURIComponent(targetTaskId)}` : '';
-    const res = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/debug-context${q}`).then((r) => r.json());
+    const res = await apiClient.getAgentDebugContext(agent.key, targetTaskId);
     const taskLayers = Array.isArray(res.taskLayers) ? res.taskLayers : [];
     const requests = Array.isArray(res.requests) ? res.requests : [];
     if (taskLayers.length === 0 && requests.length === 0) {
@@ -1123,9 +1122,9 @@ async function openPanel(kind, taskId) {
         .map((c) => ({ ...c, taskId: task.taskId }));
       renderItems([...ckpts].reverse(), task.failedAttempts || []);
     } else {
-      const qs = new URLSearchParams({ sort: 'desc' });
-      if (agent?.key) qs.set('agentKey', agent.key);
-      const res = await fetch(`/api/checkpoints/search?${qs.toString()}`).then((r) => r.json()).catch(() => ({ checkpoints: [] }));
+      const params = { sort: 'desc' };
+      if (agent?.key) params.agentKey = agent.key;
+      const res = await apiClient.searchCheckpoints(params);
       renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
     }
     const formEl = document.getElementById('panel-ckpt-search-form');
@@ -1140,14 +1139,14 @@ async function openPanel(kind, taskId) {
       if (q) qs.set('q', q);
       if (before) qs.set('before', before);
       qs.set('sort', sort);
-      const res = await fetch(`/api/checkpoints/search?${qs.toString()}`).then((r) => r.json()).catch(() => ({ checkpoints: [] }));
+      const res = await apiClient.searchCheckpoints(Object.fromEntries(qs.entries()));
       renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
     });
     return;
   }
 
   if (!agent) return;
-  const agentState = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/state`).then((r) => r.json());
+  const agentState = await apiClient.getAgentState(agent.key);
   const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
   if (kind === 'board') {
     renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });
@@ -1163,7 +1162,7 @@ async function openPanel(kind, taskId) {
       const input = ev.target.querySelector('input');
       const ticket = input.value.trim();
       if (!ticket) return;
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/tickets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) });
+      await apiClient.addTicket(agent.key, ticket);
       await openPanel('tickets');
     });
   } else if (kind === 'inbox') {
@@ -1192,17 +1191,12 @@ async function openPanel(kind, taskId) {
       const body = document.getElementById('comm-body')?.value?.trim();
       const fb = document.getElementById('comm-feedback');
       if (!toAgentKey || !body) return;
-      const res = await fetch(`/api/agents/${encodeURIComponent(agent.key)}/comm`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ toAgentKey, subject: '控制台投递', body }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (fb) fb.textContent = `权限拒绝：${data.error || res.status}`;
-        return;
+      try {
+        await apiClient.sendComm(agent.key, toAgentKey, '控制台投递', body);
+        await openPanel('inbox');
+      } catch (err) {
+        if (fb) fb.textContent = `权限拒绝：${err?.message || '发送失败'}`;
       }
-      await openPanel('inbox');
     });
   } else if (kind === 'patrol') {
     targetTitleEl.textContent = `巡检配置 · ${agent.name}`;
@@ -1225,11 +1219,7 @@ async function openPanel(kind, taskId) {
       const input = ev.target.querySelector('input');
       const pathVal = input.value.trim();
       if (!pathVal) return;
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/paths`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ path: pathVal }),
-      });
+      await apiClient.addAllowedPath(agent.key, pathVal);
       await openPanel('comm');
     });
   }
@@ -1258,18 +1248,17 @@ async function refreshAll() {
   }
   refreshInFlight = true;
   try {
-    const wsRes = await fetch('/api/workspaces').then((r) => r.json());
+    const wsRes = await apiClient.getWorkspaces();
     state.globalProjects = Array.isArray(wsRes.globalProjects) ? wsRes.globalProjects : [];
     state.workspaces = Array.isArray(wsRes.workspaces) ? wsRes.workspaces : [];
     const { proj, agent } = findCurrentSelection();
     if (proj && !state.projId) state.projId = proj.id;
     if (agent && !state.agentKey) state.agentKey = agent.key;
 
-    const historyUrl = state.agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(state.agentKey)}` : '/api/chat/history';
     const [historyRes, liveRes, allTasksRes] = await Promise.all([
-      fetch(historyUrl).then((r) => r.json()),
-      fetch('/api/liveness').then((r) => r.json()),
-      fetch('/api/tasks').then((r) => r.json()).catch(() => ({ tasks: [] })),
+      apiClient.getChatHistory(state.agentKey),
+      apiClient.getLiveness(),
+      apiClient.getTasks(),
     ]);
     state.messages = Array.isArray(historyRes.messages) ? historyRes.messages : [];
     state.tasks = Array.isArray(historyRes.tasks) ? historyRes.tasks : [];
@@ -1307,11 +1296,7 @@ document.getElementById('corner-trace-btn').addEventListener('click', () => void
 document.getElementById('corner-comm-btn').addEventListener('click', () => void openPanel('comm'));
 turboModeBtn?.addEventListener('click', async () => {
   const nextMode = (state.sandboxMode === 'turbo' || state.sandboxMode === 'unrestricted') ? 'workspace-write' : 'turbo';
-  await fetch('/api/runtime/mode', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode: nextMode }),
-  }).catch(() => undefined);
+  await apiClient.setRuntimeMode(nextMode).catch(() => undefined);
   await refreshAll();
 });
 debugToggleBtn.addEventListener('click', () => {
@@ -1321,7 +1306,7 @@ debugToggleBtn.addEventListener('click', () => {
 });
 
 document.getElementById('add-global-proj-btn')?.addEventListener('click', async () => {
-  await fetch('/api/workspaces/global/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `全局项目 ${state.globalProjects.length + 1}` }) });
+  await apiClient.createProject('global', `全局项目 ${state.globalProjects.length + 1}`);
   await refreshAll();
 });
 
@@ -1332,8 +1317,7 @@ document.getElementById('cancel-rerun-btn')?.addEventListener('click', () => {
 
 document.getElementById('add-ws-btn').addEventListener('click', async () => {
   const idx = state.workspaces.length + 1;
-  const res = await fetch('/api/workspaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `workspace-${idx}`, cwd: `/tmp/workspace-${idx}` }) });
-  const data = await res.json().catch(() => null);
+  const data = await apiClient.createWorkspace(`workspace-${idx}`, `/tmp/workspace-${idx}`).catch(() => null);
   for (const p of (data?.workspace?.projects || [])) state.expandedProjIds.add(p.id);
   await refreshAll();
 });
@@ -1348,11 +1332,7 @@ toggleRuntimeBtn.addEventListener('click', async () => {
     return;
   }
   if (!agent) return;
-  await fetch(`/api/agents/${encodeURIComponent(agent.key)}/runtime`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: agent.live ? 'sleep' : 'activate' }),
-  });
+  await apiClient.setAgentRuntime(agent.key, agent.live ? 'sleep' : 'activate');
   await refreshAll();
 });
 
@@ -1382,11 +1362,7 @@ document.getElementById('steer-btn')?.addEventListener('click', async () => {
   chatInput.value = '';
   autoGrowChatInput();
   const { agent } = findCurrentSelection();
-  await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ input, mode: 'steer', ...(agent ? { agentKey: agent.key } : {}) }),
-  });
+  await apiClient.sendChat({ input, mode: 'steer', ...(agent ? { agentKey: agent.key } : {}) });
   await refreshAll();
 });
 
@@ -1489,28 +1465,20 @@ chatForm.addEventListener('submit', async (e) => {
       const seq = state.rerunFromSeq;
       state.rerunFromSeq = null;
       document.getElementById('rerun-banner')?.classList.add('hidden');
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/rerun`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ seq, input }),
-      });
+      await apiClient.rerunSession(agent.key, seq, input);
       await refreshAll();
       return;
     }
     const isImplicitFocused = Boolean(agent && (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId);
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+    try {
+      await apiClient.sendChat({
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         ...(agent ? { agentKey: agent.key } : {}),
         ...(isImplicitFocused ? { taskId: state.selectedTaskId } : {}),
-      }),
-    });
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      state.messages.push({ data: { role: 'system', content: `请求失败：${errBody.error || res.status}` } });
+      });
+    } catch (err) {
+      state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '请求错误'}` } });
       renderChat(agent);
       return;
     }
@@ -1538,11 +1506,7 @@ async function submitWaitingAnswer(taskId, input) {
     || targetTask?.proxyAgent
     || targetTask?.creatorId
     || findCurrentSelection().agent?.key;
-  await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) }),
-  });
+  await apiClient.sendChat({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) });
   await refreshAll();
 }
 
@@ -1637,7 +1601,7 @@ document.addEventListener('click', async (e) => {
     if (cid) {
       approveMemBtn.disabled = true;
       approveMemBtn.textContent = '入库中...';
-      await fetch(`/api/memory/${encodeURIComponent(cid)}/approve`, { method: 'POST' });
+      await apiClient.approveMemory(cid);
       if (state.viewMode === 'memory-approvals') {
         await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
       } else {
@@ -1651,7 +1615,7 @@ document.addEventListener('click', async (e) => {
     const cid = removeMemBtn.getAttribute('data-remove-mem');
     if (cid) {
       removeMemBtn.disabled = true;
-      await fetch(`/api/memory/${encodeURIComponent(cid)}/remove`, { method: 'POST' });
+      await apiClient.removeMemory(cid);
       if (state.viewMode === 'memory-approvals') {
         await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
       } else {
@@ -1740,7 +1704,7 @@ document.addEventListener('click', async (e) => {
     const tid = removeCkptDirectBtn.getAttribute('data-remove-ckpt-task');
     const cid = removeCkptDirectBtn.getAttribute('data-remove-ckpt-id');
     removeCkptDirectBtn.disabled = true;
-    await fetch(`/api/tasks/${encodeURIComponent(tid)}/checkpoints/${encodeURIComponent(cid)}/remove`, { method: 'POST' });
+    await apiClient.removeCheckpoint(tid, cid);
     await refreshAll();
     return;
   }
@@ -1748,7 +1712,7 @@ document.addEventListener('click', async (e) => {
   if (archiveTaskBtn) {
     const tid = archiveTaskBtn.getAttribute('data-archive-task');
     archiveTaskBtn.disabled = true;
-    await fetch(`/api/tasks/${encodeURIComponent(tid)}/archive`, { method: 'POST' });
+    await apiClient.archiveTask(tid);
     await refreshAll();
     return;
   }
@@ -1756,7 +1720,7 @@ document.addEventListener('click', async (e) => {
   if (unarchiveTaskBtn) {
     const tid = unarchiveTaskBtn.getAttribute('data-unarchive-task');
     unarchiveTaskBtn.disabled = true;
-    await fetch(`/api/tasks/${encodeURIComponent(tid)}/unarchive`, { method: 'POST' });
+    await apiClient.unarchiveTask(tid);
     await refreshAll();
     return;
   }
@@ -1776,11 +1740,7 @@ document.addEventListener('click', async (e) => {
     const card = approveTaskBtn.closest('[data-approval-task]');
     const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
     approveTaskBtn.disabled = true;
-    await fetch(`/api/tasks/${encodeURIComponent(tid)}/approval`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ decision: 'approve', actor: state.agentKey || 'human', note }),
-    });
+    await apiClient.approveTask(tid, 'approve', note, state.agentKey || 'human');
     await refreshAll();
     return;
   }
@@ -1790,11 +1750,7 @@ document.addEventListener('click', async (e) => {
     const card = rejectTaskBtn.closest('[data-approval-task], .task-card');
     const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
     rejectTaskBtn.disabled = true;
-    await fetch(`/api/tasks/${encodeURIComponent(tid)}/approval`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ decision: 'reject', actor: state.agentKey || 'human', note }),
-    });
+    await apiClient.approveTask(tid, 'reject', note, state.agentKey || 'human');
     await refreshAll();
     return;
   }
@@ -1882,27 +1838,26 @@ document.addEventListener('click', async (e) => {
   const addProjBtn = e.target.closest('[data-add-proj]');
   if (addProjBtn) {
     const wsId = addProjBtn.getAttribute('data-add-proj');
-    const res = await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '新项目' }) });
-    const data = await res.json().catch(() => null);
+    const data = await apiClient.createProject(wsId, '新项目').catch(() => null);
     if (data?.project?.id) state.expandedProjIds.add(data.project.id);
     await refreshAll();
     return;
   }
   const stopBtn = e.target.closest('button[data-stop-task]');
   if (stopBtn) {
-    await fetch(`/api/tasks/${encodeURIComponent(stopBtn.getAttribute('data-stop-task'))}/stop`, { method: 'POST' });
+    await apiClient.stopTask(stopBtn.getAttribute('data-stop-task'));
     await refreshAll();
     return;
   }
   const resumeBtn = e.target.closest('button[data-resume-task]');
   if (resumeBtn) {
-    await fetch(`/api/tasks/${encodeURIComponent(resumeBtn.getAttribute('data-resume-task'))}/resume`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    await apiClient.resumeTask(resumeBtn.getAttribute('data-resume-task'));
     await refreshAll();
     return;
   }
   const startBtn = e.target.closest('button[data-start-task]');
   if (startBtn) {
-    await fetch(`/api/tasks/${encodeURIComponent(startBtn.getAttribute('data-start-task'))}/start`, { method: 'POST' });
+    await apiClient.startTask(startBtn.getAttribute('data-start-task'));
     await refreshAll();
     return;
   }
@@ -1957,7 +1912,7 @@ document.addEventListener('click', async (e) => {
     const taskId = removeCkptBtn.getAttribute('data-remove-ckpt-task');
     const ckptId = removeCkptBtn.getAttribute('data-remove-ckpt-id');
     if (taskId && ckptId) {
-      await fetch(`/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/remove`, { method: 'POST' });
+      await apiClient.removeCheckpoint(taskId, ckptId);
       await refreshAll();
     }
     return;
@@ -1966,7 +1921,7 @@ document.addEventListener('click', async (e) => {
   if (removeTaskBtn) {
     const taskId = removeTaskBtn.getAttribute('data-remove-task');
     if (taskId) {
-      await fetch(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' });
+      await apiClient.removeTask(taskId);
       await refreshAll();
     }
     return;
@@ -1981,7 +1936,7 @@ document.addEventListener('click', async (e) => {
       box.hidden = true;
       return;
     }
-    const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).then((r) => r.json()).catch(() => null);
+    const res = await apiClient.getTaskDetail(taskId, detailId);
     const d = res?.detail;
     if (!d) {
       box.innerHTML = '<div>未找到该轮详细流水</div>';
@@ -2010,7 +1965,7 @@ document.addEventListener('click', async (e) => {
     const seq = Number(removeBtn.getAttribute('data-remove-seq'));
     const { agent } = findCurrentSelection();
     if (agent) {
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/remove`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) });
+      await apiClient.removeSessionSeq(agent.key, seq);
       await refreshAll();
     }
     return;
@@ -2020,7 +1975,7 @@ document.addEventListener('click', async (e) => {
     const seq = Number(forkBtn.getAttribute('data-fork-seq'));
     const { agent } = findCurrentSelection();
     if (agent) {
-      await fetch(`/api/agents/${encodeURIComponent(agent.key)}/session/fork`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seq }) });
+      await apiClient.forkSessionSeq(agent.key, seq);
       await refreshAll();
     }
     return;
@@ -2118,11 +2073,7 @@ document.addEventListener('submit', async (e) => {
     const title = editCkptForm.querySelector('[name="title"]')?.value?.trim() || '';
     const summary = editCkptForm.querySelector('[name="summary"]')?.value?.trim() || '';
     const detail = editCkptForm.querySelector('[name="detail"]')?.value?.trim() || '';
-    await fetch(`/api/tasks/${encodeURIComponent(tid)}/checkpoints/${encodeURIComponent(cid)}/edit`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title, summary, detail }),
-    });
+    await apiClient.editCheckpoint(tid, cid, { title, summary, detail });
     editCkptForm.hidden = true;
     await refreshAll();
     return;
@@ -2141,9 +2092,7 @@ document.addEventListener('submit', async (e) => {
     resultsEl.innerHTML = '';
     return;
   }
-  const qs = new URLSearchParams({ q });
-  if (state.agentKey) qs.set('agentKey', state.agentKey);
-  const res = await fetch(`/api/tasks/archived?${qs.toString()}`).then((r) => r.json()).catch(() => ({ tasks: [] }));
+  const res = await apiClient.searchArchivedTasks(q, state.agentKey);
   const items = Array.isArray(res.tasks) ? res.tasks : [];
   resultsEl.innerHTML = items.length === 0
     ? '<div class="muted" style="font-size:11.5px;">未找到匹配的已归档任务</div>'

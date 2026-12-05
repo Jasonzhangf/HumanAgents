@@ -2,9 +2,9 @@ use crate::KernelRuntime;
 use ha_config::{default_allowed_tools, role_system_prompt};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
-use ha_operators::retry_op::{run_with_retry, RetryError};
+use ha_operators::retry_op::{run_with_retry_cancelable, RetryError};
 use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
-use ha_operators::tool_ops::{core_tool_definitions, run_tool_operator, ToolContext};
+use ha_operators::tool_ops::{core_tool_definitions, run_tool_operator_with_cancel, ToolContext};
 use ha_types::{
     CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, MessageRole, ModelEvent,
     ModelMessage, ModelRequest, ModelUsage, ToolCall, ToolDefinition, DEFAULT_CEO_AGENT_KEY,
@@ -15,16 +15,61 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
 
-impl KernelRuntime {
-    pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
-        let (abort_tx, abort_rx) = watch::channel(false);
-        let snap = {
-            let mut st = self.state.write().unwrap();
-            st.abort_txs.insert(task_id.to_string(), abort_tx);
-            match st.tasks.get(task_id).cloned() {
-                Some(s) => s,
-                None => return,
+struct RunGuard {
+    rt: Arc<KernelRuntime>,
+    task_id: String,
+    run_id: String,
+    done_tx: watch::Sender<bool>,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        {
+            let mut st = self.rt.write_state();
+            if st
+                .active_runs
+                .get(&self.task_id)
+                .map(|r| r.run_id == self.run_id)
+                .unwrap_or(false)
+            {
+                st.active_runs.remove(&self.task_id);
             }
+        }
+        let _ = self.done_tx.send(true);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(&self.rt);
+            tokio::spawn(async move {
+                rt.drain_queue();
+            });
+        }
+    }
+}
+
+impl KernelRuntime {
+    pub(crate) async fn run_task_guarded(
+        self: &Arc<Self>,
+        task_id: &str,
+        run_id: &str,
+        abort_rx: watch::Receiver<bool>,
+        done_tx: watch::Sender<bool>,
+    ) {
+        let _guard = RunGuard {
+            rt: Arc::clone(self),
+            task_id: task_id.to_string(),
+            run_id: run_id.to_string(),
+            done_tx,
+        };
+        self.run_task(task_id, abort_rx).await;
+    }
+
+    pub(crate) async fn run_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        abort_rx: watch::Receiver<bool>,
+    ) {
+        let snap = match self.read_state().tasks.get(task_id).cloned() {
+            Some(s) => s,
+            None => return,
         };
 
         let holder = snap
@@ -33,19 +78,21 @@ impl KernelRuntime {
             .filter(|o| o != "user")
             .or_else(|| snap.agent_key.clone())
             .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.into());
-        if let Ok(leased) =
-            task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
-        {
-            self.state.write().unwrap().tasks.insert(task_id.to_string(), leased);
+        match task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false) {
+            Ok(leased) => {
+                self.write_state().tasks.insert(task_id.to_string(), leased);
+            }
+            Err(ha_types::KernelError::CasConflict { .. }) => {
+                // Another owner already advanced owner_epoch; abort this stale run.
+                return;
+            }
+            Err(_) => {}
         }
-        let _ = self.store.append(&self.store.journal_path(task_id), "task.started", {
+        let _ = self.append_and_apply(task_id, "task.started", {
             let mut m = BTreeMap::new();
             m.insert("holder".into(), Value::String(holder.clone()));
             m
         });
-        if let Some(r) = self.store.rebuild_task_snapshot(task_id) {
-            self.state.write().unwrap().tasks.insert(task_id.to_string(), r);
-        }
         self.broadcast_update("task.started", json!({ "taskId": task_id }));
 
         let _ = self.store.ensure_hierarchical_checkpoint_index(
@@ -147,27 +194,42 @@ impl KernelRuntime {
                 .unwrap_or_else(|| self.config.default_endpoint.clone());
 
             let cache_key = Some(format!("ha-task-{task_id}"));
+            let debug_trace_enabled =
+                std::env::var("HA_DEBUG_TRACE").ok().as_deref() == Some("1");
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
+            let mut turn_step = 0usize;
 
             loop {
                 if *abort_rx.borrow() {
                     break;
                 }
-                let req = ModelRequest {
+                turn_step += 1;
+
+                let est_tokens: usize = messages.iter().map(|m| m.content.len() / 4).sum();
+                if est_tokens * 10 >= self.config.context_window_tokens * 8 {
+                    let _ = self.store.ensure_hierarchical_checkpoint_index(
+                        task_id,
+                        est_tokens,
+                        self.config.context_window_tokens,
+                    );
+                }
+
+                let req = Arc::new(ModelRequest {
                     endpoint: endpoint.clone(),
                     messages: messages.clone(),
                     tools: tools.clone(),
                     stream: true,
                     cache_key: cache_key.clone(),
-                };
+                });
                 let client = self.client.clone();
-                let res = run_with_retry(
+                let res = run_with_retry_cancelable(
                     10,
                     500,
+                    Some(abort_rx.clone()),
                     |_| {
                         let c = client.clone();
-                        let r = req.clone();
+                        let r = Arc::clone(&req);
                         async move {
                             let mut text = String::new();
                             let mut calls: Vec<ToolCall> = Vec::new();
@@ -209,40 +271,42 @@ impl KernelRuntime {
                         rm.insert("attempt".into(), Value::from(attempt as u64));
                         rm.insert("delayMs".into(), Value::from(delay_ms));
                         rm.insert("error".into(), Value::String(err.message.clone()));
-                        let _ = self.store.append(&self.store.journal_path(task_id), "task.retry", rm);
+                        let _ = self.append_and_apply(task_id, "task.retry", rm);
                     },
                 )
                 .await;
 
                 match res {
                     Ok((text, tool_calls, usage)) => {
-                        let req_id = format!(
-                            "req-{}",
-                            &uuid::Uuid::new_v4().simple().to_string()[..8]
-                        );
-                        let cache_hit = usage.as_ref().and_then(|u| {
-                            match (u.input_tokens, u.cached_input_tokens) {
-                                (Some(i), Some(c)) if i > 0 => {
-                                    Some(((c as f64 / i as f64) * 1000.0).round() / 10.0)
+                        if debug_trace_enabled {
+                            let req_id = format!(
+                                "req-{}",
+                                &uuid::Uuid::new_v4().simple().to_string()[..8]
+                            );
+                            let cache_hit = usage.as_ref().and_then(|u| {
+                                match (u.input_tokens, u.cached_input_tokens) {
+                                    (Some(i), Some(c)) if i > 0 => {
+                                        Some(((c as f64 / i as f64) * 1000.0).round() / 10.0)
+                                    }
+                                    _ => None,
                                 }
-                                _ => None,
-                            }
-                        });
-                        let mut dbg_data = BTreeMap::new();
-                        dbg_data.insert("requestId".into(), Value::String(req_id));
-                        dbg_data.insert("taskId".into(), Value::String(task_id.to_string()));
-                        dbg_data.insert("agentKey".into(), Value::String(holder.clone()));
-                        dbg_data.insert("phase".into(), Value::String("execution".into()));
-                        dbg_data.insert("model".into(), Value::String(endpoint.model.clone()));
-                        dbg_data.insert(
-                            "request".into(),
-                            json!({ "messages": messages, "tools": tools }),
-                        );
-                        dbg_data.insert(
-                            "response".into(),
-                            json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
-                        );
-                        let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
+                            });
+                            let mut dbg_data = BTreeMap::new();
+                            dbg_data.insert("requestId".into(), Value::String(req_id));
+                            dbg_data.insert("taskId".into(), Value::String(task_id.to_string()));
+                            dbg_data.insert("agentKey".into(), Value::String(holder.clone()));
+                            dbg_data.insert("phase".into(), Value::String("execution".into()));
+                            dbg_data.insert("model".into(), Value::String(endpoint.model.clone()));
+                            dbg_data.insert(
+                                "request".into(),
+                                json!({ "messageCount": messages.len(), "toolCount": tools.len() }),
+                            );
+                            dbg_data.insert(
+                                "response".into(),
+                                json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
+                            );
+                            let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
+                        }
 
                         if !text.is_empty() {
                             let mut tm = BTreeMap::new();
@@ -285,12 +349,19 @@ impl KernelRuntime {
                             }
                             break;
                         }
+                        let live_sandbox = {
+                            let st = self.read_state();
+                            let mut sb = self.config.sandbox.clone();
+                            sb.mode = st.sandbox_mode;
+                            sb.extra_allowed_paths = st.extra_allowed_paths.clone();
+                            sb
+                        };
                         let tctx = ToolContext {
                             task_id,
                             agent_key: snap.agent_key.as_deref(),
                             workspace_root: &ws_root,
                             logs_root: Some(&self.config.logs_root),
-                            sandbox: &self.config.sandbox,
+                            sandbox: &live_sandbox,
                         };
                         let mut turn_ended = false;
                         for call in &tool_calls {
@@ -317,7 +388,13 @@ impl KernelRuntime {
                                 }
                                 kernel_tr
                             } else {
-                                let res = run_tool_operator(&tctx, call).await;
+                                let res = run_tool_operator_with_cancel(
+                                    &tctx,
+                                    call,
+                                    Some(abort_rx.clone()),
+                                    None,
+                                )
+                                .await;
                                 if let Some(fc) =
                                     res.semantic.as_ref().and_then(|s| s.file_change.clone())
                                 {
@@ -371,13 +448,43 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
+                        if err.code == "task.aborted" {
+                            break;
+                        }
                         let mut m = BTreeMap::new();
-                        m.insert("code".into(), Value::String(err.code));
-                        m.insert("message".into(), Value::String(err.message));
+                        m.insert("code".into(), Value::String(err.code.clone()));
+                        m.insert("message".into(), Value::String(err.message.clone()));
                         m.insert("retryable".into(), Value::Bool(err.retryable));
-                        let _ = self
-                            .store
-                            .append(&self.store.journal_path(task_id), "task.error", m);
+                        let _ = self.append_and_apply(task_id, "task.error", m);
+
+                        let fail_summary = format!("执行失败 ({}): {}", err.code, err.message);
+                        let _ = commit_checkpoint(
+                            &self.store,
+                            task_id,
+                            CommitCheckpointInput {
+                                outcome: "failed".into(),
+                                summary: fail_summary.clone(),
+                                turn_count: snap.turn_count + turn_step as u64,
+                                compressed: Some(CompressedCheckpoint {
+                                    summary: fail_summary.clone(),
+                                    purpose: Some(snap.title.clone()),
+                                    process: Some("模型调用重试耗尽或不可恢复错误".into()),
+                                    result: Some(fail_summary.clone()),
+                                    key_facts: Vec::new(),
+                                    artifacts: Vec::new(),
+                                    file_changes: turn_file_changes.clone(),
+                                }),
+                                recovery_state: None,
+                            },
+                        );
+                        let origin = self.resolve_origin_initiator(&snap);
+                        self.append_chat(
+                            "system",
+                            &format!("任务「{}」({task_id}) 执行失败，已收拢并等待处理：{fail_summary}", snap.title),
+                            Some(&origin),
+                            Some(task_id),
+                            &[],
+                        );
                         break;
                     }
                 }
@@ -385,15 +492,10 @@ impl KernelRuntime {
         }
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state.write().unwrap().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
         let _ = self.scan_completed_task_for_memory(task_id);
-        {
-            let mut st = self.state.write().unwrap();
-            st.active.remove(task_id);
-            st.abort_txs.remove(task_id);
-        }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
     }
 

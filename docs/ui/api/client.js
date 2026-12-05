@@ -57,11 +57,45 @@ export const apiClient = {
   archiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' }),
   unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
   removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
-  searchArchivedTasks: (q) => requestJson(`/api/tasks/archived?q=${encodeURIComponent(q || '')}`).catch(() => ({ tasks: [] })),
-  approveTask: (taskId, decision, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval`, {
+  searchArchivedTasks: (q, agentKey) => {
+    const qs = new URLSearchParams({ q: q || '' });
+    if (agentKey) qs.set('agentKey', agentKey);
+    return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
+  },
+  stopTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
+  resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ decision, note }),
+    body: '{}',
+  }),
+  startTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' }),
+  getTaskDetail: (taskId, detailId) => requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`,
+  ).catch(() => null),
+  setAgentRuntime: (agentKey, action) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action }),
+  }),
+  rerunSession: (agentKey, seq, input) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ seq, input }),
+  }),
+  removeSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/remove`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ seq }),
+  }),
+  forkSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/fork`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ seq }),
+  }),
+  approveTask: (taskId, decision, note, actor) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ decision, note, ...(actor ? { actor } : {}) }),
   }),
   addBoardTodo: (agentKey, item) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/board`, {
     method: 'POST',

@@ -4,10 +4,20 @@ use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
-        let mut st = self.state.write().unwrap();
-        st.queue.retain(|id| id != task_id);
-        st.active.remove(task_id);
-        let existed = st.tasks.remove(task_id).is_some();
+        let (existed, abort_tx) = {
+            let mut st = self.write_state();
+            if st.queued_set.remove(task_id) {
+                st.queue.retain(|id| id != task_id);
+            }
+            let abort_tx = st.active_runs.get(task_id).map(|r| r.abort_tx.clone());
+            let existed = st.tasks.remove(task_id).is_some();
+            (existed, abort_tx)
+        };
+        if let Some(tx) = abort_tx {
+            let _ = tx.send(true);
+        }
+        self.store.invalidate_file_cache(&self.store.journal_path(task_id));
+        self.store.invalidate_file_cache(&self.store.trace_path(task_id));
         let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
         existed
     }
@@ -18,7 +28,7 @@ impl KernelRuntime {
         task_id: &str,
         archived: bool,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.state.read().unwrap().tasks.contains_key(task_id) {
+        if !self.read_state().tasks.contains_key(task_id) {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
         }
         let kind = if archived {
@@ -26,15 +36,17 @@ impl KernelRuntime {
         } else {
             "task.unarchived"
         };
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), kind, BTreeMap::new())?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
+        let _ = self.append_and_apply(task_id, kind, BTreeMap::new())?;
+        if archived {
+            // Slim archived task snapshot in RAM; full data remains persisted in journal.jsonl.
+            if let Some(snap) = self.write_state().tasks.get_mut(task_id) {
+                snap.images.clear();
+                if snap.output.chars().count() > 512 {
+                    snap.output = snap.output.chars().take(512).collect();
+                }
+            }
+        } else if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
         }
         self.broadcast_update(
             "task.updated",
@@ -77,7 +89,7 @@ impl KernelRuntime {
         incoming: Vec<ha_types::PlanStep>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let prev_steps = {
-            let st = self.state.read().unwrap();
+            let st = self.read_state();
             let snap = st
                 .tasks
                 .get(task_id)
@@ -122,16 +134,7 @@ impl KernelRuntime {
         if let Ok(v) = serde_json::to_value(&merged) {
             data.insert("steps".into(), v);
         }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.plan_updated", data)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
+        let _ = self.append_and_apply(task_id, "task.plan_updated", data)?;
         self.broadcast_update(
             "task.updated",
             json!({ "taskId": task_id, "planUpdated": true }),

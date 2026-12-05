@@ -72,7 +72,7 @@ impl KernelRuntime {
             .filter_map(|e| serde_json::to_string(e).ok())
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(
+        let ok = std::fs::write(
             &path,
             if content.is_empty() {
                 String::new()
@@ -80,7 +80,11 @@ impl KernelRuntime {
                 format!("{content}\n")
             },
         )
-        .is_ok()
+        .is_ok();
+        if ok {
+            self.store.invalidate_file_cache(&path);
+        }
+        ok
     }
 
     pub async fn receive_chat(
@@ -92,7 +96,7 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
-            self.list_tasks(None)
+            self.list_tasks_for_agent(Some(eff_agent))
                 .into_iter()
                 .find(|t| t.snapshot.status == TaskStatus::Waiting)
                 .map(|t| t.snapshot.task_id)
@@ -130,7 +134,7 @@ impl KernelRuntime {
                     );
                     let _ = task_close_op(&self.store, &wtid, "admin", &[], "succeeded", Some(&summary));
                     if let Some(r) = self.store.rebuild_task_snapshot(&wtid) {
-                        self.state.write().unwrap().tasks.insert(wtid.clone(), r);
+                        self.write_state().tasks.insert(wtid.clone(), r);
                     }
                     self.broadcast_update("task.updated", json!({ "taskId": wtid }));
                     let t = self.get_task(&wtid).unwrap();
@@ -370,32 +374,45 @@ impl KernelRuntime {
         };
         let mut raw_text = String::new();
         let mut usage: Option<ModelUsage> = None;
-        invoke_model_codec(&self.client, &req, |evt| {
-            if let ModelEvent::Completed { text: t, usage: u, .. } = evt {
+        let mut model_err: Option<String> = None;
+        invoke_model_codec(&self.client, &req, |evt| match evt {
+            ModelEvent::Completed { text: t, usage: u, .. } => {
                 raw_text = t;
                 usage = u;
             }
+            ModelEvent::Error { code, message, .. } => {
+                model_err = Some(format!("{code}: {message}"));
+            }
+            _ => {}
         })
         .await;
-        let decision = parse_intake_decision(&raw_text, text);
-        let mut dbg = BTreeMap::new();
-        dbg.insert(
-            "requestId".into(),
-            Value::String(format!(
-                "req-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..8]
-            )),
-        );
-        dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
-        dbg.insert("phase".into(), Value::String("intake".into()));
-        dbg.insert(
-            "model".into(),
-            Value::String(self.config.default_endpoint.model.clone()),
-        );
-        dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
-        let _ = self
-            .store
-            .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        let decision = if let Some(err_msg) = model_err {
+            ExplicitIntakeDecision::Answer {
+                answer: format!("当前模型入口调用失败，请检查模型服务或重试：{err_msg}"),
+            }
+        } else {
+            parse_intake_decision(&raw_text, text)
+        };
+        if std::env::var("HA_DEBUG_TRACE").ok().as_deref() == Some("1") {
+            let mut dbg = BTreeMap::new();
+            dbg.insert(
+                "requestId".into(),
+                Value::String(format!(
+                    "req-{}",
+                    &uuid::Uuid::new_v4().simple().to_string()[..8]
+                )),
+            );
+            dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
+            dbg.insert("phase".into(), Value::String("intake".into()));
+            dbg.insert(
+                "model".into(),
+                Value::String(self.config.default_endpoint.model.clone()),
+            );
+            dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
+            let _ = self
+                .store
+                .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        }
         decision
     }
 }
