@@ -394,12 +394,43 @@ impl KernelRuntime {
                     directive,
                     ..
                 } => {
-                    if self.get_task(&target_tid).is_some() {
-                        let t = self.steer_task(&target_tid, &directive, images).await?;
-                        return Ok(
-                            json!({ "decision": { "kind": "steered", "taskId": target_tid }, "task": t }),
-                        );
-                    }
+                    // Concurrent Multi-Request & Strict Hierarchy Law:
+                    // Normal user chat (without explicit UI `Steer` button) MUST ALWAYS land on
+                    // the Explicit/CEO agent as its own concurrent task so multiple user requests
+                    // are all accepted & dispatched without bypassing Explicit or hijacking an
+                    // unrelated running `:implicit` task.
+                    let eff_target = eff_agent.to_string();
+                    let proj_id = eff_target.split(':').next().map(ToString::to_string);
+                    let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
+                    let enriched_directive = if let Some(existing) = self.get_task(&target_tid) {
+                        format!(
+                            "{directive}\n\n[参考在途任务：{target_tid}（{}，当前责任人：{}）。若本请求是独立新目标，请直接为本项目隐式 Agent 新建并发任务派发，不要打断无关在途任务；仅当用户明确要求修正该在途任务时再调整它。]",
+                            existing.snapshot.title,
+                            existing.snapshot.current_owner.as_deref().unwrap_or("unknown"),
+                        )
+                    } else {
+                        directive
+                    };
+                    let title: String = text.chars().take(60).collect();
+                    let created = self.create_task(
+                        TaskCreateInput {
+                            title,
+                            directive: enriched_directive,
+                            project_id: proj_id,
+                            creator_id: Some("user".to_string()),
+                            initial_owner: Some(eff_target.clone()),
+                            agent_key: Some(eff_target),
+                            workspace_cwd: proj_cwd,
+                            provider_id: chosen_provider,
+                            images,
+                            ..Default::default()
+                        },
+                        true,
+                    )?;
+                    return Ok(json!({
+                        "decision": { "kind": "dispatch", "referencedTaskId": target_tid },
+                        "task": created
+                    }));
                 }
                 ExplicitIntakeDecision::Relay { question } => {
                     let created = self.create_task(
@@ -606,10 +637,10 @@ impl KernelRuntime {
         };
         let static_sys = format!(
             "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
-             PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Use Recent Conversation and Historical Tasks to resolve pronoun/follow-up references (such as \"刚才的任务\" or \"继续\").\n\
+             PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Explicit/CEO agents support CONCURRENT multi-request dispatch: whenever the user sends a new or independent request (even while another task is running in the same project, or even if the message starts with \"继续...\"), default to `dispatch` so Explicit handles and dispatches it independently without hijacking unrelated running tasks.\n\
              {role_routing_rule}\n\
-             - If request corrects/steers an existing live task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - If request needs execution within this agent's own scope -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - Only if user explicitly asks to cancel/correct a specific running task's exact topic -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
         );

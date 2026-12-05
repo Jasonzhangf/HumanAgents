@@ -937,7 +937,18 @@ impl KernelRuntime {
                 .insert(existing_tid.to_string(), rebuilt);
         }
         if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
-            let _ = self.enqueue(existing_tid);
+            let is_active = {
+                let mut st = self.write_state();
+                if st.active.contains(existing_tid) {
+                    st.pending_requeue.insert(existing_tid.to_string());
+                    true
+                } else {
+                    false
+                }
+            };
+            if !is_active {
+                let _ = self.enqueue(existing_tid);
+            }
         }
         self.broadcast_update(
             "task.updated",
@@ -5040,6 +5051,76 @@ mod tests {
             .unwrap();
         assert_eq!(updated.status, ha_types::TicketStatus::InProgress);
         assert!(updated.linked_task_id.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_accepts_multiple_concurrent_user_requests_without_hijacking_running_implicit() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-explicit-conc-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo-proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("demo-proj", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key =
+            ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+        // Pre-existing running implicit task in this project
+        let running_imp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "U2-A 收尾".into(),
+                    directive: "原有在途隐式任务".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+
+        // User sends request #1 to Explicit Agent -> creates/uses Explicit Main Session (never hijacks running implicit)
+        let r1 = rt
+            .receive_chat("继续扫400和502问题，依次报bug修复", Some(&explicit_key), None, vec![])
+            .await
+            .expect("first request must be accepted");
+        let t1 = r1["task"]["taskId"]
+            .as_str()
+            .or_else(|| r1["task"]["snapshot"]["taskId"].as_str())
+            .expect("r1 taskId")
+            .to_string();
+        assert_ne!(t1, running_imp.snapshot.task_id, "must not hijack running implicit task");
+
+        // Simulate Explicit Main Session currently active (busy processing request #1),
+        // then user sends request #2 -> MUST record input AND mark `pending_requeue` so
+        // Explicit immediately runs again to handle request #2 once request #1 finishes.
+        rt.write_state().active.insert(t1.clone());
+        let r2 = rt
+            .receive_chat("顺便检查缓存命中率统计接口", Some(&explicit_key), None, vec![])
+            .await
+            .expect("second concurrent request must also be accepted");
+        let t2 = r2["task"]["taskId"]
+            .as_str()
+            .or_else(|| r2["task"]["snapshot"]["taskId"].as_str())
+            .expect("r2 taskId")
+            .to_string();
+        assert_ne!(t2, running_imp.snapshot.task_id, "must not hijack running implicit task");
+        assert!(
+            rt.read_state().pending_requeue.contains(&t1),
+            "busy Explicit Main Session receiving a 2nd request MUST mark pending_requeue so it processes request #2 immediately after request #1"
+        );
+        rt.write_state().active.remove(&t1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
