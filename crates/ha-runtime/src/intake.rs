@@ -697,21 +697,23 @@ impl KernelRuntime {
             }
         };
         let parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
-        let mut dbg = BTreeMap::new();
-        dbg.insert(
-            "requestId".into(),
-            Value::String(self.next_hierarchical_request_id(agent_key, Some("s0"))),
-        );
-        dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
-        dbg.insert("phase".into(), Value::String("intake".into()));
-        dbg.insert(
-            "model".into(),
-            Value::String(self.config.default_endpoint.model.clone()),
-        );
-        dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
-        let _ = self
-            .store
-            .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        if self.save_success_logs_enabled() {
+            let mut dbg = BTreeMap::new();
+            dbg.insert(
+                "requestId".into(),
+                Value::String(self.next_hierarchical_request_id(agent_key, Some("s0"))),
+            );
+            dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
+            dbg.insert("phase".into(), Value::String("intake".into()));
+            dbg.insert(
+                "model".into(),
+                Value::String(self.config.default_endpoint.model.clone()),
+            );
+            dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
+            let _ = self
+                .store
+                .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        }
         parsed
     }
 }

@@ -819,6 +819,20 @@ pub async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeB
     Json(json!({ "ok": true, "sandboxMode": mode }))
 }
 
+#[derive(Deserialize)]
+pub struct LoggingFlagBody {
+    #[serde(rename = "saveSuccessLogs")]
+    save_success_logs: bool,
+}
+
+pub async fn set_runtime_logging(
+    State(st): State<AppState>,
+    Json(body): Json<LoggingFlagBody>,
+) -> Json<Value> {
+    let enabled = st.runtime.set_save_success_logs(body.save_success_logs);
+    Json(json!({ "ok": true, "saveSuccessLogs": enabled }))
+}
+
 pub async fn get_startup_gate(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,

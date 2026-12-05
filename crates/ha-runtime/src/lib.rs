@@ -167,6 +167,7 @@ pub(crate) struct RuntimeState {
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
+    pub(crate) save_success_logs: bool,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
     pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
@@ -229,7 +230,12 @@ impl KernelRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let (sse_tunnel_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
-        let (saved_sandbox, saved_overrides) = load_runtime_settings(&config.data_root);
+        let (saved_sandbox, saved_overrides, saved_save_success_logs) =
+            load_runtime_settings(&config.data_root);
+        let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(saved_save_success_logs);
         let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
         let client = Client::builder()
@@ -255,6 +261,7 @@ impl KernelRuntime {
                 project_overrides: saved_overrides,
                 workspaces,
                 sandbox_mode,
+                save_success_logs,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
                 pending_timers: HashMap::new(),
@@ -3186,6 +3193,7 @@ impl KernelRuntime {
             "maxConcurrentTasks": self.config.max_concurrent_tasks,
             "contextWindowTokens": self.config.context_window_tokens,
             "sandboxMode": self.config.sandbox.mode,
+            "saveSuccessLogs": self.save_success_logs_enabled(),
             "defaultProvider": default_id,
             "defaultModel": def.model,
             "providers": providers,
