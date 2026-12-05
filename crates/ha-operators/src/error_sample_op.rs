@@ -3,6 +3,9 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+static ERROR_INDEX_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub const MAX_ERROR_SAMPLE_INDEX_ENTRIES: usize = 500;
 
@@ -158,6 +161,10 @@ pub fn save_error_sample(data_root: &Path, mut sample: ErrorSampleRecord) -> Opt
     };
     let idx_path = errors_root.join("index.jsonl");
     if let Ok(line) = serde_json::to_string(&idx_entry) {
+        let _guard = ERROR_INDEX_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

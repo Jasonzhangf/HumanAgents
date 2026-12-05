@@ -653,6 +653,49 @@ pub struct FailedAttempt {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Simple,
+    #[serde(alias = "research")]
+    Search,
+    Coding,
+    Debug,
+}
+
+impl TaskKind {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "simple" => Some(Self::Simple),
+            "search" | "research" | "readonly" | "audit" => Some(Self::Search),
+            "coding" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
+            "debug" | "fix" | "bugfix" => Some(Self::Debug),
+            _ => None,
+        }
+    }
+
+    pub fn requires_plan_and_review(self) -> bool {
+        matches!(self, Self::Coding | Self::Debug)
+    }
+}
+
+/// Runtime-minted, unforgeable receipt issued ONLY when an independent `reviewer`
+/// subagent finishes its turn. Required before closing/returning coding/debug tickets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewReceipt {
+    pub receipt_id: String,
+    pub reviewer_task_id: String,
+    pub reviewer_agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model: Option<String>,
+    pub verdict: String,
+    pub summary: String,
+    pub issued_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
@@ -692,6 +735,8 @@ pub struct TaskSnapshot {
     pub requires_creator_close: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_role: Option<SubagentRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kind: Option<TaskKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,6 +778,8 @@ pub struct TaskSnapshot {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_steps: Vec<PlanStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_receipts: Vec<ReviewReceipt>,
 }
 
 #[derive(Debug, thiserror::Error)]

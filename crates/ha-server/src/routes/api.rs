@@ -215,6 +215,30 @@ pub async fn get_error_samples(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchLogQuery {
+    pub root_task_id: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn get_dispatch_logs(
+    State(st): State<AppState>,
+    Query(q): Query<DispatchLogQuery>,
+) -> Json<Value> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let items = ha_operators::dispatch_log_op::load_dispatch_events(
+        &st.runtime.config.data_root,
+        q.root_task_id.as_deref(),
+        limit,
+    );
+    Json(json!({
+        "ok": true,
+        "count": items.len(),
+        "items": items,
+    }))
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({

@@ -443,12 +443,25 @@ impl KernelRuntime {
                 } else {
                     directive
                 };
-                // Planner -> Worker Contract Injection: if a completed Planner investigation/plan
-                // exists under the same parent, automatically attach it to every Worker's directive.
+                let parsed_task_kind = call
+                    .arguments
+                    .get("taskKind")
+                    .and_then(|v| v.as_str())
+                    .and_then(ha_types::TaskKind::parse_loose)
+                    .or(snap.task_kind);
+                // Planner -> Worker Contract Gate & Injection:
+                // For Coding / Debug tasks (or any Worker declaring non-empty `writeScope`),
+                // an Implicit Orchestrator MUST first obtain a completed `planner` contract
+                // (unless a `planner` child already exhausted all providers in 3-tier fallback).
                 if parsed_subagent_role == Some(ha_types::SubagentRole::Worker) {
-                    let planner_contract = {
+                    let requires_planner = parsed_task_kind
+                        .map(|k| k.requires_plan_and_review())
+                        .unwrap_or(false)
+                        || !write_scope.is_empty();
+                    let (planner_contract, planner_provider_exhausted) = {
                         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks
+                        let contract = st
+                            .tasks
                             .values()
                             .filter(|t| {
                                 !t.archived
@@ -467,8 +480,27 @@ impl KernelRuntime {
                                     .map(|c| c.summary.trim().to_string())
                                     .filter(|s| !s.is_empty())
                                     .map(|s| (t.task_id.clone(), t.title.clone(), s))
-                            })
+                            });
+                        let exhausted = st.tasks.values().any(|t| {
+                            !t.archived
+                                && t.parent_task_id.as_deref() == Some(task_id)
+                                && t.subagent_role == Some(ha_types::SubagentRole::Planner)
+                                && t.status == ha_types::TaskStatus::Failed
+                                && t.error.is_some()
+                        });
+                        (contract, exhausted)
                     };
+                    if requires_planner
+                        && planner_contract.is_none()
+                        && !planner_provider_exhausted
+                        && ha_types::ConsoleAgentRole::from_agent_key(holder)
+                            == ha_types::ConsoleAgentRole::Implicit
+                    {
+                        return Some(err(
+                            "Planner 合同门禁拒绝：当前任务属于 coding / debug（或声明了非空 writeScope），隐式 Agent 禁止绕过 Planner 自己写方案直接派发 Worker。请先调用 task.create(subagentRole=\"planner\", writeScope=[], ...) 产出调查与执行合同，拿到 Planner 回执后再派发 Worker。"
+                                .to_string(),
+                        ));
+                    }
                     if let Some((pid_task, ptitle, psummary)) = planner_contract {
                         if !effective_directive.contains("[Planner 调查报告与执行合同]") {
                             effective_directive = format!(
@@ -529,6 +561,7 @@ impl KernelRuntime {
                         agent_key: to_agent,
                         workspace_cwd: target_cwd,
                         subagent_role: parsed_subagent_role,
+                        task_kind: parsed_task_kind,
                         provider_id: effective_provider_id,
                         depends_on,
                         write_scope,
@@ -537,6 +570,19 @@ impl KernelRuntime {
                     true,
                 ) {
                     Ok(c) => {
+                        self.record_dispatch_event(
+                            &c.snapshot.task_id,
+                            Some(task_id),
+                            minted_ticket_id.as_deref(),
+                            holder,
+                            c.snapshot.agent_key.as_deref(),
+                            c.snapshot.subagent_role,
+                            c.snapshot.task_kind,
+                            "task.create",
+                            "queued",
+                            None,
+                            Some(&c.snapshot.title),
+                        );
                         if let Some(ref tid_str) = minted_ticket_id {
                             let _ = self.update_structured_ticket(
                                 tid_str,
@@ -724,6 +770,7 @@ impl KernelRuntime {
                 let summary = Some(raw_summary);
                 // Guard against premature parent closure while child tasks (e.g., independent review)
                 // or outgoing cross-project tickets are still live/in-flight.
+                let mut verified_review_receipt_id: Option<String> = None;
                 if outcome == "succeeded" {
                     let live_kids = self.live_child_ids(tid);
                     let live_tickets = self.live_outgoing_ticket_ids(tid);
@@ -748,7 +795,27 @@ impl KernelRuntime {
                             parts.join("、")
                         )));
                     }
+                    match self.check_review_receipt_gate(tid) {
+                        Ok(Some(rec)) => {
+                            verified_review_receipt_id = Some(rec.receipt_id);
+                        }
+                        Ok(None) => {}
+                        Err(msg) => return Some(err(msg)),
+                    }
                 }
+                self.record_dispatch_event(
+                    tid,
+                    None,
+                    None,
+                    holder,
+                    None,
+                    None,
+                    None,
+                    "task.close",
+                    outcome,
+                    verified_review_receipt_id.as_deref(),
+                    Some(raw_summary),
+                );
                 // Live-Turn Checkpoint + Summary Law: ALWAYS commit a 3-layer final checkpoint on
                 // `tid` (whether closing self or closing a delegated task) and advance the
                 // Explicit/CEO session conversation with the non-empty summary.
@@ -1055,8 +1122,44 @@ impl KernelRuntime {
                             .to_string(),
                     ));
                 }
+                let mut ticket_review_receipt_id: Option<String> = None;
+                if !rejected {
+                    let linked_tid = self
+                        .list_structured_tickets(None)
+                        .into_iter()
+                        .find(|t| t.ticket_id == tid)
+                        .and_then(|t| t.linked_task_id);
+                    let check_tid = linked_tid.as_deref().unwrap_or(task_id);
+                    match self.check_review_receipt_gate(check_tid) {
+                        Ok(Some(rec)) => {
+                            ticket_review_receipt_id = Some(rec.receipt_id);
+                        }
+                        Ok(None) => {}
+                        Err(msg) => return Some(err(msg)),
+                    }
+                }
                 match self.resolve_or_reject_ticket(tid, holder, rejected, res_text) {
-                    Ok(rec) => Some(ok(json!({ "ok": true, "ticket": rec }).to_string())),
+                    Ok(rec) => {
+                        self.record_dispatch_event(
+                            rec.linked_task_id.as_deref().unwrap_or(task_id),
+                            None,
+                            Some(&rec.ticket_id),
+                            holder,
+                            Some(&rec.from_agent_key),
+                            None,
+                            None,
+                            if rejected { "ticket.reject" } else { "ticket.resolve" },
+                            if rejected { "rejected" } else { "resolved" },
+                            ticket_review_receipt_id.as_deref(),
+                            Some(res_text),
+                        );
+                        Some(ok(json!({
+                            "ok": true,
+                            "ticket": rec,
+                            "reviewReceiptId": ticket_review_receipt_id,
+                        })
+                        .to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -1437,44 +1540,16 @@ impl KernelRuntime {
                     .get("shouldRollback")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                // Mandatory Reviewer Delivery Contract Gate: if an Implicit Orchestrator dispatched
-                // code-writing `worker` subagents (`!write_scope.is_empty()`), it MUST complete at
-                // least one independent `reviewer` subagent before calling `turn.end(succeeded)`.
+                // Mandatory Reviewer Runtime Receipt Gate: for any Coding/Debug task (or task with
+                // writeScope / file_changes), the Implicit Orchestrator MUST obtain a runtime-minted
+                // `ReviewReceipt` (`verdict == "ok"`) from an independent `reviewer` before `turn.end(succeeded)`.
                 if !should_rollback
                     && outcome == "succeeded"
                     && ha_types::ConsoleAgentRole::from_agent_key(holder)
                         == ha_types::ConsoleAgentRole::Implicit
                 {
-                    let (has_write_worker, has_completed_reviewer) = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        let mut write_w = false;
-                        let mut done_rev = false;
-                        for child in st.tasks.values() {
-                            if child.archived || child.parent_task_id.as_deref() != Some(task_id) {
-                                continue;
-                            }
-                            if child.subagent_role == Some(ha_types::SubagentRole::Worker)
-                                && !child.write_scope.is_empty()
-                            {
-                                write_w = true;
-                            }
-                            if child.subagent_role == Some(ha_types::SubagentRole::Reviewer)
-                                && matches!(
-                                    child.status,
-                                    ha_types::TaskStatus::Succeeded
-                                        | ha_types::TaskStatus::ReadyForReview
-                                )
-                            {
-                                done_rev = true;
-                            }
-                        }
-                        (write_w, done_rev)
-                    };
-                    if has_write_worker && !has_completed_reviewer {
-                        return Some(err(
-                            "交付合同门禁拒绝结束：本任务已派发写域 worker 修改代码，但尚未完成独立 reviewer 审查。请先调用 task.create(subagentRole=\"reviewer\", writeScope=[], ...) 完成独立审查并收到回执后，再调用 turn.end(outcome=\"succeeded\", summary=\"...\") 交付。"
-                                .to_string(),
-                        ));
+                    if let Err(msg) = self.check_review_receipt_gate(task_id) {
+                        return Some(err(msg));
                     }
                 }
                 // Execution Authority Conservation Law: before a task is closed, execution authority

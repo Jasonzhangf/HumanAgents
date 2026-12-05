@@ -6,6 +6,7 @@ pub mod codec_responses;
 pub mod codex_oauth_op;
 pub mod context_op;
 pub mod dag_sched_op;
+pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod intake_op;
 pub mod projection_op;
