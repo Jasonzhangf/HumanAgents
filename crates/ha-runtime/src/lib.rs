@@ -2767,23 +2767,32 @@ impl KernelRuntime {
         }
     }
 
-    /// Detects A <-> B ownership ping-pong loops since the last human input (`task.input` / `task.approval_resolved`).
-    /// Returns `Some(reason)` when >= 2 bounces between the same pair or >= 4 total handoffs occur without human progress.
-    pub(crate) fn check_handoff_ping_pong(
+    /// Non-blocking Manager Advisory for unproductive zero-progress handoff loops.
+    /// Normal multi-round collaboration across Explicit <-> Implicit or across projects is NEVER
+    /// brutally circuit-broken. Only if >= 6 consecutive handoffs occur between the same pair
+    /// with ZERO real progress (`checkpoint`, successful `tool.result`, or `task.input`), return
+    /// an advisory prompting the Explicit/CEO Manager to inspect details and stop/close or redirect.
+    pub(crate) fn detect_unproductive_handoff_advisory(
         &self,
         task_id: &str,
         from_owner: &str,
         to_owner: &str,
     ) -> Option<String> {
         let entries = self.store.replay(&self.store.journal_path(task_id));
-        let last_human_seq = entries
+        let last_progress_seq = entries
             .iter()
             .rev()
-            .find(|e| matches!(e.kind.as_str(), "task.input" | "task.approval_resolved"))
+            .find(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "task.input" | "task.approval_resolved" | "checkpoint"
+                ) || (e.kind == "tool.result"
+                    && e.data.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                    && e.data.get("name").and_then(|v| v.as_str()) != Some("task.handoff"))
+            })
             .map(|e| e.seq)
             .unwrap_or(0);
         let mut pair_bounces = 0usize;
-        let mut total_handoffs = 0usize;
         let norm_pair = |a: &str, b: &str| -> (String, String) {
             if a <= b {
                 (a.to_string(), b.to_string())
@@ -2792,19 +2801,16 @@ impl KernelRuntime {
             }
         };
         let target_pair = norm_pair(from_owner, to_owner);
-        for e in entries.iter().filter(|e| e.seq > last_human_seq) {
-            if matches!(e.kind.as_str(), "task.handoff" | "task.blocked") {
-                total_handoffs += 1;
+        for e in entries.iter().filter(|e| e.seq > last_progress_seq) {
+            if e.kind == "task.handoff" {
                 let a = e
                     .data
                     .get("fromOwner")
-                    .or_else(|| e.data.get("askedBy"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 let b = e
                     .data
                     .get("toOwner")
-                    .or_else(|| e.data.get("proxyAgent"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 if !a.is_empty() && !b.is_empty() && norm_pair(a, b) == target_pair {
@@ -2812,10 +2818,10 @@ impl KernelRuntime {
                 }
             }
         }
-        if pair_bounces >= 2 || total_handoffs >= 4 {
+        if pair_bounces >= 6 {
             Some(format!(
-                "检测到执行权在 {} ↔ {} 之间反复移交（同对已往返 {} 次、本轮累计交接 {} 次且无人类新输入）。为防止踢皮球死循环，已熔断自动交接并交由你直接拍板：",
-                from_owner, to_owner, pair_bounces, total_handoffs
+                "Manager 提示：该任务在无新进展（无新 checkpoint/有效工具结果）的情况下已在 {} ↔ {} 之间连续往返 {} 次。请由显式 Manager 自行调用 task.inspect / checkpoint.read 核查细节，并决定调整方案或直接调用 task.close 停止关闭。",
+                from_owner, to_owner, pair_bounces
             ))
         } else {
             None

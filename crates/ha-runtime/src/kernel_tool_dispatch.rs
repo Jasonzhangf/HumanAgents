@@ -485,26 +485,7 @@ impl KernelRuntime {
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or(TaskStage::ReadyForReview);
                 let reason = call.arguments.get("reason").and_then(|v| v.as_str());
-                if let Some(pp_reason) = self.check_handoff_ping_pong(tid, holder, to) {
-                    let _ = self.escalate_task_blocked_with_options(
-                        tid,
-                        ha_types::ApprovalKind::Feedback,
-                        &pp_reason,
-                        &[
-                            "授权按当前方案继续执行".to_string(),
-                            "调整目标/重新拆解方案".to_string(),
-                            "终止并关闭该任务".to_string(),
-                        ],
-                        holder,
-                    );
-                    return Some(ok(json!({
-                        "escalatedToHuman": true,
-                        "pingPongBroken": true,
-                        "taskId": tid,
-                        "reason": pp_reason
-                    })
-                    .to_string()));
-                }
+                let manager_advisory = self.detect_unproductive_handoff_advisory(tid, holder, to);
                 let epoch = self.get_task(tid).map(|t| t.snapshot.owner_epoch).unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
                     Ok(s) => {
@@ -517,6 +498,15 @@ impl KernelRuntime {
                             "task.updated",
                             json!({ "taskId": tid, "handedTo": to, "stage": stage }),
                         );
+                        if let Some(ref adv) = manager_advisory {
+                            let mgr = self.resolve_origin_initiator(&s);
+                            let _ = self.send_agent_comm(
+                                "framework-manager-advisory",
+                                &mgr,
+                                &format!("无进展往返提醒（{}）", s.title),
+                                adv,
+                            );
+                        }
                         if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
                             let is_currently_active = {
                                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -533,7 +523,11 @@ impl KernelRuntime {
                         } else if stage == TaskStage::ReadyForReview {
                             let _ = self.inspect_task_anomalies();
                         }
-                        Some(ok(json!(s).to_string()))
+                        if let Some(adv) = manager_advisory {
+                            Some(ok(json!({ "task": s, "managerAdvisory": adv }).to_string()))
+                        } else {
+                            Some(ok(json!(s).to_string()))
+                        }
                     }
                     Err(e) => Some(err(e.to_string())),
                 }

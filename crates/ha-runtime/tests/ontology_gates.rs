@@ -1242,7 +1242,7 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
         .unwrap();
     assert!(r2.ok);
 
-    // 3. Bounce #3: ceo -> implicit again without human input MUST trigger anti-ping-pong circuit breaker -> Waiting user with options + custom option
+    // 3. Bounce #3: normal multi-round collaboration (ceo <-> implicit) MUST succeed cleanly without brutal circuit breaking
     let mut h3 = std::collections::BTreeMap::new();
     h3.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
     h3.insert("toOwner".into(), serde_json::Value::String("gp-mvp:implicit".into()));
@@ -1252,13 +1252,33 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
         .await
         .unwrap();
     assert!(r3.ok);
-    assert!(r3.output.contains("pingPongBroken"), "3rd bounce must trip ping-pong breaker, got: {}", r3.output);
-    let escalated = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
-    assert_eq!(escalated.status, ha_types::TaskStatus::Waiting);
-    assert_eq!(escalated.current_owner.as_deref(), Some("user"));
-    let pa = escalated.pending_ask.expect("ping-pong escalation must populate pendingAsk options");
-    assert!(pa.options.len() >= 4, "must have concrete options + trailing custom option");
-    assert_eq!(pa.options.last().unwrap().label, "其他（自定义补充说明）");
+    assert!(!r3.output.contains("pingPongBroken"), "normal 3rd handoff must NOT be brutally circuit-broken");
+    let after_h3 = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
+    assert_ne!(after_h3.status, ha_types::TaskStatus::Waiting, "handoff must not hijack into human approval");
+    assert_eq!(after_h3.current_owner.as_deref(), Some("gp-mvp:implicit"));
+
+    // 4. After >= 6 consecutive zero-progress bounces, handoff STILL succeeds and emits a non-blocking Manager Advisory
+    for idx in 4..=7 {
+        let (from, to, stg) = if idx % 2 == 0 {
+            ("gp-mvp:implicit", "gp-mvp:ceo", "ready_for_review")
+        } else {
+            ("gp-mvp:ceo", "gp-mvp:implicit", "executing")
+        };
+        let mut h = std::collections::BTreeMap::new();
+        h.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+        h.insert("toOwner".into(), serde_json::Value::String(to.into()));
+        h.insert("stage".into(), serde_json::Value::String(stg.into()));
+        let r = rt
+            .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, from, &ha_types::ToolCall { call_id: format!("h{idx}"), name: "task.handoff".into(), arguments: h }, &[])
+            .await
+            .unwrap();
+        assert!(r.ok);
+        if idx == 7 {
+            assert!(r.output.contains("managerAdvisory"), "repeated zero-progress bounces should emit non-blocking managerAdvisory, got: {}", r.output);
+        }
+    }
+    let after_h7 = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
+    assert_ne!(after_h7.status, ha_types::TaskStatus::Waiting, "managerAdvisory must never hijack handoff into human approval");
 
     // 4. ask.user with empty options still auto-populates concrete clickable options + trailing custom option
     let t2 = rt
