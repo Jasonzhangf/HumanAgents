@@ -238,8 +238,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
   const editedFilesHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderEditedFilesCard(checkpoints) : '';
   const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t, expandLatestSummary) : '';
-  const ownerMetaHtml = t.currentOwner
-    ? `<div class="task-meta">当前负责人：${esc(formatOwnerLabel(t.currentOwner))}${t.ownerEpoch ? ` · 锁版本 #${t.ownerEpoch}` : ''}${t.progressNote ? ` · ${esc(t.progressNote.slice(0, 60))}` : ''}</div>`
+  const ownerMetaHtml = t.progressNote
+    ? `<div class="task-meta">${esc(t.progressNote.slice(0, 80))}</div>`
     : '';
   const askOpts = Array.isArray(t.pendingAsk?.options) ? t.pendingAsk.options : [];
   const hasAskMenu = askOpts.length > 0;
@@ -266,13 +266,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const approvalCardHtml = showApprovalCard
     ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
         <div class="approval-head">
-          <strong>${approval?.kind === 'permission' ? '权限受阻 · 待审批' : '任务受阻 · 待审批'}</strong>
-          <span class="muted">发起人：${esc(initiatorLabel)}</span>
+          <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
         </div>
-        <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要上级或人类审批后才能继续执行')}</div>
-        ${approvalChainText ? `<div class="approval-chain">上报链路：${esc(approvalChainText)}</div>` : ''}
+        <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要你的确认后继续执行')}</div>
         <div class="approval-actions">
-          <input type="text" class="approval-note-input" placeholder="审批说明或拒绝原因（可选）..." />
+          <input type="text" class="approval-note-input" placeholder="补充说明（可选）..." />
           <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
           <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
         </div>
@@ -281,12 +279,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
   const waitingHtml = t.status === 'waiting'
     ? `<div class="task-waiting">
-        <div class="ask-question-label">需要你选择或确认</div>
+        <div class="ask-question-label">请确认</div>
         <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
-        ${approvalChainText ? `<div class="approval-chain">发起人：${esc(initiatorLabel)} · 上报链路：${esc(approvalChainText)}</div>` : ''}
         ${askOptsHtml}
         <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
-          <input type="text" placeholder="请输入你的自定义补充说明..." required />
+          <input type="text" placeholder="请输入补充说明..." required />
           <button type="submit" class="send-btn">提交</button>
           <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
         </form>

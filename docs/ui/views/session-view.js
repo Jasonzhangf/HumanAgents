@@ -358,13 +358,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     .join('') + pendingHtml;
   const liveZoneHtml = hasLiveWork
     ? `<section class="live-zone" aria-label="Live 动态执行区">
-        <div class="live-zone-head"><span class="pulse-dot"></span><span>Live 区 · 动态执行中（完成后自动清空并写入上方稳定区）</span></div>
+        <div class="live-zone-head"><span class="pulse-dot"></span><span>执行中</span></div>
         ${liveBodyHtml}
       </section>`
     : '';
   const archiveBarHtml = !focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
-        <span class="muted">稳定区按时间顺序增量追加 · Live 区仅在执行中出现、结束后清空</span>
+        <span></span>
         <form class="archive-search-form" data-archive-search-form="session">
           <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
           <button type="submit" class="subtle-btn">搜归档</button>
@@ -378,7 +378,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   const focusedJournalPlaceholder = focusedTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}><summary class="live-stream-head"><span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(focusedTask.taskId)}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}><summary class="live-stream-head"><span>执行过程</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -490,7 +490,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         : (savedScroll ? savedScroll.nearBottom : true);
       const nextStreamInner = `
         <summary class="live-stream-head">
-          <span><strong>任务 / Subagent 实时执行会话流</strong> · ${esc(targetTid)}</span>
+          <span>执行过程</span>
           <span class="muted live-stream-meta">${esc(metaText)}</span>
         </summary>
         <div class="live-stream-list">${rowsHtml}</div>

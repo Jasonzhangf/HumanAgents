@@ -144,7 +144,7 @@ function renderView() {
         const jumpBtn = document.getElementById('jump-back-explicit-btn');
         const explicitAgent = (proj?.agents || []).find((a) => a.role === 'ceo' || a.role === 'explicit');
         if (roText) {
-          roText.textContent = `只读观测视图：${agent.name}不接受用户直接输入，所有入口与出口均归属派发方（${explicitAgent?.name || '显式 Agent'}）。`;
+          roText.textContent = `只读视图 · 请前往 ${explicitAgent?.name || '显式 Agent'} 对话`;
         }
         if (jumpBtn && explicitAgent) {
           jumpBtn.onclick = () => {

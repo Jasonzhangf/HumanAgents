@@ -108,7 +108,7 @@ export async function renderTaskHistoryView(containerEl, scopeInput) {
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
-        <div class="task-meta">进行中 / 待处理 ${activePool.length} 条 · 已完结 ${donePool.length} 条（与左侧状态实时同步；点击「查看关联 Session」进入对话与 Checkpoint）</div>
+        <div class="task-meta">进行中 ${activePool.length} · 已完结 ${donePool.length}</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>

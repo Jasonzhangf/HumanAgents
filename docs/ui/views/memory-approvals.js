@@ -97,7 +97,7 @@ export async function renderMemoryApprovalsView(containerEl, projectId) {
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">记忆审批中心${esc(label)}</h3>
-        <div class="task-meta">共 ${total} 条待审批记忆提案（按时间倒序排列，逐项审计后点击「审批入库」或「拒绝并移除」）</div>
+        <div class="task-meta">共 ${total} 条待审批</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
