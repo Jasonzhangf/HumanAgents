@@ -130,6 +130,22 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   const ckptView = await import(new URL('../../docs/ui/operators/checkpoint-view.js', import.meta.url).href);
   assert.ok(ckptView.renderMarkdown('**hi**').includes('<strong>hi</strong>'));
   assert.ok(ckptView.renderExpandableMd('a'.repeat(250), 100).includes('<details'));
+
+  const shellTool = await import(new URL('../../docs/ui/operators/shell-tool.js', import.meta.url).href);
+  const rGit = shellTool.resolveToolDisplay('exec_command', { command: 'cd /repo && git -C /repo status -sb' });
+  assert.equal(rGit.isShell, true);
+  assert.equal(rGit.displayName, 'git status');
+  assert.equal(rGit.parsed.tool, 'git');
+  assert.equal(rGit.parsed.subcommand, 'status');
+  assert.ok(!rGit.displayName.includes('exec_command'));
+  const rRg = shellTool.resolveToolDisplay('exec_command', JSON.stringify({ command: '/opt/homebrew/bin/rg -n "foo" crates/ | head -n 5' }));
+  assert.equal(rRg.displayName, 'rg');
+  assert.deepEqual(rRg.parsed.flags, ['-n']);
+  assert.deepEqual(rRg.parsed.args, ['foo', 'crates/']);
+  assert.deepEqual(rRg.parsed.chain, ['rg', 'head']);
+  const payload = shellTool.formatParsedShellPayload(rRg.parsed, rRg.rawCommand);
+  assert.ok(payload.includes('工具: rg'));
+  assert.ok(!payload.includes('exec_command'));
 });
 
 test('gate_ci_single_truth: legacy TS dual-write packages are ablated and package.json routes test/ci to Rust + UI gates', () => {

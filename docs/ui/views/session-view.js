@@ -4,6 +4,7 @@ import { selectTaskTreeStatus } from '../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
+import { resolveToolDisplay, formatParsedShellPayload } from '../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 
 export function syncProviderSelector(rtStatusRes) {
@@ -479,11 +480,18 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           const dur = typeof resEntry?.data?.durationMs === 'number' ? `${resEntry.data.durationMs}ms` : (resEntry ? '' : '执行中…');
           const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
           const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
-          const purpose = e.data?.arguments?.purpose ? ` · ${String(e.data.arguments.purpose).slice(0, 48)}` : '';
-          const argStr = JSON.stringify(e.data?.arguments ?? {}, null, 2);
+          const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
+            shellTool: e.data?.shellTool || resEntry?.data?.shellTool || resEntry?.data?.semantic?.shellTool,
+          });
+          const purposeText = e.data?.arguments?.purpose ? String(e.data.arguments.purpose).slice(0, 48) : '';
+          const hintText = purposeText || (resolved.isShell && resolved.argsPreview ? resolved.argsPreview.slice(0, 64) : '');
+          const hint = hintText ? ` · ${hintText}` : '';
+          const argStr = resolved.isShell
+            ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+            : JSON.stringify(e.data?.arguments ?? {}, null, 2);
           const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
           rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
-            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(e.data?.name || 'tool')}</code><span class="muted">${esc(purpose)}</span><span class="live-tool-dur">${esc(dur)}</span></summary>
+            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code><span class="muted">${esc(hint)}</span><span class="live-tool-dur">${esc(dur)}</span></summary>
             <div class="live-tool-body"><pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}</div>
           </details>`);
         } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {

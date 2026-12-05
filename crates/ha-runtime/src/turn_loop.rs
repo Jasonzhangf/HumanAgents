@@ -4,7 +4,9 @@ use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
-use ha_operators::tool_ops::{core_tool_definitions_for_role, run_tool_operator, ToolContext};
+use ha_operators::tool_ops::{
+    core_tool_definitions_for_role, parse_shell_tool_call, run_tool_operator, ToolContext,
+};
 use ha_types::{
     CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, MessageRole, ModelEvent,
     ModelMessage, ModelRequest, ModelUsage, ToolCall, ToolDefinition, DEFAULT_CEO_AGENT_KEY,
@@ -773,6 +775,9 @@ impl KernelRuntime {
                                 cm.insert("callId".into(), Value::String(call.call_id.clone()));
                                 cm.insert("name".into(), Value::String(call.name.clone()));
                                 cm.insert("arguments".into(), json!(call.arguments));
+                                if let Some(sh) = parse_shell_tool_call(call) {
+                                    cm.insert("shellTool".into(), json!(sh));
+                                }
                                 let _ = self
                                     .store
                                     .append(&self.store.journal_path(task_id), "tool.call", cm);
@@ -832,6 +837,10 @@ impl KernelRuntime {
                                 cm.insert("callId".into(), Value::String(call.call_id.clone()));
                                 cm.insert("name".into(), Value::String(call.name.clone()));
                                 cm.insert("arguments".into(), json!(call.arguments));
+                                let parsed_shell_call = parse_shell_tool_call(call);
+                                if let Some(ref sh) = parsed_shell_call {
+                                    cm.insert("shellTool".into(), json!(sh));
+                                }
                                 let _ = self
                                     .store
                                     .append(&self.store.journal_path(task_id), "tool.call", cm);
@@ -868,10 +877,14 @@ impl KernelRuntime {
                                         turn_file_changes.push(fc);
                                     }
                                     if !res.ok && is_permission_block_error(&res) {
+                                        let blocked_label = parsed_shell_call
+                                            .as_ref()
+                                            .map(|sh| sh.display_name.as_str())
+                                            .unwrap_or(call.name.as_str());
                                         let _ = self.escalate_task_blocked(
                                             task_id,
                                             ha_types::ApprovalKind::Permission,
-                                            &format!("工具 {} 权限受阻：{}", call.name, res.output.chars().take(240).collect::<String>()),
+                                            &format!("工具 {} 权限受阻：{}", blocked_label, res.output.chars().take(240).collect::<String>()),
                                             &holder,
                                         );
                                         turn_ended = true;
@@ -887,6 +900,15 @@ impl KernelRuntime {
                         };
 
                         for (call, tr, duration_ms) in executed_batch {
+                            let parsed_shell = tr
+                                .semantic
+                                .as_ref()
+                                .and_then(|s| s.shell_tool.clone())
+                                .or_else(|| parse_shell_tool_call(&call));
+                            let display_tool_name = parsed_shell
+                                .as_ref()
+                                .map(|sh| sh.display_name.as_str())
+                                .unwrap_or(tr.name.as_str());
                             let purpose_hint = call
                                 .arguments
                                 .get("purpose")
@@ -896,7 +918,7 @@ impl KernelRuntime {
                                 .unwrap_or_default();
                             turn_tool_trace.push(format!(
                                 "{}{}({})",
-                                tr.name,
+                                display_tool_name,
                                 purpose_hint,
                                 if tr.ok { "ok" } else { "失败" }
                             ));
@@ -907,6 +929,12 @@ impl KernelRuntime {
                             trace_rm.insert("ok".into(), Value::Bool(tr.ok));
                             trace_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
                             trace_rm.insert("output".into(), Value::String(tr.output.clone()));
+                            if let Some(ref sem) = tr.semantic {
+                                trace_rm.insert("semantic".into(), json!(sem));
+                            }
+                            if let Some(ref sh) = parsed_shell {
+                                trace_rm.insert("shellTool".into(), json!(sh));
+                            }
                             let _ = self.store.append(
                                 &self.store.trace_path(task_id),
                                 "tool.completed",
@@ -919,6 +947,12 @@ impl KernelRuntime {
                             journal_rm.insert("name".into(), Value::String(tr.name.clone()));
                             journal_rm.insert("ok".into(), Value::Bool(tr.ok));
                             journal_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+                            if let Some(ref sem) = tr.semantic {
+                                journal_rm.insert("semantic".into(), json!(sem));
+                            }
+                            if let Some(ref sh) = parsed_shell {
+                                journal_rm.insert("shellTool".into(), json!(sh));
+                            }
                             if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
                                 let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
                                 journal_rm.insert("output".into(), Value::String(preview));
@@ -936,10 +970,10 @@ impl KernelRuntime {
                                 journal_rm,
                             );
                             if !tr.ok {
-                                if last_failed_tool.as_deref() == Some(tr.name.as_str()) {
+                                if last_failed_tool.as_deref() == Some(display_tool_name) {
                                     consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
                                 } else {
-                                    last_failed_tool = Some(tr.name.clone());
+                                    last_failed_tool = Some(display_tool_name.to_string());
                                     consecutive_tool_failures = 1;
                                 }
                             } else {
@@ -948,7 +982,7 @@ impl KernelRuntime {
                             }
                             self.broadcast_update(
                                 "tool.completed",
-                                json!({ "taskId": task_id, "name": tr.name }),
+                                json!({ "taskId": task_id, "name": display_tool_name }),
                             );
 
                             const MAX_TOOL_MODEL_CHARS: usize = 24_000;

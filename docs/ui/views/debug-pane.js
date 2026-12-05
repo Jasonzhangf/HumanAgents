@@ -2,6 +2,7 @@ import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
+import { resolveToolDisplay, formatParsedShellPayload } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
@@ -231,7 +232,16 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
               <details class="reg-node" data-fold-key="dbg-live-msgs"><summary>Request 消息 (${reqMessages.length || liveTurn.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre></div></details>
               ${activeReqData ? renderRegistryTree(`Request (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false) : ''}
               ${respTextOnly ? `<details class="reg-node" data-fold-key="dbg-resp-text"><summary>Response 文本 (${respTextOnly.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(respTextOnly)}</pre></div></details>` : ''}
-              ${respToolCalls.length > 0 ? `<details class="reg-node" data-fold-key="dbg-resp-tools"><summary>工具调用 (${respToolCalls.length})</summary><div class="reg-children">${respToolCalls.map((tc, i) => `<details class="reg-node" data-fold-key="dbg-tc-${i}"><summary>${esc(tc.name || 'tool')}</summary><div class="reg-children"><pre>${esc(typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2))}</pre></div></details>`).join('')}</div></details>` : ''}
+              ${respToolCalls.length > 0 ? `<details class="reg-node" data-fold-key="dbg-resp-tools"><summary>工具调用 (${respToolCalls.length})</summary><div class="reg-children">${respToolCalls.map((tc, i) => {
+                const resolved = resolveToolDisplay(tc.name, tc.arguments);
+                const label = resolved.isShell && resolved.argsPreview
+                  ? `${resolved.displayName} · ${resolved.argsPreview.slice(0, 64)}`
+                  : resolved.displayName;
+                const payload = resolved.isShell
+                  ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+                  : (typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2));
+                return `<details class="reg-node" data-fold-key="dbg-tc-${i}"><summary>${esc(label)}</summary><div class="reg-children"><pre>${esc(payload)}</pre></div></details>`;
+              }).join('')}</div></details>` : ''}
               ${respStruct ? renderRegistryTree(`Response (${reqIdLabel})`, respStruct, false) : ''}
               <details class="reg-node" data-fold-key="dbg-prompts"><summary>Prompt / 工具 (${(staticSections.tools || []).length})</summary><div class="reg-children"><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre><pre>${esc(toolsText)}</pre></div></details>
               <details class="reg-node" data-fold-key="dbg-ckpts"><summary>Checkpoints (${checkpoints.length})</summary><div class="reg-children">${ckptHtml}</div></details>

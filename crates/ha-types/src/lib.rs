@@ -269,6 +269,24 @@ pub struct FileChangeRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ParsedShellTool {
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcommand: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_preview: Option<String>,
+    pub display_command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolSemantic {
     pub category: String,
     pub title: String,
@@ -283,6 +301,8 @@ pub struct ToolSemantic {
     pub file_change: Option<FileChangeRecord>,
     #[serde(default)]
     pub permission_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_tool: Option<ParsedShellTool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

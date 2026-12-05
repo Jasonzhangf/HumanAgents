@@ -1,6 +1,7 @@
 import { apiClient } from '../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
+import { isShellWrapperTool, resolveToolDisplay } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
@@ -8,10 +9,19 @@ import { renderRegistryTree } from './debug-pane.js';
 
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
+  const resolved = d.name
+    ? resolveToolDisplay(d.name, d.arguments, { shellTool: d.shellTool || d.semantic?.shellTool })
+    : null;
   if (d.semantic && d.semantic.title) {
+    const semTitle = isShellWrapperTool(d.semantic.title) && resolved
+      ? resolved.displayName
+      : d.semantic.title;
+    const semAction = isShellWrapperTool(d.semantic.action) && resolved
+      ? resolved.displayCommand
+      : (d.semantic.action || (resolved?.isShell ? resolved.displayCommand : ''));
     return {
-      title: d.semantic.title,
-      action: d.semantic.action || '',
+      title: semTitle,
+      action: semAction,
       summary: d.semantic.summary || (typeof d.output === 'string' && d.ok === false ? d.output : undefined),
     };
   }
@@ -20,11 +30,13 @@ export function parseTraceSemantic(entry) {
   if (entry.kind === 'tool.ask_user') return { title: '向用户发起确认询问', action: d.question || '等待补充信息' };
   if (entry.kind === 'tool.turn_end') return { title: d.shouldRollback ? '记录失败探索并回退重算' : '汇总本轮结论并收口检查点', action: d.outcome ? `结果状态：${d.outcome}` : '提交检查点' };
   if (entry.kind === 'turn.detail') return { title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' };
-  if (d.name) {
-    const argsStr = d.arguments ? JSON.stringify(d.arguments) : '';
+  if (d.name && resolved) {
+    const argsStr = resolved.isShell
+      ? resolved.displayCommand
+      : (d.arguments ? JSON.stringify(d.arguments) : '');
     return {
-      title: `${d.ok === false ? '调用失败：' : '调用工具：'}${d.name}`,
-      action: argsStr || String(d.name),
+      title: `${d.ok === false ? '调用失败：' : '调用工具：'}${resolved.displayName}`,
+      action: argsStr || resolved.displayName,
       summary: typeof d.output === 'string' ? d.output.slice(0, 160) : undefined,
     };
   }
