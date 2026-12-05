@@ -1,6 +1,10 @@
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection } from '../state/store.js';
-import { selectTaskTreeStatus } from '../operators/status-selector.js';
+import {
+  computeStatusSnapshot,
+  isAttentionTaskStatus,
+  selectTaskTreeStatus,
+} from '../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
@@ -195,6 +199,63 @@ export function restoreWaitingInputFocus(container, focusInfo) {
   }
 }
 
+const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'];
+
+function isLiveSessionTaskStatus(status) {
+  return LIVE_SESSION_STATUSES.includes(status);
+}
+
+function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
+  const isUserFacing = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  if (!isUserFacing) {
+    return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  }
+  const snap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const agentActive = snap.agentActiveTasks.get(agent.key) || [];
+  const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
+
+  const relayedApprovals = [];
+  const relayedIds = new Set();
+  for (const t of agentActive) {
+    if (!t || t.archived || excludeIds.has(t.taskId) || relayedIds.has(t.taskId)) continue;
+    if (!isAttentionTaskStatus(t.status)) continue;
+    relayedIds.add(t.taskId);
+    relayedApprovals.push(t);
+  }
+
+  const delegatedCandidates = [];
+  const seenDelegated = new Set();
+  const pushDelegated = (t) => {
+    if (!t || t.archived) return;
+    if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
+    if (!isLiveSessionTaskStatus(t.status)) return;
+    seenDelegated.add(t.taskId);
+    delegatedCandidates.push(t);
+  };
+  for (const t of projectScoped) pushDelegated(t);
+  for (const t of state.allTasks || []) {
+    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionTaskStatus(t.status)) {
+      pushDelegated(t);
+    }
+  }
+
+  const renderedLiveIds = new Set([...excludeIds, ...relayedIds, ...seenDelegated]);
+  const delegatedLiveTasks = delegatedCandidates.filter(
+    (t) => !t.parentTaskId || !renderedLiveIds.has(t.parentTaskId),
+  );
+
+  const allScopedMap = new Map();
+  for (const t of projectScoped) if (t?.taskId) allScopedMap.set(t.taskId, t);
+  for (const t of agentActive) if (t?.taskId) allScopedMap.set(t.taskId, t);
+  for (const t of delegatedCandidates) if (t?.taskId) allScopedMap.set(t.taskId, t);
+
+  return {
+    relayedApprovals,
+    delegatedLiveTasks,
+    allScopedTasks: Array.from(allScopedMap.values()),
+  };
+}
+
 export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const scrollEl = document.getElementById('session-scroll');
   if (scrollEl && !scrollEl.dataset.scrollBound) {
@@ -204,7 +265,18 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     });
   }
   const nearBottom = state.sessionStickToBottom;
-  if (state.messages.length === 0 && state.tasks.length === 0 && !state.pendingIntakeStartedAt) {
+  const { proj } = findCurrentSelection();
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const preScoped = !state.selectedTaskId
+    ? collectUserFacingScopedTasks(agent, proj)
+    : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  if (
+    state.messages.length === 0
+    && state.tasks.length === 0
+    && preScoped.relayedApprovals.length === 0
+    && preScoped.delegatedLiveTasks.length === 0
+    && !state.pendingIntakeStartedAt
+  ) {
     const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
       ? `${agent.name} 当前处于离线（OFFLINE）状态。点击右上角「启动 Runtime」或发送消息即可恢复至空闲（IDLE）。`
       : '空闲就绪（IDLE）：可直接提问，或下达复杂任务自动建档执行。';
@@ -226,7 +298,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const visibleMessages = focusedTask
     ? state.messages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
     : state.messages;
-  const { proj } = findCurrentSelection();
   const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
@@ -359,32 +430,30 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
-  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
   const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
-  const relayedApprovals = isUserFacingAgent
-    ? (state.allTasks || []).filter((t) => {
-        if (!t || t.archived || liveTaskIds.has(t.taskId)) return false;
-        if (t.status !== 'waiting' && t.status !== 'blocked') return false;
-        const ap = t.pendingApproval || null;
-        if (ap && (ap.originInitiator === agent.key || ap.currentApprover === agent.key)) return true;
-        if (t.proxyAgent === agent.key) return true;
-        if (agent.role === 'explicit' && t.projectId && proj && t.projectId === proj.id) {
-          const origin = ap?.originInitiator || '';
-          return !origin || origin === agent.key;
-        }
-        return false;
-      })
-    : [];
-  const hasLiveWork = liveTasks.length > 0 || relayedApprovals.length > 0 || Boolean(pendingHtml);
+  const { relayedApprovals, delegatedLiveTasks } = !focusedTask
+    ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
+    : { relayedApprovals: [], delegatedLiveTasks: [] };
+  const hasLiveWork = liveTasks.length > 0 || relayedApprovals.length > 0 || delegatedLiveTasks.length > 0 || Boolean(pendingHtml);
   const relayedBodyHtml = relayedApprovals
+    .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+    .join('');
+  const delegatedBodyHtml = delegatedLiveTasks
     .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
     .join('');
   const liveBodyHtml = relayedBodyHtml + liveTasks
     .map((t) => `${buildCallerBubbleHtml(t)}${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}`)
-    .join('') + pendingHtml;
+    .join('') + delegatedBodyHtml + pendingHtml;
+  const waitingCount = relayedApprovals.length + liveTasks.filter((t) => isAttentionTaskStatus(t.status)).length;
+  const runningCount = liveTasks.filter((t) => !isAttentionTaskStatus(t.status)).length + delegatedLiveTasks.length;
+  const liveZoneTitle = waitingCount > 0 && runningCount > 0
+    ? `待审批 ${waitingCount} · 进行中 ${runningCount}`
+    : (waitingCount > 0
+      ? `待审批 ${waitingCount}`
+      : (runningCount > 0 ? `进行中 ${runningCount}` : '执行中'));
   const liveZoneHtml = hasLiveWork
     ? `<section class="live-zone" aria-label="Live 动态执行区">
-        <div class="live-zone-head"><span class="pulse-dot"></span><span>执行中</span></div>
+        <div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></div>
         ${liveBodyHtml}
       </section>`
     : '';
@@ -548,8 +617,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
 
 export function renderTaskPills(taskPillBarEl) {
   if (!taskPillBarEl) return;
-  const { agent } = findCurrentSelection();
+  const { proj, agent } = findCurrentSelection();
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
   const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
   const allById = new Map();
   for (const t of state.allTasks || []) allById.set(t.taskId, t);
@@ -570,6 +640,12 @@ export function renderTaskPills(taskPillBarEl) {
       }
     }
     scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter(Boolean);
+  } else if (isUserFacingAgent && proj) {
+    const { allScopedTasks } = collectUserFacingScopedTasks(agent, proj);
+    const mergedMap = new Map();
+    for (const t of scopedTasks) if (t?.taskId) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks) if (t?.taskId && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    scopedTasks = Array.from(mergedMap.values());
   }
 
   const scopedById = new Map(scopedTasks.map((t) => [t.taskId, t]));
