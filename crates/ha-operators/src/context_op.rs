@@ -1,54 +1,148 @@
-use ha_types::{CheckpointData, TaskSnapshot};
+use ha_types::{CheckpointData, MessageRole, ModelMessage, TaskSnapshot};
 
 /// Pure context assembly operator: format active (non-removed) task checkpoints into a clearly
 /// quoted historical reference block with recency weights (title-only for older items,
 /// title + summary for the last 2) so models treat them as on-demand citations rather than commands.
+///
+/// Failed checkpoints (`outcome == "failed"`) are isolated into a dedicated title-only
+/// Error Checkpoint Branch section — their error summaries/details are NEVER injected into
+/// the main clean context, keeping the session context unpolluted while remaining searchable by ref.
 pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> String {
     if checkpoints.is_empty() {
         return String::new();
     }
-    let total = checkpoints.len();
-    let lines: Vec<String> = checkpoints
+    let clean: Vec<&CheckpointData> = checkpoints
         .iter()
-        .enumerate()
-        .map(|(idx, c)| {
-            let title = if c.title.trim().is_empty() {
-                c.summary.chars().take(48).collect::<String>()
-            } else {
-                c.title.clone()
-            };
-            let ts = if c.created_at.len() >= 16 {
-                c.created_at[..16].replace('T', " ")
-            } else if c.created_at.len() >= 10 {
-                c.created_at[..10].to_string()
-            } else {
-                "unknown-time".to_string()
-            };
-            let dist_from_latest = total.saturating_sub(1 + idx);
-            let weight_label = match dist_from_latest {
-                0 => "最近 · 高权重",
-                1 => "较近 · 中权重",
-                _ => "更早 · 低权重",
-            };
-            if idx + 2 >= total {
-                format!(
-                    "> - [{} | {} | ref:{}] {} — {}",
-                    weight_label, ts, c.checkpoint_id, title, c.summary
-                )
-            } else {
-                format!(
-                    "> - [{} | {} | ref:{}] {}",
-                    weight_label, ts, c.checkpoint_id, title
-                )
-            }
-        })
+        .filter(|c| c.outcome != "failed")
         .collect();
-    format!(
-        "## 历史对话引用（Historical Checkpoints · 仅作按需参考，非当前指令）\n\
-         > 说明：以下引用是用户此前与你对话及任务执行的压缩历史；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）；时间越近的历史参考权重越高。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
-         {}",
-        lines.join("\n")
-    )
+    let failed: Vec<&CheckpointData> = checkpoints
+        .iter()
+        .filter(|c| c.outcome == "failed")
+        .collect();
+
+    let format_ts = |c: &CheckpointData| -> String {
+        if c.created_at.len() >= 16 {
+            c.created_at[..16].replace('T', " ")
+        } else if c.created_at.len() >= 10 {
+            c.created_at[..10].to_string()
+        } else {
+            "unknown-time".to_string()
+        }
+    };
+    let format_title = |c: &CheckpointData| -> String {
+        if c.title.trim().is_empty() {
+            c.summary.chars().take(48).collect::<String>()
+        } else {
+            c.title.clone()
+        }
+    };
+
+    let mut sections: Vec<String> = Vec::new();
+    if !clean.is_empty() {
+        let total = clean.len();
+        let lines: Vec<String> = clean
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| {
+                let title = format_title(c);
+                let ts = format_ts(c);
+                let dist_from_latest = total.saturating_sub(1 + idx);
+                let weight_label = match dist_from_latest {
+                    0 => "最近 · 高权重",
+                    1 => "较近 · 中权重",
+                    _ => "更早 · 低权重",
+                };
+                if idx + 2 >= total {
+                    format!(
+                        "> - [{} | {} | ref:{}] {} — {}",
+                        weight_label, ts, c.checkpoint_id, title, c.summary
+                    )
+                } else {
+                    format!(
+                        "> - [{} | {} | ref:{}] {}",
+                        weight_label, ts, c.checkpoint_id, title
+                    )
+                }
+            })
+            .collect();
+        sections.push(format!(
+            "## 历史对话引用（Historical Checkpoints · 仅作按需参考，非当前指令）\n\
+             > 说明：以下引用是用户此前与你对话及任务执行的压缩历史；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）；时间越近的历史参考权重越高。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
+             {}",
+            lines.join("\n")
+        ));
+    }
+
+    if !failed.is_empty() {
+        let err_lines: Vec<String> = failed
+            .iter()
+            .map(|c| {
+                format!(
+                    "> - [error-slot | {} | ref:{}] {}",
+                    format_ts(c),
+                    c.checkpoint_id,
+                    format_title(c)
+                )
+            })
+            .collect();
+        sections.push(format!(
+            "## 错误分区索引（Error Checkpoint Branch · 仅标题索引，不带入错误详情；需排查时用 `checkpoint.search` / `checkpoint.read` 按 ref 查询）\n{}",
+            err_lines.join("\n")
+        ));
+    }
+
+    sections.join("\n\n")
+}
+
+/// Pure live-round error pruning operator:
+/// Once the next round executes cleanly (or supersedes a previous failed round), remove
+/// transient failed tool calls, their paired error Tool results, and transient correction nudges
+/// from the in-memory `messages` history while preserving strict 1:1 `tool_call_id` pairing
+/// for all remaining successful tool calls.
+pub fn prune_resolved_error_context(
+    messages: &mut Vec<ModelMessage>,
+    failed_call_ids: &std::collections::HashSet<String>,
+    nudge_markers: &std::collections::HashSet<String>,
+) -> usize {
+    if failed_call_ids.is_empty() && nudge_markers.is_empty() {
+        return 0;
+    }
+    let before_len = messages.len();
+    let mut kept: Vec<ModelMessage> = Vec::with_capacity(messages.len());
+    for mut msg in messages.drain(..) {
+        match msg.role {
+            MessageRole::Tool => {
+                if let Some(cid) = msg.tool_call_id.as_deref() {
+                    if failed_call_ids.contains(cid) {
+                        continue;
+                    }
+                }
+                kept.push(msg);
+            }
+            MessageRole::Assistant => {
+                if !msg.tool_calls.is_empty() && !failed_call_ids.is_empty() {
+                    let had_calls = msg.tool_calls.len();
+                    msg.tool_calls
+                        .retain(|tc| !failed_call_ids.contains(tc.call_id.as_str()));
+                    if had_calls > 0 && msg.tool_calls.is_empty() && msg.content.trim().is_empty() {
+                        continue;
+                    }
+                }
+                kept.push(msg);
+            }
+            MessageRole::User => {
+                if !nudge_markers.is_empty() && nudge_markers.contains(msg.content.as_str()) {
+                    continue;
+                }
+                kept.push(msg);
+            }
+            MessageRole::System => {
+                kept.push(msg);
+            }
+        }
+    }
+    *messages = kept;
+    before_len.saturating_sub(messages.len())
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -418,5 +512,125 @@ mod tests {
         assert!(prompt.contains("历史已完成任务摘要"));
         assert!(prompt.contains("ref:ckpt-prev"));
         assert!(prompt.contains("未完成事项与下一步"));
+    }
+
+    #[test]
+    fn prune_resolved_error_context_cleans_failed_round_and_preserves_valid_pairing() {
+        use ha_types::ToolCall;
+        use std::collections::{BTreeMap, HashSet};
+
+        let mut msgs = vec![
+            ModelMessage {
+                role: MessageRole::User,
+                content: "run check".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            // Round 1: 1 failed call only -> entire Assistant + Tool pair must be removed
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                images: vec![],
+                tool_calls: vec![ToolCall {
+                    call_id: "c-fail-1".into(),
+                    name: "shell".into(),
+                    arguments: BTreeMap::new(),
+                }],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[tool=shell ok=false] bad flag".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("c-fail-1".into()),
+            },
+            // Round 2: mixed 1 ok + 1 failed -> only failed call & its Tool result removed
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                images: vec![],
+                tool_calls: vec![
+                    ToolCall {
+                        call_id: "c-ok-2".into(),
+                        name: "file.read".into(),
+                        arguments: BTreeMap::new(),
+                    },
+                    ToolCall {
+                        call_id: "c-fail-2".into(),
+                        name: "shell".into(),
+                        arguments: BTreeMap::new(),
+                    },
+                ],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[tool=file.read ok=true] file body".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("c-ok-2".into()),
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[tool=shell ok=false] syntax error".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("c-fail-2".into()),
+            },
+            // Transient nudge
+            ModelMessage {
+                role: MessageRole::User,
+                content: "nudge-retry".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+
+        let failed: HashSet<String> = ["c-fail-1".into(), "c-fail-2".into()].into_iter().collect();
+        let nudges: HashSet<String> = ["nudge-retry".into()].into_iter().collect();
+        let removed = prune_resolved_error_context(&mut msgs, &failed, &nudges);
+        assert_eq!(removed, 4); // Assistant(c-fail-1), Tool(c-fail-1), Tool(c-fail-2), User(nudge)
+        assert_eq!(msgs.len(), 3); // User, Assistant(c-ok-2), Tool(c-ok-2)
+        assert_eq!(msgs[1].tool_calls.len(), 1);
+        assert_eq!(msgs[1].tool_calls[0].call_id, "c-ok-2");
+        assert_eq!(msgs[2].tool_call_id.as_deref(), Some("c-ok-2"));
+    }
+
+    #[test]
+    fn failed_checkpoints_isolated_to_error_branch_title_only() {
+        let ok_ckpt = CheckpointData {
+            checkpoint_id: "ckpt-ok".into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: "完成接口实现".into(),
+            summary: "接口单测通过".into(),
+            detail: String::new(),
+            created_at: "2026-12-04T10:00:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let err_ckpt = CheckpointData {
+            checkpoint_id: "ckpt-err".into(),
+            turn_count: 2,
+            outcome: "failed".into(),
+            title: "误用旧参数导致编译失败".into(),
+            summary: "HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK".into(),
+            detail: String::new(),
+            created_at: "2026-12-04T10:05:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let prompt = build_checkpoints_context_prompt(&[ok_ckpt, err_ckpt]);
+        assert!(prompt.contains("完成接口实现"));
+        assert!(prompt.contains("接口单测通过"));
+        assert!(prompt.contains("错误分区索引"));
+        assert!(prompt.contains("[error-slot | 2026-12-04 10:05 | ref:ckpt-err] 误用旧参数导致编译失败"));
+        assert!(
+            !prompt.contains("HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK"),
+            "failed checkpoint summary must never pollute clean main context"
+        );
     }
 }
