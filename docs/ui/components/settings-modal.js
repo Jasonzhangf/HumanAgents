@@ -1,6 +1,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import { formatDurationMs } from '../operators/shell-tool.js';
 
 let permPollTimer = null;
 let oauthPollTimer = null;
@@ -240,8 +241,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             ? (rowProbe.running
               ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);color:#93c5fd;">⏳ 正在向 ${esc(rowProbe.model || '默认模型')} 发送最小探针请求…</div>`
               : (rowProbe.ok
-                ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(34,197,94,0.12);border:1px solid rgba(74,222,128,0.4);color:#86efac;">✓ 探针验证通过 · 模型：${esc(rowProbe.model)} · 耗时 ${esc(rowProbe.latencyMs)}ms${rowProbe.replyPreview ? ` · 回复：${esc(rowProbe.replyPreview)}` : ''}</div>`
-                : `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.4);color:#fca5a5;word-break:break-all;">✗ 探针验证失败（${esc(rowProbe.latencyMs || 0)}ms）：${esc(rowProbe.error || '未知错误')}</div>`))
+                ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(34,197,94,0.12);border:1px solid rgba(74,222,128,0.4);color:#86efac;">✓ 探针验证通过 · 模型：${esc(rowProbe.model)} · 耗时 ${esc(formatDurationMs(rowProbe.latencyMs))}${rowProbe.replyPreview ? ` · 回复：${esc(rowProbe.replyPreview)}` : ''}</div>`
+                : `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.4);color:#fca5a5;word-break:break-all;">✗ 探针验证失败（${esc(formatDurationMs(rowProbe.latencyMs || 0))}）：${esc(rowProbe.error || '未知错误')}</div>`))
             : '';
           const rowQuotaHtml = isCodexOAuth && oauth?.authorized ? renderQuotaBarHtml(rowQuotaMap[p.id]) : '';
           return `<div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:0;padding:9px 11px;">
@@ -278,10 +279,10 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       }
       if (probeState.ok) {
         return `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;border-color:rgba(74,222,128,0.4);color:#86efac;">
-          ✓ 探针验证通过（模型：${esc(probeState.model)} · 耗时 ${esc(probeState.latencyMs)}ms${probeState.replyPreview ? ` · 回复：${esc(probeState.replyPreview)}` : ''}）
+          ✓ 探针验证通过（模型：${esc(probeState.model)} · 耗时 ${esc(formatDurationMs(probeState.latencyMs))}${probeState.replyPreview ? ` · 回复：${esc(probeState.replyPreview)}` : ''}）
         </div>`;
       }
-      return `<div class="modal-error" style="margin:0;">✗ 探针验证失败（${esc(probeState.latencyMs || 0)}ms）：${esc(probeState.error || '未知错误')}</div>`;
+      return `<div class="modal-error" style="margin:0;">✗ 探针验证失败（${esc(formatDurationMs(probeState.latencyMs || 0))}）：${esc(probeState.error || '未知错误')}</div>`;
     };
 
     const renderModelsEditorBlock = (canDiscover) => {
@@ -1178,8 +1179,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             });
             rowProbeResults[id] = { running: false, ...res };
             feedbackText = res?.ok
-              ? `✓ 「${id}」最小探针验证通过（模型：${res.model} · ${res.latencyMs}ms · 回复：${res.replyPreview || 'OK'}）`
-              : `✗ 「${id}」探针验证失败（${res?.latencyMs || 0}ms）：${res?.error || '未知错误'}`;
+              ? `✓ 「${id}」最小探针验证通过（模型：${res.model} · ${formatDurationMs(res.latencyMs)} · 回复：${res.replyPreview || 'OK'}）`
+              : `✗ 「${id}」探针验证失败（${formatDurationMs(res?.latencyMs || 0)}）：${res?.error || '未知错误'}`;
           } catch (err) {
             rowProbeResults[id] = { running: false, ok: false, latencyMs: 0, error: err?.message || String(err) };
             feedbackText = `✗ 「${id}」探针验证失败：${err?.message || err}`;

@@ -13,6 +13,8 @@ import {
   formatParsedShellPayload,
   renderToolDiffHtml,
   renderToolReadPreviewHtml,
+  formatModelTimingSummary,
+  renderToolTimingBadgesHtml,
 } from '../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 
@@ -691,12 +693,18 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const rows = [];
       for (const e of entries) {
         if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
-          rows.push(`<div class="live-stream-text"><div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
+          const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
+          const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
+          rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
         } else if (e.kind === 'tool.call') {
           const cid = e.data?.callId;
           const resEntry = cid ? resultByCallId.get(cid) : null;
           const okFlag = resEntry ? (resEntry.data?.ok !== false) : null;
-          const dur = typeof resEntry?.data?.durationMs === 'number' ? `${resEntry.data.durationMs}ms` : (resEntry ? '' : '执行中…');
+          const timingHtml = renderToolTimingBadgesHtml(
+            resEntry?.data?.durationMs,
+            resEntry?.data?.modelTiming || e.data?.modelTiming,
+            !resEntry,
+          );
           const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
           const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
           const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
@@ -736,7 +744,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             bodyInnerHtml = `<pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}`;
           }
           rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
-            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code>${targetHtml}${diffStatHtml}<span class="live-tool-dur">${esc(dur)}</span></summary>
+            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
             <div class="live-tool-body">${bodyInnerHtml}</div>
           </details>`);
         } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {

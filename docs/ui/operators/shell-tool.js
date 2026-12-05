@@ -765,3 +765,38 @@ export function formatParsedShellPayload(parsed, rawCommand = '') {
   if (rawCommand) lines.push(`命令: ${rawCommand}`);
   return lines.join('\n') || rawCommand || '(无参数)';
 }
+
+/**
+ * Format duration in milliseconds:
+ * - < 1000ms: integer ms (e.g. `420ms`)
+ * - >= 1000ms: seconds with 1 decimal (e.g. `1.2s`, `24.8s`)
+ */
+export function formatDurationMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1000) return `${Math.round(n)}ms`;
+  return `${(n / 1000).toFixed(1)}s`;
+}
+
+export function formatModelTimingSummary(timing) {
+  if (!timing || typeof timing !== 'object') return '';
+  const total = typeof timing.durationMs === 'number' ? formatDurationMs(timing.durationMs) : '';
+  const ttft = typeof timing.ttftMs === 'number' ? formatDurationMs(timing.ttftMs) : '';
+  const tps = typeof timing.tokensPerSec === 'number' && timing.tokensPerSec > 0
+    ? `${timing.estimated ? '~' : ''}${timing.tokensPerSec.toFixed(1)} tok/s`
+    : '';
+  const parts = [];
+  if (total) parts.push(`模型 ${total}`);
+  if (ttft) parts.push(`首字 ${ttft}`);
+  if (tps) parts.push(tps);
+  return parts.join(' · ');
+}
+
+export function renderToolTimingBadgesHtml(localDurationMs, modelTiming, isPending = false) {
+  const localStr = typeof localDurationMs === 'number'
+    ? `本地 ${formatDurationMs(localDurationMs)}`
+    : (isPending ? '执行中…' : '');
+  const modelStr = formatModelTimingSummary(modelTiming);
+  if (!localStr && !modelStr) return '';
+  return `<span class="live-tool-timing">${localStr ? `<span class="timing-local">${escHtml(localStr)}</span>` : ''}${modelStr ? `<span class="timing-model" title="本步模型响应总耗时 · 首字耗时 · 估算生成速度">${escHtml(modelStr)}</span>` : ''}</span>`;
+}

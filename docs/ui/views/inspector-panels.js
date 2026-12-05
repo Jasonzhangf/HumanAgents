@@ -11,7 +11,13 @@ import {
   formatInboxBodyMarkdown,
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
-import { isShellWrapperTool, resolveToolDisplay, renderToolDiffHtml } from '../operators/shell-tool.js';
+import {
+  isShellWrapperTool,
+  resolveToolDisplay,
+  renderToolDiffHtml,
+  formatDurationMs,
+  formatModelTimingSummary,
+} from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
@@ -278,12 +284,14 @@ export async function openPanel(kind, taskId, els) {
       totalBytes += bytes;
       if (e.kind?.startsWith('tool.') || e.data?.name) toolCalls += 1;
       if (e.kind?.startsWith('model.')) modelCalls += 1;
-      const dur = typeof e.data?.durationMs === 'number' ? ` · ${e.data.durationMs}ms` : '';
+      const dur = typeof e.data?.durationMs === 'number' ? ` · 本地 ${formatDurationMs(e.data.durationMs)}` : '';
+      const mt = formatModelTimingSummary(e.data?.modelTiming);
+      const mtPart = mt ? ` · ${mt}` : '';
       const statusTag = e.data?.ok === false ? ' [失败]' : (e.data?.ok === true ? ' [成功]' : '');
       return `<details class="reg-node trace-reg-node">
         <summary>
           <span class="reg-key">#${esc(String(e.seq))} ${esc(sem.title)}</span>
-          <span class="muted">${esc(e.kind || '')}${esc(statusTag)} · ${esc(fmtBytes(bytes))}${esc(dur)}</span>
+          <span class="muted">${esc(e.kind || '')}${esc(statusTag)} · ${esc(fmtBytes(bytes))}${esc(dur)}${esc(mtPart)}</span>
         </summary>
         <div class="reg-children">
           ${sem.action ? `<div class="reg-row"><span class="reg-key">动作</span><span class="reg-sep">:</span><span class="reg-val">${esc(sem.action)}</span></div>` : ''}
