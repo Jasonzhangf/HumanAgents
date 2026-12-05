@@ -73,14 +73,7 @@ pub async fn responses_codec_op(
         format!("{}/v1/responses", req.endpoint.base_url.trim_end_matches('/'))
     };
     let mut input: Vec<Value> = Vec::new();
-    let mut system_parts: Vec<String> = Vec::new();
     for m in &req.messages {
-        if is_codex && m.role == MessageRole::System {
-            if !m.content.trim().is_empty() {
-                system_parts.push(m.content.clone());
-            }
-            continue;
-        }
         match m.role {
             MessageRole::Tool => {
                 input.push(json!({
@@ -133,16 +126,14 @@ pub async fn responses_codec_op(
     }
 
     let mut body = if is_codex {
-        let instructions = if system_parts.is_empty() {
-            "You are a helpful assistant.".to_string()
-        } else {
-            system_parts.join("\n\n")
-        };
+        // Keep top-level `instructions` as a minimal fixed string (aligned with Codex CLI)
+        // and carry full workspace/role system prompts as `role: "developer"` items in `input`
+        // so the entire static system prefix participates in Codex KV prompt caching.
         json!({
             "model": req.endpoint.model,
             "store": false,
             "stream": true,
-            "instructions": instructions,
+            "instructions": "You are HumanAgent.",
             "input": input,
             "tool_choice": "auto",
             "parallel_tool_calls": true,
