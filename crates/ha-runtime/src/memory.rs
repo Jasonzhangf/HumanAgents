@@ -57,6 +57,124 @@ impl KernelRuntime {
             .append(&self.stream_memory_path(project_id), "memory.stream", m);
     }
 
+    /// Resolve the authoritative `(scope, project_id)` for a memory approval proposal:
+    /// even when a task originates from CEO (`gp-mvp`), any memory targeting or dispatched to
+    /// a single concrete project MUST be classified as `ProjectMemory` for that project rather
+    /// than leaking into `GlobalMemory`.
+    pub fn resolve_memory_scope_and_project(
+        &self,
+        requested_scope: MemoryTargetScope,
+        requested_project_id: Option<&str>,
+        task_id: Option<&str>,
+        title: &str,
+        content: &str,
+    ) -> (MemoryTargetScope, String) {
+        let req_pid = requested_project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if requested_scope == MemoryTargetScope::UserPreference {
+            return (
+                MemoryTargetScope::UserPreference,
+                req_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string(),
+            );
+        }
+        // 1) Explicit non-global projectId always routes to that project's ProjectMemory.
+        if let Some(pid) = req_pid {
+            if pid != DEFAULT_GLOBAL_PROJECT_ID && self.project_exists(pid) {
+                return (MemoryTargetScope::ProjectMemory, pid.to_string());
+            }
+        }
+        // 2) Dispatch lineage: if this task (or the audited closed task) dispatched tickets or
+        //    child tasks to a single concrete non-global project, attribute to that project.
+        if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut probe_tids = vec![tid.to_string()];
+            if let Some(snap) = self.read_state().tasks.get(tid).cloned() {
+                if let Some(rest) = snap.title.strip_prefix("[记忆审计:") {
+                    if let Some(end) = rest.find(']') {
+                        let audited = rest[..end].trim();
+                        if !audited.is_empty() && audited != tid {
+                            probe_tids.push(audited.to_string());
+                        }
+                    }
+                }
+            }
+            let mut lineage_projects: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let tickets = self.list_structured_tickets(None);
+            for tkt in &tickets {
+                if let Some(ftid) = tkt.from_task_id.as_deref() {
+                    if probe_tids.iter().any(|p| p == ftid)
+                        && !tkt.project_id.trim().is_empty()
+                        && tkt.project_id != DEFAULT_GLOBAL_PROJECT_ID
+                    {
+                        lineage_projects.insert(tkt.project_id.clone());
+                    }
+                }
+            }
+            {
+                let st = self.read_state();
+                for t in st.tasks.values() {
+                    if let Some(ptid) = t.parent_task_id.as_deref() {
+                        if probe_tids.iter().any(|p| p == ptid) {
+                            if let Some(pid) = t.project_id.as_deref() {
+                                if !pid.trim().is_empty() && pid != DEFAULT_GLOBAL_PROJECT_ID {
+                                    lineage_projects.insert(pid.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if lineage_projects.len() == 1 {
+                let only_proj = lineage_projects.into_iter().next().unwrap();
+                return (MemoryTargetScope::ProjectMemory, only_proj);
+            }
+        }
+        // 3) Unique registered-project match in title/content (only when exactly one concrete
+        //    project matches; multi-project proposals stay GlobalMemory).
+        let hay = format!("{title}\n{content}").to_ascii_lowercase();
+        let mut matched_projects: Vec<String> = Vec::new();
+        {
+            let st = self.read_state();
+            for ws in &st.workspaces.workspaces {
+                let ws_base = std::path::Path::new(&ws.cwd)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                for proj in &ws.projects {
+                    if proj.id == DEFAULT_GLOBAL_PROJECT_ID {
+                        continue;
+                    }
+                    let mut needles: Vec<String> = vec![proj.id.to_ascii_lowercase()];
+                    if ws_base.len() >= 4 {
+                        needles.push(ws_base.clone());
+                    }
+                    let ws_name = ws.name.trim().to_ascii_lowercase();
+                    if ws_name.len() >= 4 {
+                        needles.push(ws_name);
+                    }
+                    if !ws.cwd.trim().is_empty() {
+                        needles.push(ws.cwd.trim().to_ascii_lowercase());
+                    }
+                    if needles.iter().any(|n| !n.is_empty() && hay.contains(n.as_str())) {
+                        if !matched_projects.contains(&proj.id) {
+                            matched_projects.push(proj.id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if matched_projects.len() == 1 {
+            return (MemoryTargetScope::ProjectMemory, matched_projects.remove(0));
+        }
+        (
+            requested_scope,
+            req_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string(),
+        )
+    }
+
     /// Explicitly enqueue a curated memory or ontology-conflict proposal for user approval.
     pub fn propose_memory_for_approval(
         &self,
@@ -66,12 +184,13 @@ impl KernelRuntime {
         title: &str,
         content: &str,
     ) -> MemoryEntry {
-        let proj = project_id.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let target_path = self.memory_target_file(&scope, Some(proj));
+        let (effective_scope, effective_proj) =
+            self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content);
+        let target_path = self.memory_target_file(&effective_scope, Some(&effective_proj));
         let entry = MemoryEntry {
             id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            scope,
-            project_id: Some(proj.to_string()),
+            scope: effective_scope,
+            project_id: Some(effective_proj),
             task_id: task_id.map(ToString::to_string),
             checkpoint_id: None,
             title: title.to_string(),
@@ -188,7 +307,8 @@ impl KernelRuntime {
             )
         };
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。
+   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则才归入 `global_memory`。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
             closed.title, closed.task_id, outcome, summary, user_signal_block, memory_agent_key
         );
         let created = self
@@ -1036,6 +1156,88 @@ mod tests {
         assert!(
             !ctx.contains("SECRET_TAIL_BODY_MARKER"),
             "remainder body beyond 1000 bytes must not be eagerly dumped into context"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ceo_project_dispatched_memory_routes_to_project_memory_without_truncation() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-scope-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("routecodex");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("routecodex", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // 1) CEO task dispatches a ticket to `proj_id`; proposing GlobalMemory on that CEO task
+        //    MUST be reclassified to ProjectMemory for `proj_id` and preserve >800-char content.
+        let ceo_task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "CEO 派发 RouteCodex 任务".into(),
+                    directive: "处理 routecodex 架构修复".into(),
+                    project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let _ = rt
+            .create_structured_ticket(
+                &proj_id,
+                "task",
+                "U2-A 封口收敛",
+                "仅单层封口",
+                None,
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                Some(&ceo_task.snapshot.task_id),
+            )
+            .unwrap();
+
+        let long_content = format!("{}END_MARKER_1200", "架构不变量说明。".repeat(120));
+        assert!(long_content.chars().count() > 800);
+        let entry = rt.propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            Some(DEFAULT_GLOBAL_PROJECT_ID),
+            Some(&ceo_task.snapshot.task_id),
+            "单帧投影两阶段单一封口不变量",
+            &long_content,
+        );
+        assert_eq!(entry.scope, MemoryTargetScope::ProjectMemory);
+        assert_eq!(entry.project_id.as_deref(), Some(proj_id.as_str()));
+        assert!(
+            entry.target_file.contains(&proj_id),
+            "target_file should route to project memory, got: {}",
+            entry.target_file
+        );
+        assert!(
+            entry.content.ends_with("END_MARKER_1200"),
+            "approval proposal content must not be truncated at 800 chars"
+        );
+
+        // 2) Truly cross-project proposal (no dispatched project & no unique project name) stays GlobalMemory.
+        let global_entry = rt.propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            None,
+            None,
+            "通用代码审查原则",
+            "任何项目都应遵守骨架 + 算子 + 配置与唯一真源。",
+        );
+        assert_eq!(global_entry.scope, MemoryTargetScope::GlobalMemory);
+        assert_eq!(
+            global_entry.project_id.as_deref(),
+            Some(DEFAULT_GLOBAL_PROJECT_ID)
         );
 
         let _ = std::fs::remove_dir_all(&dir);
