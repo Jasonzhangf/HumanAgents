@@ -2737,3 +2737,107 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
+    let dir = std::env::temp_dir().join(format!("ha-gate-session-reuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1) Explicit agent creates its ONE Main Session, closes it, then receives a new request ->
+    //    MUST reopen and reuse that EXACT same Main Session task_id (never spawn a 2nd session).
+    let main1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit main session".into(),
+                directive: "First user turn".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.stop_task(&main1.snapshot.task_id, "turn_complete").await.unwrap();
+    let main2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Second user request".into(),
+                directive: "Follow-up turn on main session".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        main2.snapshot.task_id, main1.snapshot.task_id,
+        "Explicit agent must reuse/reopen its single persistent Main Session instead of creating a new session"
+    );
+
+    // 2) Implicit session bound to an unresolved Ticket is closed/stopped -> routing to that
+    //    same Ticket MUST wake/reopen that EXACT Implicit session instead of opening a new one.
+    let tkt_id = format!("tkt-{proj_id}-0001");
+    let imp1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit ticket session".into(),
+                directive: "Handle ticket work".into(),
+                project_id: Some(proj_id.clone()),
+                ticket_id: Some(tkt_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.stop_task(&imp1.snapshot.task_id, "paused").await.unwrap();
+    let imp2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Update on same ticket".into(),
+                directive: "Continue resolving ticket".into(),
+                project_id: Some(proj_id.clone()),
+                ticket_id: Some(tkt_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        imp2.snapshot.task_id, imp1.snapshot.task_id,
+        "routing to an unresolved ticket must wake/reopen its existing Implicit session"
+    );
+
+    // 3) Verify max live Implicit sessions per project constant == 8
+    assert_eq!(
+        ha_runtime::KernelRuntime::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT,
+        8
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

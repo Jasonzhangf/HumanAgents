@@ -335,6 +335,16 @@ impl JsonlStore {
                         }
                     }
                 }
+                "task.reopened" => {
+                    stage = Some(TaskStage::Executing);
+                    status = TaskStatus::Queued;
+                    closed_by = None;
+                    closed_at = None;
+                    error = None;
+                    waiting_question = None;
+                    pending_ask = None;
+                    pending_approval = None;
+                }
                 "task.updated" => {
                     if let Some(v) = str_field(d, "progressNote") { progress_note = Some(v); }
                     if let Some(s) = str_field(d, "stage").and_then(|s| parse_stage(&s)) {
