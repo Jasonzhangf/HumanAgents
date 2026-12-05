@@ -5153,6 +5153,54 @@ mod tests {
         );
         rt.write_state().active.remove(&t1);
 
+        // Explicit Agent (as router) MUST be allowed to dispatch multiple independent tasks
+        // concurrently to `:implicit` via `task.create` even while an earlier child is live.
+        let exp_snap = rt.get_task(&t1).unwrap().snapshot;
+        let mk_args = |val: Value| -> BTreeMap<String, Value> {
+            val.as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default()
+        };
+        let d1 = rt
+            .handle_kernel_tool(
+                &t1,
+                &exp_snap,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-exp-route-1".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "排查 400 与 502 错误",
+                        "directive": "逐项复现并修复 400/502",
+                        "taskKind": "debug",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(d1.ok, "first router dispatch must succeed: {}", d1.output);
+        let d2 = rt
+            .handle_kernel_tool(
+                &t1,
+                &exp_snap,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-exp-route-2".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "核查缓存命中率统计接口",
+                        "directive": "核查 /api/stats/usage 过滤参数",
+                        "taskKind": "search",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(d2.ok, "second concurrent router dispatch must NOT be blocked by has_live_children: {}", d2.output);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

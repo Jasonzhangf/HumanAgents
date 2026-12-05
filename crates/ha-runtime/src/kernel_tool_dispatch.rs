@@ -490,13 +490,9 @@ impl KernelRuntime {
                             "角色边界红线：显式 Agent / CEO 禁止直接派发 subagent（subagentRole）或自行拆解并发子任务（dependsOn/writeScope）。请将完整目标直接派发给本项目的隐式编排 Agent（{implicit_key}），由隐式 Agent 统一负责多并发拆派与子任务编排。"
                         )));
                     }
-                    if self.has_live_children(task_id) {
-                        let live_kids = self.live_child_ids(task_id);
-                        return Some(err(format!(
-                            "角色边界红线：CEO / 显式 Agent 禁止自行并发扇出多个子 worker。当前任务已有在途隐式编排子任务（{}），请将完整目标作为一个内聚任务交给隐式编排 Agent（{implicit_key}）统一拆派并发子任务。",
-                            live_kids.join(", ")
-                        )));
-                    }
+                    // Explicit/CEO acts as a concurrent multi-request router: do NOT block
+                    // dispatching additional independent tasks to `:implicit` while earlier
+                    // tasks are still running (duplicate titles remain guarded below).
                 }
                 let mut parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
                     .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
