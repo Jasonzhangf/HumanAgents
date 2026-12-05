@@ -51,7 +51,11 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
   let codexStep = 1; // 1: ID & 类型 -> 2: OAuth 授权激活 -> 3: 拉取模型 & 探针验证
   let codexAuthState = null; // { authorized, expired, accountId, email, source }
   let probeState = null; // { running, ok, latencyMs, model, replyPreview, error }
+  let probeSelectedModel = '';
+  let rowProbeResults = {}; // { [providerId]: { running, ok, latencyMs, model, replyPreview, error } }
+  let rowQuotaMap = {}; // { [providerId]: { loading, ok, planType, primaryWindow, secondaryWindow, credits, error } }
   let discoverBusy = false;
+  let discoverNote = '';
   let showHeaders = false;
   let feedbackText = '';
   let lastPermSig = '';
@@ -88,6 +92,68 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const list = Array.isArray(entry.models) ? [...entry.models] : [];
     if (entry.model && !list.includes(entry.model)) list.unshift(entry.model);
     return list;
+  };
+
+  const formatResetAfter = (secs) => {
+    const n = Number(secs);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const days = Math.floor(n / 86400);
+    const hours = Math.floor((n % 86400) / 3600);
+    const mins = Math.floor((n % 3600) / 60);
+    if (days > 0) return `${days}天${hours}小时后重置`;
+    if (hours > 0) return `${hours}小时${mins}分钟后重置`;
+    return `${Math.max(1, mins)}分钟后重置`;
+  };
+
+  const formatWindowLabel = (secs) => {
+    const n = Number(secs);
+    if (!Number.isFinite(n) || n <= 0) return '额度窗口';
+    if (n >= 86400 * 6) return '周额度';
+    if (n >= 3600 * 4 && n <= 3600 * 6) return '5h 额度';
+    if (n >= 86400) return `${Math.round(n / 86400)}天额度`;
+    return `${Math.round(n / 3600)}h 额度`;
+  };
+
+  const renderQuotaBarHtml = (q) => {
+    if (!q) return '';
+    if (q.loading) {
+      return `<div class="muted" style="margin-top:5px;font-size:11px;">正在拉取实时订阅额度…</div>`;
+    }
+    if (q.error) {
+      return `<div style="margin-top:5px;font-size:11px;color:#fca5a5;">额度查询失败：${esc(q.error)}</div>`;
+    }
+    if (!q.supported) return '';
+    const plan = q.planType ? String(q.planType).toUpperCase() : '';
+    const wins = [q.secondaryWindow, q.primaryWindow].filter((w) => w && typeof w.usedPercent === 'number');
+    const winHtml = wins.map((w) => {
+      const used = Math.max(0, Math.min(100, Math.round(w.usedPercent)));
+      const rem = 100 - used;
+      const barColor = used >= 90 ? '#ef4444' : (used >= 70 ? '#f59e0b' : '#22c55e');
+      const resetTxt = formatResetAfter(w.resetAfterSeconds);
+      return `<div style="display:flex;align-items:center;gap:8px;font-size:11px;">
+        <span style="min-width:54px;color:#cbd5e1;">${esc(formatWindowLabel(w.windowSeconds))}</span>
+        <div style="flex:1;max-width:150px;height:6px;border-radius:999px;background:rgba(255,255,255,0.1);overflow:hidden;">
+          <div style="width:${used}%;height:100%;background:${barColor};"></div>
+        </div>
+        <span style="color:${barColor};font-weight:600;">已用 ${used}%（剩余 ${rem}%）</span>
+        ${resetTxt ? `<span class="muted">${esc(resetTxt)}</span>` : ''}
+      </div>`;
+    }).join('');
+    let creditsTxt = '';
+    if (q.credits?.unlimited) {
+      creditsTxt = 'Credits：无限制';
+    } else if (q.credits?.hasCredits && q.credits?.balance) {
+      const num = Number(q.credits.balance);
+      creditsTxt = `Credits 余额：${Number.isFinite(num) ? num.toFixed(2) : q.credits.balance}`;
+    }
+    return `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);display:flex;flex-direction:column;gap:4px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;">
+        ${plan ? `<span style="padding:0 5px;border-radius:4px;background:rgba(99,102,241,0.22);color:#c7d2fe;font-weight:600;">${esc(plan)}</span>` : ''}
+        ${q.limitReached ? '<span style="color:#f87171;font-weight:600;">已触及限额</span>' : '<span style="color:#86efac;">额度可用</span>'}
+        ${creditsTxt ? `<span class="muted">· ${esc(creditsTxt)}</span>` : ''}
+      </div>
+      ${winHtml}
+    </div>`;
   };
 
   const renderTabBar = () => {
@@ -149,24 +215,38 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             : (p.kind === 'agy'
               ? [p.effort ? `档位 ${p.effort}` : '二期预留', `${mList.length} 个模型`].join(' · ')
               : [p.protocol || 'responses', `${mList.length} 个模型`, p.baseUrl || ''].filter(Boolean).join(' · '));
-          return `<div class="acct-machine-row" style="align-items:center;gap:8px;padding:9px 11px;">
-            <div style="flex:1;min-width:0;">
-              <div class="acct-machine-main" style="gap:6px;flex-wrap:wrap;">
-                <span class="acct-dot ${p.enabled !== false ? 'ok' : 'off'}"></span>
-                <code style="font-size:11.5px;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,0.08);">${esc(p.id)}</code>
-                <strong>${esc(p.label || p.id)}</strong>
-                <span class="subtle-btn" style="font-size:10px;padding:0 5px;">${esc(kindLabel(p.kind))}</span>
-                ${oauthBadge}
-                ${isDef ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#4ade80;">默认</span>' : ''}
+          const rowProbe = rowProbeResults[p.id] || null;
+          const rowProbeHtml = rowProbe
+            ? (rowProbe.running
+              ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);color:#93c5fd;">⏳ 正在向 ${esc(rowProbe.model || '默认模型')} 发送最小探针请求…</div>`
+              : (rowProbe.ok
+                ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(34,197,94,0.12);border:1px solid rgba(74,222,128,0.4);color:#86efac;">✓ 探针验证通过 · 模型：${esc(rowProbe.model)} · 耗时 ${esc(rowProbe.latencyMs)}ms${rowProbe.replyPreview ? ` · 回复：${esc(rowProbe.replyPreview)}` : ''}</div>`
+                : `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.4);color:#fca5a5;word-break:break-all;">✗ 探针验证失败（${esc(rowProbe.latencyMs || 0)}ms）：${esc(rowProbe.error || '未知错误')}</div>`))
+            : '';
+          const rowQuotaHtml = isCodexOAuth && oauth?.authorized ? renderQuotaBarHtml(rowQuotaMap[p.id]) : '';
+          return `<div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:0;padding:9px 11px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div style="flex:1;min-width:0;">
+                <div class="acct-machine-main" style="gap:6px;flex-wrap:wrap;">
+                  <span class="acct-dot ${p.enabled !== false ? 'ok' : 'off'}"></span>
+                  <code style="font-size:11.5px;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,0.08);">${esc(p.id)}</code>
+                  <strong>${esc(p.label || p.id)}</strong>
+                  <span class="subtle-btn" style="font-size:10px;padding:0 5px;">${esc(kindLabel(p.kind))}</span>
+                  ${oauthBadge}
+                  ${isDef ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#4ade80;">默认</span>' : ''}
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:3px;word-break:break-all;">${esc(details)}</div>
               </div>
-              <div class="muted" style="font-size:11px;margin-top:3px;word-break:break-all;">${esc(details)}</div>
+              <span style="display:inline-flex;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+                ${isCodexOAuth && oauth?.authorized ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${rowQuotaMap[p.id]?.loading ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">刷新额度</button>` : ''}
+                <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" ${rowProbe?.running ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">${rowProbe?.running ? '验证中…' : '验证探针'}</button>
+                <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">编辑</button>
+                <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">${p.enabled !== false ? '停用' : '启用'}</button>
+                <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">移除</button>
+              </span>
             </div>
-            <span style="display:inline-flex;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
-              <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">验证探针</button>
-              <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">编辑</button>
-              <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">${p.enabled !== false ? '停用' : '启用'}</button>
-              <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">移除</button>
-            </span>
+            ${rowQuotaHtml}
+            ${rowProbeHtml}
           </div>`;
         }).join('')
       : '<div class="muted" style="font-size:12px;">配置池为空，点击右上角「+ 添加 Provider」开始配置。</div>';
@@ -200,6 +280,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             <span style="font-size:12px;font-weight:600;">可用模型列表（${models.length}）<span class="muted" style="font-weight:400;font-size:11px;"> · 仅声明该 Provider 支持的模型，具体选用在下方默认路由中指定</span></span>
             ${canDiscover ? `<button type="button" class="subtle-btn" id="prov-discover-btn" ${discoverBusy ? 'disabled' : ''} style="font-size:11px;padding:3px 9px;">${discoverBusy ? '拉取中…' : '拉取模型列表'}</button>` : ''}
           </div>
+          ${discoverNote ? `<div style="font-size:11.5px;color:#93c5fd;">${esc(discoverNote)}</div>` : ''}
           <div style="display:flex;flex-wrap:wrap;gap:6px;">${chipsHtml}</div>
           <div style="display:flex;gap:6px;">
             <input type="text" id="prov-add-model-input" class="ws-modal-input" placeholder="手动输入模型 ID，如 gpt-5.4 / claude-sonnet-4-6" style="flex:1;" />
@@ -313,9 +394,10 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             ${renderModelsEditorBlock(true)}
             ${renderHeadersBlock()}
             ${renderProbeBanner()}
-            <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;">
-              <div style="display:flex;gap:6px;">
+            <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 <button type="button" class="subtle-btn" id="codex-step3-back">← 返回授权页</button>
+                ${(draft.models || []).length > 0 ? `<select id="prov-probe-model" class="ws-modal-input" style="width:auto;min-width:140px;padding:4px 8px;font-size:11.5px;">${draft.models.map((m) => `<option value="${esc(m)}" ${(probeSelectedModel || draft.models[0]) === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
                 <button type="button" class="subtle-btn" id="prov-probe-btn" ${probeState?.running ? 'disabled' : ''}>${probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
               </div>
               <button type="button" class="send-btn" id="prov-save-btn">${isEdit ? '确认保存修改' : '确认添加到配置池'}</button>
@@ -679,6 +761,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         if (!draft) return;
         syncDraftFromDom();
         discoverBusy = true;
+        discoverNote = '正在拉取真实可用模型列表…';
         if (!silent) await renderModal(result.data);
         try {
           const res = await apiClient.discoverProviderModels({
@@ -690,18 +773,21 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             headers: headersArrayToMap(draft.headers),
           });
           if (Array.isArray(res?.models) && res.models.length > 0) {
-            const merged = [...draft.models];
-            for (const m of res.models) {
-              if (!merged.includes(m)) merged.push(m);
-            }
-            draft.models = merged;
-            if (!silent) feedbackText = `已拉取 ${res.models.length} 个可用模型。`;
-          } else if (!silent) {
-            feedbackText = res?.note || '未拉取到模型，请检查 Base URL / 凭据或手动添加模型。';
+            draft.models = [...res.models];
+            probeSelectedModel = draft.models[0] || '';
+            const srcLabel = res.source === 'codex-live'
+              ? `OpenAI Codex 实时账号目录${res.clientVersion ? ` (v${res.clientVersion})` : ''}`
+              : (res.source === 'endpoint' ? '接口 /v1/models' : '默认目录');
+            discoverNote = `✓ 已从${srcLabel}拉取 ${res.models.length} 个可用模型。`;
+            if (!silent) feedbackText = discoverNote;
+          } else {
+            discoverNote = res?.note || '未拉取到模型，请检查授权 / Base URL 或手动添加模型。';
+            if (!silent) feedbackText = discoverNote;
           }
           if (res?.oauthStatus) codexAuthState = res.oauthStatus;
         } catch (err) {
-          if (!silent) feedbackText = `拉取模型列表失败：${err?.message || err}`;
+          discoverNote = `✗ 拉取模型列表失败：${err?.message || err}`;
+          if (!silent) feedbackText = discoverNote;
         } finally {
           discoverBusy = false;
         }
@@ -772,9 +858,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       document.getElementById('codex-step2-next')?.addEventListener('click', async () => {
         stopOAuthPolling();
         codexStep = 3;
-        if (draft && draft.models.length === 0) {
-          await runDiscoverForDraft(true);
-        }
+        await runDiscoverForDraft(false);
         await renderModal(result.data);
       });
 
@@ -802,9 +886,13 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             if (chk?.oauthStatus?.authorized) {
               stopOAuthPolling();
               codexAuthState = chk.oauthStatus;
-              if (Array.isArray(chk.models) && draft.models.length === 0) draft.models = chk.models;
+              if (Array.isArray(chk.models) && chk.models.length > 0) {
+                draft.models = [...chk.models];
+                probeSelectedModel = draft.models[0] || '';
+              }
               codexStep = 3;
-              feedbackText = `✓ 「${targetId}」OAuth 回调授权成功，已自动加载 ${draft.models.length} 个模型！`;
+              discoverNote = `✓ OAuth 授权成功，已从 OpenAI Codex 实时拉取 ${draft.models.length} 个可用模型。`;
+              feedbackText = discoverNote;
               await renderModal(null);
             }
           }, 1500);
@@ -821,9 +909,13 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           const next = await apiClient.importLocalCodexOAuth(draft.id);
           const chk = await apiClient.discoverProviderModels({ id: draft.id, kind: 'codex-oauth' }).catch(() => null);
           codexAuthState = chk?.oauthStatus || { authorized: true };
-          if (Array.isArray(chk?.models) && draft.models.length === 0) draft.models = chk.models;
+          if (Array.isArray(chk?.models) && chk.models.length > 0) {
+            draft.models = [...chk.models];
+            probeSelectedModel = draft.models[0] || '';
+          }
           codexStep = 3;
-          feedbackText = `✓ 已导入本机 ~/.codex/auth.json 令牌，并加载 ${draft.models.length} 个 Codex 模型。请点击「最小探针验证」或直接确认添加。`;
+          discoverNote = `✓ 已导入本机 ~/.codex 登录态，并实时拉取 ${draft.models.length} 个可用模型。`;
+          feedbackText = discoverNote;
           await renderModal(next);
           if (onChanged) await onChanged();
         } catch (err) {
@@ -892,11 +984,17 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         });
       });
 
+      document.getElementById('prov-probe-model')?.addEventListener('change', (ev) => {
+        probeSelectedModel = ev.target.value;
+      });
+
       // Minimal live probe inside wizard
       document.getElementById('prov-probe-btn')?.addEventListener('click', async () => {
         if (!draft) return;
         syncDraftFromDom();
-        const testModel = draft.models[0] || (draft.kind === 'codex-oauth' ? 'gpt-5.4' : '');
+        const selEl = document.getElementById('prov-probe-model');
+        const testModel = (selEl?.value || probeSelectedModel || draft.models[0] || '').trim();
+        probeSelectedModel = testModel;
         probeState = { running: true, model: testModel };
         await renderModal(result.data);
         try {
@@ -955,27 +1053,54 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         }
       });
 
+      // Auto-load real-time quota for authorized Codex OAuth providers (once per modal open)
+      const fetchRowQuota = async (pid) => {
+        rowQuotaMap[pid] = { loading: true };
+        await renderModal(result.data);
+        try {
+          const q = await apiClient.getProviderQuota(pid);
+          rowQuotaMap[pid] = { loading: false, ...q };
+        } catch (err) {
+          rowQuotaMap[pid] = { loading: false, error: err?.message || String(err) };
+        }
+        await renderModal(result.data);
+      };
+      for (const p of pool) {
+        if ((p.kind === 'codex-oauth' || p.kind === 'codex') && p.oauthStatus?.authorized && !rowQuotaMap[p.id]) {
+          void fetchRowQuota(p.id);
+        }
+      }
+      modal.querySelectorAll('[data-prov-row-quota]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-prov-row-quota');
+          if (id) void fetchRowQuota(id);
+        });
+      });
+
       // Existing pool row actions
       modal.querySelectorAll('[data-prov-row-probe]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const id = btn.getAttribute('data-prov-row-probe');
           const target = pool.find((x) => x.id === id);
           if (!target) return;
-          btn.disabled = true;
-          btn.textContent = '验证中…';
+          const mList = modelsForProvider(pool, id);
+          const testModel = mList[0] || '';
+          rowProbeResults[id] = { running: true, model: testModel };
+          await renderModal(result.data);
           try {
-            const mList = modelsForProvider(pool, id);
             const res = await apiClient.probeProvider({
               id: target.id,
               kind: target.kind,
               protocol: target.protocol || undefined,
               baseUrl: target.baseUrl || undefined,
-              model: mList[0] || undefined,
+              model: testModel || undefined,
             });
+            rowProbeResults[id] = { running: false, ...res };
             feedbackText = res?.ok
               ? `✓ 「${id}」最小探针验证通过（模型：${res.model} · ${res.latencyMs}ms · 回复：${res.replyPreview || 'OK'}）`
               : `✗ 「${id}」探针验证失败（${res?.latencyMs || 0}ms）：${res?.error || '未知错误'}`;
           } catch (err) {
+            rowProbeResults[id] = { running: false, ok: false, latencyMs: 0, error: err?.message || String(err) };
             feedbackText = `✗ 「${id}」探针验证失败：${err?.message || err}`;
           }
           await renderModal(result.data);
@@ -983,7 +1108,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       });
 
       modal.querySelectorAll('[data-prov-edit]').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           stopOAuthPolling();
           const id = btn.getAttribute('data-prov-edit');
           const target = pool.find((x) => x.id === id);
@@ -1005,10 +1130,16 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           };
           codexAuthState = target.oauthStatus || null;
           codexStep = target.oauthStatus?.authorized ? 3 : 2;
+          probeSelectedModel = draft.models[0] || '';
           probeState = null;
+          discoverNote = '';
           showHeaders = draft.headers.length > 0;
           feedbackText = '';
-          void renderModal(result.data);
+          await renderModal(result.data);
+          if ((target.kind === 'codex-oauth' || target.kind === 'codex') && target.oauthStatus?.authorized) {
+            await runDiscoverForDraft(false);
+            await renderModal(result.data);
+          }
         });
       });
 

@@ -1,9 +1,9 @@
 use crate::{write_file_atomic, KernelError, KernelRuntime};
 use ha_operators::codex_oauth_op::{
-    create_codex_pkce_flow, discover_http_models, exchange_codex_oauth_code,
-    parse_local_codex_auth_json, refresh_codex_oauth_token, CodexOAuthStatusView, CodexOAuthToken,
-    CODEX_CATALOG_MODELS, CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_CALLBACK_PORT,
-    CODEX_OAUTH_REDIRECT_URI,
+    create_codex_pkce_flow, discover_codex_oauth_models, discover_http_models,
+    exchange_codex_oauth_code, fetch_codex_oauth_usage, parse_local_codex_auth_json,
+    refresh_codex_oauth_token, CodexOAuthStatusView, CodexOAuthToken, CODEX_CATALOG_MODELS,
+    CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_CALLBACK_PORT, CODEX_OAUTH_REDIRECT_URI,
 };
 use ha_types::{
     MessageRole, ModelEndpointConfig, ModelEvent, ModelMessage, ModelRequest, ProviderProtocol,
@@ -50,6 +50,21 @@ pub struct ProviderProbeReq {
     pub model: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+}
+
+pub fn detect_codex_client_version() -> String {
+    if let Ok(out) = std::process::Command::new("codex").arg("--version").output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(ver) = text.split_whitespace().nth(1) {
+                let clean = ver.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+    }
+    "0.171.0".to_string()
 }
 
 pub fn has_local_codex_auth_file() -> bool {
@@ -328,23 +343,53 @@ impl KernelRuntime {
         Ok(refreshed)
     }
 
-    /// Discovers available models for a provider draft (catalog for Codex OAuth, `/v1/models` for HTTP).
+    /// Discovers available models for a provider draft (live `/codex/models` for authorized Codex OAuth, `/v1/models` for HTTP).
     pub async fn discover_provider_models(&self, req: &ProviderDiscoverReq) -> Result<Value, KernelError> {
         let kind = req.kind.trim().to_ascii_lowercase();
         if kind == "codex-oauth" || kind == "codex" {
-            let oauth_status = req
-                .id
+            let pid = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let oauth_status = pid.map(|id| self.codex_oauth_status(id));
+            let base_url = req
+                .base_url
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|id| self.codex_oauth_status(id));
+                .unwrap_or(CODEX_DEFAULT_BASE_URL);
+            if let Some(id) = pid {
+                if oauth_status.as_ref().map(|s| s.authorized).unwrap_or(false) {
+                    let token = self
+                        .get_fresh_codex_oauth_token(id)
+                        .await
+                        .map_err(KernelError::Invalid)?;
+                    let account_id = token.account_id.as_deref().unwrap_or("");
+                    let ver = detect_codex_client_version();
+                    let live_models = discover_codex_oauth_models(
+                        &self.client,
+                        base_url,
+                        &token.access_token,
+                        account_id,
+                        &ver,
+                    )
+                    .await
+                    .map_err(KernelError::Invalid)?;
+                    return Ok(json!({
+                        "ok": true,
+                        "source": "codex-live",
+                        "clientVersion": ver,
+                        "models": live_models,
+                        "oauthStatus": self.codex_oauth_status(id),
+                        "hasLocalCodexAuth": has_local_codex_auth_file(),
+                    }));
+                }
+            }
             let models: Vec<String> = CODEX_CATALOG_MODELS.iter().map(|s| (*s).to_string()).collect();
             return Ok(json!({
                 "ok": true,
-                "source": "catalog",
+                "source": "catalog-unauthenticated",
                 "models": models,
                 "oauthStatus": oauth_status,
                 "hasLocalCodexAuth": has_local_codex_auth_file(),
+                "note": "完成 OAuth 授权后将自动从 OpenAI Codex 拉取当前账号真实可用模型列表",
             }));
         }
         if kind == "agy" {
@@ -401,6 +446,50 @@ impl KernelRuntime {
             "source": "endpoint",
             "models": models,
         }))
+    }
+
+    /// Fetches real-time subscription quota & credit balance for a `codex-oauth` provider.
+    pub async fn get_provider_quota(&self, provider_id: &str) -> Result<Value, KernelError> {
+        let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
+        let entry = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.provider_pool.get(&clean_id).cloned()
+        };
+        let kind = entry
+            .as_ref()
+            .map(|e| e.kind.as_str())
+            .unwrap_or("codex-oauth");
+        if kind != "codex-oauth" && kind != "codex" {
+            return Ok(json!({
+                "ok": true,
+                "supported": false,
+                "note": "仅订阅型 Provider 支持实时额度查询",
+            }));
+        }
+        let token = self
+            .get_fresh_codex_oauth_token(&clean_id)
+            .await
+            .map_err(KernelError::Invalid)?;
+        let account_id = token.account_id.as_deref().unwrap_or("");
+        let base_url = entry
+            .as_ref()
+            .and_then(|e| e.base_url.as_deref())
+            .unwrap_or(CODEX_DEFAULT_BASE_URL);
+        let ver = detect_codex_client_version();
+        let mut usage = fetch_codex_oauth_usage(
+            &self.client,
+            base_url,
+            &token.access_token,
+            account_id,
+            &ver,
+        )
+        .await
+        .map_err(KernelError::Invalid)?;
+        if let Some(obj) = usage.as_object_mut() {
+            obj.insert("supported".into(), Value::Bool(true));
+            obj.insert("providerId".into(), Value::String(clean_id));
+        }
+        Ok(usage)
     }
 
     /// Runs a minimal live 1-message probe against a provider draft to verify connectivity, auth, and protocol.
