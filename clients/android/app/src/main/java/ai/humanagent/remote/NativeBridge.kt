@@ -8,6 +8,7 @@ class NativeBridge(
     private val onSwitchEndpoint: (url: String) -> Unit,
     private val onOpenEndpointPicker: () -> Unit,
     private val onOpenExternal: (url: String) -> Unit,
+    private val onCheckUpdate: () -> Unit,
 ) {
     companion object {
         /**
@@ -54,6 +55,7 @@ class NativeBridge(
                     onOpenExternal(url)
                 }
             }
+            "checkUpdate" -> onCheckUpdate()
         }
     }
 }

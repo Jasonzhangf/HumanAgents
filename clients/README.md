@@ -5,8 +5,8 @@ All HumanAgent clients share a single semantic source of truth and never duplica
 - `crates/ha-client-core`: Shared Rust client semantics (`ClientPlatform`, `ClientMode`, `ClientCapabilities`, `EndpointProfile`, `ClientBootstrapPayload`, `BridgeCommand`, `normalize_daemon_url`).
 - `docs/ui/`: Unified responsive UI served by `humanagent-rs` (consumed directly by Web, macOS shell, and Android remote-UI shell).
 - `clients/shared-bridge/bridge.js`: Thin JS <-> Native bridge adapter that normalizes macOS (`window.webkit.messageHandlers.humanagent`) and Android (`window.HumanAgentAndroid`) behind one `window.__HA_CLIENT__` API.
-- `clients/macos/`: Native macOS Swift app (`SwiftPM` + `WKWebView` + native menu bar + local `humanagent-rs` daemon health/restart + remote endpoint switcher).
-- `clients/android/`: Pure remote-UI Android Kotlin app (`Gradle` + `WebView` + remote endpoint manager + image/file chooser + back navigation + native notifications). Never runs a local daemon (`remoteUiOnly: true`).
+- `clients/macos/`: Native macOS Swift app (`SwiftPM` + `WKWebView` + native menu bar + local `humanagent-rs` daemon health/restart + remote endpoint switcher). Sign & install globally via `clients/macos/scripts/install-mac.sh` -> `/Applications/HumanAgent.app`.
+- `clients/android/`: Pure remote-UI Android Kotlin app (`Gradle` + `WebView` + remote endpoint manager + image/file chooser + back navigation + native notifications + zterm-style in-app OTA via `/updates/latest.json`). Never runs a local daemon (`remoteUiOnly: true`). Build & publish OTA to `~/.humanagent/updates/` via `clients/android/scripts/publish-ota.sh`.
 
 ## Adding a New Client (e.g. `clients/ios/`, `clients/windows/`)
 

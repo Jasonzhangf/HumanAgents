@@ -93,8 +93,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val updateBtn = Button(this).apply {
+            text = "更新"
+            textSize = 12f
+            setOnClickListener {
+                AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = false)
+            }
+        }
+
         topBar.addView(endpointLabel)
         topBar.addView(switchBtn)
+        topBar.addView(updateBtn)
         topBar.addView(reloadBtn)
 
         webView = WebView(this).apply {
@@ -119,6 +128,11 @@ class MainActivity : AppCompatActivity() {
             onOpenExternal = { url ->
                 runOnUiThread {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                }
+            },
+            onCheckUpdate = {
+                runOnUiThread {
+                    AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = false)
                 }
             },
         )
@@ -203,6 +217,7 @@ class MainActivity : AppCompatActivity() {
         EndpointStore.saveActive(this, normalizedUrl)
         endpointLabel.text = normalizedUrl.removePrefix("http://").removePrefix("https://")
         webView.loadUrl(normalizedUrl)
+        AppUpdater.checkForUpdate(this, normalizedUrl, silent = true)
     }
 
     private fun showEndpointDialog() {

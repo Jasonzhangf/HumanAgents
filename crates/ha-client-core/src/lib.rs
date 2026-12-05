@@ -132,6 +132,7 @@ pub enum BridgeCommand {
     OpenExternal {
         url: String,
     },
+    CheckUpdate,
     RestartLocalDaemon,
 }
 

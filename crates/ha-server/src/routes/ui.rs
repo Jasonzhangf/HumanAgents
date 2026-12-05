@@ -1,6 +1,6 @@
 use crate::acp::build_daemon_meta;
 use crate::AppState;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -79,4 +79,23 @@ pub async fn serve_ui_fallback(State(st): State<AppState>, uri: axum::http::Uri)
         "application/octet-stream"
     };
     serve_static(ui_root, raw_path, content_type)
+}
+
+/// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.
+pub async fn serve_update_artifact(
+    State(st): State<AppState>,
+    Path(file): Path<String>,
+) -> Response {
+    if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
+        return (StatusCode::BAD_REQUEST, "invalid update filename").into_response();
+    }
+    let updates_dir = st.runtime.config.data_root.join("updates");
+    let content_type = if file.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if file.ends_with(".apk") {
+        "application/vnd.android.package-archive"
+    } else {
+        "application/octet-stream"
+    };
+    serve_static(&updates_dir, &file, content_type)
 }

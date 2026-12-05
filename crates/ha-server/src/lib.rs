@@ -179,6 +179,7 @@ pub fn build_router_with_options(
         .route("/", get(routes::ui::serve_index))
         .route("/app.js", get(routes::ui::serve_app_js))
         .route("/styles.css", get(routes::ui::serve_styles_css))
+        .route("/updates/{file}", get(routes::ui::serve_update_artifact))
         .fallback(routes::ui::serve_ui_fallback)
         .layer(middleware::from_fn_with_state(
             state.clone(),
