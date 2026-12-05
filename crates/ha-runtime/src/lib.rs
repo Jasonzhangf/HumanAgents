@@ -119,6 +119,20 @@ pub struct PatrolSubscription {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupInferenceGateState {
+    pub paused: bool,
+    pub recent_restarts: usize,
+    pub window_minutes: u64,
+    pub pending_task_ids: Vec<String>,
+    pub reason: Option<String>,
+    pub triggered_at: Option<String>,
+}
+
+const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
+const STARTUP_STORM_THRESHOLD: usize = 3;   // >= 3 starts within 5 minutes -> single global gate
+
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
@@ -132,6 +146,7 @@ pub(crate) struct RuntimeState {
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
+    pub(crate) startup_inference_gate: StartupInferenceGateState,
 }
 
 struct ActiveTaskGuard {
@@ -203,6 +218,7 @@ impl KernelRuntime {
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
                 cluster: initial_cluster,
+                startup_inference_gate: StartupInferenceGateState::default(),
             }),
             event_tx,
             started_at: Instant::now(),
@@ -232,7 +248,7 @@ impl KernelRuntime {
     /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
-        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String, bool, usize)> = Vec::new();
+        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
         for tid in task_ids {
             let Some(snap) = self.store.rebuild_task_snapshot(&tid) else {
                 continue;
@@ -272,20 +288,6 @@ impl KernelRuntime {
                 && (snap.active_lease.is_some()
                     || matches!(snap.status, TaskStatus::Running | TaskStatus::Queued));
             if was_interrupted {
-                // Periodic restart-storm arbitration: escalate on every 3rd restart (3, 6, 9, ...)
-                // since the last checkpoint, rather than blocking on every restart after the 3rd.
-                let last_ckpt_seq = entries
-                    .iter()
-                    .rev()
-                    .find(|e| e.kind == "checkpoint")
-                    .map(|e| e.seq)
-                    .unwrap_or(0);
-                let recent_restarts = entries
-                    .iter()
-                    .filter(|e| e.kind == "task.startup_self_check" && e.seq > last_ckpt_seq)
-                    .count();
-                let restart_attempt = recent_restarts + 1;
-                let hit_storm_cap = restart_attempt % 3 == 0;
                 let holder = snap
                     .current_owner
                     .clone()
@@ -294,8 +296,7 @@ impl KernelRuntime {
                     .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                 let mut sm = BTreeMap::new();
                 sm.insert("previousStatus".into(), Value::String(format!("{:?}", snap.status)));
-                sm.insert("currentStatus".into(), Value::String(if hit_storm_cap { "Blocked" } else { "Stopped" }.into()));
-                sm.insert("restartAttempt".into(), Value::from(restart_attempt as u64));
+                sm.insert("currentStatus".into(), Value::String("Stopped".into()));
                 sm.insert("reason".into(), Value::String("server_restart_interrupted".into()));
                 let _ = self
                     .store
@@ -306,49 +307,67 @@ impl KernelRuntime {
                     snap.creator_id.clone(),
                     snap.status,
                     snap.title.clone(),
-                    hit_storm_cap,
-                    restart_attempt,
                 ));
             }
             self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
         }
-        for (tid, holder, creator_opt, prev_status, title, hit_storm_cap, restart_attempt) in interrupted_notices {
-            if hit_storm_cap {
-                let reason = format!(
-                    "任务「{title}」（{tid}）在未推进新 checkpoint 的情况下已累计第 {restart_attempt} 次重启中断（每 3 次裁决一次），为防止重启风暴已转为阻塞待裁决。"
-                );
-                let _ = self.escalate_task_blocked(
-                    &tid,
-                    ha_types::ApprovalKind::Feedback,
-                    &reason,
-                    &holder,
-                );
-                continue;
-            }
-            let notice = format!(
-                "[启动自检·唤醒当前责任人] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
-                prev_status, holder
+
+        // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):
+        // Track recent process startups in `<data_root>/startup-history.json`. If >= 3 restarts
+        // happen within 5 minutes AND there are interrupted/queued tasks to run, pause inference
+        // globally with ONE single confirmation switch ("是否继续推理？") for both headless & UI.
+        let recent_restarts = if !skip_recovery {
+            self.record_and_count_recent_startups()
+        } else {
+            0
+        };
+        let storm_gate_triggered =
+            !skip_recovery && recent_restarts >= STARTUP_STORM_THRESHOLD && !interrupted_notices.is_empty();
+        if storm_gate_triggered {
+            let pending_ids: Vec<String> = interrupted_notices.iter().map(|(tid, ..)| tid.clone()).collect();
+            let reason = format!(
+                "检测到 {} 分钟内连续启动 {} 次，为防止重启风暴造成无效推理，已暂停自动推理（待恢复任务 {} 个）。请确认是否继续推理？",
+                STARTUP_STORM_WINDOW_SECS / 60,
+                recent_restarts,
+                pending_ids.len()
             );
-            let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：唤醒当前责任人", &notice);
-            self.append_chat("system", &notice, Some(&holder), Some(&tid), &[]);
-            if let Some(creator) = creator_opt {
-                if creator != holder {
-                    let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：已唤醒执行责任人", &notice);
-                    self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.startup_inference_gate = StartupInferenceGateState {
+                    paused: true,
+                    recent_restarts,
+                    window_minutes: (STARTUP_STORM_WINDOW_SECS / 60) as u64,
+                    pending_task_ids: pending_ids,
+                    reason: Some(reason),
+                    triggered_at: Some(chrono::Utc::now().to_rfc3339()),
+                };
+            }
+        } else {
+            for (tid, holder, creator_opt, prev_status, title) in interrupted_notices {
+                let notice = format!(
+                    "[启动自检·唤醒当前责任人] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
+                    prev_status, holder
+                );
+                let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：唤醒当前责任人", &notice);
+                self.append_chat("system", &notice, Some(&holder), Some(&tid), &[]);
+                if let Some(creator) = creator_opt {
+                    if creator != holder {
+                        let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：已唤醒执行责任人", &notice);
+                        self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
+                    }
                 }
+                self.broadcast_update(
+                    "task.state_anomaly",
+                    json!({
+                        "taskId": tid,
+                        "currentOwner": holder,
+                        "previousStatus": format!("{:?}", prev_status),
+                        "currentStatus": "queued",
+                        "reason": "server_restart_wake_current_owner",
+                    }),
+                );
+                let _ = self.enqueue(&tid);
             }
-            self.broadcast_update(
-                "task.state_anomaly",
-                json!({
-                    "taskId": tid,
-                    "currentOwner": holder,
-                    "previousStatus": format!("{:?}", prev_status),
-                    "currentStatus": "queued",
-                    "reason": "server_restart_wake_current_owner",
-                }),
-            );
-            // Whoever is `current_owner` of a live unreturned task gets woken on startup!
-            let _ = self.enqueue(&tid);
         }
         // Open-Ticket Continuity Law: on restart, any Ticket that is still Open/InProgress
         // (not Resolved/Rejected) wakes its current holder (`assignee_agent_key`) if its linked
@@ -1287,6 +1306,15 @@ impl KernelRuntime {
 
     /// DAG `depends_on` + `writeScope` mutex + bottleneck-first two-level concurrency scheduler.
     pub(crate) fn drain_queue(self: &Arc<Self>) {
+        if self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .startup_inference_gate
+            .paused
+        {
+            return;
+        }
         loop {
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -2231,8 +2259,61 @@ impl KernelRuntime {
             "defaultProvider": default_id,
             "defaultModel": def.model,
             "providers": providers,
+            "startupGate": self.get_startup_inference_gate(),
             "tasks": tasks,
         })
+    }
+
+    fn record_and_count_recent_startups(&self) -> usize {
+        let path = self.config.data_root.join("startup-history.json");
+        let now = chrono::Utc::now().timestamp();
+        let mut timestamps: Vec<i64> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<i64>>(&raw).ok())
+            .unwrap_or_default();
+        timestamps.retain(|ts| now - *ts <= STARTUP_STORM_WINDOW_SECS);
+        timestamps.push(now);
+        if let Ok(json_str) = serde_json::to_string(&timestamps) {
+            let _ = write_file_atomic(&path, &json_str);
+        }
+        timestamps.len()
+    }
+
+    pub fn get_startup_inference_gate(&self) -> StartupInferenceGateState {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .startup_inference_gate
+            .clone()
+    }
+
+    /// Resolve the single global startup restart-storm inference gate (works for both headless API & UI modal).
+    pub fn resolve_startup_inference_gate(
+        self: &Arc<Self>,
+        allow_inference: bool,
+    ) -> StartupInferenceGateState {
+        let pending_ids = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let ids = std::mem::take(&mut st.startup_inference_gate.pending_task_ids);
+            st.startup_inference_gate.paused = false;
+            st.startup_inference_gate.reason = None;
+            st.startup_inference_gate.triggered_at = None;
+            ids
+        };
+        // Reset startup history window to current moment after explicit user decision
+        let path = self.config.data_root.join("startup-history.json");
+        if let Ok(json_str) = serde_json::to_string(&vec![chrono::Utc::now().timestamp()]) {
+            let _ = write_file_atomic(&path, &json_str);
+        }
+        if allow_inference {
+            for tid in pending_ids {
+                let _ = self.enqueue(&tid);
+            }
+            self.drain_queue();
+        }
+        let updated = self.get_startup_inference_gate();
+        self.broadcast_update("runtime.startup_gate_updated", json!(updated));
+        updated
     }
 
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {

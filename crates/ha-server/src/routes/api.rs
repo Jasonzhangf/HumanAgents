@@ -682,6 +682,31 @@ pub async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeB
     Json(json!({ "ok": true, "sandboxMode": mode }))
 }
 
+pub async fn get_startup_gate(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "gate": st.runtime.get_startup_inference_gate()
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct StartupGateResolveBody {
+    #[serde(rename = "allowInference")]
+    allow_inference: bool,
+}
+
+pub async fn post_startup_gate_resolve(
+    State(st): State<AppState>,
+    Json(body): Json<StartupGateResolveBody>,
+) -> Json<Value> {
+    let gate = st.runtime.resolve_startup_inference_gate(body.allow_inference);
+    Json(json!({
+        "ok": true,
+        "allowInference": body.allow_inference,
+        "gate": gate
+    }))
+}
+
 #[derive(Deserialize, Default)]
 pub struct MemoryPendingQuery {
     #[serde(rename = "projectId")]

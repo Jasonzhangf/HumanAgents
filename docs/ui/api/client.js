@@ -12,6 +12,11 @@ async function requestJson(url, options = {}) {
 
 export const apiClient = {
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
+  getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
+  resolveStartupGate: (allowInference) => requestJson('/api/runtime/startup-gate/resolve', {
+    method: 'POST',
+    body: JSON.stringify({ allowInference: Boolean(allowInference) }),
+  }),
   getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
   getDaemonPermissions: () => requestJson('/api/daemon/permissions').catch(() => null),
   activateDaemonPermission: (id) => requestJson('/api/daemon/permissions/activate', {

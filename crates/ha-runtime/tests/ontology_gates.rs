@@ -3558,3 +3558,75 @@ async fn gate_delegated_standby_turn_end_and_project_rule_dispatch_injection() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approvals() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-global-startup-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+
+    // Seed 2 recent startups within the last 5 minutes so the 3rd startup hits the global storm gate
+    let now = chrono::Utc::now().timestamp();
+    std::fs::write(
+        dir.join("startup-history.json"),
+        serde_json::to_string(&vec![now - 30, now - 10]).unwrap(),
+    )
+    .unwrap();
+
+    // Create a running task on disk before restart
+    {
+        let cfg0 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt0 = ha_runtime::KernelRuntime::new(cfg0, true);
+        let t = rt0
+            .create_task(
+                TaskCreateInput {
+                    title: "Interrupted dev task".into(),
+                    directive: "Continue work".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("gp-mvp:ceo".into()),
+                    agent_key: Some("gp-mvp:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let mut lease = std::collections::BTreeMap::new();
+        lease.insert("status".into(), serde_json::Value::String("running".into()));
+        let _ = rt0
+            .store
+            .append(&rt0.store.journal_path(&t.snapshot.task_id), "task.started", lease);
+    }
+
+    // 3rd startup within 5 minutes with skip_recovery = false
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let gate = rt.get_startup_inference_gate();
+    assert!(gate.paused, "3rd rapid startup must pause inference via single global gate");
+    assert!(gate.recent_restarts >= 3);
+    assert_eq!(gate.pending_task_ids.len(), 1);
+
+    // CRITICAL: Approval Inbox must have ZERO per-task fake restart-storm approvals!
+    assert_eq!(
+        rt.list_approval_inbox()["totalTickets"],
+        0,
+        "restart storm must NOT create per-task/per-agent approval items"
+    );
+
+    // Resolving with allow_inference = false clears the global gate cleanly without starting inference
+    let cleared = rt.resolve_startup_inference_gate(false);
+    assert!(!cleared.paused);
+    assert!(cleared.pending_task_ids.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

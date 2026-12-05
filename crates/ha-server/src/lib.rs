@@ -32,6 +32,14 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/auth/session", get(routes::api::auth_session))
         .route("/api/runtime/status", get(routes::api::runtime_status))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
+        .route(
+            "/api/runtime/startup-gate",
+            get(routes::api::get_startup_gate),
+        )
+        .route(
+            "/api/runtime/startup-gate/resolve",
+            post(routes::api::post_startup_gate_resolve),
+        )
         .route("/api/dashboard", get(routes::api::runtime_status))
         .route("/api/scope/status", get(routes::api::scope_status))
         .route("/api/events", get(routes::api::sse_events))

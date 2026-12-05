@@ -227,6 +227,7 @@ async function refreshAll() {
     state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [];
     state.liveness = liveRes;
     state.runtimeMode = liveRes.mode || 'turbo';
+    syncStartupGateModal(liveRes?.startupGate);
     syncProviderSelector(rtStatusRes);
     if (els.turboModeBtn) {
       const isTurbo = state.runtimeMode === 'turbo';
@@ -298,3 +299,49 @@ void refreshAll().then(async () => {
     void openPermissionsModal({ initialData: perms });
   }
 });
+
+function syncStartupGateModal(gate) {
+  const existing = document.getElementById('startup-gate-modal');
+  if (!gate || !gate.paused) {
+    if (existing) existing.remove();
+    return;
+  }
+  const reasonText = gate.reason
+    || `检测到 ${gate.windowMinutes || 5} 分钟内连续重启 ${gate.recentRestarts || 3} 次，为防止重启风暴已暂停自动推理。是否继续推理？`;
+  const pendingCount = Array.isArray(gate.pendingTaskIds) ? gate.pendingTaskIds.length : 0;
+  if (existing) {
+    const descEl = existing.querySelector('.startup-gate-desc');
+    if (descEl && descEl.textContent !== reasonText) descEl.textContent = reasonText;
+    return;
+  }
+  const overlay = document.createElement('div');
+  overlay.id = 'startup-gate-modal';
+  overlay.className = 'modal-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.68);display:flex;align-items:center;justify-content:center;padding:16px;';
+  overlay.innerHTML = `
+    <div class="ws-modal-dialog" style="max-width:480px;width:100%;padding:20px;gap:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <h3 style="margin:0;font-size:16px;color:#fbbf24;">检测到频繁重启 · 是否继续推理？</h3>
+        <span class="inbox-count-pill">待恢复 ${pendingCount} 项</span>
+      </div>
+      <div class="startup-gate-desc" style="font-size:13.5px;line-height:1.6;color:var(--text);"></div>
+      <div style="font-size:12px;color:var(--muted);">这是全局一次性重启保护开关，无需逐个 Agent 或逐条任务审批。</div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:4px;">
+        <button type="button" class="subtle-btn" data-startup-gate-choice="pause">暂不推理（保持空闲）</button>
+        <button type="button" class="send-btn" data-startup-gate-choice="resume">继续推理</button>
+      </div>
+    </div>
+  `;
+  overlay.querySelector('.startup-gate-desc').textContent = reasonText;
+  overlay.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-startup-gate-choice]');
+    if (!btn) return;
+    const allow = btn.getAttribute('data-startup-gate-choice') === 'resume';
+    for (const b of overlay.querySelectorAll('button')) b.disabled = true;
+    btn.textContent = allow ? '正在恢复推理...' : '保持空闲中...';
+    await apiClient.resolveStartupGate(allow).catch(() => null);
+    overlay.remove();
+    void refreshAll();
+  });
+  document.body.appendChild(overlay);
+}
