@@ -271,7 +271,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const allowUserAction = opts.allowUserAction !== false;
   const approval = t.pendingApproval || null;
-  const showApprovalCard = t.status === 'blocked' || (approval && approval.kind === 'permission');
+  const isPureProviderError = Boolean(t.error && !approval && !t.waitingQuestion && !t.pendingAsk);
+  const showApprovalCard = !isPureProviderError && (t.status === 'blocked' || (approval && approval.kind === 'permission'));
   const approvalChainText = approval && Array.isArray(approval.escalationChain) && approval.escalationChain.length > 0
     ? approval.escalationChain.map((layer) => (layer === 'human' ? '人类审批' : formatOwnerLabel(layer))).join(' → ')
     : '';

@@ -1653,6 +1653,10 @@ impl KernelRuntime {
             .store
             .append(&self.store.journal_path(task_id), "task.error", m);
 
+        let is_memory_agent = ha_types::ConsoleAgentRole::from_agent_key(holder)
+            == ha_types::ConsoleAgentRole::Memory
+            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
+
         if let Ok(failed_ckpt) = commit_checkpoint(
             &self.store,
             task_id,
@@ -1663,7 +1667,11 @@ impl KernelRuntime {
                 compressed: Some(CompressedCheckpoint {
                     summary: err_summary.to_string(),
                     purpose: Some(snap.title.clone()),
-                    process: Some("主/备 Provider 均失败，已按闭合错误链终止并上报派发方".into()),
+                    process: Some(if is_memory_agent {
+                        "记忆 Provider 不可用，已记录错误并放弃本轮（等待恢复或下次触发再执行）".into()
+                    } else {
+                        "主/备 Provider 均失败，已按闭合错误链终止并上报派发方".into()
+                    }),
                     result: Some(err_summary.to_string()),
                     key_facts: Vec::new(),
                     artifacts: Vec::new(),
@@ -1678,6 +1686,55 @@ impl KernelRuntime {
                 &failed_ckpt.checkpoint_id,
                 &failed_ckpt.title,
             );
+        }
+
+        // Memory Agent is strictly independent and background-only: when its provider fails,
+        // NEVER hand off to CEO/Explicit, NEVER mark Blocked, and NEVER raise a human approval.
+        // Record the failure for deferred retry / recovery and close the failed run cleanly.
+        if is_memory_agent {
+            let mut deferred = BTreeMap::new();
+            deferred.insert("taskId".into(), Value::String(task_id.to_string()));
+            deferred.insert("title".into(), Value::String(snap.title.clone()));
+            deferred.insert("agentKey".into(), Value::String(holder.to_string()));
+            if let Some(ref pid) = snap.project_id {
+                deferred.insert("projectId".into(), Value::String(pid.clone()));
+            }
+            deferred.insert("providerId".into(), Value::String(provider_label.to_string()));
+            deferred.insert("model".into(), Value::String(model.to_string()));
+            deferred.insert("code".into(), Value::String(code.to_string()));
+            deferred.insert("message".into(), Value::String(err_summary.to_string()));
+            if let Some(ref sp) = sample_path {
+                deferred.insert("errorSamplePath".into(), Value::String(sp.clone()));
+            }
+            let deferred_path = self
+                .config
+                .data_root
+                .join("memory")
+                .join("deferred-failures.jsonl");
+            let _ = self.store.append(&deferred_path, "memory.provider_failed", deferred);
+
+            let mut cm = BTreeMap::new();
+            cm.insert("closedBy".into(), Value::String("framework-memory-auditor".into()));
+            cm.insert("outcome".into(), Value::String("failed".into()));
+            cm.insert("deferredRetry".into(), Value::Bool(true));
+            cm.insert("reason".into(), Value::String(err_summary.to_string()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "task.closed", cm);
+            self.record_dispatch_event(
+                task_id,
+                snap.parent_task_id.as_deref(),
+                snap.ticket_id.as_deref(),
+                holder,
+                snap.creator_id.as_deref(),
+                snap.subagent_role,
+                snap.task_kind,
+                "task.failed",
+                "failed",
+                None,
+                Some(err_summary),
+            );
+            return;
         }
 
         if let Some(ref parent_tid) = snap.parent_task_id {
