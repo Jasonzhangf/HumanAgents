@@ -63,7 +63,17 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
-  getProviderQuota: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/quota`),
+  getProviderQuota: (id, refresh = false) => requestJson(
+    `/api/providers/${encodeURIComponent(id)}/quota${refresh ? '?refresh=1' : ''}`,
+  ),
+  getUsageStats: (params = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params || {})) {
+      if (v !== undefined && v !== null && String(v).trim() !== '') qs.set(k, String(v).trim());
+    }
+    const q = qs.toString();
+    return requestJson(q ? `/api/stats/usage?${q}` : '/api/stats/usage');
+  },
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',

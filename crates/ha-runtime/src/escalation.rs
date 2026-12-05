@@ -274,17 +274,42 @@ impl KernelRuntime {
         }
         push_uniq("human".to_string());
 
-        // Permission/Feedback escalations route to the origin initiator (e.g. CEO if CEO initiated,
-        // or project explicit agent) and surface directly to human approval when upper layers lack permission.
-        let (current_approver, requires_human) = match kind {
-            ApprovalKind::Permission => {
-                if origin == DEFAULT_CEO_AGENT_KEY {
-                    (DEFAULT_CEO_AGENT_KEY.to_string(), true)
-                } else {
-                    (origin.clone(), true)
+        // Explicit-First Approval Law (NEVER bypass Explicit/CEO straight to human):
+        // - When a non-explicit agent (Implicit / Sub-Agent / Memory) calls `permission.request`
+        //   or `ask.agent`, the request routes FIRST to its Explicit Manager / CEO with
+        //   `requires_human = false` so Explicit/CEO decides autonomously under Turbo mode.
+        // - Only when Explicit/CEO directly asks the user (`ask.user` / `permission.request`) or
+        //   explicitly escalates via `approval.escalate` does `requires_human` become `true`.
+        let requester_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
+        let is_explicit_or_ceo = matches!(
+            requester_role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        );
+        let (current_approver, requires_human) = if is_explicit_or_ceo {
+            match kind {
+                ApprovalKind::Permission => {
+                    if origin == DEFAULT_CEO_AGENT_KEY {
+                        (DEFAULT_CEO_AGENT_KEY.to_string(), true)
+                    } else {
+                        (origin.clone(), true)
+                    }
                 }
+                ApprovalKind::Feedback => (origin.clone(), true),
             }
-            ApprovalKind::Feedback => (origin.clone(), true),
+        } else {
+            let manager_target = if ha_types::ConsoleAgentRole::from_agent_key(&origin)
+                == ha_types::ConsoleAgentRole::Explicit
+                || origin == DEFAULT_CEO_AGENT_KEY
+            {
+                origin.clone()
+            } else if ha_types::ConsoleAgentRole::from_agent_key(requested_by)
+                == ha_types::ConsoleAgentRole::Implicit
+            {
+                ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit)
+            } else {
+                DEFAULT_CEO_AGENT_KEY.to_string()
+            };
+            (manager_target, false)
         };
         (chain, origin, current_approver, requires_human)
     }
@@ -451,11 +476,36 @@ impl KernelRuntime {
                 format!("任务「{}」({task_id}) 权限受阻待审批：{reason}{opts_suffix}", snap.title)
             }
             ApprovalKind::Feedback => {
-                format!("任务「{}」({task_id}) 等待你确认/验收：{reason}{opts_suffix}", snap.title)
+                format!("任务「{}」({task_id}) 等待确认/验收：{reason}{opts_suffix}", snap.title)
             }
         };
-        self.append_chat("assistant", &notice, Some(&origin_initiator), Some(task_id), &[]);
-        if kind == ApprovalKind::Permission && current_approver != "human" {
+        if requires_human {
+            self.append_chat("assistant", &notice, Some(&origin_initiator), Some(task_id), &[]);
+        } else {
+            // Explicit-First Triage: never bypass Explicit/CEO to disturb the user.
+            // Log a concise system line in the Explicit/CEO session and wake it to decide autonomously.
+            self.append_chat(
+                "system",
+                &format!("[下游请示已路由至 {current_approver} 自主裁决] {notice}"),
+                Some(&current_approver),
+                Some(task_id),
+                &[],
+            );
+            let _ = self.send_agent_comm(
+                requested_by,
+                &current_approver,
+                "下游请示待显式自主裁决",
+                &notice,
+            );
+            self.wake_manager_for_approval_triage(
+                &snap,
+                &current_approver,
+                requested_by,
+                reason,
+                &opts_suffix,
+            );
+        }
+        if requires_human && kind == ApprovalKind::Permission && current_approver != "human" {
             let _ = self.send_agent_comm(
                 requested_by,
                 &current_approver,
@@ -473,6 +523,99 @@ impl KernelRuntime {
             }),
         );
         Ok(self.get_task(task_id).unwrap())
+    }
+
+    /// Wake the Explicit Agent / CEO (`manager_key`) via single-runtime coalescing to decide on a
+    /// downstream `permission.request` / `ask.agent` autonomously without bothering the human.
+    fn wake_manager_for_approval_triage(
+        self: &Arc<Self>,
+        snap: &TaskSnapshot,
+        manager_key: &str,
+        requested_by: &str,
+        reason: &str,
+        opts_suffix: &str,
+    ) {
+        let is_turbo = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.sandbox_mode == ha_types::SandboxMode::Turbo
+        };
+        let mode_hint = if is_turbo {
+            "当前为 Turbo 自动授权模式：常规项目内操作（git commit / push / PR / 合并、关闭项目任务与 Ticket、清理自有已合并 worktree/分支、构建测试与本地重启等）均已默认授权，请直接自主裁决并调用 `approval.approve` 放行，或调用 `approval.reject` / `task.close` 收口，严禁打扰用户。仅当涉及危险文件删除、危险系统目录操作、批量/全量移除等高危破坏性命令，或超出项目授权边界时，才调用 `approval.escalate` 上报人类审批。"
+        } else {
+            "请先核查该请示是否在你的项目裁决权限内：属于常规调度/收口的请直接调用 `approval.approve` / `approval.reject` / `task.close`；确实需要用户拍板的再调用 `approval.escalate` 上报人类审批。"
+        };
+        let directive = format!(
+            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\")`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
+            snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
+        );
+
+        let target_role = ha_types::ConsoleAgentRole::from_agent_key(manager_key);
+        if !matches!(
+            target_role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        ) {
+            return;
+        }
+        // Single-Runtime Explicit/CEO Coalescing: if manager already has a live runtime task,
+        // inject `task.input` instead of spawning extra runtimes.
+        let existing_live = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .find(|t| {
+                    !t.archived
+                        && t.task_id != snap.task_id
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && matches!(
+                            t.status,
+                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                        )
+                        && (t.current_owner.as_deref() == Some(manager_key)
+                            || t.agent_key.as_deref() == Some(manager_key))
+                })
+                .map(|t| t.task_id.clone())
+        };
+        if let Some(existing_tid) = existing_live {
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(directive));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+            return;
+        }
+        let target_proj = if manager_key == DEFAULT_CEO_AGENT_KEY {
+            Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
+        } else {
+            let p = ha_types::project_id_from_agent_key(manager_key);
+            if p.is_empty() {
+                snap.project_id.clone()
+            } else {
+                Some(p.to_string())
+            }
+        };
+        let target_cwd = target_proj
+            .as_deref()
+            .and_then(|pid| self.find_project_cwd(pid))
+            .or_else(|| snap.workspace_cwd.clone());
+        let _ = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("自主裁决请示：{}", snap.title),
+                directive,
+                workspace_cwd: target_cwd,
+                project_id: target_proj,
+                agent_key: Some(manager_key.to_string()),
+                creator_id: Some(requested_by.to_string()),
+                provider_id: None,
+                parent_task_id: None,
+                subagent_role: None,
+                write_scope: Vec::new(),
+                depends_on: Vec::new(),
+                ticket_id: snap.ticket_id.clone(),
+                images: Vec::new(),
+                ..Default::default()
+            },
+            true,
+        );
     }
 
     /// Prunes any `depends_on` entries whose upstream task is already `Failed` or `Stopped`
@@ -601,7 +744,15 @@ impl KernelRuntime {
                     created_at: chrono::Utc::now().to_rfc3339(),
                 }
             });
-            if let Some(pos) = next_approval
+            let actor_role = ha_types::ConsoleAgentRole::from_agent_key(actor_label);
+            let is_actor_manager = matches!(
+                actor_role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            );
+            if is_actor_manager && next_approval.current_approver == actor_label {
+                // Explicit/CEO explicitly escalated an out-of-authority / dangerous action to human.
+                next_approval.current_approver = "human".to_string();
+            } else if let Some(pos) = next_approval
                 .escalation_chain
                 .iter()
                 .position(|x| x == &next_approval.current_approver)
@@ -618,10 +769,10 @@ impl KernelRuntime {
                 || next_approval.current_approver == DEFAULT_CEO_AGENT_KEY;
 
             let mut m = BTreeMap::new();
-            m.insert("reason".into(), Value::String(reason));
+            m.insert("reason".into(), Value::String(reason.clone()));
             m.insert(
                 "proxyAgent".into(),
-                Value::String(next_approval.current_approver.clone()),
+                Value::String(next_approval.origin_initiator.clone()),
             );
             if let Ok(v) = serde_json::to_value(&next_approval) {
                 m.insert("approval".into(), v);
@@ -634,6 +785,19 @@ impl KernelRuntime {
                     .unwrap()
                     .tasks
                     .insert(task_id.to_string(), rebuilt);
+            }
+            if next_approval.requires_human {
+                let notice = format!(
+                    "任务「{}」({task_id}) 已由 {actor_label} 上报人类审批：{reason}",
+                    snap.title
+                );
+                self.append_chat(
+                    "assistant",
+                    &notice,
+                    Some(&next_approval.origin_initiator),
+                    Some(task_id),
+                    &[],
+                );
             }
             self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
             return Ok(self.get_task(task_id).unwrap());
@@ -851,6 +1015,16 @@ impl KernelRuntime {
             .into_iter()
             .filter(|t| !t.snapshot.archived)
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            // Only surface approvals that genuinely require human approval (`requires_human != false`).
+            // Internal Implicit -> Explicit/CEO triage requests stay with Explicit/CEO and do NOT
+            // disturb the human Approval Inbox.
+            .filter(|t| {
+                t.snapshot
+                    .pending_approval
+                    .as_ref()
+                    .map(|a| a.requires_human)
+                    .unwrap_or(true)
+            })
             .collect();
 
         // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局 MVP 总控`)

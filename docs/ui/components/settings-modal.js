@@ -87,10 +87,19 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
   };
 
   const modelsForProvider = (pool, pid) => {
+    const list = [];
+    if (draft && draft.id === pid && Array.isArray(draft.models) && draft.models.length > 0) {
+      for (const m of draft.models) {
+        if (m && !list.includes(m)) list.push(m);
+      }
+    }
     const entry = pool.find((p) => p.id === pid);
-    if (!entry) return [];
-    const list = Array.isArray(entry.models) ? [...entry.models] : [];
-    if (entry.model && !list.includes(entry.model)) list.unshift(entry.model);
+    if (entry) {
+      for (const m of (Array.isArray(entry.models) ? entry.models : [])) {
+        if (m && !list.includes(m)) list.push(m);
+      }
+      if (entry.model && !list.includes(entry.model)) list.unshift(entry.model);
+    }
     return list;
   };
 
@@ -436,8 +445,11 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           ${renderHeadersBlock()}
           ${renderModelsEditorBlock(true)}
           ${renderProbeBanner()}
-          <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;">
-            <button type="button" class="subtle-btn" id="prov-probe-btn" ${probeState?.running ? 'disabled' : ''}>${probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
+          <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${(draft.models || []).length > 0 ? `<select id="prov-probe-model" class="ws-modal-input" style="width:auto;min-width:140px;padding:4px 8px;font-size:11.5px;">${draft.models.map((m) => `<option value="${esc(m)}" ${(probeSelectedModel || draft.models[0]) === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
+              <button type="button" class="subtle-btn" id="prov-probe-btn" ${probeState?.running ? 'disabled' : ''}>${probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
+            </div>
             <button type="button" class="send-btn" id="prov-save-btn">${isEdit ? '确认保存修改' : '确认添加到配置池'}</button>
           </div>
         `;
@@ -481,6 +493,26 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       `;
     };
 
+    const renderInlineRouteQuota = (pid) => {
+      const q = rowQuotaMap[pid];
+      if (!q || !q.supported) return '';
+      const w = q.secondaryWindow && typeof q.secondaryWindow.usedPercent === 'number'
+        ? q.secondaryWindow
+        : (q.primaryWindow && typeof q.primaryWindow.usedPercent === 'number' ? q.primaryWindow : null);
+      const parts = [];
+      if (q.planType) parts.push(String(q.planType).toUpperCase());
+      if (w) {
+        const rem = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
+        parts.push(`${formatWindowLabel(w.windowSeconds)}剩余 ${rem}%`);
+      }
+      if (q.credits?.hasCredits && q.credits?.balance) {
+        const num = Number(q.credits.balance);
+        if (Number.isFinite(num)) parts.push(`Credits ${num >= 1000 ? `${(num / 1000).toFixed(1)}K` : num.toFixed(0)}`);
+      }
+      if (parts.length === 0) return '';
+      return `<div style="grid-column:2 / 4;font-size:11px;color:${q.limitReached ? '#fca5a5' : '#86efac'};margin-top:-3px;">订阅额度：${esc(parts.join(' · '))}</div>`;
+    };
+
     const renderRouteRow = (slotKey, title, selectedProv, selectedModel, allowFollowDefault) => {
       const effectiveProv = selectedProv || (allowFollowDefault ? routingDraft.defaultProvider : '');
       const availModels = modelsForProvider(pool, effectiveProv);
@@ -500,6 +532,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           <span style="font-size:12px;color:#cbd5e1;">${esc(title)}</span>
           <select class="ws-modal-input" data-route-prov="${slotKey}">${provOptions}</select>
           <select class="ws-modal-input" data-route-model="${slotKey}">${modelOptions}</select>
+          ${renderInlineRouteQuota(effectiveProv)}
         </div>
       `;
     };
@@ -1054,11 +1087,11 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       });
 
       // Auto-load real-time quota for authorized Codex OAuth providers (once per modal open)
-      const fetchRowQuota = async (pid) => {
+      const fetchRowQuota = async (pid, forceRefresh = false) => {
         rowQuotaMap[pid] = { loading: true };
         await renderModal(result.data);
         try {
-          const q = await apiClient.getProviderQuota(pid);
+          const q = await apiClient.getProviderQuota(pid, forceRefresh);
           rowQuotaMap[pid] = { loading: false, ...q };
         } catch (err) {
           rowQuotaMap[pid] = { loading: false, error: err?.message || String(err) };
@@ -1067,13 +1100,13 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       };
       for (const p of pool) {
         if ((p.kind === 'codex-oauth' || p.kind === 'codex') && p.oauthStatus?.authorized && !rowQuotaMap[p.id]) {
-          void fetchRowQuota(p.id);
+          void fetchRowQuota(p.id, false);
         }
       }
       modal.querySelectorAll('[data-prov-row-quota]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const id = btn.getAttribute('data-prov-row-quota');
-          if (id) void fetchRowQuota(id);
+          if (id) void fetchRowQuota(id, true);
         });
       });
 

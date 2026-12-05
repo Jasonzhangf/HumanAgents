@@ -165,14 +165,29 @@ pub async fn delete_provider_oauth(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct QuotaQuery {
+    #[serde(default)]
+    pub refresh: Option<String>,
+}
+
 pub async fn get_provider_quota(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<QuotaQuery>,
 ) -> Response {
-    match st.runtime.get_provider_quota(&id).await {
+    let force = matches!(q.refresh.as_deref(), Some("1") | Some("true") | Some("yes"));
+    match st.runtime.get_provider_quota(&id, force).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
+}
+
+pub async fn get_usage_stats(
+    State(st): State<AppState>,
+    Query(q): Query<ha_runtime::stats::UsageStatsQuery>,
+) -> Json<Value> {
+    Json(st.runtime.query_usage_stats(&q))
 }
 
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {

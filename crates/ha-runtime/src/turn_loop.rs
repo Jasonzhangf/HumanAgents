@@ -289,8 +289,8 @@ impl KernelRuntime {
                 });
             }
 
-            let endpoint_opt = match self.resolve_live_endpoint_for_task(&snap).await {
-                Ok(ep) => Some(ep),
+            let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
+                Ok(ep_meta) => Some(ep_meta),
                 Err(err_msg) => {
                     let mut fm = BTreeMap::new();
                     fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
@@ -300,7 +300,7 @@ impl KernelRuntime {
                     None
                 }
             };
-            let Some(endpoint) = endpoint_opt else {
+            let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
                 // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                     self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -498,6 +498,7 @@ impl KernelRuntime {
                         let _ = self.store.append(&self.store.journal_path(task_id), "task.retry", rm);
                     },
                 );
+                let call_started = std::time::Instant::now();
                 let res = tokio::select! {
                     _ = abort_rx.changed() => {
                         if *abort_rx.borrow() {
@@ -507,9 +508,37 @@ impl KernelRuntime {
                     }
                     r = retry_fut => r,
                 };
+                let call_latency_ms = call_started.elapsed().as_millis() as u64;
+                let (stat_agent_cat, stat_work_role) =
+                    crate::stats::classify_task_agent_and_role(&holder, &snap);
+                let stat_project_id = ha_types::project_id_from_agent_key(&holder).to_string();
 
                 match res {
                     Ok((text, tool_calls, usage)) => {
+                        let now_utc = chrono::Utc::now();
+                        let u_in = usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0);
+                        let u_out = usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0);
+                        let u_cached = usage.as_ref().and_then(|u| u.cached_input_tokens).unwrap_or(0);
+                        let u_tot = usage.as_ref().and_then(|u| u.total_tokens).unwrap_or(u_in + u_out);
+                        self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                            ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                            ts_ms: now_utc.timestamp_millis(),
+                            provider_id: resolved_provider_id.clone(),
+                            key_id: resolved_key_id.clone(),
+                            model: endpoint.model.clone(),
+                            project_id: stat_project_id.clone(),
+                            agent_key: holder.clone(),
+                            agent_category: stat_agent_cat.to_string(),
+                            work_role: stat_work_role.to_string(),
+                            task_id: Some(task_id.to_string()),
+                            ok: true,
+                            error_code: None,
+                            input_tokens: u_in,
+                            output_tokens: u_out,
+                            cached_input_tokens: u_cached,
+                            total_tokens: u_tot,
+                            latency_ms: call_latency_ms,
+                        });
                         let req_id = self.next_hierarchical_request_id(
                             &holder,
                             snap.ticket_id.as_deref().or(Some(task_id)),
@@ -1114,6 +1143,26 @@ impl KernelRuntime {
                         let _ = self
                             .store
                             .append(&self.store.journal_path(task_id), "task.error", m);
+                        let now_utc = chrono::Utc::now();
+                        self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                            ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                            ts_ms: now_utc.timestamp_millis(),
+                            provider_id: resolved_provider_id.clone(),
+                            key_id: resolved_key_id.clone(),
+                            model: endpoint.model.clone(),
+                            project_id: stat_project_id.clone(),
+                            agent_key: holder.clone(),
+                            agent_category: stat_agent_cat.to_string(),
+                            work_role: stat_work_role.to_string(),
+                            task_id: Some(task_id.to_string()),
+                            ok: false,
+                            error_code: Some(err.code.clone()),
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            cached_input_tokens: 0,
+                            total_tokens: 0,
+                            latency_ms: call_latency_ms,
+                        });
                         if let Ok(failed_ckpt) = commit_checkpoint(
                             &self.store,
                             task_id,

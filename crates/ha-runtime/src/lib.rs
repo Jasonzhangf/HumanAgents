@@ -5,6 +5,7 @@ mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
 mod memory;
+pub mod stats;
 mod storage;
 mod task_archive;
 mod tickets;
@@ -172,6 +173,7 @@ pub(crate) struct RuntimeState {
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
+    pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
 }
@@ -253,6 +255,7 @@ impl KernelRuntime {
                 subagent_defaults: initial_subagent_defaults,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
+                quota_cache: HashMap::new(),
                 cluster: initial_cluster,
                 startup_inference_gate: StartupInferenceGateState::default(),
             }),
@@ -3555,11 +3558,29 @@ mod tests {
         let ap = blocked.snapshot.pending_approval.as_ref().unwrap();
         assert_eq!(ap.origin_initiator, "gp-mvp:ceo");
         assert_eq!(ap.current_approver, "gp-mvp:ceo");
-        assert!(ap.requires_human);
+        // Explicit-First Law: Implicit escalation routes to CEO/Explicit first (`requires_human == false`),
+        // never bypassing Explicit/CEO straight into the human Approval Inbox.
+        assert!(!ap.requires_human);
         assert!(rt
             .list_pending_approvals_for_agent(Some("gp-mvp:ceo"))
             .iter()
             .any(|t| t.snapshot.task_id == ceo_root.snapshot.task_id));
+        let inbox_before = rt.list_approval_inbox();
+        assert_eq!(inbox_before["totalItems"].as_u64().unwrap_or(99), 0);
+
+        // Only after Explicit/CEO explicitly calls `approval.escalate` does it require human approval.
+        let escalated = rt
+            .resolve_task_approval(
+                &ceo_root.snapshot.task_id,
+                "escalate",
+                "gp-mvp:ceo",
+                Some("涉及危险系统目录，需人类最终确认"),
+            )
+            .await
+            .unwrap();
+        assert!(escalated.snapshot.pending_approval.as_ref().unwrap().requires_human);
+        let inbox_after = rt.list_approval_inbox();
+        assert_eq!(inbox_after["totalItems"].as_u64().unwrap_or(0), 1);
 
         // Rejecting an approval MUST mark task Failed and Closed
         let rejected = rt

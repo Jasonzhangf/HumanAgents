@@ -8,6 +8,7 @@ import { openPanel, closePanel } from './views/inspector-panels.js';
 import { renderTaskHistoryView } from './views/task-history-view.js';
 import { renderProjectOverview } from './views/project-overview.js';
 import { renderGlobalDashboardView } from './views/global-dashboard.js';
+import { renderUsageStatsView } from './views/stats-view.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
 import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { renderDebugPane } from './views/debug-pane.js';
@@ -86,6 +87,14 @@ function renderView() {
     els.headerCwdEl.textContent = '独立于 CEO 自身任务与项目 Board';
     showOverviewShell(true);
     renderGlobalDashboardView(els.projectOverviewEl);
+    return;
+  }
+  if (state.viewMode === 'usage-stats') {
+    els.headerTitleEl.textContent = '用量统计 · Token / 缓存 / 项目与角色分析';
+    els.livenessBadgeEl.textContent = 'Provider · Key · Model · Project';
+    els.headerCwdEl.textContent = '精确按时间段统计调用量、均值 Token、缓存命中率、错误率与项目角色占比';
+    showOverviewShell(true);
+    void renderUsageStatsView(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'approval-inbox') {
