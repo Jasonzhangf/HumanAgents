@@ -323,6 +323,7 @@ pub async fn responses_codec_op(
     let mut emitted_call_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut sse_tail: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(20);
     let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut emitted_first_token = false;
     let mut usage: Option<ModelUsage> = None;
     let mut buf = String::new();
     let mut stream = resp.bytes_stream();
@@ -349,13 +350,32 @@ pub async fn responses_codec_op(
             match evt.get("type").and_then(|v| v.as_str()) {
                 Some("response.output_text.delta") => {
                     if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
+                        if !emitted_first_token {
+                            emitted_first_token = true;
+                            on_event(ModelEvent::FirstToken);
+                        }
                         full_text.push_str(delta);
                         on_event(ModelEvent::TextDelta { delta: delta.to_string() });
                     }
                 }
+                Some("response.reasoning_summary_text.delta")
+                | Some("response.reasoning_text.delta")
+                | Some("response.reasoning.delta") => {
+                    if !emitted_first_token {
+                        emitted_first_token = true;
+                        on_event(ModelEvent::FirstToken);
+                    }
+                }
                 Some("response.output_item.added") => {
                     if let Some(item) = evt.get("item") {
-                        if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
+                        let item_type = item.get("type").and_then(|v| v.as_str());
+                        if !emitted_first_token
+                            && matches!(item_type, Some("reasoning" | "function_call" | "message"))
+                        {
+                            emitted_first_token = true;
+                            on_event(ModelEvent::FirstToken);
+                        }
+                        if item_type == Some("function_call") {
                             let call_id = item
                                 .get("call_id")
                                 .or_else(|| item.get("id"))
@@ -385,6 +405,10 @@ pub async fn responses_codec_op(
                     }
                 }
                 Some("response.function_call_arguments.delta") => {
+                    if !emitted_first_token {
+                        emitted_first_token = true;
+                        on_event(ModelEvent::FirstToken);
+                    }
                     let key = evt
                         .get("item_id")
                         .or_else(|| evt.get("call_id"))

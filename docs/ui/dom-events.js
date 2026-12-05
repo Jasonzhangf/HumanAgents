@@ -2,7 +2,7 @@ import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from './api/client
 import { state, findCurrentSelection, resolveProjectAgentKey } from './state/store.js';
 import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
-import { renderToolDiffHtml } from './operators/shell-tool.js';
+import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from './operators/shell-tool.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from './components/changes-modal.js';
 import { openWorkspaceModal, closeWorkspaceModal } from './components/workspace-modal.js';
 import { openSettingsModal } from './components/settings-modal.js';
@@ -33,12 +33,23 @@ function parseEditedCardFiles(card) {
 
 function resolveHoverDiffPayload(el) {
   if (!el) return null;
+  const timingHost = el.closest?.('[data-timing-popover-payload]');
+  if (timingHost) {
+    const raw = timingHost.getAttribute('data-timing-popover-payload');
+    if (raw) {
+      try {
+        const timingPayload = JSON.parse(decodeURIComponent(raw));
+        const html = renderTimingDetailPopoverHtml(timingPayload);
+        if (html) return { anchor: timingHost, kind: 'timing', html };
+      } catch {}
+    }
+  }
   const row = el.closest?.('.edited-files-row[data-open-change-path]');
   if (row) {
     const path = row.getAttribute('data-open-change-path');
     const files = parseEditedCardFiles(row.closest('.edited-files-card'));
     const fc = files.find((f) => f && f.path === path) || null;
-    if (fc && fc.diff) return { anchor: row, fileChange: fc };
+    if (fc && fc.diff) return { anchor: row, kind: 'diff', fileChange: fc };
   }
   const toolHost = el.closest?.('[data-hover-diff-payload]');
   if (toolHost) {
@@ -46,7 +57,7 @@ function resolveHoverDiffPayload(el) {
     if (raw) {
       try {
         const fc = JSON.parse(decodeURIComponent(raw));
-        if (fc && fc.diff) return { anchor: toolHost, fileChange: fc };
+        if (fc && fc.diff) return { anchor: toolHost, kind: 'diff', fileChange: fc };
       } catch {}
     }
   }
@@ -107,8 +118,13 @@ function positionDiffPopover(pop, anchor) {
   pop.style.top = `${Math.round(top)}px`;
 }
 
-function showDiffPopover(anchor, fileChange, { pinned = false } = {}) {
-  if (!anchor || !fileChange?.diff) return;
+function showDiffPopover(anchor, payload, { pinned = false } = {}) {
+  if (!anchor || !payload) return;
+  const isTiming = payload.kind === 'timing';
+  const html = isTiming
+    ? payload.html
+    : renderToolDiffHtml(payload.fileChange || payload, { maxLines: 120, compact: true, closable: true });
+  if (!html) return;
   if (diffPopoverHideTimer) {
     clearTimeout(diffPopoverHideTimer);
     diffPopoverHideTimer = null;
@@ -116,7 +132,8 @@ function showDiffPopover(anchor, fileChange, { pinned = false } = {}) {
   const pop = ensureDiffPopoverEl();
   diffPopoverAnchor = anchor;
   diffPopoverPinned = pinned;
-  pop.innerHTML = renderToolDiffHtml(fileChange, { maxLines: 120, compact: true, closable: true });
+  pop.classList.toggle('is-timing-popover', isTiming);
+  pop.innerHTML = html;
   pop.classList.remove('hidden');
   positionDiffPopover(pop, anchor);
 }
@@ -136,6 +153,127 @@ function scheduleHideDiffPopover() {
   diffPopoverHideTimer = setTimeout(() => {
     hideDiffPopover();
   }, 180);
+}
+
+let imageLightboxEl = null;
+let imageLightboxGallery = [];
+let imageLightboxIndex = 0;
+let imageLightboxZoomed = false;
+
+function closeImageLightbox() {
+  if (imageLightboxEl) {
+    imageLightboxEl.classList.add('hidden');
+    const imgEl = imageLightboxEl.querySelector('.image-lightbox-img');
+    if (imgEl) imgEl.removeAttribute('src');
+  }
+  imageLightboxGallery = [];
+  imageLightboxIndex = 0;
+  imageLightboxZoomed = false;
+}
+
+function renderImageLightboxContent() {
+  if (!imageLightboxEl || imageLightboxGallery.length === 0) return;
+  const item = imageLightboxGallery[imageLightboxIndex] || imageLightboxGallery[0];
+  const imgEl = imageLightboxEl.querySelector('.image-lightbox-img');
+  const titleEl = imageLightboxEl.querySelector('.image-lightbox-title');
+  const countEl = imageLightboxEl.querySelector('.image-lightbox-count');
+  const prevBtn = imageLightboxEl.querySelector('[data-lightbox-prev]');
+  const nextBtn = imageLightboxEl.querySelector('[data-lightbox-next]');
+  const zoomBtn = imageLightboxEl.querySelector('[data-lightbox-zoom]');
+  const stageEl = imageLightboxEl.querySelector('.image-lightbox-stage');
+  if (imgEl) {
+    imgEl.src = item.src || '';
+    imgEl.alt = item.name || 'image';
+    imgEl.classList.toggle('is-zoomed', imageLightboxZoomed);
+  }
+  if (stageEl) stageEl.classList.toggle('is-zoomed', imageLightboxZoomed);
+  if (titleEl) titleEl.textContent = item.name || '图片预览';
+  if (countEl) {
+    countEl.textContent = imageLightboxGallery.length > 1
+      ? `${imageLightboxIndex + 1} / ${imageLightboxGallery.length}`
+      : '';
+  }
+  const hasMulti = imageLightboxGallery.length > 1;
+  prevBtn?.classList.toggle('hidden', !hasMulti);
+  nextBtn?.classList.toggle('hidden', !hasMulti);
+  if (zoomBtn) zoomBtn.textContent = imageLightboxZoomed ? '适应屏幕' : '原图大小';
+}
+
+function ensureImageLightboxEl() {
+  if (imageLightboxEl && document.body.contains(imageLightboxEl)) return imageLightboxEl;
+  imageLightboxEl = document.createElement('div');
+  imageLightboxEl.id = 'image-lightbox-modal';
+  imageLightboxEl.className = 'image-lightbox hidden';
+  imageLightboxEl.setAttribute('role', 'dialog');
+  imageLightboxEl.setAttribute('aria-modal', 'true');
+  imageLightboxEl.setAttribute('aria-label', '图片预览');
+  imageLightboxEl.innerHTML = `
+    <div class="image-lightbox-bar">
+      <div class="image-lightbox-meta">
+        <span class="image-lightbox-title">图片预览</span>
+        <span class="image-lightbox-count"></span>
+      </div>
+      <div class="image-lightbox-actions">
+        <button type="button" class="subtle-btn" data-lightbox-zoom="1">原图大小</button>
+        <button type="button" class="subtle-btn" data-lightbox-close="1" aria-label="关闭">关闭 ×</button>
+      </div>
+    </div>
+    <button type="button" class="image-lightbox-nav prev hidden" data-lightbox-prev="1" aria-label="上一张">‹</button>
+    <div class="image-lightbox-stage" data-lightbox-backdrop="1">
+      <img class="image-lightbox-img" alt="preview" />
+    </div>
+    <button type="button" class="image-lightbox-nav next hidden" data-lightbox-next="1" aria-label="下一张">›</button>
+  `;
+  imageLightboxEl.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-lightbox-close]')) {
+      closeImageLightbox();
+      return;
+    }
+    if (ev.target.closest('[data-lightbox-zoom]')) {
+      imageLightboxZoomed = !imageLightboxZoomed;
+      renderImageLightboxContent();
+      return;
+    }
+    if (ev.target.closest('[data-lightbox-prev]')) {
+      if (imageLightboxGallery.length > 1) {
+        imageLightboxIndex = (imageLightboxIndex - 1 + imageLightboxGallery.length) % imageLightboxGallery.length;
+        imageLightboxZoomed = false;
+        renderImageLightboxContent();
+      }
+      return;
+    }
+    if (ev.target.closest('[data-lightbox-next]')) {
+      if (imageLightboxGallery.length > 1) {
+        imageLightboxIndex = (imageLightboxIndex + 1) % imageLightboxGallery.length;
+        imageLightboxZoomed = false;
+        renderImageLightboxContent();
+      }
+      return;
+    }
+    if (ev.target.classList.contains('image-lightbox-img')) {
+      imageLightboxZoomed = !imageLightboxZoomed;
+      renderImageLightboxContent();
+      return;
+    }
+    if (ev.target === imageLightboxEl || ev.target.hasAttribute('data-lightbox-backdrop')) {
+      closeImageLightbox();
+    }
+  });
+  document.body.appendChild(imageLightboxEl);
+  return imageLightboxEl;
+}
+
+function openImageLightbox(src, name = 'image', gallery = null, startIndex = 0) {
+  const validGallery = Array.isArray(gallery) && gallery.length > 0
+    ? gallery.filter((g) => g && g.src)
+    : (src ? [{ src, name }] : []);
+  if (validGallery.length === 0) return;
+  const el = ensureImageLightboxEl();
+  imageLightboxGallery = validGallery;
+  imageLightboxIndex = Math.max(0, Math.min(startIndex, validGallery.length - 1));
+  imageLightboxZoomed = false;
+  renderImageLightboxContent();
+  el.classList.remove('hidden');
 }
 
 function isAgentImplicit(agentKey) {
@@ -421,6 +559,14 @@ export function registerDomEvents(ctx) {
   const composerAttachmentsEl = document.getElementById('composer-attachments');
   let pendingImages = [];
 
+  function isImageFileLike(file) {
+    if (!file) return false;
+    const t = String(file.type || '').toLowerCase();
+    if (t.startsWith('image/')) return true;
+    const n = String(file.name || '').toLowerCase();
+    return /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/.test(n);
+  }
+
   function renderPendingImages() {
     if (!composerAttachmentsEl) return;
     if (pendingImages.length === 0) {
@@ -430,16 +576,17 @@ export function registerDomEvents(ctx) {
     }
     composerAttachmentsEl.classList.remove('hidden');
     composerAttachmentsEl.innerHTML = pendingImages.map((img) => `
-      <div class="attachment-chip" title="${esc(img.name || 'image')}">
-        <img src="${esc(img.dataUrl)}" alt="${esc(img.name || 'image')}" />
-        <span class="attachment-name">${esc(img.name || 'image')}</span>
-        <button type="button" class="attachment-remove" data-remove-attachment="${esc(img.id)}" aria-label="移除图片">×</button>
+      <div class="attachment-thumb-card" title="${esc(img.name || 'image')}（点击查看大图）">
+        <button type="button" class="attachment-thumb-btn" data-preview-pending-id="${esc(img.id)}" aria-label="预览图片 ${esc(img.name || 'image')}">
+          <img src="${esc(img.dataUrl)}" alt="${esc(img.name || 'image')}" />
+        </button>
+        <button type="button" class="attachment-remove-badge" data-remove-attachment="${esc(img.id)}" aria-label="移除图片">×</button>
       </div>
     `).join('');
   }
 
   async function addImageFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+    const files = Array.from(fileList || []).filter(isImageFileLike);
     for (const file of files) {
       if (pendingImages.length >= 8) break;
       if (file.size > 10 * 1024 * 1024) continue;
@@ -461,6 +608,29 @@ export function registerDomEvents(ctx) {
     renderPendingImages();
   }
 
+  function extractClipboardImages(clipboardData) {
+    if (!clipboardData) return [];
+    const collected = [];
+    const seen = new Set();
+    const pushFile = (f) => {
+      if (!isImageFileLike(f)) return;
+      const key = `${f.name || ''}:${f.size || 0}:${f.type || ''}:${f.lastModified || 0}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      collected.push(f);
+    };
+    for (const it of Array.from(clipboardData.items || [])) {
+      if (it.kind === 'file' || String(it.type || '').startsWith('image/')) {
+        const f = it.getAsFile?.();
+        if (f) pushFile(f);
+      }
+    }
+    for (const f of Array.from(clipboardData.files || [])) {
+      pushFile(f);
+    }
+    return collected;
+  }
+
   attachImageBtn?.addEventListener('click', () => imageFileInput?.click());
   imageFileInput?.addEventListener('change', async (e) => {
     const target = e.target;
@@ -470,15 +640,26 @@ export function registerDomEvents(ctx) {
     }
   });
   composerAttachmentsEl?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-remove-attachment]');
-    if (!btn) return;
-    const id = btn.getAttribute('data-remove-attachment');
-    pendingImages = pendingImages.filter((img) => img.id !== id);
-    renderPendingImages();
+    const removeBtn = e.target.closest('button[data-remove-attachment]');
+    if (removeBtn) {
+      e.stopPropagation();
+      const id = removeBtn.getAttribute('data-remove-attachment');
+      pendingImages = pendingImages.filter((img) => img.id !== id);
+      renderPendingImages();
+      return;
+    }
+    const previewBtn = e.target.closest('button[data-preview-pending-id]');
+    if (previewBtn) {
+      const id = previewBtn.getAttribute('data-preview-pending-id');
+      const idx = pendingImages.findIndex((img) => img.id === id);
+      if (idx >= 0) {
+        const gallery = pendingImages.map((img) => ({ src: img.dataUrl, name: img.name || 'image' }));
+        openImageLightbox(gallery[idx].src, gallery[idx].name, gallery, idx);
+      }
+    }
   });
-  chatInput?.addEventListener('paste', async (e) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgFiles = items.filter((it) => it.type?.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+  chatForm?.addEventListener('paste', async (e) => {
+    const imgFiles = extractClipboardImages(e.clipboardData);
     if (imgFiles.length > 0) {
       e.preventDefault();
       await addImageFiles(imgFiles);
@@ -1516,6 +1697,41 @@ export function registerDomEvents(ctx) {
       selectChangesModalFile(selectChangeFileBtn.getAttribute('data-select-change-path'));
       return;
     }
+    const timingBadgeTrigger = e.target.closest('[data-timing-popover-payload]');
+    if (timingBadgeTrigger) {
+      e.preventDefault();
+      e.stopPropagation();
+      const hit = resolveHoverDiffPayload(timingBadgeTrigger);
+      if (hit) {
+        if (diffPopoverAnchor === hit.anchor && diffPopoverEl && !diffPopoverEl.classList.contains('hidden') && diffPopoverPinned) {
+          hideDiffPopover();
+        } else {
+          showDiffPopover(hit.anchor, hit, { pinned: true });
+        }
+      }
+      return;
+    }
+    const previewImgTrigger = e.target.closest('.msg-image-btn, .msg-image-link, .msg-image-thumb, .md-body img');
+    if (previewImgTrigger) {
+      const imgEl = previewImgTrigger.tagName === 'IMG'
+        ? previewImgTrigger
+        : previewImgTrigger.querySelector('img');
+      const src = imgEl?.getAttribute('src') || previewImgTrigger.getAttribute('href') || '';
+      if (src) {
+        e.preventDefault();
+        e.stopPropagation();
+        const container = previewImgTrigger.closest('.msg-images');
+        const siblingImgs = container
+          ? Array.from(container.querySelectorAll('img')).map((im) => ({
+              src: im.getAttribute('src') || '',
+              name: im.getAttribute('alt') || 'image',
+            })).filter((x) => x.src)
+          : [{ src, name: imgEl?.getAttribute('alt') || 'image' }];
+        const idx = Math.max(0, siblingImgs.findIndex((x) => x.src === src));
+        openImageLightbox(src, imgEl?.getAttribute('alt') || 'image', siblingImgs, idx);
+        return;
+      }
+    }
     const closeDiffPopBtn = e.target.closest('button[data-close-diff-popover]');
     if (closeDiffPopBtn) {
       e.stopPropagation();
@@ -1728,7 +1944,7 @@ export function registerDomEvents(ctx) {
     const hit = resolveHoverDiffPayload(e.target);
     if (hit) {
       if (diffPopoverAnchor !== hit.anchor || !diffPopoverEl || diffPopoverEl.classList.contains('hidden')) {
-        showDiffPopover(hit.anchor, hit.fileChange, { pinned: false });
+        showDiffPopover(hit.anchor, hit, { pinned: false });
       } else if (diffPopoverHideTimer) {
         clearTimeout(diffPopoverHideTimer);
         diffPopoverHideTimer = null;
@@ -1754,6 +1970,24 @@ export function registerDomEvents(ctx) {
   });
 
   document.addEventListener('keydown', (e) => {
+    if (imageLightboxEl && !imageLightboxEl.classList.contains('hidden')) {
+      if (e.key === 'Escape') {
+        closeImageLightbox();
+        return;
+      }
+      if (e.key === 'ArrowLeft' && imageLightboxGallery.length > 1) {
+        imageLightboxIndex = (imageLightboxIndex - 1 + imageLightboxGallery.length) % imageLightboxGallery.length;
+        imageLightboxZoomed = false;
+        renderImageLightboxContent();
+        return;
+      }
+      if (e.key === 'ArrowRight' && imageLightboxGallery.length > 1) {
+        imageLightboxIndex = (imageLightboxIndex + 1) % imageLightboxGallery.length;
+        imageLightboxZoomed = false;
+        renderImageLightboxContent();
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       hideDiffPopover();
       if (state.openPillTaskId) {

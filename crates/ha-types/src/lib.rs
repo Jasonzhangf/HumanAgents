@@ -395,6 +395,8 @@ pub struct ModelUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModelEvent {
+    /// Emitted once on the very first streamed output, reasoning, or tool-argument delta (for accurate TTFT).
+    FirstToken,
     TextDelta {
         delta: String,
     },

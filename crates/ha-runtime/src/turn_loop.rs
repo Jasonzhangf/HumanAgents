@@ -692,7 +692,9 @@ impl KernelRuntime {
                             let mut usage: Option<ModelUsage> = None;
                             let mut err_opt: Option<RetryError> = None;
                             invoke_model_codec(&c, &r, |evt| match evt {
-                                ModelEvent::TextDelta { .. } | ModelEvent::ToolCall { .. } => {
+                                ModelEvent::FirstToken
+                                | ModelEvent::TextDelta { .. }
+                                | ModelEvent::ToolCall { .. } => {
                                     if first_token_ms.is_none() {
                                         first_token_ms = Some(attempt_started.elapsed().as_millis() as u64);
                                     }
@@ -775,7 +777,7 @@ impl KernelRuntime {
                             (est, true)
                         };
                         let tokens_per_sec = if out_tokens_eff > 0 {
-                            let denom_ms = if stream_ms >= 50 {
+                            let denom_ms = if stream_ms >= 250 {
                                 stream_ms
                             } else {
                                 model_duration_ms.max(1)
@@ -784,6 +786,11 @@ impl KernelRuntime {
                         } else {
                             0.0
                         };
+                        let cache_hit_rate = usage.as_ref().and_then(|u| match (u.input_tokens, u.cached_input_tokens) {
+                            (Some(i), Some(c)) if i > 0 => Some(((c as f64 / i as f64) * 1000.0).round() / 10.0),
+                            (Some(i), None) if i > 0 => Some(0.0),
+                            _ => None,
+                        });
                         let round_model_timing = json!({
                             "durationMs": model_duration_ms,
                             "ttftMs": ttft_ms,
@@ -791,6 +798,7 @@ impl KernelRuntime {
                             "outputTokens": out_tokens_eff,
                             "tokensPerSec": tokens_per_sec,
                             "estimated": tokens_estimated,
+                            "cacheHitRate": cache_hit_rate,
                             "model": endpoint.model,
                         });
                         self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {

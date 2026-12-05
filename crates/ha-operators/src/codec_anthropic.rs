@@ -227,6 +227,7 @@ pub async fn anthropic_codec_op(
 
     let mut full_text = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut emitted_first_token = false;
     let mut current_tool: Option<(String, String, String)> = None;
     let mut usage: Option<ModelUsage> = None;
     let mut buf = String::new();
@@ -255,7 +256,14 @@ pub async fn anthropic_codec_op(
                 }
                 Some("content_block_start") => {
                     if let Some(cb) = evt.get("content_block") {
-                        if cb.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                        let cb_type = cb.get("type").and_then(|v| v.as_str());
+                        if !emitted_first_token
+                            && matches!(cb_type, Some("text" | "thinking" | "tool_use"))
+                        {
+                            emitted_first_token = true;
+                            on_event(ModelEvent::FirstToken);
+                        }
+                        if cb_type == Some("tool_use") {
                             let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
                             let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                             current_tool = Some((id, name, String::new()));
@@ -264,6 +272,10 @@ pub async fn anthropic_codec_op(
                 }
                 Some("content_block_delta") => {
                     if let Some(delta) = evt.get("delta") {
+                        if !emitted_first_token {
+                            emitted_first_token = true;
+                            on_event(ModelEvent::FirstToken);
+                        }
                         match delta.get("type").and_then(|v| v.as_str()) {
                             Some("text_delta") => {
                                 if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {

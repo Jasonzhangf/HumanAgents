@@ -288,7 +288,7 @@ export function renderMessageHtml(m) {
     : '';
   const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
   const imagesHtml = msgImages.length > 0
-    ? `<div class="msg-images">${msgImages.map((img) => `<a class="msg-image-link" href="${esc(img.dataUrl || '')}" target="_blank" rel="noopener"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></a>`).join('')}</div>`
+    ? `<div class="msg-images">${msgImages.map((img) => `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></button>`).join('')}</div>`
     : '';
   const isFormalReport = role === 'system' && (
     Boolean(m.data?.isTaskConclusion)

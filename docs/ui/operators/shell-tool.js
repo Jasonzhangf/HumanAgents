@@ -813,20 +813,80 @@ export function formatModelTimingSummary(timing) {
   const total = typeof timing.durationMs === 'number' ? formatDurationMs(timing.durationMs) : '';
   const ttft = typeof timing.ttftMs === 'number' ? formatDurationMs(timing.ttftMs) : '';
   const tps = typeof timing.tokensPerSec === 'number' && timing.tokensPerSec > 0
-    ? `${timing.estimated ? '~' : ''}${timing.tokensPerSec.toFixed(1)} tok/s`
+    ? `${timing.estimated ? '~' : ''}${Math.round(timing.tokensPerSec)}t/s`
+    : '';
+  const cache = typeof timing.cacheHitRate === 'number'
+    ? `缓${Math.round(timing.cacheHitRate)}%`
     : '';
   const parts = [];
-  if (total) parts.push(`模型 ${total}`);
-  if (ttft) parts.push(`首字 ${ttft}`);
+  if (total && ttft) parts.push(`${total}/首${ttft}`);
+  else if (total) parts.push(total);
   if (tps) parts.push(tps);
-  return parts.join(' · ');
+  if (cache) parts.push(cache);
+  return parts.join('·');
+}
+
+export function renderTimingDetailPopoverHtml(payload) {
+  const localMs = typeof payload?.localDurationMs === 'number' ? payload.localDurationMs : null;
+  const mt = payload?.modelTiming || null;
+  const rows = [];
+  if (localMs !== null) rows.push(['本地处理', formatDurationMs(localMs)]);
+  if (mt && typeof mt.durationMs === 'number') rows.push(['模型总耗时', formatDurationMs(mt.durationMs)]);
+  if (mt && typeof mt.ttftMs === 'number') rows.push(['首字耗时', formatDurationMs(mt.ttftMs)]);
+  if (mt && typeof mt.tokensPerSec === 'number' && mt.tokensPerSec > 0) {
+    rows.push(['生成速度', `${mt.estimated ? '~' : ''}${mt.tokensPerSec.toFixed(1)} tok/s`]);
+  }
+  if (mt && typeof mt.cacheHitRate === 'number') {
+    rows.push(['缓存命中率', `${mt.cacheHitRate.toFixed(1).replace(/\.0$/, '')}%`]);
+  }
+  if (mt && typeof mt.outputTokens === 'number' && mt.outputTokens > 0) {
+    rows.push(['输出 Token', `${mt.estimated ? '~' : ''}${mt.outputTokens}`]);
+  }
+  if (mt?.model) rows.push(['模型', String(mt.model)]);
+  if (rows.length === 0) return '';
+  return `<div class="timing-detail-card">
+    <div class="timing-detail-head">
+      <span>耗时与速度明细</span>
+      <button type="button" class="diff-popover-close" data-close-diff-popover="1" aria-label="关闭">×</button>
+    </div>
+    <div class="timing-detail-rows">
+      ${rows.map(([k, v]) => `<div class="timing-detail-row"><span class="muted">${escHtml(k)}</span><span>${escHtml(v)}</span></div>`).join('')}
+    </div>
+  </div>`;
 }
 
 export function renderToolTimingBadgesHtml(localDurationMs, modelTiming, isPending = false) {
-  const localStr = typeof localDurationMs === 'number'
-    ? `本地 ${formatDurationMs(localDurationMs)}`
-    : (isPending ? '执行中…' : '');
-  const modelStr = formatModelTimingSummary(modelTiming);
-  if (!localStr && !modelStr) return '';
-  return `<span class="live-tool-timing">${localStr ? `<span class="timing-local">${escHtml(localStr)}</span>` : ''}${modelStr ? `<span class="timing-model" title="本步模型响应总耗时 · 首字耗时 · 估算生成速度">${escHtml(modelStr)}</span>` : ''}</span>`;
+  const hasLocal = typeof localDurationMs === 'number';
+  const localStr = hasLocal ? formatDurationMs(localDurationMs) : (isPending ? '执行中…' : '');
+  const totalStr = typeof modelTiming?.durationMs === 'number' ? formatDurationMs(modelTiming.durationMs) : '';
+  const ttftStr = typeof modelTiming?.ttftMs === 'number' ? formatDurationMs(modelTiming.ttftMs) : '';
+  const modelDurStr = totalStr && ttftStr ? `${totalStr}/首${ttftStr}` : totalStr;
+  const tpsVal = typeof modelTiming?.tokensPerSec === 'number' && modelTiming.tokensPerSec > 0 ? modelTiming.tokensPerSec : 0;
+  const tpsStr = tpsVal > 0 ? `${modelTiming.estimated ? '~' : ''}${Math.round(tpsVal)}t/s` : '';
+  const hasCache = typeof modelTiming?.cacheHitRate === 'number';
+  const cacheStr = hasCache ? `缓${Math.round(modelTiming.cacheHitRate)}%` : '';
+  const cacheHigh = hasCache && modelTiming.cacheHitRate >= 50;
+  if (!localStr && !modelDurStr && !tpsStr && !cacheStr) return '';
+
+  const payload = (hasLocal || modelTiming)
+    ? encodeURIComponent(JSON.stringify({ localDurationMs: hasLocal ? localDurationMs : null, modelTiming: modelTiming || null }))
+    : '';
+  const payloadAttr = payload ? ` data-timing-popover-payload="${escHtml(payload)}"` : '';
+  const tooltipParts = [];
+  if (hasLocal) tooltipParts.push(`本地 ${localStr}`);
+  if (totalStr) tooltipParts.push(`模型 ${totalStr}`);
+  if (ttftStr) tooltipParts.push(`首字 ${ttftStr}`);
+  if (tpsVal > 0) tooltipParts.push(`${modelTiming.estimated ? '~' : ''}${tpsVal.toFixed(1)} tok/s`);
+  if (hasCache) tooltipParts.push(`缓存 ${modelTiming.cacheHitRate}%`);
+  const titleAttr = tooltipParts.length > 0 ? ` title="${escHtml(tooltipParts.join(' · '))}"` : '';
+
+  return `<span class="live-tool-timing"${payloadAttr}${titleAttr}>${
+    localStr ? `<span class="timing-local${isPending ? '' : ' timing-desktop-only'}">${escHtml(localStr)}</span>` : ''
+  }${
+    modelDurStr ? `<span class="timing-model timing-desktop-only">${escHtml(modelDurStr)}</span>` : ''
+  }${
+    tpsStr ? `<span class="timing-tps">${escHtml(tpsStr)}</span>` : ''
+  }${
+    cacheStr ? `<span class="timing-cache${cacheHigh ? ' is-high' : ''}">${escHtml(cacheStr)}</span>` : ''
+  }</span>`;
 }
