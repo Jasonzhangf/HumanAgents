@@ -8,7 +8,12 @@ import {
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
-import { resolveToolDisplay, formatParsedShellPayload } from '../operators/shell-tool.js';
+import {
+  resolveToolDisplay,
+  formatParsedShellPayload,
+  renderToolDiffHtml,
+  renderToolReadPreviewHtml,
+} from '../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 
 let lastQuotaPillProviderId = '';
@@ -696,17 +701,38 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
           const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
             shellTool: e.data?.shellTool || resEntry?.data?.shellTool || resEntry?.data?.semantic?.shellTool,
+            fileChange: resEntry?.data?.fileChange || resEntry?.data?.semantic?.fileChange || e.data?.fileChange,
+            readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
+            output: resEntry?.data?.output,
           });
           const purposeText = e.data?.arguments?.purpose ? String(e.data.arguments.purpose).slice(0, 48) : '';
-          const hintText = purposeText || (resolved.isShell && resolved.argsPreview ? resolved.argsPreview.slice(0, 64) : '');
-          const hint = hintText ? ` · ${hintText}` : '';
-          const argStr = resolved.isShell
-            ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
-            : JSON.stringify(e.data?.arguments ?? {}, null, 2);
-          const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
+          const targetText = resolved.targetLabel || purposeText;
+          const targetHtml = targetText
+            ? `<span class="tool-target-label" title="${esc(resolved.filePath || targetText)}">${esc(targetText.slice(0, 72))}</span>`
+            : '';
+          const diffStatHtml = resolved.fileChange
+            ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
+            : (resolved.kind === 'read' && resolved.readInfo?.lines > 0
+              ? `<span class="muted" style="font-size:11px;">${resolved.readInfo.lines} 行</span>`
+              : '');
+          let bodyInnerHtml = '';
+          if ((resolved.kind === 'edit' || resolved.kind === 'write') && resolved.fileChange?.diff) {
+            bodyInnerHtml = renderToolDiffHtml(resolved.fileChange);
+            if (okFlag === false && resEntry?.data?.output) {
+              bodyInnerHtml += `<pre class="live-tool-out">${esc(String(resEntry.data.output).slice(0, 1200))}</pre>`;
+            }
+          } else if (resolved.kind === 'read' && okFlag !== false) {
+            bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, resEntry?.data?.output || '', resolved.readInfo);
+          } else {
+            const argStr = resolved.isShell
+              ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+              : JSON.stringify(e.data?.arguments ?? {}, null, 2);
+            const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
+            bodyInnerHtml = `<pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}`;
+          }
           rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
-            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code><span class="muted">${esc(hint)}</span><span class="live-tool-dur">${esc(dur)}</span></summary>
-            <div class="live-tool-body"><pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}</div>
+            <summary><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code>${targetHtml}${diffStatHtml}<span class="live-tool-dur">${esc(dur)}</span></summary>
+            <div class="live-tool-body">${bodyInnerHtml}</div>
           </details>`);
         } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
           const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;

@@ -1231,6 +1231,20 @@ impl KernelRuntime {
                                 if tr.ok { "ok" } else { "失败" }
                             ));
 
+                            let read_info = if tr.ok
+                                && matches!(tr.name.as_str(), "read_file" | "file.read")
+                            {
+                                call.arguments.get("path").and_then(|v| v.as_str()).map(|p| {
+                                    json!({
+                                        "path": p,
+                                        "lines": tr.output.lines().count(),
+                                        "bytes": tr.output.len(),
+                                    })
+                                })
+                            } else {
+                                None
+                            };
+
                             let mut trace_rm = BTreeMap::new();
                             trace_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
                             trace_rm.insert("name".into(), Value::String(tr.name.clone()));
@@ -1243,6 +1257,12 @@ impl KernelRuntime {
                             if let Some(ref sh) = parsed_shell {
                                 trace_rm.insert("shellTool".into(), json!(sh));
                             }
+                            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+                                trace_rm.insert("fileChange".into(), json!(fc));
+                            }
+                            if let Some(ref ri) = read_info {
+                                trace_rm.insert("readInfo".into(), ri.clone());
+                            }
                             let _ = self.store.append(
                                 &self.store.trace_path(task_id),
                                 "tool.completed",
@@ -1250,6 +1270,7 @@ impl KernelRuntime {
                             );
                             // Keep journal.jsonl compact: store bounded preview in journal, full output lives in trace.jsonl
                             const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
+                            const MAX_JOURNAL_DIFF_CHARS: usize = 6000;
                             let mut journal_rm = BTreeMap::new();
                             journal_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
                             journal_rm.insert("name".into(), Value::String(tr.name.clone()));
@@ -1260,6 +1281,28 @@ impl KernelRuntime {
                             }
                             if let Some(ref sh) = parsed_shell {
                                 journal_rm.insert("shellTool".into(), json!(sh));
+                            }
+                            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+                                let bounded_diff = fc.diff.as_ref().map(|d| {
+                                    if d.chars().count() > MAX_JOURNAL_DIFF_CHARS {
+                                        let cut: String = d.chars().take(MAX_JOURNAL_DIFF_CHARS).collect();
+                                        format!("{cut}\n... (diff truncated)")
+                                    } else {
+                                        d.clone()
+                                    }
+                                });
+                                journal_rm.insert(
+                                    "fileChange".into(),
+                                    json!({
+                                        "path": fc.path,
+                                        "added": fc.added,
+                                        "removed": fc.removed,
+                                        "diff": bounded_diff,
+                                    }),
+                                );
+                            }
+                            if let Some(ref ri) = read_info {
+                                journal_rm.insert("readInfo".into(), ri.clone());
                             }
                             if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
                                 let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
