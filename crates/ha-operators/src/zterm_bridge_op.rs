@@ -1,9 +1,58 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const HUMANAGENT_APP_ID: &str = "humanagent";
+pub const ZTERM_HTTP_REQ_TOPIC: &str = "ha.http.proxy.req.v1";
+pub const ZTERM_HTTP_RESP_TOPIC: &str = "ha.http.proxy.resp.v1";
+pub const ZTERM_SSE_SUB_TOPIC: &str = "ha.sse.proxy.sub.v1";
+pub const ZTERM_SSE_EVENT_TOPIC: &str = "ha.sse.proxy.event.v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermHttpTunnelRequest {
+    pub request_id: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_utf8: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermHttpTunnelResponse {
+    pub request_id: String,
+    pub status: u16,
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_utf8: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermSseTunnelSubscribe {
+    pub stream_id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermSseTunnelEvent {
+    pub stream_id: String,
+    pub event: String,
+    pub data: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,5 +380,29 @@ mod tests {
         let v = serde_json::to_value(&env).unwrap();
         assert_eq!(v["sourceAppId"], "humanagent");
         assert_eq!(v["deliveryMode"], "durable_queue");
+
+        let treq = ZTermHttpTunnelRequest {
+            request_id: "hreq-1".into(),
+            method: "POST".into(),
+            path: "/acp".into(),
+            query: None,
+            headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
+            body_utf8: Some("{\"method\":\"initialize\"}".into()),
+        };
+        let tv = serde_json::to_value(&treq).unwrap();
+        assert_eq!(tv["requestId"], "hreq-1");
+        assert_eq!(tv["bodyUtf8"], "{\"method\":\"initialize\"}");
+        let parsed_req: ZTermHttpTunnelRequest = serde_json::from_value(tv).unwrap();
+        assert_eq!(parsed_req, treq);
+
+        let sub = ZTermSseTunnelSubscribe {
+            stream_id: "sse-1".into(),
+            path: "/acp/events".into(),
+            session_id: Some("p1:explicit".into()),
+            active: true,
+        };
+        let sv = serde_json::to_value(&sub).unwrap();
+        assert_eq!(sv["streamId"], "sse-1");
+        assert_eq!(sv["active"], true);
     }
 }

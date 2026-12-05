@@ -26,6 +26,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "auth.policy_seam",
     "cluster.direct_http",
     "cluster.proxy",
+    "cluster.zterm_tunnel",
     "cluster.rescue",
     "cluster.envelope",
     "daemon.rollback",

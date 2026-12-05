@@ -345,6 +345,7 @@ mod tests {
         let cfg_worker = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir_worker.clone()),
             provider: Some("fake".into()),
+            port: Some(listener_worker.local_addr().unwrap().port()),
             headless: Some(true),
             ceo_url: Some(ceo_base.clone()),
             advertise_url: Some(worker_base.clone()),
@@ -376,7 +377,8 @@ mod tests {
             .unwrap();
         assert_eq!(nodes_res["selfNodeId"], "node-ceo");
         let node_list = nodes_res["nodes"].as_array().unwrap();
-        assert_eq!(node_list.len(), 2);
+        assert!(node_list.len() >= 2);
+        assert!(node_list.iter().any(|n| n["nodeId"] == "node-ceo"));
         let worker_entry = node_list
             .iter()
             .find(|n| n["nodeId"] == "node-worker-1")
@@ -408,6 +410,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(proxied_acp["result"]["_meta"]["humanagent"]["nodeId"], "node-worker-1");
+
+        // 6. ZTerm HTTP tunnel executor serves /api/meta and POST /acp identically to direct HTTP
+        let tunnel_meta = rt_worker
+            .execute_local_http_tunnel_request(&ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest {
+                request_id: "hreq-meta".into(),
+                method: "GET".into(),
+                path: "/api/meta".into(),
+                query: None,
+                headers: std::collections::BTreeMap::new(),
+                body_utf8: None,
+            })
+            .await;
+        assert_eq!(tunnel_meta.status, 200);
+        let tm_json: Value = serde_json::from_str(tunnel_meta.body_utf8.as_deref().unwrap()).unwrap();
+        assert_eq!(tm_json["nodeId"], "node-worker-1");
+
+        let tunnel_acp = rt_worker
+            .execute_local_http_tunnel_request(&ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest {
+                request_id: "hreq-acp".into(),
+                method: "POST".into(),
+                path: "/acp".into(),
+                query: None,
+                headers: std::collections::BTreeMap::from([("content-type".into(), "application/json".into())]),
+                body_utf8: Some(json!({ "jsonrpc": "2.0", "id": 11, "method": "initialize", "params": { "protocolVersion": 1 } }).to_string()),
+            })
+            .await;
+        assert_eq!(tunnel_acp.status, 200);
+        let ta_json: Value = serde_json::from_str(tunnel_acp.body_utf8.as_deref().unwrap()).unwrap();
+        assert_eq!(ta_json["result"]["_meta"]["humanagent"]["nodeId"], "node-worker-1");
 
         h_worker.abort();
         h_ceo.abort();

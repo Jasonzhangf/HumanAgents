@@ -1,8 +1,12 @@
 use crate::KernelRuntime;
+use ha_operators::acp_op::project_runtime_event_to_acp_notification;
 use ha_operators::zterm_bridge_op::{
     load_zterm_daemon_runtime, zterm_auth_login, zterm_auth_logout, zterm_auth_status,
     zterm_consume_message, zterm_directory, zterm_health, zterm_heartbeat_app, zterm_register_app,
-    zterm_send_message, ZTermEnvelope, ZTermInboundRecord, ZTermSendResult, HUMANAGENT_APP_ID,
+    zterm_send_message, ZTermEnvelope, ZTermHttpTunnelRequest, ZTermHttpTunnelResponse,
+    ZTermInboundRecord, ZTermSendResult, ZTermSseTunnelEvent, ZTermSseTunnelSubscribe,
+    HUMANAGENT_APP_ID, ZTERM_HTTP_REQ_TOPIC, ZTERM_HTTP_RESP_TOPIC, ZTERM_SSE_EVENT_TOPIC,
+    ZTERM_SSE_SUB_TOPIC,
 };
 use ha_types::{ConsoleAgentRole, KernelError};
 use serde_json::{json, Value};
@@ -401,8 +405,270 @@ impl KernelRuntime {
                     &[],
                 );
             }
+            ZTERM_HTTP_REQ_TOPIC => {
+                if let Ok(req) = serde_json::from_value::<ZTermHttpTunnelRequest>(body.clone()) {
+                    let rt_clone = Arc::clone(self);
+                    let reply_dev = sender_dev.clone();
+                    tokio::spawn(async move {
+                        let resp = rt_clone.execute_local_http_tunnel_request(&req).await;
+                        let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
+                        let _ = rt_clone
+                            .send_remote_envelope(
+                                &reply_dev,
+                                ZTERM_HTTP_RESP_TOPIC,
+                                payload,
+                                "best_effort",
+                            )
+                            .await;
+                    });
+                }
+            }
+            ZTERM_HTTP_RESP_TOPIC => {
+                if let Ok(resp) = serde_json::from_value::<ZTermHttpTunnelResponse>(body.clone()) {
+                    let tx = self
+                        .pending_http_tunnels
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&resp.request_id);
+                    if let Some(tx) = tx {
+                        let _ = tx.send(resp);
+                    }
+                }
+            }
+            ZTERM_SSE_SUB_TOPIC => {
+                if let Ok(sub) = serde_json::from_value::<ZTermSseTunnelSubscribe>(body.clone()) {
+                    self.handle_zterm_sse_subscribe(&sender_dev, sub);
+                }
+            }
+            ZTERM_SSE_EVENT_TOPIC => {
+                if let Ok(ev) = serde_json::from_value::<ZTermSseTunnelEvent>(body.clone()) {
+                    let _ = self.sse_tunnel_tx.send(ev);
+                }
+            }
             _ => {}
         }
         let _ = zterm_consume_message(&self.client, zt, &rec.message_id).await;
+    }
+
+    /// Executes an inbound ZTerm-tunneled HTTP request against this Daemon's own local HTTP server.
+    pub async fn execute_local_http_tunnel_request(
+        &self,
+        req: &ZTermHttpTunnelRequest,
+    ) -> ZTermHttpTunnelResponse {
+        let clean_path = req.path.trim_start_matches('/');
+        let query = req
+            .query
+            .as_deref()
+            .filter(|q| !q.is_empty())
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        let url = format!("http://127.0.0.1:{}/{clean_path}{query}", self.config.port);
+        let method = match reqwest::Method::from_bytes(req.method.as_bytes()) {
+            Ok(m) => m,
+            Err(_) => {
+                return ZTermHttpTunnelResponse {
+                    request_id: req.request_id.clone(),
+                    status: 405,
+                    content_type: "application/json; charset=utf-8".into(),
+                    body_utf8: Some(json!({ "ok": false, "error": "unsupported method" }).to_string()),
+                    error: Some("unsupported_method".into()),
+                };
+            }
+        };
+        let mut builder = self
+            .client
+            .request(method, &url)
+            .timeout(std::time::Duration::from_secs(25))
+            .header("x-ha-proxy-hop", "1");
+        for (k, v) in &req.headers {
+            let lower = k.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "content-type" | "accept" | "authorization" | "x-ha-node-id" | "x-ha-principal"
+            ) {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+        }
+        if let Some(ref body) = req.body_utf8 {
+            if !body.is_empty() {
+                builder = builder.body(body.clone());
+            }
+        }
+        match builder.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("application/json; charset=utf-8")
+                    .to_string();
+                match resp.text().await {
+                    Ok(text) => ZTermHttpTunnelResponse {
+                        request_id: req.request_id.clone(),
+                        status,
+                        content_type,
+                        body_utf8: Some(text),
+                        error: None,
+                    },
+                    Err(e) => ZTermHttpTunnelResponse {
+                        request_id: req.request_id.clone(),
+                        status: 502,
+                        content_type: "application/json; charset=utf-8".into(),
+                        body_utf8: Some(json!({ "ok": false, "error": e.to_string() }).to_string()),
+                        error: Some(e.to_string()),
+                    },
+                }
+            }
+            Err(e) => ZTermHttpTunnelResponse {
+                request_id: req.request_id.clone(),
+                status: 502,
+                content_type: "application/json; charset=utf-8".into(),
+                body_utf8: Some(json!({ "ok": false, "error": e.to_string() }).to_string()),
+                error: Some(e.to_string()),
+            },
+        }
+    }
+
+    /// Sends an HTTP request to a remote peer Daemon transparently through the ZTerm envelope tunnel.
+    pub async fn proxy_http_via_zterm(
+        &self,
+        target_device_id: &str,
+        req: ZTermHttpTunnelRequest,
+    ) -> Result<ZTermHttpTunnelResponse, String> {
+        let req_id = req.request_id.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            self.pending_http_tunnels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(req_id.clone(), tx);
+        }
+        let payload = serde_json::to_value(&req).unwrap_or_else(|_| json!({}));
+        if let Err(err) = self
+            .send_remote_envelope(target_device_id, ZTERM_HTTP_REQ_TOPIC, payload, "best_effort")
+            .await
+        {
+            self.pending_http_tunnels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&req_id);
+            return Err(format!("zterm tunnel send failed: {err}"));
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+            Ok(Ok(resp)) => Ok(resp),
+            Ok(Err(_)) => Err("zterm tunnel response channel closed".into()),
+            Err(_) => {
+                self.pending_http_tunnels
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&req_id);
+                Err("zterm tunnel request timed out (30s)".into())
+            }
+        }
+    }
+
+    fn handle_zterm_sse_subscribe(self: &Arc<Self>, requester_device_id: &str, sub: ZTermSseTunnelSubscribe) {
+        let stream_id = sub.stream_id.clone();
+        {
+            let mut relays = self
+                .active_sse_relays
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(old) = relays.remove(&stream_id) {
+                old.abort();
+            }
+            if !sub.active {
+                return;
+            }
+        }
+        let rt_clone = Arc::clone(self);
+        let target_dev = requester_device_id.to_string();
+        let is_acp = sub.path.contains("acp/events");
+        let session_filter = sub.session_id.clone();
+        let sid_key = stream_id.clone();
+        let handle = tokio::spawn(async move {
+            let mut rx = rt_clone.subscribe_events();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1800);
+            let mut consecutive_errs = 0u8;
+            loop {
+                let recv = tokio::time::timeout_at(deadline, rx.recv()).await;
+                let Ok(Ok(ev_val)) = recv else {
+                    break;
+                };
+                let (event_name, data_str) = if is_acp {
+                    let Some(notif) = project_runtime_event_to_acp_notification(&ev_val, session_filter.as_deref()) else {
+                        continue;
+                    };
+                    ("acp".to_string(), notif.to_string())
+                } else {
+                    ("update".to_string(), ev_val.to_string())
+                };
+                let msg = ZTermSseTunnelEvent {
+                    stream_id: stream_id.clone(),
+                    event: event_name,
+                    data: data_str,
+                };
+                let payload = serde_json::to_value(&msg).unwrap_or_else(|_| json!({}));
+                if rt_clone
+                    .send_remote_envelope(&target_dev, ZTERM_SSE_EVENT_TOPIC, payload, "best_effort")
+                    .await
+                    .is_ok()
+                {
+                    consecutive_errs = 0;
+                } else {
+                    consecutive_errs = consecutive_errs.saturating_add(1);
+                    if consecutive_errs >= 3 {
+                        break;
+                    }
+                }
+            }
+            rt_clone
+                .active_sse_relays
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&stream_id);
+        });
+        self.active_sse_relays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sid_key, handle);
+    }
+
+    pub fn subscribe_zterm_sse_tunnel(&self) -> tokio::sync::broadcast::Receiver<ZTermSseTunnelEvent> {
+        self.sse_tunnel_tx.subscribe()
+    }
+
+    pub async fn start_zterm_sse_tunnel(
+        &self,
+        target_device_id: &str,
+        stream_id: &str,
+        path: &str,
+        session_id: Option<String>,
+    ) -> Result<(), String> {
+        let sub = ZTermSseTunnelSubscribe {
+            stream_id: stream_id.to_string(),
+            path: path.to_string(),
+            session_id,
+            active: true,
+        };
+        let payload = serde_json::to_value(&sub).unwrap_or_else(|_| json!({}));
+        self.send_remote_envelope(target_device_id, ZTERM_SSE_SUB_TOPIC, payload, "best_effort")
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn stop_zterm_sse_tunnel(&self, target_device_id: &str, stream_id: &str) {
+        let sub = ZTermSseTunnelSubscribe {
+            stream_id: stream_id.to_string(),
+            path: String::new(),
+            session_id: None,
+            active: false,
+        };
+        let payload = serde_json::to_value(&sub).unwrap_or_else(|_| json!({}));
+        let _ = self
+            .send_remote_envelope(target_device_id, ZTERM_SSE_SUB_TOPIC, payload, "best_effort")
+            .await;
     }
 }

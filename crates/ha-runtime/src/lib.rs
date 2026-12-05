@@ -213,6 +213,11 @@ pub struct KernelRuntime {
     pub(crate) client: Client,
     pub(crate) state: RwLock<RuntimeState>,
     event_tx: broadcast::Sender<Value>,
+    pub(crate) pending_http_tunnels: std::sync::Mutex<
+        HashMap<String, tokio::sync::oneshot::Sender<ha_operators::zterm_bridge_op::ZTermHttpTunnelResponse>>,
+    >,
+    pub(crate) sse_tunnel_tx: broadcast::Sender<ha_operators::zterm_bridge_op::ZTermSseTunnelEvent>,
+    pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     started_at: Instant,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
 }
@@ -221,6 +226,7 @@ impl KernelRuntime {
     pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
         let store = JsonlStore::new(&config.data_root);
         let (event_tx, _) = broadcast::channel(512);
+        let (sse_tunnel_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
         let (saved_sandbox, saved_overrides) = load_runtime_settings(&config.data_root);
         let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
@@ -260,6 +266,9 @@ impl KernelRuntime {
                 startup_inference_gate: StartupInferenceGateState::default(),
             }),
             event_tx,
+            pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
+            sse_tunnel_tx,
+            active_sse_relays: std::sync::Mutex::new(HashMap::new()),
             started_at: Instant::now(),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
         });
