@@ -289,26 +289,42 @@ impl KernelRuntime {
                 });
             }
 
+            let mut used_failover = false;
             let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
                 Ok(ep_meta) => Some(ep_meta),
                 Err(err_msg) => {
-                    let mut fm = BTreeMap::new();
-                    fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
-                    fm.insert("error".into(), Value::String(err_msg.clone()));
-                    fm.insert("message".into(), Value::String(err_msg.clone()));
-                    let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
-                    let fail_summary = format!("任务「{}」因 Provider 解析失败而终止：{err_msg}", snap.title);
-                    self.ensure_terminal_checkpoint_and_summary(
-                        task_id,
-                        "failed",
-                        Some(&fail_summary),
-                        "Provider 解析失败收口",
-                        &[],
-                    );
-                    None
+                    if let Ok(Some(fb_meta)) = self
+                        .resolve_fallback_endpoint_with_meta_for_task(&snap, "")
+                        .await
+                    {
+                        used_failover = true;
+                        let mut fm = BTreeMap::new();
+                        fm.insert("reason".into(), Value::String(err_msg));
+                        fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                        fm.insert("fallbackModel".into(), Value::String(fb_meta.0.model.clone()));
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                        Some(fb_meta)
+                    } else {
+                        let mut fm = BTreeMap::new();
+                        fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
+                        fm.insert("error".into(), Value::String(err_msg.clone()));
+                        fm.insert("message".into(), Value::String(err_msg.clone()));
+                        let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
+                        let fail_summary = format!("任务「{}」因 Provider 解析失败而终止：{err_msg}", snap.title);
+                        self.ensure_terminal_checkpoint_and_summary(
+                            task_id,
+                            "failed",
+                            Some(&fail_summary),
+                            "Provider 解析失败收口",
+                            &[],
+                        );
+                        None
+                    }
                 }
             };
-            let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
+            let Some((mut endpoint, mut resolved_provider_id, mut resolved_key_id)) = endpoint_opt else {
                 // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                     self.write_state().tasks.insert(task_id.to_string(), rebuilt);
@@ -1134,6 +1150,30 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
+                        if !used_failover {
+                            if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                                .resolve_fallback_endpoint_with_meta_for_task(
+                                    &snap,
+                                    &resolved_provider_id,
+                                )
+                                .await
+                            {
+                                used_failover = true;
+                                let mut fm = BTreeMap::new();
+                                fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                fm.insert("error".into(), Value::String(err.message.clone()));
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                endpoint = fb_ep;
+                                resolved_provider_id = fb_pid;
+                                resolved_key_id = fb_key;
+                                continue;
+                            }
+                        }
                         let provider_label = snap
                             .provider_id
                             .as_deref()

@@ -56,13 +56,20 @@ pub fn canonical_provider_id(raw: &str) -> &str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentDefaultConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+    /// Failover strategy: "on_failure" (default when fallback_provider is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_strategy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,12 +483,24 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     );
                 }
             } else if let Some(s_role) = sec_name.strip_prefix("subagents.").map(str::trim) {
-                if matches!(s_role, "planner" | "reviewer" | "worker") {
+                if matches!(
+                    s_role,
+                    "planner" | "reviewer" | "worker" | "ceo" | "explicit" | "implicit" | "memory"
+                ) {
                     subagent_defaults.insert(
                         s_role.to_string(),
                         SubagentDefaultConfig {
                             provider: get_str(sec, "provider").map(ToString::to_string),
                             model: get_str(sec, "model").map(ToString::to_string),
+                            fallback_provider: get_str(sec, "fallbackProvider")
+                                .or_else(|| get_str(sec, "fallback_provider"))
+                                .map(ToString::to_string),
+                            fallback_model: get_str(sec, "fallbackModel")
+                                .or_else(|| get_str(sec, "fallback_model"))
+                                .map(ToString::to_string),
+                            failover_strategy: get_str(sec, "failoverStrategy")
+                                .or_else(|| get_str(sec, "failover_strategy"))
+                                .map(ToString::to_string),
                         },
                     );
                 }
@@ -868,7 +887,7 @@ pub fn update_provider_defaults_in_config_toml(
         }
     }
 
-    for role in ["worker", "planner", "reviewer"] {
+    for role in ["worker", "planner", "reviewer", "ceo", "explicit", "implicit", "memory"] {
         let sec_key = format!("subagents.{role}");
         if let Some(cfg) = subagent_defaults.get(role) {
             let mut map = serde_json::Map::new();
@@ -877,6 +896,15 @@ pub fn update_provider_defaults_in_config_toml(
             }
             if let Some(ref m) = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 map.insert("model".into(), Value::String((*m).to_string()));
+            }
+            if let Some(ref fp) = cfg.fallback_provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("fallbackProvider".into(), Value::String((*fp).to_string()));
+            }
+            if let Some(ref fm) = cfg.fallback_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("fallbackModel".into(), Value::String((*fm).to_string()));
+            }
+            if let Some(ref fs) = cfg.failover_strategy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("failoverStrategy".into(), Value::String((*fs).to_string()));
             }
             if map.is_empty() {
                 root.remove(&sec_key);
@@ -1052,6 +1080,9 @@ model = "claude-sonnet-4-6"
             SubagentDefaultConfig {
                 provider: Some("codex-oauth-main".into()),
                 model: Some("gpt-5.4-mini".into()),
+                fallback_provider: Some("rcc-responses".into()),
+                fallback_model: Some("deepseek-v4.1-flash".into()),
+                failover_strategy: Some("on_failure".into()),
             },
         );
         update_provider_defaults_in_config_toml(&dir, Some("codex-oauth-main"), Some("gpt-5.4"), &subs).unwrap();

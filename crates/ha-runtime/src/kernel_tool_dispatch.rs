@@ -366,8 +366,36 @@ impl KernelRuntime {
                         )));
                     }
                 }
-                let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
+                let mut parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
                     .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
+                // Framework-Forced Role Classification: never rely on prompt compliance alone.
+                // When Implicit Orchestrator spawns a read-only planning or review/audit child,
+                // force `Planner` or `Reviewer` so it deterministically routes to configured role providers.
+                if caller_role == ha_types::ConsoleAgentRole::Implicit && write_scope.is_empty() {
+                    let probe_text = format!("{} {}", title, directive).to_lowercase();
+                    let is_plan_intent = probe_text.contains("修复计划")
+                        || probe_text.contains("方案规划")
+                        || probe_text.contains("实施计划")
+                        || probe_text.contains("调查报告")
+                        || probe_text.contains("planner");
+                    let is_review_intent = probe_text.contains("独立复核")
+                        || probe_text.contains("只读复核")
+                        || probe_text.contains("独立审查")
+                        || probe_text.contains("independent review")
+                        || probe_text.contains("code review")
+                        || probe_text.contains("reviewer")
+                        || probe_text.contains("只读审计")
+                        || probe_text.contains("只读清点");
+                    if parsed_subagent_role != Some(ha_types::SubagentRole::Planner)
+                        && parsed_subagent_role != Some(ha_types::SubagentRole::Reviewer)
+                    {
+                        if is_review_intent {
+                            parsed_subagent_role = Some(ha_types::SubagentRole::Reviewer);
+                        } else if is_plan_intent {
+                            parsed_subagent_role = Some(ha_types::SubagentRole::Planner);
+                        }
+                    }
+                }
                 // Single-Dispatch Forward-Completion Guard: never dispatch a duplicate live copy
                 // of the same logical task (same normalized title in the same project scope).
                 let norm_title = title.trim().to_lowercase();
@@ -407,13 +435,74 @@ impl KernelRuntime {
                 let assignee_str = to_agent
                     .as_deref()
                     .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-                let effective_directive = if matches!(
+                let mut effective_directive = if matches!(
                     caller_role,
                     ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                 ) {
                     augment_directive_with_project_rules(&directive, target_cwd.as_deref())
                 } else {
                     directive
+                };
+                // Planner -> Worker Contract Injection: if a completed Planner investigation/plan
+                // exists under the same parent, automatically attach it to every Worker's directive.
+                if parsed_subagent_role == Some(ha_types::SubagentRole::Worker) {
+                    let planner_contract = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks
+                            .values()
+                            .filter(|t| {
+                                !t.archived
+                                    && t.parent_task_id.as_deref() == Some(task_id)
+                                    && t.subagent_role == Some(ha_types::SubagentRole::Planner)
+                                    && matches!(
+                                        t.status,
+                                        ha_types::TaskStatus::Succeeded
+                                            | ha_types::TaskStatus::ReadyForReview
+                                    )
+                            })
+                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                            .and_then(|t| {
+                                t.checkpoint
+                                    .as_ref()
+                                    .map(|c| c.summary.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| (t.task_id.clone(), t.title.clone(), s))
+                            })
+                    };
+                    if let Some((pid_task, ptitle, psummary)) = planner_contract {
+                        if !effective_directive.contains("[Planner 调查报告与执行合同]") {
+                            effective_directive = format!(
+                                "[Planner 调查报告与执行合同 · {pid_task} ({ptitle})]\n{psummary}\n\n---\n{effective_directive}"
+                            );
+                        }
+                    }
+                }
+                // Framework-Forced Provider Binding: when a subagent role has a configured provider
+                // in `subagent_defaults`, ignore ad-hoc model-supplied `providerId` so routing is
+                // 100% governed by framework config.
+                let role_has_configured_provider = parsed_subagent_role.map(|r| {
+                    let rk = match r {
+                        ha_types::SubagentRole::Planner => "planner",
+                        ha_types::SubagentRole::Reviewer => "reviewer",
+                        ha_types::SubagentRole::Worker => "worker",
+                    };
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.subagent_defaults
+                        .get(rk)
+                        .and_then(|c| c.provider.as_deref())
+                        .map(str::trim)
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false)
+                }).unwrap_or(false);
+                let effective_provider_id = if role_has_configured_provider {
+                    None
+                } else {
+                    call.arguments
+                        .get("providerId")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
                 };
                 let minted_ticket_id = self
                     .mint_dispatch_ticket(
@@ -440,13 +529,7 @@ impl KernelRuntime {
                         agent_key: to_agent,
                         workspace_cwd: target_cwd,
                         subagent_role: parsed_subagent_role,
-                        provider_id: call
-                            .arguments
-                            .get("providerId")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string),
+                        provider_id: effective_provider_id,
                         depends_on,
                         write_scope,
                         ..Default::default()
@@ -1354,6 +1437,46 @@ impl KernelRuntime {
                     .get("shouldRollback")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                // Mandatory Reviewer Delivery Contract Gate: if an Implicit Orchestrator dispatched
+                // code-writing `worker` subagents (`!write_scope.is_empty()`), it MUST complete at
+                // least one independent `reviewer` subagent before calling `turn.end(succeeded)`.
+                if !should_rollback
+                    && outcome == "succeeded"
+                    && ha_types::ConsoleAgentRole::from_agent_key(holder)
+                        == ha_types::ConsoleAgentRole::Implicit
+                {
+                    let (has_write_worker, has_completed_reviewer) = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let mut write_w = false;
+                        let mut done_rev = false;
+                        for child in st.tasks.values() {
+                            if child.archived || child.parent_task_id.as_deref() != Some(task_id) {
+                                continue;
+                            }
+                            if child.subagent_role == Some(ha_types::SubagentRole::Worker)
+                                && !child.write_scope.is_empty()
+                            {
+                                write_w = true;
+                            }
+                            if child.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                                && matches!(
+                                    child.status,
+                                    ha_types::TaskStatus::Succeeded
+                                        | ha_types::TaskStatus::ReadyForReview
+                                )
+                            {
+                                done_rev = true;
+                            }
+                        }
+                        (write_w, done_rev)
+                    };
+                    if has_write_worker && !has_completed_reviewer {
+                        return Some(err(
+                            "交付合同门禁拒绝结束：本任务已派发写域 worker 修改代码，但尚未完成独立 reviewer 审查。请先调用 task.create(subagentRole=\"reviewer\", writeScope=[], ...) 完成独立审查并收到回执后，再调用 turn.end(outcome=\"succeeded\", summary=\"...\") 交付。"
+                                .to_string(),
+                        ));
+                    }
+                }
                 // Execution Authority Conservation Law: before a task is closed, execution authority
                 // must ALWAYS have a live receiver (another agent via handoff/child task/ticket,
                 // an agent creator_id on return, or the human user via ask.user/permission.request).
