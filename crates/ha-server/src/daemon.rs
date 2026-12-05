@@ -206,6 +206,7 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
         std::fs::rename(&tmp_bin, &dest_bin)
             .map_err(|e| format!("failed to place bundled binary: {e}"))?;
     }
+    let req = format!("designated => identifier \"{LAUNCHD_LABEL}\"");
     let _ = Command::new("codesign")
         .args([
             "--force",
@@ -213,6 +214,8 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
             "-",
             "--identifier",
             LAUNCHD_LABEL,
+            "-r",
+            &req,
             &app_dir.display().to_string(),
         ])
         .output();
