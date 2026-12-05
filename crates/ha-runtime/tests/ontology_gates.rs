@@ -3958,3 +3958,61 @@ exit 1
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-ceo-summary-return-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // Simulate an implicit task whose creator_id == holder (unregistered orphan implicit agent)
+    let orphan_implicit = "proj-orphan:implicit";
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "D2: Gemini SSE 帧投影最终复核".into(),
+                directive: "Run final check".into(),
+                project_id: Some("proj-orphan".into()),
+                creator_id: Some(orphan_implicit.into()),
+                initial_owner: Some(orphan_implicit.into()),
+                agent_key: Some(orphan_implicit.into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let returned_to = rt
+        .return_ownership_to_creator(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            orphan_implicit,
+            "succeeded",
+            "PR #721 test job 已通过并具备合并条件。",
+        )
+        .expect("must fall back to registered CEO rather than dropping into black hole");
+    assert_eq!(returned_to, ha_types::DEFAULT_CEO_AGENT_KEY);
+
+    let ceo_chat = rt.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        ceo_chat.iter().any(|m| {
+            m.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && m.data
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.contains("PR #721 test job 已通过并具备合并条件"))
+                    .unwrap_or(false)
+        }),
+        "final summary must be presented in CEO chat when last runtime finishes"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2509,7 +2509,67 @@ impl KernelRuntime {
         })
     }
 
-    pub(crate) fn return_ownership_to_creator(
+    /// Resolve the registered upward receiver for a completed non-explicit task so summaries
+    /// NEVER fall into a black hole when `creator_id == holder` or `creator_id` is an unregistered
+    /// orphan agent key. Falls back to the project's registered Explicit agent or `gp-mvp:ceo`.
+    fn resolve_registered_return_target(&self, snap: &TaskSnapshot, holder: &str) -> String {
+        let registered_agents: HashSet<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .flat_map(|p| p.agents.iter().map(|a| a.key.clone()))
+                .collect()
+        };
+        let is_valid_receiver = |cand: &str| -> bool {
+            let c = cand.trim();
+            !c.is_empty() && c != "user" && c != holder && registered_agents.contains(c)
+        };
+
+        // 1. Live parent task's agent_key
+        if let Some(pid) = snap.parent_task_id.as_deref() {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(parent) = st.tasks.get(pid) {
+                if let Some(ak) = parent.agent_key.as_deref() {
+                    if is_valid_receiver(ak) {
+                        return ak.to_string();
+                    }
+                }
+            }
+        }
+        // 2. Canonical Ticket issuer (`from_agent_key`)
+        if let Some(tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let tickets = self.list_structured_tickets(None);
+            if let Some(rec) = tickets.iter().find(|t| t.ticket_id == tkt_id) {
+                if is_valid_receiver(&rec.from_agent_key) {
+                    return rec.from_agent_key.clone();
+                }
+            }
+        }
+        // 3. Explicit creator_id if registered and distinct from holder
+        if let Some(creator) = snap.creator_id.as_deref() {
+            if is_valid_receiver(creator) {
+                return creator.to_string();
+            }
+        }
+        // 4. Root origin initiator (if registered and distinct from holder)
+        let origin = self.resolve_origin_initiator(snap);
+        if is_valid_receiver(&origin) {
+            return origin;
+        }
+        // 5. Same project's registered Explicit agent
+        if let Some(proj_id) = snap.project_id.as_deref() {
+            let exp = ha_types::default_explicit_agent_for_project(proj_id);
+            if is_valid_receiver(&exp) {
+                return exp;
+            }
+        }
+        // 6. Guaranteed top-level fallback: Global CEO (`gp-mvp:ceo`)
+        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+    }
+
+    pub fn return_ownership_to_creator(
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -2517,8 +2577,21 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> Option<String> {
-        let creator = snap.creator_id.as_deref()?;
-        if creator.trim().is_empty() || creator == holder {
+        let holder_role = ConsoleAgentRole::from_agent_key(holder);
+        let is_non_explicit = matches!(
+            holder_role,
+            ConsoleAgentRole::Implicit | ConsoleAgentRole::Memory
+        );
+        let target = if is_non_explicit {
+            self.resolve_registered_return_target(snap, holder)
+        } else {
+            let creator = snap.creator_id.as_deref()?;
+            if creator.trim().is_empty() || creator == holder || creator == "user" {
+                return None;
+            }
+            creator.to_string()
+        };
+        if target.trim().is_empty() || target == holder {
             return None;
         }
         let target_stage = match outcome {
@@ -2535,11 +2608,11 @@ impl KernelRuntime {
             .rebuild_task_snapshot(task_id)
             .map(|s| s.owner_epoch)
             .unwrap_or(snap.owner_epoch);
-        if let Ok(handed) = task_handoff_op(
+        let handed_ok = if let Ok(handed) = task_handoff_op(
             &self.store,
             task_id,
             holder,
-            creator,
+            &target,
             cur_epoch,
             target_stage,
             Some(reason),
@@ -2550,9 +2623,61 @@ impl KernelRuntime {
                 .unwrap_or_else(|e| e.into_inner())
                 .tasks
                 .insert(task_id.to_string(), handed);
-            return Some(creator.to_string());
+            true
+        } else {
+            false
+        };
+
+        // Guaranteed Final Summary Presentation Law:
+        // When a non-explicit runtime (`:implicit`) finishes and there is NO open parent task
+        // left to wake up and synthesize, deliver a clear final summary directly to the receiving
+        // user-facing Explicit/CEO agent's chat so the user NEVER faces a silent idle screen.
+        let clean_summary = summary_note.trim();
+        if is_non_explicit && !clean_summary.is_empty() && holder_role != ConsoleAgentRole::Memory {
+            let has_open_parent_to_wake = snap
+                .parent_task_id
+                .as_deref()
+                .and_then(|pid| self.get_task(pid))
+                .map(|p| {
+                    !p.snapshot.archived
+                        && p.snapshot.stage != Some(TaskStage::Closed)
+                        && !p.snapshot.status.is_terminal()
+                })
+                .unwrap_or(false);
+            let target_role = ConsoleAgentRole::from_agent_key(&target);
+            if !has_open_parent_to_wake
+                && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+            {
+                let outcome_label = match outcome {
+                    "failed" => "执行失败",
+                    "stopped" => "已停止",
+                    _ => "已完成",
+                };
+                let tkt_prefix = snap
+                    .ticket_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|t| format!("[{t}] "))
+                    .unwrap_or_default();
+                let delivered_text = format!(
+                    "**[交付汇总 · {}{}（{}）]**\n{}",
+                    tkt_prefix, snap.title, outcome_label, clean_summary
+                );
+                self.append_chat(
+                    "assistant",
+                    &delivered_text,
+                    Some(&target),
+                    Some(task_id),
+                    &[],
+                );
+            }
         }
-        None
+
+        if handed_ok {
+            Some(target)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
