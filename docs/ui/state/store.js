@@ -30,6 +30,7 @@ export const state = {
   memoryApprovalProjId: null,
   archiveSearchQuery: '',
   customAskOpenTaskIds: new Set(),
+  clusterStatus: null,
 };
 
 export function findCurrentSelection() {

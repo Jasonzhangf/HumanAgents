@@ -1,10 +1,13 @@
 use crate::workspace::write_file_atomic;
 use crate::KernelRuntime;
 use ha_operators::cluster_op::{
-    apply_cluster_envelope, evaluate_lease_timeout, promote_to_active_ceo, refresh_peer_liveness,
-    ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, ClusterState, EnvelopeApplyOutcome,
-    LeaseCheckOutcome, RemoteProjectSummary, CLUSTER_PROTOCOL_VERSION, DEFAULT_CEO_LEASE_TTL_MS,
-    DEFAULT_HEARTBEAT_INTERVAL_MS,
+    apply_cluster_envelope, apply_ticket_report, drain_outbox_for_peer, enqueue_outbox_item,
+    evaluate_lease_timeout, promote_to_active_ceo, record_incoming_ticket_dispatch,
+    refresh_peer_liveness, ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, ClusterState,
+    ClusterTicketDispatch, ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
+    EnvelopeApplyOutcome, LeaseCheckOutcome, PendingClusterOutboxItem, RemoteProjectSummary,
+    CLUSTER_PROTOCOL_VERSION, CLUSTER_TICKET_DISPATCH_PROTOCOL, CLUSTER_TICKET_REPORT_PROTOCOL,
+    DEFAULT_CEO_LEASE_TTL_MS, DEFAULT_HEARTBEAT_INTERVAL_MS,
 };
 use ha_types::{KernelError, TaskStatus};
 use serde_json::{json, Value};
@@ -64,6 +67,8 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
                 last_ceo_heartbeat_ms: now,
                 sync_version: 1,
                 peers: BTreeMap::new(),
+                remote_tickets: BTreeMap::new(),
+                pending_outbox: Vec::new(),
             };
         }
     }
@@ -76,6 +81,8 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
         last_ceo_heartbeat_ms: now,
         sync_version: 1,
         peers: BTreeMap::new(),
+        remote_tickets: BTreeMap::new(),
+        pending_outbox: Vec::new(),
     }
 }
 
@@ -235,8 +242,10 @@ impl KernelRuntime {
 
     /// Receives an incoming `ha.infra.sync.v1` cluster envelope (from ZTerm relay or HTTP API),
     /// enforces `leaseEpoch` fencing, updates peer project/task state, and demotes on higher epoch.
-    pub fn receive_cluster_envelope(&self, env: ClusterEnvelope) -> Result<Value, KernelError> {
+    /// Also triggers automatic outbox reconciliation if queued messages exist for this reconnected peer.
+    pub fn receive_cluster_envelope(self: &Arc<Self>, env: ClusterEnvelope) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
+        let peer_id = env.from_node_id.clone();
         let outcome = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             apply_cluster_envelope(&mut st.cluster, &env, now)
@@ -254,6 +263,17 @@ impl KernelRuntime {
             } => {
                 self.persist_cluster_state();
                 let status = self.cluster_status();
+                let has_outbox = status
+                    .pending_outbox
+                    .iter()
+                    .any(|item| item.target_node_id == peer_id);
+                if has_outbox && tokio::runtime::Handle::try_current().is_ok() {
+                    let rt = Arc::clone(self);
+                    let pid = peer_id.clone();
+                    tokio::spawn(async move {
+                        rt.flush_cluster_outbox_for_peer(&pid).await;
+                    });
+                }
                 self.broadcast_update("cluster.updated", json!({ "cluster": status }));
                 Ok(json!({
                     "ok": true,
@@ -265,6 +285,365 @@ impl KernelRuntime {
                 }))
             }
         }
+    }
+
+    /// Dispatches a cross-machine Ticket from `ActiveCeo` to a target `LocalPresident` node.
+    /// If the target peer is offline or ZTerm delivery fails, the envelope is durably queued in
+    /// `pending_outbox` and automatically flushed upon peer reconnection.
+    pub fn dispatch_cross_machine_ticket(
+        self: &Arc<Self>,
+        target_node_id: &str,
+        project_id: &str,
+        title: &str,
+        directive: &str,
+        parent_ticket_id: Option<String>,
+        explicit_ticket_id: Option<String>,
+    ) -> Result<Value, KernelError> {
+        let now = now_epoch_ms();
+        let target = target_node_id.trim();
+        let pid = project_id.trim();
+        let clean_title = title.trim();
+        let clean_dir = directive.trim();
+        if target.is_empty() || pid.is_empty() || clean_title.is_empty() {
+            return Err(KernelError::Invalid(
+                "targetNodeId, projectId, and title are required".into(),
+            ));
+        }
+
+        let (dispatch, peer_online) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if st.cluster.role != ClusterNodeRole::ActiveCeo {
+                return Err(KernelError::Invalid(
+                    "only active_ceo can originate cross-machine ticket dispatch".into(),
+                ));
+            }
+            let ticket_id = explicit_ticket_id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    format!("tkt-ceo-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+                });
+            let project_name = st
+                .cluster
+                .peers
+                .get(target)
+                .and_then(|p| p.projects.iter().find(|pr| pr.project_id == pid))
+                .map(|pr| pr.name.clone());
+            let peer_online = st
+                .cluster
+                .peers
+                .get(target)
+                .map(|p| p.online)
+                .unwrap_or(false);
+            let msg_id = format!("ctd-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            let dispatch = ClusterTicketDispatch {
+                protocol: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
+                message_id: msg_id.clone(),
+                idempotency_key: format!("dispatch:{ticket_id}:{}", st.cluster.lease_epoch),
+                ticket_id: ticket_id.clone(),
+                parent_ticket_id: parent_ticket_id.clone(),
+                issuer_node_id: st.cluster.local_node_id.clone(),
+                target_node_id: target.to_string(),
+                project_id: pid.to_string(),
+                project_name: project_name.clone(),
+                title: clean_title.to_string(),
+                directive: if clean_dir.is_empty() {
+                    clean_title.to_string()
+                } else {
+                    clean_dir.to_string()
+                },
+                lease_epoch: st.cluster.lease_epoch,
+                sent_at_ms: now,
+            };
+            st.cluster.remote_tickets.insert(
+                ticket_id.clone(),
+                CrossMachineTicketRecord {
+                    ticket_id,
+                    parent_ticket_id,
+                    issuer_node_id: dispatch.issuer_node_id.clone(),
+                    target_node_id: dispatch.target_node_id.clone(),
+                    project_id: dispatch.project_id.clone(),
+                    project_name,
+                    title: dispatch.title.clone(),
+                    directive: dispatch.directive.clone(),
+                    status: CrossMachineTicketStatus::Dispatched,
+                    lease_epoch: dispatch.lease_epoch,
+                    local_task_id: None,
+                    summary: None,
+                    block_reason: None,
+                    updated_at_ms: now,
+                },
+            );
+            let payload = serde_json::to_value(&dispatch).unwrap_or_else(|_| json!({}));
+            if !peer_online {
+                enqueue_outbox_item(
+                    &mut st.cluster,
+                    PendingClusterOutboxItem {
+                        id: msg_id,
+                        target_node_id: target.to_string(),
+                        topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
+                        payload,
+                        created_at_ms: now,
+                    },
+                );
+            }
+            (dispatch, peer_online)
+        };
+
+        self.persist_cluster_state();
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+
+        if peer_online && tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(self);
+            let target_s = target.to_string();
+            let dispatch_c = dispatch.clone();
+            tokio::spawn(async move {
+                let payload = serde_json::to_value(&dispatch_c).unwrap_or_else(|_| json!({}));
+                if rt
+                    .send_remote_envelope(
+                        &target_s,
+                        CLUSTER_TICKET_DISPATCH_PROTOCOL,
+                        payload.clone(),
+                        "reliable",
+                    )
+                    .await
+                    .is_err()
+                {
+                    let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                    enqueue_outbox_item(
+                        &mut st.cluster,
+                        PendingClusterOutboxItem {
+                            id: dispatch_c.message_id.clone(),
+                            target_node_id: target_s,
+                            topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
+                            payload,
+                            created_at_ms: now_epoch_ms(),
+                        },
+                    );
+                    drop(st);
+                    rt.persist_cluster_state();
+                }
+            });
+        }
+
+        Ok(json!({
+            "ok": true,
+            "queuedForReconnect": !peer_online,
+            "dispatch": dispatch,
+        }))
+    }
+
+    /// Receives a cross-machine Ticket dispatch on `LocalPresident` (via ZTerm or HTTP),
+    /// enforces `lease_epoch` fencing, and idempotently registers a local structured ticket.
+    pub fn receive_cross_machine_ticket_dispatch(
+        self: &Arc<Self>,
+        dispatch: ClusterTicketDispatch,
+    ) -> Result<Value, KernelError> {
+        let now = now_epoch_ms();
+        let created_local_ticket_id = if self.project_exists(&dispatch.project_id) {
+            let remote_from = format!("remote:{}:ceo", dispatch.issuer_node_id);
+            self.create_structured_ticket(
+                &dispatch.project_id,
+                "task",
+                &dispatch.title,
+                &dispatch.directive,
+                None,
+                &remote_from,
+                dispatch.parent_ticket_id.as_deref(),
+            )
+            .ok()
+            .map(|t| t.ticket_id)
+        } else {
+            None
+        };
+
+        let newly_accepted = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            record_incoming_ticket_dispatch(
+                &mut st.cluster,
+                &dispatch,
+                created_local_ticket_id.clone(),
+                now,
+            )
+            .map_err(KernelError::Invalid)?
+        };
+        self.persist_cluster_state();
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        Ok(json!({
+            "ok": true,
+            "accepted": newly_accepted,
+            "duplicate": !newly_accepted,
+            "ticketId": dispatch.ticket_id,
+            "localTicketId": created_local_ticket_id,
+        }))
+    }
+
+    /// Sends a cross-machine Ticket return report (`completed` or `blocked`) from `LocalPresident`
+    /// back to the originating `ActiveCeo`. Queues into `pending_outbox` if offline.
+    pub fn send_cross_machine_ticket_report(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        status: &str,
+        summary: &str,
+        block_reason: Option<String>,
+    ) -> Result<Value, KernelError> {
+        let now = now_epoch_ms();
+        let (report, origin_online) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let rec = st
+                .cluster
+                .remote_tickets
+                .get(ticket_id)
+                .cloned()
+                .ok_or_else(|| KernelError::Invalid(format!("remote ticket not found: {ticket_id}")))?;
+            let msg_id = format!("ctr-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            let report = ClusterTicketReport {
+                protocol: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
+                message_id: msg_id.clone(),
+                idempotency_key: format!("report:{ticket_id}:{status}:{}", st.cluster.lease_epoch),
+                ticket_id: ticket_id.to_string(),
+                origin_node_id: rec.issuer_node_id.clone(),
+                executor_node_id: st.cluster.local_node_id.clone(),
+                project_id: rec.project_id.clone(),
+                status: status.to_string(),
+                summary: summary.to_string(),
+                block_reason: block_reason.clone(),
+                lease_epoch: st.cluster.lease_epoch,
+                sent_at_ms: now,
+            };
+            apply_ticket_report(&mut st.cluster, &report, now).map_err(KernelError::Invalid)?;
+            let origin_online = st
+                .cluster
+                .peers
+                .get(&rec.issuer_node_id)
+                .map(|p| p.online)
+                .unwrap_or(false);
+            if !origin_online {
+                let payload = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
+                enqueue_outbox_item(
+                    &mut st.cluster,
+                    PendingClusterOutboxItem {
+                        id: msg_id,
+                        target_node_id: rec.issuer_node_id.clone(),
+                        topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
+                        payload,
+                        created_at_ms: now,
+                    },
+                );
+            }
+            (report, origin_online)
+        };
+        self.persist_cluster_state();
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+
+        if origin_online && tokio::runtime::Handle::try_current().is_ok() {
+            let rt = Arc::clone(self);
+            let report_c = report.clone();
+            tokio::spawn(async move {
+                let payload = serde_json::to_value(&report_c).unwrap_or_else(|_| json!({}));
+                if rt
+                    .send_remote_envelope(
+                        &report_c.origin_node_id,
+                        CLUSTER_TICKET_REPORT_PROTOCOL,
+                        payload.clone(),
+                        "reliable",
+                    )
+                    .await
+                    .is_err()
+                {
+                    let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                    enqueue_outbox_item(
+                        &mut st.cluster,
+                        PendingClusterOutboxItem {
+                            id: report_c.message_id.clone(),
+                            target_node_id: report_c.origin_node_id.clone(),
+                            topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
+                            payload,
+                            created_at_ms: now_epoch_ms(),
+                        },
+                    );
+                    drop(st);
+                    rt.persist_cluster_state();
+                }
+            });
+        }
+
+        Ok(json!({
+            "ok": true,
+            "queuedForReconnect": !origin_online,
+            "report": report,
+        }))
+    }
+
+    /// Receives a cross-machine Ticket return report (`completed` or `blocked`) on `ActiveCeo`.
+    pub fn receive_cross_machine_ticket_report(
+        &self,
+        report: ClusterTicketReport,
+    ) -> Result<Value, KernelError> {
+        let now = now_epoch_ms();
+        let next_status = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            apply_ticket_report(&mut st.cluster, &report, now).map_err(KernelError::Invalid)?
+        };
+        self.persist_cluster_state();
+        let status_label = match next_status {
+            CrossMachineTicketStatus::Completed => "已完成",
+            CrossMachineTicketStatus::Blocked => "受阻待决策",
+            _ => "已更新",
+        };
+        let reason_line = report
+            .block_reason
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|r| format!("\n阻塞原因：{r}"))
+            .unwrap_or_default();
+        self.append_chat(
+            "system",
+            &format!(
+                "[跨机器回报 · 节点 {} · {}] {}\n{}{}",
+                report.executor_node_id,
+                status_label,
+                report.ticket_id,
+                report.summary,
+                reason_line
+            ),
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            None,
+            &[],
+        );
+        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        Ok(json!({
+            "ok": true,
+            "ticketId": report.ticket_id,
+            "status": next_status,
+        }))
+    }
+
+    /// Flushes queued `pending_outbox` items for a peer once it reconnects.
+    pub(crate) async fn flush_cluster_outbox_for_peer(&self, peer_node_id: &str) {
+        let items = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            drain_outbox_for_peer(&mut st.cluster, peer_node_id)
+        };
+        if items.is_empty() {
+            return;
+        }
+        let mut failed = Vec::new();
+        for item in items {
+            if self
+                .send_remote_envelope(&item.target_node_id, &item.topic, item.payload.clone(), "reliable")
+                .await
+                .is_err()
+            {
+                failed.push(item);
+            }
+        }
+        if !failed.is_empty() {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            for item in failed {
+                enqueue_outbox_item(&mut st.cluster, item);
+            }
+        }
+        self.persist_cluster_state();
     }
 
     pub(crate) async fn relay_cluster_envelope_to_peers(&self, env: &ClusterEnvelope) {

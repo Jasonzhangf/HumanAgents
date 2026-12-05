@@ -58,6 +58,68 @@ pub async fn post_cluster_envelope(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterTicketDispatchReq {
+    pub target_node_id: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub directive: String,
+    pub parent_ticket_id: Option<String>,
+    pub ticket_id: Option<String>,
+}
+
+pub async fn post_cluster_ticket_dispatch(
+    State(st): State<AppState>,
+    Json(req): Json<ClusterTicketDispatchReq>,
+) -> Response {
+    match st.runtime.dispatch_cross_machine_ticket(
+        &req.target_node_id,
+        &req.project_id,
+        &req.title,
+        &req.directive,
+        req.parent_ticket_id,
+        req.ticket_id,
+    ) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_ticket_receive(
+    State(st): State<AppState>,
+    Json(dispatch): Json<ha_operators::cluster_op::ClusterTicketDispatch>,
+) -> Response {
+    match st.runtime.receive_cross_machine_ticket_dispatch(dispatch) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_ticket_report(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    if body.get("outbound").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let ticket_id = body.get("ticketId").and_then(|v| v.as_str()).unwrap_or("");
+        let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
+        let summary = body.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+        let block_reason = body.get("blockReason").and_then(|v| v.as_str()).map(ToString::to_string);
+        return match st.runtime.send_cross_machine_ticket_report(ticket_id, status, summary, block_reason) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        };
+    }
+    match serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body) {
+        Ok(report) => match st.runtime.receive_cross_machine_ticket_report(report) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
     let mut v = st.runtime.runtime_status();
     if let Some(obj) = v.as_object_mut() {

@@ -653,6 +653,20 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
+    if (e.target.closest('[data-promote-cluster-ceo]')) {
+      const btn = e.target.closest('[data-promote-cluster-ceo]');
+      if (!window.confirm('确认将本机切换为全局主节点？原主节点将自动降级为本地节点。')) return;
+      btn.disabled = true;
+      try {
+        await apiClient.promoteClusterCeo();
+        await refreshAll();
+      } catch (err) {
+        window.alert(`切换主节点失败：${err?.message || err}`);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
     if (e.target.closest('[data-open-global-dashboard]')) {
       state.viewMode = 'global-dashboard';
       state.selectedTaskId = null;

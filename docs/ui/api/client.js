@@ -12,6 +12,13 @@ async function requestJson(url, options = {}) {
 
 export const apiClient = {
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
+  getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
+  promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
+  dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
   listDirs: (dirPath) => requestJson(dirPath ? `/api/fs/dirs?path=${encodeURIComponent(dirPath)}` : '/api/fs/dirs'),
   getWorkspaces: () => requestJson('/api/workspaces'),
   createWorkspace: (name, cwd, machineId = null, machineName = null) => requestJson('/api/workspaces', {

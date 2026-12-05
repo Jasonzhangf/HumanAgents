@@ -149,12 +149,15 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const ztLoggedIn = Boolean(zt?.loggedIn);
   const ztMachines = Array.isArray(zt?.machines) ? zt.machines : [];
   const ztOnlineCnt = ztMachines.filter((m) => m.online).length;
+  const clusterRoleText = state.clusterStatus?.role === 'local_president'
+    ? '本地节点'
+    : (state.clusterStatus?.role === 'active_ceo' ? '全局主节点' : '');
   const accountCard = `
     <div class="account-entry-card ${ztLoggedIn ? 'logged-in' : ''}">
       <div class="account-entry-info">
         <span class="acct-dot ${ztLoggedIn ? 'ok' : (zt?.daemonAvailable ? 'warn' : 'off')}"></span>
         <div class="account-entry-text">
-          <div class="account-entry-title">${ztLoggedIn ? esc(zt?.user?.username || '已登录账号') : '账号未登录'}</div>
+          <div class="account-entry-title">${ztLoggedIn ? esc(zt?.user?.username || '已登录账号') : '账号未登录'}${clusterRoleText ? ` · ${esc(clusterRoleText)}` : ''}</div>
           <div class="muted" style="font-size:10px;">${ztLoggedIn ? `跨机在线 ${ztOnlineCnt}/${ztMachines.length}` : (zt?.daemonAvailable ? '点击登录跨机互联' : 'Daemon 未连接')}</div>
         </div>
       </div>

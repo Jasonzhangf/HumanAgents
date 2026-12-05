@@ -5,13 +5,66 @@ import { formatTaskTrackingBadge } from '../components/status-badge.js';
 
 export async function renderGlobalDashboardView(containerEl, renderTaskCardHtml) {
   containerEl.innerHTML = '<div class="msg system">加载全局 Dashboard...</div>';
-  const [dashRes, approvalsRes] = await Promise.all([
+  const [dashRes, approvalsRes, clusterRes] = await Promise.all([
     apiClient.getTasks(),
     apiClient.getApprovals(null),
+    apiClient.getClusterStatus(),
   ]);
+  if (clusterRes) state.clusterStatus = clusterRes;
+  const cluster = clusterRes || state.clusterStatus || null;
   const allTasks = Array.isArray(dashRes.tasks) ? dashRes.tasks : state.allTasks;
   const approvals = Array.isArray(approvalsRes.approvals) ? approvalsRes.approvals : [];
   const liveTasks = allTasks.filter((t) => ['created', 'queued', 'running', 'ready_for_review'].includes(t.status));
+  const isLocalActiveCeo = cluster?.role === 'active_ceo';
+  const peerList = cluster?.peers ? Object.values(cluster.peers) : [];
+  const remoteTickets = cluster?.remoteTickets ? Object.values(cluster.remoteTickets) : [];
+  const clusterNodeCards = cluster
+    ? [
+        `<div class="overview-card">
+          <div class="board-chain-head">
+            <strong>本机节点 · ${esc(cluster.localNodeId || '本机')}</strong>
+            <span class="subtle-btn">${isLocalActiveCeo ? '全局主节点' : '本地节点'}</span>
+          </div>
+          <div class="muted" style="font-size:12px;margin:4px 0;">
+            ${isLocalActiveCeo
+              ? '当前由本机担任全局主节点，统一承接用户对话与跨机任务调度。'
+              : `当前由远端节点 ${esc(cluster.activeCeoNodeId || '未知')} 担任全局主节点，本机负责本地项目执行与状态同步。`}
+          </div>
+          ${!isLocalActiveCeo
+            ? `<div class="task-actions"><button type="button" class="send-btn" data-promote-cluster-ceo="1">切换本机为全局主节点</button></div>`
+            : ''}
+        </div>`,
+        ...peerList.map((peer) => {
+          const peerRoleLabel = peer.role === 'active_ceo' ? '全局主节点' : '本地节点';
+          const peerStateLabel = peer.online ? '在线' : '离线';
+          const peerProjects = Array.isArray(peer.projects) && peer.projects.length > 0
+            ? peer.projects.map((rp) => `<div class="muted" style="font-size:12px;margin-top:3px;">• ${esc(rp.name)}（运行中 ${rp.liveTasks || 0} · 待审 ${rp.waitingTasks || 0}）</div>`).join('')
+            : '<div class="muted" style="font-size:12px;margin-top:3px;">暂无已同步项目</div>';
+          return `<div class="overview-card">
+            <div class="board-chain-head">
+              <strong>远端节点 · ${esc(peer.nodeId)}</strong>
+              <span class="muted">${esc(peerRoleLabel)} · ${esc(peerStateLabel)}</span>
+            </div>
+            <div class="muted" style="font-size:11px;margin:4px 0;">只读状态快照 · 运行中 ${peer.liveTasks || 0} · 待审 ${peer.waitingTasks || 0} · 未关闭任务单 ${peer.openTickets || 0}</div>
+            ${peerProjects}
+          </div>`;
+        }),
+      ].join('')
+    : '<div class="msg system">暂无多机节点信息</div>';
+  const remoteTicketSection = remoteTickets.length > 0
+    ? `<div class="debug-section-title" style="margin-top:14px;">跨机器派发任务单（${remoteTickets.length}）</div>
+       <div class="history-list">${remoteTickets.map((rt) => {
+         const stText = rt.status === 'completed' ? '已完成' : (rt.status === 'blocked' ? '受阻待决策' : (rt.status === 'accepted' ? '执行中' : '已派发'));
+         const noteText = rt.blockReason || rt.summary || rt.directive || '';
+         return `<div class="overview-card">
+           <div class="board-chain-head">
+             <strong>${esc(rt.title || rt.ticketId)}</strong>
+             <span class="muted">${esc(rt.targetNodeId)} · ${esc(stText)}</span>
+           </div>
+           ${noteText ? `<div class="muted" style="font-size:12px;margin-top:4px;">${esc(noteText)}</div>` : ''}
+         </div>`;
+       }).join('')}</div>`
+    : '';
   const allProjects = [
     ...state.globalProjects.map((p) => ({ scope: 'global', wsName: 'CEO 全局', p })),
     ...state.workspaces.flatMap((w) => w.projects.map((p) => ({ scope: 'workspace', wsName: w.name, p }))),
@@ -58,7 +111,10 @@ export async function renderGlobalDashboardView(containerEl, renderTaskCardHtml)
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
-    <div class="debug-section-title">一、跨项目受阻与待审批（${approvals.length}）</div>
+    <div class="debug-section-title">零、多机节点与远端项目（只读）</div>
+    <div class="history-list">${clusterNodeCards}</div>
+    ${remoteTicketSection}
+    <div class="debug-section-title" style="margin-top:14px;">一、跨项目受阻与待审批（${approvals.length}）</div>
     <div class="history-list">${approvalCards}</div>
     <div class="debug-section-title" style="margin-top:14px;">二、跨项目在线运行任务（${liveTasks.length}）</div>
     <div class="history-list">${liveCards}</div>

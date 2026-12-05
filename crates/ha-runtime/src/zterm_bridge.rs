@@ -317,6 +317,22 @@ impl KernelRuntime {
                     let _ = self.receive_cluster_envelope(env);
                 }
             }
+            ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL => {
+                if let Ok(dispatch) = serde_json::from_value::<
+                    ha_operators::cluster_op::ClusterTicketDispatch,
+                >(body.clone())
+                {
+                    let _ = self.receive_cross_machine_ticket_dispatch(dispatch);
+                }
+            }
+            ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL => {
+                if let Ok(report) = serde_json::from_value::<
+                    ha_operators::cluster_op::ClusterTicketReport,
+                >(body.clone())
+                {
+                    let _ = self.receive_cross_machine_ticket_report(report);
+                }
+            }
             "ticket.create" => {
                 let project_id = body
                     .get("projectId")

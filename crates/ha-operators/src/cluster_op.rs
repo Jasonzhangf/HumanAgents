@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CLUSTER_PROTOCOL_VERSION: &str = "ha.infra.sync.v1";
+pub const CLUSTER_TICKET_DISPATCH_PROTOCOL: &str = "ha.ticket.dispatch.v1";
+pub const CLUSTER_TICKET_REPORT_PROTOCOL: &str = "ha.ticket.report.v1";
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 15_000;
 pub const DEFAULT_CEO_LEASE_TTL_MS: u64 = 45_000;
 
@@ -44,6 +46,88 @@ pub struct ClusterPeerState {
     pub projects: Vec<RemoteProjectSummary>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossMachineTicketStatus {
+    Dispatched,
+    Accepted,
+    Completed,
+    Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossMachineTicketRecord {
+    pub ticket_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_ticket_id: Option<String>,
+    pub issuer_node_id: String,
+    pub target_node_id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub title: String,
+    pub directive: String,
+    pub status: CrossMachineTicketStatus,
+    pub lease_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_reason: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterTicketDispatch {
+    pub protocol: String,
+    pub message_id: String,
+    pub idempotency_key: String,
+    pub ticket_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_ticket_id: Option<String>,
+    pub issuer_node_id: String,
+    pub target_node_id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub title: String,
+    pub directive: String,
+    pub lease_epoch: u64,
+    pub sent_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterTicketReport {
+    pub protocol: String,
+    pub message_id: String,
+    pub idempotency_key: String,
+    pub ticket_id: String,
+    pub origin_node_id: String,
+    pub executor_node_id: String,
+    pub project_id: String,
+    /// Strictly 2 return cases from Local President / Implicit executor: "completed" | "blocked"
+    pub status: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_reason: Option<String>,
+    pub lease_epoch: u64,
+    pub sent_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingClusterOutboxItem {
+    pub id: String,
+    pub target_node_id: String,
+    pub topic: String,
+    pub payload: serde_json::Value,
+    pub created_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClusterState {
@@ -58,6 +142,10 @@ pub struct ClusterState {
     pub sync_version: u64,
     #[serde(default)]
     pub peers: BTreeMap<String, ClusterPeerState>,
+    #[serde(default)]
+    pub remote_tickets: BTreeMap<String, CrossMachineTicketRecord>,
+    #[serde(default)]
+    pub pending_outbox: Vec<PendingClusterOutboxItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,6 +368,131 @@ pub fn refresh_peer_liveness(state: &mut ClusterState, now_ms: u64, ttl_ms: u64)
     }
 }
 
+/// Records an incoming cross-machine Ticket dispatch on a `LocalPresident` (or target node).
+/// Rejects stale `lease_epoch` from partitioned old Active CEOs, and deduplicates by `ticket_id`.
+/// Returns `Ok(true)` if newly accepted, `Ok(false)` if already recorded (idempotent).
+pub fn record_incoming_ticket_dispatch(
+    state: &mut ClusterState,
+    dispatch: &ClusterTicketDispatch,
+    local_task_id: Option<String>,
+    now_ms: u64,
+) -> Result<bool, String> {
+    if !is_valid_epoch(dispatch.lease_epoch, state.lease_epoch) {
+        return Err(format!(
+            "stale_epoch: dispatch leaseEpoch {} < local leaseEpoch {}",
+            dispatch.lease_epoch, state.lease_epoch
+        ));
+    }
+    if dispatch.lease_epoch > state.lease_epoch {
+        state.lease_epoch = dispatch.lease_epoch;
+        if dispatch.issuer_node_id != state.local_node_id {
+            state.role = ClusterNodeRole::LocalPresident;
+            state.active_ceo_node_id = Some(dispatch.issuer_node_id.clone());
+            state.last_ceo_heartbeat_ms = now_ms;
+        }
+    }
+    if state.remote_tickets.contains_key(&dispatch.ticket_id) {
+        return Ok(false);
+    }
+    state.remote_tickets.insert(
+        dispatch.ticket_id.clone(),
+        CrossMachineTicketRecord {
+            ticket_id: dispatch.ticket_id.clone(),
+            parent_ticket_id: dispatch.parent_ticket_id.clone(),
+            issuer_node_id: dispatch.issuer_node_id.clone(),
+            target_node_id: dispatch.target_node_id.clone(),
+            project_id: dispatch.project_id.clone(),
+            project_name: dispatch.project_name.clone(),
+            title: dispatch.title.clone(),
+            directive: dispatch.directive.clone(),
+            status: CrossMachineTicketStatus::Accepted,
+            lease_epoch: dispatch.lease_epoch,
+            local_task_id,
+            summary: None,
+            block_reason: None,
+            updated_at_ms: now_ms,
+        },
+    );
+    Ok(true)
+}
+
+/// Applies a cross-machine Ticket return report (`completed` or `blocked`) back on the issuer node.
+/// Strictly enforces the 2-case return contract and `lease_epoch` fencing.
+pub fn apply_ticket_report(
+    state: &mut ClusterState,
+    report: &ClusterTicketReport,
+    now_ms: u64,
+) -> Result<CrossMachineTicketStatus, String> {
+    if !is_valid_epoch(report.lease_epoch, state.lease_epoch) {
+        return Err(format!(
+            "stale_epoch: report leaseEpoch {} < local leaseEpoch {}",
+            report.lease_epoch, state.lease_epoch
+        ));
+    }
+    let next_status = match report.status.trim().to_ascii_lowercase().as_str() {
+        "completed" => CrossMachineTicketStatus::Completed,
+        "blocked" | "pending" => CrossMachineTicketStatus::Blocked,
+        other => {
+            return Err(format!(
+                "invalid_report_status: expected 'completed' or 'blocked', got '{other}'"
+            ))
+        }
+    };
+    if report.summary.trim().is_empty() {
+        return Err("invalid_report_summary: summary must be non-empty".into());
+    }
+    let rec = state
+        .remote_tickets
+        .entry(report.ticket_id.clone())
+        .or_insert_with(|| CrossMachineTicketRecord {
+            ticket_id: report.ticket_id.clone(),
+            parent_ticket_id: None,
+            issuer_node_id: report.origin_node_id.clone(),
+            target_node_id: report.executor_node_id.clone(),
+            project_id: report.project_id.clone(),
+            project_name: None,
+            title: report.ticket_id.clone(),
+            directive: String::new(),
+            status: next_status,
+            lease_epoch: report.lease_epoch,
+            local_task_id: None,
+            summary: None,
+            block_reason: None,
+            updated_at_ms: now_ms,
+        });
+    rec.status = next_status;
+    rec.summary = Some(report.summary.clone());
+    rec.block_reason = report.block_reason.clone();
+    rec.updated_at_ms = now_ms;
+    Ok(next_status)
+}
+
+/// Enqueues an outbound cluster message for durable delivery when a peer is offline or unreachable.
+pub fn enqueue_outbox_item(state: &mut ClusterState, item: PendingClusterOutboxItem) {
+    if state.pending_outbox.iter().any(|x| x.id == item.id) {
+        return;
+    }
+    state.pending_outbox.push(item);
+}
+
+/// Drains all queued outbox messages targeting `peer_node_id` once that peer reconnects.
+pub fn drain_outbox_for_peer(
+    state: &mut ClusterState,
+    peer_node_id: &str,
+) -> Vec<PendingClusterOutboxItem> {
+    let mut ready = Vec::new();
+    let mut remaining = Vec::new();
+    for item in state.pending_outbox.drain(..) {
+        if item.target_node_id == peer_node_id {
+            ready.push(item);
+        } else {
+            remaining.push(item);
+        }
+    }
+    state.pending_outbox = remaining;
+    ready
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +511,8 @@ mod tests {
             last_ceo_heartbeat_ms: 1000,
             sync_version: 1,
             peers: BTreeMap::new(),
+            remote_tickets: BTreeMap::new(),
+            pending_outbox: Vec::new(),
         }
     }
 
@@ -366,5 +581,84 @@ mod tests {
             evaluate_lease_timeout(&studio, 50_100, DEFAULT_CEO_LEASE_TTL_MS),
             LeaseCheckOutcome::ShouldElect { next_epoch: 3 }
         );
+    }
+
+    #[test]
+    fn cross_machine_ticket_dispatch_report_and_reconnect_outbox() {
+        let mut studio = mk_state("mac-studio", ClusterNodeRole::ActiveCeo, 2);
+        let mut air = mk_state("macbookair", ClusterNodeRole::LocalPresident, 2);
+
+        let dispatch = ClusterTicketDispatch {
+            protocol: CLUSTER_TICKET_DISPATCH_PROTOCOL.into(),
+            message_id: "dm-1".into(),
+            idempotency_key: "dispatch:tkt-ceo-0001:2".into(),
+            ticket_id: "tkt-ceo-0001".into(),
+            parent_ticket_id: None,
+            issuer_node_id: "mac-studio".into(),
+            target_node_id: "macbookair".into(),
+            project_id: "proj-air-1".into(),
+            project_name: Some("AirDemo".into()),
+            title: "Run local checks".into(),
+            directive: "Run cargo test on macbookair".into(),
+            lease_epoch: 2,
+            sent_at_ms: 10_000,
+        };
+
+        // Duplicate delivery is idempotent
+        assert_eq!(
+            record_incoming_ticket_dispatch(&mut air, &dispatch, Some("task-air-1".into()), 10_050),
+            Ok(true)
+        );
+        assert_eq!(
+            record_incoming_ticket_dispatch(&mut air, &dispatch, Some("task-air-1".into()), 10_060),
+            Ok(false)
+        );
+
+        // Stale epoch dispatch is rejected
+        let stale_dispatch = ClusterTicketDispatch {
+            ticket_id: "tkt-stale-1".into(),
+            lease_epoch: 1,
+            ..dispatch.clone()
+        };
+        assert!(record_incoming_ticket_dispatch(&mut air, &stale_dispatch, None, 10_070).is_err());
+
+        // Report back with blocked reason to Active CEO
+        let report = ClusterTicketReport {
+            protocol: CLUSTER_TICKET_REPORT_PROTOCOL.into(),
+            message_id: "rm-1".into(),
+            idempotency_key: "report:tkt-ceo-0001:blocked".into(),
+            ticket_id: "tkt-ceo-0001".into(),
+            origin_node_id: "mac-studio".into(),
+            executor_node_id: "macbookair".into(),
+            project_id: "proj-air-1".into(),
+            status: "blocked".into(),
+            summary: "Need API key on macbookair".into(),
+            block_reason: Some("Missing provider credential".into()),
+            lease_epoch: 2,
+            sent_at_ms: 11_000,
+        };
+        assert_eq!(
+            apply_ticket_report(&mut studio, &report, 11_050),
+            Ok(CrossMachineTicketStatus::Blocked)
+        );
+        assert_eq!(
+            studio.remote_tickets.get("tkt-ceo-0001").and_then(|r| r.block_reason.as_deref()),
+            Some("Missing provider credential")
+        );
+
+        // Outbox queueing & reconnect drain
+        enqueue_outbox_item(
+            &mut studio,
+            PendingClusterOutboxItem {
+                id: "ob-1".into(),
+                target_node_id: "macbookair".into(),
+                topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.into(),
+                payload: serde_json::json!({"ticketId": "tkt-ceo-0002"}),
+                created_at_ms: 12_000,
+            },
+        );
+        assert_eq!(drain_outbox_for_peer(&mut studio, "other-node").len(), 0);
+        assert_eq!(drain_outbox_for_peer(&mut studio, "macbookair").len(), 1);
+        assert_eq!(studio.pending_outbox.len(), 0);
     }
 }

@@ -3325,3 +3325,125 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
+    let dir_ceo = std::env::temp_dir().join(format!("ha-p3-ceo-{}", uuid::Uuid::new_v4().simple()));
+    let dir_pres = std::env::temp_dir().join(format!("ha-p3-pres-{}", uuid::Uuid::new_v4().simple()));
+    let proj_dir = dir_pres.join("air-proj");
+    let _ = std::fs::create_dir_all(&dir_ceo);
+    let _ = std::fs::create_dir_all(&proj_dir);
+
+    std::fs::write(
+        dir_ceo.join("node.json"),
+        serde_json::json!({
+            "nodeId": "mac-studio",
+            "role": "active_ceo",
+            "leaseEpoch": 2,
+            "port": 10086
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_pres.join("node.json"),
+        serde_json::json!({
+            "nodeId": "macbookair",
+            "role": "local_president",
+            "leaseEpoch": 2,
+            "port": 10086
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let rt_ceo = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_ceo.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let rt_pres = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_pres.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let ws = rt_pres.create_workspace("air-ws", proj_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+
+    // 1. Local President MUST NOT originate cross-machine Ticket dispatch
+    assert!(
+        rt_pres
+            .dispatch_cross_machine_ticket("mac-studio", &proj_id, "Illegal", "Should fail", None, None)
+            .is_err(),
+        "only active_ceo may originate cross-machine ticket dispatch"
+    );
+
+    // 2. Active CEO dispatches Ticket while peer is offline -> queued in pending_outbox
+    let res = rt_ceo
+        .dispatch_cross_machine_ticket(
+            "macbookair",
+            &proj_id,
+            "Run remote diagnostics",
+            "Verify local build on macbookair",
+            None,
+            Some("tkt-ceo-9001".into()),
+        )
+        .unwrap();
+    assert_eq!(res["queuedForReconnect"], serde_json::json!(true));
+    assert_eq!(rt_ceo.cluster_status().pending_outbox.len(), 1);
+    let dispatch: ha_operators::cluster_op::ClusterTicketDispatch =
+        serde_json::from_value(res["dispatch"].clone()).unwrap();
+
+    // 3. Local President receives dispatch -> idempotently creates local structured ticket
+    let acc1 = rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).unwrap();
+    assert_eq!(acc1["accepted"], serde_json::json!(true));
+    assert!(acc1["localTicketId"].as_str().is_some());
+    let acc2 = rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).unwrap();
+    assert_eq!(acc2["duplicate"], serde_json::json!(true));
+
+    // 4. Local President reports blocked status back -> Active CEO records Blocked & notifies CEO chat
+    let rep_res = rt_pres
+        .send_cross_machine_ticket_report(
+            "tkt-ceo-9001",
+            "blocked",
+            "Missing local SDK on macbookair",
+            Some("Need Xcode CLT installed".into()),
+        )
+        .unwrap();
+    let report: ha_operators::cluster_op::ClusterTicketReport =
+        serde_json::from_value(rep_res["report"].clone()).unwrap();
+    let applied = rt_ceo.receive_cross_machine_ticket_report(report.clone()).unwrap();
+    assert_eq!(applied["status"], serde_json::json!("blocked"));
+    let ceo_state = rt_ceo.cluster_status();
+    let rec = ceo_state.remote_tickets.get("tkt-ceo-9001").unwrap();
+    assert_eq!(rec.status, ha_operators::cluster_op::CrossMachineTicketStatus::Blocked);
+    assert_eq!(rec.block_reason.as_deref(), Some("Need Xcode CLT installed"));
+
+    let ceo_chat = rt_ceo.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        ceo_chat.iter().any(|m| {
+            m.data
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.contains("tkt-ceo-9001") && s.contains("受阻待决策"))
+                .unwrap_or(false)
+        }),
+        "Active CEO chat must receive cross-machine ticket report summary"
+    );
+
+    // 5. Stale epoch report MUST be rejected
+    let stale_rep = ha_operators::cluster_op::ClusterTicketReport {
+        lease_epoch: 1,
+        ..report
+    };
+    assert!(rt_ceo.receive_cross_machine_ticket_report(stale_rep).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir_ceo);
+    let _ = std::fs::remove_dir_all(&dir_pres);
+}
