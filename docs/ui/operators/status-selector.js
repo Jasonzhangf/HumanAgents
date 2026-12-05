@@ -147,7 +147,8 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
       if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);
       agentActiveTasks.get(agentKey).push(t);
     }
-    if (wait) {
+    const isHumanWait = wait && t?.pendingApproval?.requiresHuman !== false;
+    if (isHumanWait) {
       // Strict User-Interaction Boundary: non-explicit agents (Implicit / Memory) NEVER
       // flash or interact directly with the user. Route all waiting/approval attention to
       // the root user-facing Explicit / CEO agent (`pendingApproval.originInitiator` or project Explicit/CEO).

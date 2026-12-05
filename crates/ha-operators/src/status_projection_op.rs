@@ -129,7 +129,12 @@ pub fn project_registry_status(
             *out.project_live_counts.entry(proj_id.clone()).or_insert(0) += 1;
             *out.agent_live_counts.entry(agent_key.clone()).or_insert(0) += 1;
         }
-        if is_wait {
+        let is_human_wait = is_wait
+            && t.pending_approval
+                .as_ref()
+                .map(|a| a.requires_human)
+                .unwrap_or(true);
+        if is_human_wait {
             out.global_waiting_count += 1;
             *out.project_waiting_counts.entry(proj_id).or_insert(0) += 1;
             *out.agent_waiting_counts.entry(agent_key).or_insert(0) += 1;
