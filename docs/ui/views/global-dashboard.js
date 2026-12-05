@@ -2,9 +2,17 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { renderTaskCardHtml as defaultRenderTaskCardHtml } from '../components/task-card.js';
 
-export async function renderGlobalDashboardView(containerEl, renderTaskCardHtml) {
-  containerEl.innerHTML = '<div class="msg system">加载全局 Dashboard...</div>';
+export async function renderGlobalDashboardView(containerEl, renderTaskCardHtml = defaultRenderTaskCardHtml) {
+  const alreadyMounted = Boolean(containerEl.querySelector('.global-dashboard-root'));
+  if (!alreadyMounted) {
+    containerEl.innerHTML = '<div class="msg system">加载全局 Dashboard...</div>';
+  }
+  const prevScrollTop = alreadyMounted ? containerEl.scrollTop : 0;
+  const cardRenderer = typeof renderTaskCardHtml === 'function'
+    ? renderTaskCardHtml
+    : defaultRenderTaskCardHtml;
   const [dashRes, approvalsRes, clusterRes] = await Promise.all([
     apiClient.getTasks(),
     apiClient.getApprovals(null),
@@ -101,9 +109,10 @@ export async function renderGlobalDashboardView(containerEl, renderTaskCardHtml)
       }).join('')
     : '<div class="msg system">当前无跨项目受阻或待审批任务</div>';
   const liveCards = liveTasks.length > 0
-    ? liveTasks.map((t) => renderTaskCardHtml(t, false)).join('')
+    ? liveTasks.map((t) => cardRenderer(t, false)).join('')
     : '<div class="msg system">当前无运行中的跨项目任务</div>';
-  containerEl.innerHTML = `
+  if (state.viewMode !== 'global-dashboard') return;
+  containerEl.innerHTML = `<div class="global-dashboard-root">
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">全局 Dashboard · 跨项目运行总览</h3>
@@ -120,5 +129,8 @@ export async function renderGlobalDashboardView(containerEl, renderTaskCardHtml)
     <div class="history-list">${liveCards}</div>
     <div class="debug-section-title" style="margin-top:14px;">三、各项目状态总览（${allProjects.length}）</div>
     <div class="history-list">${projCards}</div>
-  `;
+  </div>`;
+  if (alreadyMounted) {
+    containerEl.scrollTop = prevScrollTop;
+  }
 }
