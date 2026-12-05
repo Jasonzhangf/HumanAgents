@@ -2779,7 +2779,7 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 }
 .tool-diff-line.diff-hunk {
   background: rgba(148, 163, 184, 0.08);
-  color: #93c5fd;
+  color: var(--text);
   padding-top: 2px;
   padding-bottom: 2px;
 }

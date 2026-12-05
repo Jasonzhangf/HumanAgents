@@ -4,9 +4,23 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
+    pub fn has_remaining_children(&self, task_id: &str) -> bool {
+        let st = self.read_state();
+        st.tasks
+            .values()
+            .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id))
+    }
+
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
         let (existed, abort_tx) = {
             let mut st = self.write_state();
+            let has_children = st
+                .tasks
+                .values()
+                .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id));
+            if has_children {
+                return false;
+            }
             st.queue.retain(|id| id != task_id);
             st.active.remove(task_id);
             let abort_tx = st.abort_txs.remove(task_id);
@@ -16,7 +30,9 @@ impl KernelRuntime {
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }
-        let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
+        if existed {
+            let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
+        }
         existed
     }
 
@@ -382,64 +398,94 @@ impl KernelRuntime {
 
         if max_sessions_bytes > 0 && current_bytes > max_sessions_bytes {
             let target_bytes = (max_sessions_bytes.saturating_mul(80)) / 100;
-            let mut candidates: Vec<(bool, String, String)> = {
-                let st = self.read_state();
-                st.tasks
-                    .values()
-                    .filter(|t| is_terminal_task_status(&t.status))
-                    .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
-                    .collect()
-            };
-            // Archived tasks first (`false < true`), then oldest `updated_at` first
-            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
             let summaries_path = self.evicted_summaries_path();
             if let Some(parent) = summaries_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
 
-            for (_, _, tid) in candidates {
+            // Leaf-first multi-pass eviction: never evict a parent while ANY child task still exists,
+            // preventing orphan child tasks even when a parent closed before its child finished.
+            loop {
                 if current_bytes <= target_bytes {
                     break;
                 }
-                let snap_opt = {
+                let mut candidates: Vec<(bool, String, String)> = {
                     let st = self.read_state();
-                    st.tasks.get(&tid).cloned()
+                    let parents_with_children: HashSet<&str> = st
+                        .tasks
+                        .values()
+                        .filter_map(|t| t.parent_task_id.as_deref())
+                        .collect();
+                    st.tasks
+                        .values()
+                        .filter(|t| is_terminal_task_status(&t.status))
+                        .filter(|t| !parents_with_children.contains(t.task_id.as_str()))
+                        .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
+                        .collect()
                 };
-                let Some(snap) = snap_opt else {
-                    continue;
-                };
-                if !is_terminal_task_status(&snap.status) {
-                    continue;
-                }
-                let task_bytes = dir_size_bytes(&self.store.task_dir(&tid));
-                let summary_rec = distill_evicted_task_summary(&snap, task_bytes);
-                if append_jsonl_line(&summaries_path, &summary_rec).is_err() {
-                    // Fail closed: never delete history if summary persistence fails
+                if candidates.is_empty() {
                     break;
                 }
-                if !snap.archived {
-                    let pid = snap
-                        .project_id
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-                    let summary_text = summary_rec
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&snap.title);
-                    self.record_checkpoint_to_stream_memory(
-                        pid,
-                        &tid,
-                        "auto-evict",
-                        &snap.title,
-                        summary_text,
-                    );
+                // Archived leaf tasks first (`false < true`), then oldest `updated_at` first
+                candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+                let mut evicted_in_pass = 0usize;
+                for (_, _, tid) in candidates {
+                    if current_bytes <= target_bytes {
+                        break;
+                    }
+                    let snap_opt = {
+                        let st = self.read_state();
+                        let still_has_child = st
+                            .tasks
+                            .values()
+                            .any(|t| t.task_id != tid && t.parent_task_id.as_deref() == Some(tid.as_str()));
+                        if still_has_child {
+                            None
+                        } else {
+                            st.tasks.get(&tid).cloned()
+                        }
+                    };
+                    let Some(snap) = snap_opt else {
+                        continue;
+                    };
+                    if !is_terminal_task_status(&snap.status) {
+                        continue;
+                    }
+                    let task_bytes = dir_size_bytes(&self.store.task_dir(&tid));
+                    let summary_rec = distill_evicted_task_summary(&snap, task_bytes);
+                    if append_jsonl_line(&summaries_path, &summary_rec).is_err() {
+                        // Fail closed: never delete history if summary persistence fails
+                        evicted_in_pass = 0;
+                        break;
+                    }
+                    if !snap.archived {
+                        let pid = snap
+                            .project_id
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                        let summary_text = summary_rec
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&snap.title);
+                        self.record_checkpoint_to_stream_memory(
+                            pid,
+                            &tid,
+                            "auto-evict",
+                            &snap.title,
+                            summary_text,
+                        );
+                    }
+                    if self.remove_task_entry(&tid) {
+                        evicted_count += 1;
+                        evicted_in_pass += 1;
+                        reclaimed_bytes = reclaimed_bytes.saturating_add(task_bytes);
+                        current_bytes = current_bytes.saturating_sub(task_bytes);
+                    }
                 }
-                if self.remove_task_entry(&tid) {
-                    evicted_count += 1;
-                    reclaimed_bytes = reclaimed_bytes.saturating_add(task_bytes);
-                    current_bytes = current_bytes.saturating_sub(task_bytes);
+                if evicted_in_pass == 0 {
+                    break;
                 }
             }
         }
@@ -622,6 +668,73 @@ mod tests {
             .find(|s| s["taskId"] == "task-old-done")
             .expect("evicted summary for task-old-done must exist");
         assert!(!old_sum["summary"].as_str().unwrap_or("").is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retention_and_remove_never_evict_parent_while_child_task_exists() {
+        let dir = std::env::temp_dir().join(format!("ha-orphan-guard-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            max_sessions_mb: Some(1),
+            auto_archive_after_days: Some(7),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let old_ts = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+
+        for (tid, parent_id, st, blob_size) in [
+            ("task-parent-done", None, ha_types::TaskStatus::Succeeded, 80_000usize),
+            ("task-child-live", Some("task-parent-done"), ha_types::TaskStatus::Running, 40_000usize),
+            ("task-leaf-done", None, ha_types::TaskStatus::Succeeded, 40_000usize),
+        ] {
+            let tdir = rt.store.task_dir(tid);
+            std::fs::create_dir_all(&tdir).unwrap();
+            let mut cm = BTreeMap::new();
+            cm.insert("title".into(), Value::String(format!("Title {tid}")));
+            cm.insert("directive".into(), Value::String("directive".into()));
+            cm.insert("projectId".into(), Value::String("proj-guard".into()));
+            if let Some(pid) = parent_id {
+                cm.insert("parentTaskId".into(), Value::String(pid.into()));
+            }
+            let _ = rt.store.append(&rt.store.journal_path(tid), "task.created", cm);
+            if st == ha_types::TaskStatus::Succeeded {
+                let mut sm = BTreeMap::new();
+                sm.insert("outcome".into(), Value::String("succeeded".into()));
+                let _ = rt.store.append(&rt.store.journal_path(tid), "task.closed", sm);
+            }
+            std::fs::write(tdir.join("trace.log"), vec![b'x'; blob_size]).unwrap();
+            let mut snap: ha_types::TaskSnapshot = serde_json::from_value(json!({
+                "taskId": tid,
+                "parentTaskId": parent_id,
+                "title": format!("Title {tid}"),
+                "directive": "directive",
+                "projectId": "proj-guard",
+                "status": st,
+                "ownerEpoch": 0,
+                "createdAt": old_ts,
+                "updatedAt": old_ts,
+                "output": format!("Done {tid}"),
+            }))
+            .unwrap();
+            snap.status = st;
+            rt.write_state().tasks.insert(tid.to_string(), snap);
+        }
+
+        // Direct removal of parent while child exists MUST be rejected
+        assert!(!rt.remove_task_entry("task-parent-done"));
+        assert!(rt.get_task("task-parent-done").is_some());
+
+        // Retention sweep even with tight 50KB cap MUST evict leaf-done, but MUST preserve parent-done and child-live
+        let res = rt.run_storage_retention_sweep_with_limits(50_000, 7);
+        assert_eq!(res["ok"], true);
+        assert!(rt.get_task("task-leaf-done").is_none(), "unparented terminal leaf should be evicted");
+        assert!(rt.get_task("task-child-live").is_some(), "live child must be preserved");
+        assert!(rt.get_task("task-parent-done").is_some(), "parent with live child must NEVER be evicted");
+        assert!(rt.store.task_dir("task-parent-done").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
