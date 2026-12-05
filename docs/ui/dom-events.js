@@ -65,7 +65,20 @@ export function registerDomEvents(ctx) {
     turboModeBtn,
   } = els;
 
-  document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => sidebarEl.classList.toggle('open'));
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const setSidebarOpen = (open) => {
+    sidebarEl?.classList.toggle('open', open);
+    sidebarBackdrop?.classList.toggle('hidden', !open);
+  };
+  document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => {
+    setSidebarOpen(!sidebarEl?.classList.contains('open'));
+  });
+  sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
+  sidebarEl?.addEventListener('click', (ev) => {
+    if (window.innerWidth <= 1024 && ev.target.closest('button[data-select-agent], button[data-select-remote-agent], button[data-open-approval-inbox], button[data-open-global-dashboard], button[data-open-usage-stats], button[data-open-history], button[data-open-memory-approvals]')) {
+      setSidebarOpen(false);
+    }
+  });
   sidebarEl?.addEventListener('click', async (ev) => {
     const resetBtn = ev.target.closest('button[data-reset-daemon-node]');
     if (resetBtn) {

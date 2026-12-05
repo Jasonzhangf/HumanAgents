@@ -527,6 +527,64 @@ pub async fn download_release_artifact(
     }
 }
 
+fn collect_ui_bundle_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Value>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name == "evidence" || name.starts_with('.') {
+                continue;
+            }
+            collect_ui_bundle_files(root, &p, out);
+        } else if p.is_file() {
+            let rel = match p.strip_prefix(root) {
+                Ok(r) => r.to_string_lossy().replace('\\', "/"),
+                Err(_) => continue,
+            };
+            let is_ui_asset = rel.ends_with(".html")
+                || rel.ends_with(".js")
+                || rel.ends_with(".mjs")
+                || rel.ends_with(".css")
+                || rel.ends_with(".svg")
+                || rel.ends_with(".json");
+            if !is_ui_asset {
+                continue;
+            }
+            if let Ok(content) = std::fs::read_to_string(&p) {
+                out.push(json!({ "path": rel, "content": content }));
+            }
+        }
+    }
+}
+
+/// Serves the primary node's UI static files as a cross-platform JSON bundle so headless nodes
+/// can upgrade to headed mode with `humanagent-rs daemon enable-ui --from <ceo-url>`.
+pub async fn get_ui_bundle(State(st): State<AppState>) -> Response {
+    let ui_dir = st
+        .ui_root
+        .clone()
+        .unwrap_or_else(|| st.runtime.config.data_root.join("ui"));
+    if !ui_dir.join("index.html").is_file() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "no UI bundle available on this node" })),
+        )
+            .into_response();
+    }
+    let mut files = Vec::new();
+    collect_ui_bundle_files(&ui_dir, &ui_dir, &mut files);
+    Json(json!({
+        "ok": true,
+        "daemonVersion": env!("CARGO_PKG_VERSION"),
+        "fileCount": files.len(),
+        "files": files,
+    }))
+    .into_response()
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonUpgradeBody {

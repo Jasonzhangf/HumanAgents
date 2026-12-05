@@ -110,6 +110,92 @@ async fn main() {
 
     if cmd == "daemon" {
         let sub = args.get(1).map(String::as_str).unwrap_or("status");
+        if sub == "enable-ui" {
+            let from_url = read_arg(&args, "--from").or_else(|| cfg.ceo_url.clone());
+            if let Some(base) = from_url {
+                let bundle_url = format!("{}/api/daemon/releases/ui-bundle", base.trim_end_matches('/'));
+                let resp = reqwest::Client::new()
+                    .get(&bundle_url)
+                    .timeout(std::time::Duration::from_secs(60))
+                    .send()
+                    .await;
+                match resp {
+                    Ok(r) if r.status().is_success() => {
+                        if let Ok(v) = r.json::<serde_json::Value>().await {
+                            if let Some(files) = v.get("files").and_then(|f| f.as_array()) {
+                                for item in files {
+                                    let rel = item.get("path").and_then(|x| x.as_str()).unwrap_or("");
+                                    let content = item.get("content").and_then(|x| x.as_str()).unwrap_or("");
+                                    if rel.is_empty() || rel.contains("..") || rel.starts_with('/') {
+                                        continue;
+                                    }
+                                    let dest = ui_root.join(rel);
+                                    if let Some(parent) = dest.parent() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                    let _ = std::fs::write(&dest, content);
+                                }
+                            }
+                        }
+                    }
+                    Ok(r) => {
+                        eprintln!("enable-ui warning: {bundle_url} returned HTTP {}", r.status());
+                    }
+                    Err(e) => {
+                        eprintln!("enable-ui warning: failed to fetch {bundle_url}: {e}");
+                    }
+                }
+            }
+            if let Err(e) = ha_server::daemon::set_headless_in_config_toml(&cfg.data_root, false) {
+                eprintln!("enable-ui error: {e}");
+                std::process::exit(1);
+            }
+            let restart = ha_server::daemon::run_daemon_subcommand(
+                "restart",
+                &cfg.data_root,
+                &ui_root,
+                cfg.port,
+                None,
+                None,
+            )
+            .ok();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "mode": "embedded-ui",
+                    "uiRoot": ui_root.display().to_string(),
+                    "restart": restart,
+                }))
+                .unwrap_or_default()
+            );
+            return;
+        }
+        if sub == "disable-ui" {
+            if let Err(e) = ha_server::daemon::set_headless_in_config_toml(&cfg.data_root, true) {
+                eprintln!("disable-ui error: {e}");
+                std::process::exit(1);
+            }
+            let restart = ha_server::daemon::run_daemon_subcommand(
+                "restart",
+                &cfg.data_root,
+                &ui_root,
+                cfg.port,
+                None,
+                None,
+            )
+            .ok();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "mode": "headless",
+                    "restart": restart,
+                }))
+                .unwrap_or_default()
+            );
+            return;
+        }
         if sub == "upgrade" {
             let Some(bin_path) = read_arg(&args, "--binary").map(PathBuf::from) else {
                 eprintln!("Daemon upgrade error: --binary <PATH> is required");

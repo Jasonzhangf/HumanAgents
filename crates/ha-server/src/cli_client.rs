@@ -109,7 +109,7 @@ pub fn extract_external_projects(workspaces_json: &Value) -> Vec<ExternalProject
                 if ha_types::is_global_project(&project_id) {
                     ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
                 } else {
-                    format!("{project_id}:explicit")
+                    ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Explicit)
                 }
             });
         let runtime_status = explicit_agent

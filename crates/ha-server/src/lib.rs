@@ -55,6 +55,7 @@ pub fn build_router_with_options(
             "/api/daemon/releases/download/{os}/{arch}",
             get(node_proxy::download_release_artifact),
         )
+        .route("/api/daemon/releases/ui-bundle", get(node_proxy::get_ui_bundle))
         .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
         .route("/api/daemon/rollback", post(node_proxy::post_daemon_rollback))
         .route("/api/storage/retention", get(routes::api::get_storage_retention))

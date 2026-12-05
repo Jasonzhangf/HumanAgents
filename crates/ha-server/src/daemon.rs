@@ -83,8 +83,16 @@ fn atomic_replace_symlink(link_path: &Path, target: &Path) -> Result<(), String>
     std::os::unix::fs::symlink(target, &tmp)
         .map_err(|e| format!("failed to create temp symlink {}: {e}", tmp.display()))?;
     #[cfg(not(unix))]
-    std::fs::copy(target, &tmp)
-        .map_err(|e| format!("failed to copy target {}: {e}", tmp.display()))?;
+    {
+        // Windows cannot overwrite a running .exe in-place; rename existing to .old first.
+        if link_path.exists() {
+            let old = link_path.with_extension("old");
+            let _ = std::fs::remove_file(&old);
+            let _ = std::fs::rename(link_path, &old);
+        }
+        std::fs::copy(target, &tmp)
+            .map_err(|e| format!("failed to copy target {}: {e}", tmp.display()))?;
+    }
     std::fs::rename(&tmp, link_path)
         .map_err(|e| format!("failed to atomically swap {}: {e}", link_path.display()))
 }
@@ -813,8 +821,64 @@ pub fn ensure_node_identity(
 
 fn home_dir() -> PathBuf {
     std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub fn set_headless_in_config_toml(data_root: &Path, headless: bool) -> Result<(), String> {
+    let cfg_path = data_root.join("config.toml");
+    let raw = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+    let mut lines: Vec<String> = raw.lines().map(ToString::to_string).collect();
+    let mut in_serve = false;
+    let mut updated = false;
+    let mut serve_idx: Option<usize> = None;
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let trim = line.trim();
+        if trim.starts_with('[') && trim.ends_with(']') {
+            in_serve = trim == "[serve]" || trim == "[server]";
+            if in_serve {
+                serve_idx = Some(idx);
+            }
+            continue;
+        }
+        if in_serve && trim.starts_with("headless") && trim.contains('=') {
+            *line = format!("headless = {headless}");
+            updated = true;
+            break;
+        }
+    }
+    if !updated {
+        if let Some(sidx) = serve_idx {
+            lines.insert(sidx + 1, format!("headless = {headless}"));
+        } else {
+            if !lines.is_empty() && !lines.last().unwrap().is_empty() {
+                lines.push(String::new());
+            }
+            lines.push("[serve]".to_string());
+            lines.push(format!("headless = {headless}"));
+        }
+    }
+    let _ = std::fs::create_dir_all(data_root);
+    let mut out = lines.join("\n");
+    out.push('\n');
+    std::fs::write(&cfg_path, out).map_err(|e| format!("failed to write {}: {e}", cfg_path.display()))
+}
+
+fn linux_is_root() -> bool {
+    cfg!(target_os = "linux") && current_uid() == "0"
+}
+
+pub fn linux_service_path() -> PathBuf {
+    if linux_is_root() {
+        PathBuf::from("/etc/systemd/system").join(SYSTEMD_SERVICE)
+    } else {
+        home_dir()
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join(SYSTEMD_SERVICE)
+    }
 }
 
 pub fn macos_plist_path() -> PathBuf {
@@ -822,14 +886,6 @@ pub fn macos_plist_path() -> PathBuf {
         .join("Library")
         .join("LaunchAgents")
         .join(format!("{LAUNCHD_LABEL}.plist"))
-}
-
-pub fn linux_service_path() -> PathBuf {
-    home_dir()
-        .join(".config")
-        .join("systemd")
-        .join("user")
-        .join(SYSTEMD_SERVICE)
 }
 
 pub fn render_macos_plist(bin_path: &Path, data_root: &Path, ui_root: &Path, port: u16) -> String {
@@ -878,8 +934,13 @@ pub fn render_macos_plist(bin_path: &Path, data_root: &Path, ui_root: &Path, por
 }
 
 pub fn render_linux_systemd_unit(bin_path: &Path, data_root: &Path, ui_root: &Path, port: u16) -> String {
+    let home = home_dir();
+    let zterm_rt = home.join(".zterm").join("daemon-runtime.json");
+    let wanted_by = if linux_is_root() { "multi-user.target" } else { "default.target" };
     format!(
-        "[Unit]\nDescription=HumanAgent Rust Kernel Daemon\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={} serve --port {port} --data-root {} --ui-root {}\nRestart=always\nRestartSec=2\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=HumanAgent Rust Kernel Daemon\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=HOME={}\nEnvironment=ZTERM_DAEMON_RUNTIME_FILE={}\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nExecStart={} serve --port {port} --data-root {} --ui-root {}\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy={wanted_by}\n",
+        home.display(),
+        zterm_rt.display(),
         bin_path.display(),
         data_root.display(),
         ui_root.display()
@@ -987,24 +1048,55 @@ pub fn run_daemon_subcommand(
                 if let Some(parent) = unit.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let content = render_linux_systemd_unit(&exe, data_root, ui_root, port);
+                let effective_bin = if releases_dir(data_root).join("current").exists() {
+                    releases_dir(data_root).join("current")
+                } else {
+                    exe.clone()
+                };
+                let content = render_linux_systemd_unit(&effective_bin, data_root, ui_root, port);
                 std::fs::write(&unit, content)
                     .map_err(|e| format!("failed to write {}: {e}", unit.display()))?;
+                let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
                 let _ = Command::new("systemctl")
-                    .args(["--user", "daemon-reload"])
+                    .args(sys_args)
+                    .arg("daemon-reload")
                     .output();
                 let _ = Command::new("systemctl")
-                    .args(["--user", "enable", "--now", SYSTEMD_SERVICE])
+                    .args(sys_args)
+                    .args(["enable", "--now", SYSTEMD_SERVICE])
                     .output();
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 let health = probe_health(port);
                 Ok(json!({
                     "ok": true,
-                    "platform": "linux-systemd-user",
+                    "platform": if linux_is_root() { "linux-systemd-system" } else { "linux-systemd-user" },
                     "unit": unit.display().to_string(),
-                    "binary": exe.display().to_string(),
+                    "binary": effective_bin.display().to_string(),
                     "node": ident,
                     "health": health,
+                }))
+            } else if cfg!(target_os = "windows") {
+                let task_cmd = format!(
+                    "\"{}\" serve --port {port} --data-root \"{}\" --ui-root \"{}\"",
+                    exe.display(),
+                    data_root.display(),
+                    ui_root.display()
+                );
+                let out = Command::new("schtasks")
+                    .args(["/Create", "/TN", "HumanAgentDaemon", "/TR", &task_cmd, "/SC", "ONLOGON", "/F"])
+                    .output()
+                    .map_err(|e| format!("schtasks create failed: {e}"))?;
+                let _ = Command::new("schtasks")
+                    .args(["/Run", "/TN", "HumanAgentDaemon"])
+                    .output();
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                Ok(json!({
+                    "ok": out.status.success(),
+                    "platform": "windows-schtasks",
+                    "taskName": "HumanAgentDaemon",
+                    "binary": exe.display().to_string(),
+                    "node": ident,
+                    "health": probe_health(port),
                 }))
             } else {
                 Err(format!("unsupported OS for daemon install: {}", std::env::consts::OS))
@@ -1025,14 +1117,30 @@ pub fn run_daemon_subcommand(
                     "health": probe_health(port),
                 }))
             } else if cfg!(target_os = "linux") {
+                let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
                 let out = Command::new("systemctl")
-                    .args(["--user", "restart", SYSTEMD_SERVICE])
+                    .args(sys_args)
+                    .args(["restart", SYSTEMD_SERVICE])
                     .output()
                     .map_err(|e| format!("systemctl restart failed: {e}"))?;
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 Ok(json!({
                     "ok": out.status.success(),
-                    "platform": "linux-systemd-user",
+                    "platform": if linux_is_root() { "linux-systemd-system" } else { "linux-systemd-user" },
+                    "health": probe_health(port),
+                }))
+            } else if cfg!(target_os = "windows") {
+                let _ = Command::new("schtasks")
+                    .args(["/End", "/TN", "HumanAgentDaemon"])
+                    .output();
+                let out = Command::new("schtasks")
+                    .args(["/Run", "/TN", "HumanAgentDaemon"])
+                    .output()
+                    .map_err(|e| format!("schtasks run failed: {e}"))?;
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                Ok(json!({
+                    "ok": out.status.success(),
+                    "platform": "windows-schtasks",
                     "health": probe_health(port),
                 }))
             } else {
