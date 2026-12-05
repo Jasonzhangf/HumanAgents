@@ -89,37 +89,18 @@ fn probe_macos_full_disk_access() -> bool {
         return true;
     }
     let home = home_dir();
+    // Only check TCC.db silently; NEVER read_dir Safari/Messages/Mail/Desktop/Documents/Downloads
+    // which triggers unwanted macOS TCC popups for directories HumanAgent does not need.
     let tcc_db = home
         .join("Library")
         .join("Application Support")
         .join("com.apple.TCC")
         .join("TCC.db");
-    match std::fs::File::open(&tcc_db) {
-        Ok(_) => return true,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return false,
-        Err(_) => {}
-    }
-    for rel in ["Library/Safari", "Library/Messages", "Library/Mail"] {
-        let p = home.join(rel);
-        match std::fs::read_dir(&p) {
-            Ok(_) => return true,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return false,
-            Err(_) => continue,
-        }
-    }
-    false
+    matches!(std::fs::File::open(&tcc_db), Ok(_))
 }
 
 fn probe_files_and_folders() -> bool {
-    let home = home_dir();
-    for rel in ["Desktop", "Documents"] {
-        let p = home.join(rel);
-        if let Err(e) = std::fs::read_dir(&p) {
-            if e.kind() == std::io::ErrorKind::PermissionDenied {
-                return false;
-            }
-        }
-    }
+    // Never proactively probe ~/Desktop, ~/Documents, or ~/Downloads.
     true
 }
 
@@ -474,14 +455,13 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
         }
         "files_and_folders" => {
             if cfg!(target_os = "macos") {
-                let _ = std::fs::read_dir(home_dir().join("Desktop"));
-                let _ = std::fs::read_dir(home_dir().join("Documents"));
-                let _ = std::fs::read_dir(home_dir().join("Downloads"));
+                // Only open Privacy_FilesAndFolders settings without proactively reading
+                // Desktop/Documents/Downloads so macOS never prompts for unneeded folders.
                 let _ = Command::new("open")
                     .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
                     .output();
             }
-            "已触发桌面/文稿/下载目录权限探测并打开「文件和文件夹」设置，请在弹窗或列表中允许 HumanAgent。".to_string()
+            "已打开 macOS「文件和文件夹」设置页，可按需为实际工作区所在目录开启权限（不再主动探测无关系统目录）。".to_string()
         }
         "full_disk_access" => {
             if cfg!(target_os = "macos") {

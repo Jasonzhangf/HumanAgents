@@ -463,7 +463,21 @@ impl KernelRuntime {
                                 None,
                             );
                         }
-                        Some(ok(json!(c).to_string()))
+                        let mut out_val = json!(c);
+                        if matches!(
+                            ha_types::ConsoleAgentRole::from_agent_key(holder),
+                            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                        ) {
+                            if let Some(obj) = out_val.as_object_mut() {
+                                obj.insert(
+                                    "nextActionHint".into(),
+                                    serde_json::Value::String(
+                                        "任务已异步派发，下游完成后框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以承接其他项目，无需原地 sleep 轮询等待。".into(),
+                                    ),
+                                );
+                            }
+                        }
+                        Some(ok(out_val.to_string()))
                     }
                     Err(e) => Some(err(e.to_string())),
                 }
@@ -859,6 +873,7 @@ impl KernelRuntime {
                             "targetMachineId": remote_dev_id,
                             "targetMachineName": remote_dev_name,
                             "delivery": res,
+                            "nextActionHint": "跨机器 Ticket 已派发，目标节点完成回传后框架会自动唤醒你。如当前无其他立即可处理事项，建议调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地轮询等待。",
                         })
                         .to_string())),
                         Err(e) => Some(err(format!(
@@ -875,7 +890,11 @@ impl KernelRuntime {
                     holder,
                     Some(task_id),
                 ) {
-                    Ok(rec) => Some(ok(json!({ "created": true, "ticket": rec }).to_string())),
+                    Ok(rec) => Some(ok(json!({
+                        "created": true,
+                        "ticket": rec,
+                        "nextActionHint": "Ticket 已派发给目标项目，下游回传 summary 或需裁决时框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地 sleep 轮询等待。"
+                    }).to_string())),
                     Err(e) => Some(err(e.to_string())),
                 }
             }
