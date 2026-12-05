@@ -972,6 +972,12 @@ export function registerDomEvents(ctx) {
     }
     const agentBtn = e.target.closest('[data-select-agent]');
     if (agentBtn) {
+      const fromSidebar = Boolean(agentBtn.closest('#sidebar'));
+      if (!fromSidebar && state.viewMode !== 'agent') {
+        pushNavSnapshot();
+      } else if (fromSidebar) {
+        state.navStack = [];
+      }
       state.viewMode = 'agent';
       state.historyScope = null;
       state.sessionStickToBottom = true;

@@ -66,7 +66,7 @@ export function renderProjectCard(scopeType, p, statusSnap) {
       </span>`
     : projStatusPill;
   return `
-    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${projWaitingCount > 0 ? 'needs-attention' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
+    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}" data-is-expanded="${isExpanded ? '1' : '0'}">
         <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span>${esc(p.name)}</span></span>
         ${projActionsHtml}
@@ -109,7 +109,7 @@ export function renderProjectCard(scopeType, p, statusSnap) {
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
             : '';
           return `<div class="agent-row-wrap">
-            <button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${agentStatus.waitingCount > 0 ? 'needs-attention' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
+            <button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
               <span>${esc(a.name)}</span>
               <span class="rt-badge-${esc(rtStatus)}">${esc(statusLabel)}</span>
             </button>
@@ -130,7 +130,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const isDashSel = state.viewMode === 'global-dashboard';
   const isInboxSel = state.viewMode === 'approval-inbox';
   const inboxCard = `
-    <div class="proj-node ${isInboxSel ? 'selected-proj' : ''}" style="margin-top:6px;">
+    <div class="proj-node ${isInboxSel ? 'selected-proj' : ''} ${globalBlockedCount > 0 ? 'needs-attention' : ''}" style="margin-top:6px;">
       <button type="button" class="history-row ${isInboxSel ? 'active' : ''} ${globalBlockedCount > 0 ? 'needs-attention' : ''}" data-open-approval-inbox="1">
         <span><strong>审批收件箱</strong></span>
         <span class="${globalBlockedCount > 0 ? 'proj-busy-badge waiting' : 'muted'}">${globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '无待审'}</span>

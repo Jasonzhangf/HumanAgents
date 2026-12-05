@@ -30,6 +30,10 @@ export function syncProviderSelector(rtStatusRes) {
 }
 
 export function currentNavLabel() {
+  if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
+  if (state.viewMode === 'approval-inbox') return '审批收件箱';
+  if (state.viewMode === 'memory-approvals') return '记忆审批';
+  if (state.viewMode === 'history') return '任务历史';
   const { proj, agent } = findCurrentSelection();
   if (state.selectedTaskId) {
     const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
@@ -202,7 +206,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
       ? `${agent.name} 当前处于离线（OFFLINE）状态。点击右上角「启动 Runtime」或发送消息即可恢复至空闲（IDLE）。`
       : '空闲就绪（IDLE）：可直接提问，或下达复杂任务自动建档执行。';
-    chatFeedEl.innerHTML = `<div class="msg system">${esc(emptyMsg)}</div>`;
+    chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(emptyMsg)}</div>`;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
   }
