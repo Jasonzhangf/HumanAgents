@@ -65,6 +65,10 @@ pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Res
     }
 }
 
+pub async fn post_daemon_restart() -> Json<Value> {
+    Json(crate::daemon::trigger_daemon_self_restart())
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({

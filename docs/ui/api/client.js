@@ -22,6 +22,9 @@ export const apiClient = {
   completeDaemonPermissionsSetup: () => requestJson('/api/daemon/permissions/complete', {
     method: 'POST',
   }),
+  restartDaemon: () => requestJson('/api/daemon/restart', {
+    method: 'POST',
+  }),
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',

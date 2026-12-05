@@ -87,6 +87,16 @@ fn probe_macos_full_disk_access() -> bool {
         return true;
     }
     let home = home_dir();
+    let tcc_db = home
+        .join("Library")
+        .join("Application Support")
+        .join("com.apple.TCC")
+        .join("TCC.db");
+    match std::fs::File::open(&tcc_db) {
+        Ok(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return false,
+        Err(_) => {}
+    }
     for rel in ["Library/Safari", "Library/Messages", "Library/Mail"] {
         let p = home.join(rel);
         match std::fs::read_dir(&p) {
@@ -95,7 +105,7 @@ fn probe_macos_full_disk_access() -> bool {
             Err(_) => continue,
         }
     }
-    true
+    false
 }
 
 fn probe_files_and_folders() -> bool {
@@ -122,12 +132,102 @@ fn probe_rcc_ready() -> bool {
     rcc.exists() && std::fs::read_dir(&rcc).map(|mut it| it.next().is_some()).unwrap_or(false)
 }
 
+pub fn macos_app_bundle_path() -> PathBuf {
+    home_dir().join("Applications").join("HumanAgent.app")
+}
+
+pub fn macos_app_binary_path() -> PathBuf {
+    macos_app_bundle_path()
+        .join("Contents")
+        .join("MacOS")
+        .join("humanagent-rs")
+}
+
+pub fn render_macos_info_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>HumanAgent</string>
+  <key>CFBundleExecutable</key>
+  <string>humanagent-rs</string>
+  <key>CFBundleIdentifier</key>
+  <string>{LAUNCHD_LABEL}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>HumanAgent</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>HumanAgent 需要应用自动化权限以协同终端和桌面应用完成任务。</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>HumanAgent 需要访问桌面目录以读写项目文件。</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>HumanAgent 需要访问文稿目录以读写项目文件。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>HumanAgent 需要访问下载目录以读取任务附件。</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
+    let app_dir = macos_app_bundle_path();
+    let contents_dir = app_dir.join("Contents");
+    let macos_dir = contents_dir.join("MacOS");
+    std::fs::create_dir_all(&macos_dir)
+        .map_err(|e| format!("failed to create {}: {e}", macos_dir.display()))?;
+    std::fs::write(contents_dir.join("Info.plist"), render_macos_info_plist())
+        .map_err(|e| format!("failed to write Info.plist: {e}"))?;
+    let dest_bin = macos_dir.join("humanagent-rs");
+    if src_bin.canonicalize().ok() != dest_bin.canonicalize().ok() {
+        let tmp_bin = macos_dir.join("humanagent-rs.new");
+        std::fs::copy(src_bin, &tmp_bin)
+            .map_err(|e| format!("failed to copy binary to app bundle: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::rename(&tmp_bin, &dest_bin)
+            .map_err(|e| format!("failed to place bundled binary: {e}"))?;
+    }
+    let _ = Command::new("codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            LAUNCHD_LABEL,
+            &app_dir.display().to_string(),
+        ])
+        .output();
+    Ok(dest_bin)
+}
+
 pub fn probe_daemon_permissions(data_root: &Path) -> Value {
     let setup = read_permissions_setup(data_root);
     let is_macos = cfg!(target_os = "macos");
-    let bin_path = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string());
+    let app_bundle = macos_app_bundle_path();
+    let display_target = if is_macos && app_bundle.exists() {
+        app_bundle.display().to_string()
+    } else {
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string())
+    };
 
     let mut items: Vec<PermissionCheckItem> = Vec::new();
 
@@ -140,7 +240,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             required: true,
             status: if fda_ok { "granted".into() } else { "needs_approval".into() },
             reason: "后台守护进程读写项目目录、外接磁盘和配置文件时不再触发权限拦截。".into(),
-            action_hint: format!("在「系统设置 -> 隐私与安全性 -> 完全磁盘访问权限」中添加并开启 {bin_path}。"),
+            action_hint: "点击「去激活」将同时打开「完全磁盘访问权限」与访达中的 HumanAgent 应用，将其拖入列表并开启开关后点击重启生效。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into()),
             can_activate: true,
         });
@@ -153,12 +253,12 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             required: true,
             status: if folders_ok { "granted".into() } else { "needs_approval".into() },
             reason: "允许任务读写桌面、文稿与工作区中的项目源码和文档。".into(),
-            action_hint: "点击激活后在系统弹窗或「文件和文件夹」列表中勾选允许。".into(),
+            action_hint: "点击「去激活」将直接触发系统目录授权弹窗并自动注册到「文件和文件夹」列表。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into()),
             can_activate: true,
         });
 
-        let acc_ok = setup.activated_ids.iter().any(|x| x == "accessibility");
+        let acc_ok = crate::macos_tcc::probe_accessibility();
         items.push(PermissionCheckItem {
             id: "accessibility".into(),
             name: "辅助功能权限".into(),
@@ -166,12 +266,12 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             required: false,
             status: if acc_ok { "granted".into() } else { "needs_approval".into() },
             reason: "用于桌面窗口控制、终端自动化与界面交互操作，提前开启避免执行中途中断。".into(),
-            action_hint: format!("在「隐私与安全性 -> 辅助功能」中添加并开启 {bin_path}。"),
+            action_hint: "点击「去激活」将自动把 HumanAgent 注册进「辅助功能」列表并弹出系统授权提示，勾选开关后自动变为已授权。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()),
             can_activate: true,
         });
 
-        let auto_ok = setup.activated_ids.iter().any(|x| x == "automation");
+        let auto_ok = crate::macos_tcc::probe_automation();
         items.push(PermissionCheckItem {
             id: "automation".into(),
             name: "应用自动化控制".into(),
@@ -179,12 +279,12 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             required: false,
             status: if auto_ok { "granted".into() } else { "needs_approval".into() },
             reason: "允许守护进程通过系统事件协同终端、访达或浏览器完成本地任务。".into(),
-            action_hint: "点击激活将触发系统授权或打开「自动化」面板进行勾选。".into(),
+            action_hint: "点击「去激活」将直接弹出系统自动化授权框并自动写入「自动化」列表，点击「允许」后自动变为已授权。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation".into()),
             can_activate: true,
         });
 
-        let screen_ok = setup.activated_ids.iter().any(|x| x == "screen_recording");
+        let screen_ok = crate::macos_tcc::probe_screen_recording();
         items.push(PermissionCheckItem {
             id: "screen_recording".into(),
             name: "屏幕录制与截图权限".into(),
@@ -192,7 +292,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             required: false,
             status: if screen_ok { "granted".into() } else { "needs_approval".into() },
             reason: "用于前端验收、界面截图取证与视觉排障。".into(),
-            action_hint: format!("在「隐私与安全性 -> 录屏与系统录音」中添加并开启 {bin_path}。"),
+            action_hint: "点击「去激活」将自动把 HumanAgent 注册进「录屏与系统录音」列表并弹出系统提示，勾选后点击重启生效。".into(),
             settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into()),
             can_activate: true,
         });
@@ -244,7 +344,8 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
     json!({
         "ok": true,
         "os": std::env::consts::OS,
-        "binaryPath": bin_path,
+        "binaryPath": display_target,
+        "bundledApp": is_macos && app_bundle.exists(),
         "setupCompleted": setup.setup_completed,
         "pendingSystemCount": pending_system_count,
         "items": items,
@@ -252,59 +353,115 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
 }
 
 pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, String> {
-    let bin_path = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string());
+    let app_bundle = macos_app_bundle_path();
+    let reveal_target = if cfg!(target_os = "macos") && app_bundle.exists() {
+        app_bundle.display().to_string()
+    } else {
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string())
+    };
 
     if id == "reveal_binary" {
         if cfg!(target_os = "macos") {
-            let _ = Command::new("open").args(["-R", &bin_path]).output();
+            let _ = Command::new("open").args(["-R", &reveal_target]).output();
         }
         return Ok(json!({
             "ok": true,
             "id": id,
-            "message": format!("已在访达中定位程序：{bin_path}"),
+            "message": format!("已在访达中定位：{reveal_target}"),
             "permissions": probe_daemon_permissions(data_root),
         }));
     }
 
-    let settings_url = match id {
-        "full_disk_access" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"),
-        "files_and_folders" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"),
-        "accessibility" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
-        "automation" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"),
-        "screen_recording" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
+    let message = match id {
+        "accessibility" => {
+            if cfg!(target_os = "macos") {
+                let already = crate::macos_tcc::request_accessibility();
+                if !already {
+                    let _ = Command::new("open")
+                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                        .output();
+                }
+            }
+            "已向 macOS 注册 HumanAgent 到「辅助功能」列表并触发系统授权提示，请开启开关（本面板将自动实时检测生效）。".to_string()
+        }
+        "screen_recording" => {
+            if cfg!(target_os = "macos") {
+                let already = crate::macos_tcc::request_screen_recording();
+                if !already {
+                    let _ = Command::new("open")
+                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                        .output();
+                }
+            }
+            "已向 macOS 注册 HumanAgent 到「录屏与系统录音」列表并弹出系统提示；开启开关后点击「重启守护进程生效」。".to_string()
+        }
+        "automation" => {
+            if cfg!(target_os = "macos") {
+                std::thread::spawn(|| {
+                    let _ = crate::macos_tcc::request_automation();
+                });
+                let _ = Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+                    .output();
+            }
+            "已触发 macOS「自动化」系统授权弹窗并打开设置页，请在弹窗中点击「允许」（本面板将自动实时检测生效）。".to_string()
+        }
+        "files_and_folders" => {
+            if cfg!(target_os = "macos") {
+                let _ = std::fs::read_dir(home_dir().join("Desktop"));
+                let _ = std::fs::read_dir(home_dir().join("Documents"));
+                let _ = std::fs::read_dir(home_dir().join("Downloads"));
+                let _ = Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+                    .output();
+            }
+            "已触发桌面/文稿/下载目录权限探测并打开「文件和文件夹」设置，请在弹窗或列表中允许 HumanAgent。".to_string()
+        }
+        "full_disk_access" => {
+            if cfg!(target_os = "macos") {
+                let _ = Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+                    .output();
+                let _ = Command::new("open").args(["-R", &reveal_target]).output();
+            }
+            format!("已打开「完全磁盘访问权限」并定位 {reveal_target}（苹果限制应用无法自动加入该项，请直接将 HumanAgent 拖入列表并开启开关，随后点击「重启守护进程生效」）。")
+        }
         _ => return Err(format!("unknown permission id: {id}")),
     };
-
-    if cfg!(target_os = "macos") {
-        if id == "files_and_folders" {
-            let _ = std::fs::read_dir(home_dir().join("Desktop"));
-            let _ = std::fs::read_dir(home_dir().join("Documents"));
-        } else if id == "automation" {
-            let _ = Command::new("osascript")
-                .args(["-e", "tell application \"System Events\" to return \"ok\""])
-                .output();
-        }
-        if let Some(url) = settings_url {
-            let _ = Command::new("open").arg(url).output();
-        }
-    }
-
-    let mut setup = read_permissions_setup(data_root);
-    if !setup.activated_ids.iter().any(|x| x == id) {
-        setup.activated_ids.push(id.to_string());
-    }
-    setup.updated_at = Some(unix_now_string());
-    write_permissions_setup(data_root, &setup)?;
 
     Ok(json!({
         "ok": true,
         "id": id,
         "opened": cfg!(target_os = "macos"),
-        "message": format!("已打开系统隐私设置，请开启 {bin_path} 对应权限后点击「重新检测状态」。"),
+        "message": message,
         "permissions": probe_daemon_permissions(data_root),
     }))
+}
+
+pub fn trigger_daemon_self_restart() -> Value {
+    if cfg!(target_os = "macos") {
+        let uid = current_uid();
+        let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = Command::new("launchctl")
+                .args(["kickstart", "-k", &target])
+                .output();
+        });
+        return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
+    }
+    if cfg!(target_os = "linux") {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = Command::new("systemctl")
+                .args(["--user", "restart", SYSTEMD_SERVICE])
+                .output();
+        });
+        return json!({ "ok": true, "restarting": true, "platform": "linux-systemd-user" });
+    }
+    json!({ "ok": false, "error": "unsupported OS" })
 }
 
 pub fn complete_daemon_permissions_setup(data_root: &Path) -> Result<Value, String> {
@@ -546,7 +703,8 @@ pub fn run_daemon_subcommand(
                 if let Some(parent) = plist.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let content = render_macos_plist(&exe, data_root, ui_root, port);
+                let bundled_exe = ensure_macos_app_bundle(&exe)?;
+                let content = render_macos_plist(&bundled_exe, data_root, ui_root, port);
                 std::fs::write(&plist, content)
                     .map_err(|e| format!("failed to write {}: {e}", plist.display()))?;
                 let uid = current_uid();
@@ -580,7 +738,8 @@ pub fn run_daemon_subcommand(
                     "ok": true,
                     "platform": "macos-launchd",
                     "plist": plist.display().to_string(),
-                    "binary": exe.display().to_string(),
+                    "appBundle": macos_app_bundle_path().display().to_string(),
+                    "binary": bundled_exe.display().to_string(),
                     "node": ident,
                     "health": health,
                     "permissions": perms,

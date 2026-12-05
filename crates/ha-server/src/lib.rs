@@ -1,4 +1,5 @@
 pub mod daemon;
+pub mod macos_tcc;
 mod routes;
 
 use axum::routing::{get, patch, post};
@@ -20,6 +21,7 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/daemon/permissions", get(routes::api::get_daemon_permissions))
         .route("/api/daemon/permissions/activate", post(routes::api::post_daemon_permission_activate))
         .route("/api/daemon/permissions/complete", post(routes::api::post_daemon_permissions_complete))
+        .route("/api/daemon/restart", post(routes::api::post_daemon_restart))
         .route("/api/cluster/status", get(routes::api::get_cluster_status))
         .route("/api/cluster/promote", post(routes::api::post_cluster_promote))
         .route("/api/cluster/envelope", post(routes::api::post_cluster_envelope))
