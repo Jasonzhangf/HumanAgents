@@ -265,4 +265,364 @@ impl KernelRuntime {
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }
+
+    pub fn evicted_summaries_path(&self) -> std::path::PathBuf {
+        self.config.session_root.join("evicted-summaries.jsonl")
+    }
+
+    pub fn list_evicted_task_summaries(&self, limit: usize) -> Vec<Value> {
+        let path = self.evicted_summaries_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let mut items: Vec<Value> = raw
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
+        items.reverse();
+        items.truncate(limit);
+        items
+    }
+
+    fn managed_sessions_bytes(&self) -> u64 {
+        let tasks_dir = self.config.data_root.join("tasks");
+        let a = dir_size_bytes(&self.config.session_root);
+        let b = if tasks_dir != self.config.session_root {
+            dir_size_bytes(&tasks_dir)
+        } else {
+            0
+        };
+        a.saturating_add(b)
+    }
+
+    pub fn get_storage_retention_status(&self) -> Value {
+        let total_bytes = self.managed_sessions_bytes();
+        let limit_bytes = self.config.max_sessions_mb.saturating_mul(1024 * 1024);
+        json!({
+            "ok": true,
+            "sessionRoot": self.config.session_root.display().to_string(),
+            "totalBytes": total_bytes,
+            "totalMb": (total_bytes as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0,
+            "maxSessionsMb": self.config.max_sessions_mb,
+            "limitBytes": limit_bytes,
+            "autoArchiveAfterDays": self.config.auto_archive_after_days,
+            "summariesPath": self.evicted_summaries_path().display().to_string(),
+            "recentEvictedSummaries": self.list_evicted_task_summaries(20),
+        })
+    }
+
+    /// Runs the configured two-tier storage retention sweep:
+    /// 1) Auto-archive terminal tasks older than `auto_archive_after_days`.
+    /// 2) When `session_root` exceeds `max_sessions_mb`, summarize and evict oldest terminal tasks
+    ///    down to 80% watermark (never touching live, queued, or waiting/blocked tasks).
+    pub fn run_storage_retention_sweep(&self) -> Value {
+        let limit_bytes = self.config.max_sessions_mb.saturating_mul(1024 * 1024);
+        self.run_storage_retention_sweep_with_limits(limit_bytes, self.config.auto_archive_after_days)
+    }
+
+    pub fn run_storage_retention_sweep_with_limits(
+        &self,
+        max_sessions_bytes: u64,
+        auto_archive_after_days: u64,
+    ) -> Value {
+        let now = chrono::Utc::now();
+        let mut archived_count = 0usize;
+
+        // Tier 1: Auto-archive old terminal tasks to release in-memory images & long outputs
+        if auto_archive_after_days > 0 {
+            let cutoff = now - chrono::Duration::days(auto_archive_after_days as i64);
+            let archive_candidates: Vec<String> = {
+                let st = self.read_state();
+                st.tasks
+                    .values()
+                    .filter(|t| !t.archived && is_terminal_task_status(&t.status))
+                    .filter(|t| {
+                        chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                            .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
+                            .unwrap_or(false)
+                    })
+                    .map(|t| t.task_id.clone())
+                    .collect()
+            };
+            for tid in archive_candidates {
+                let snap_opt = {
+                    let st = self.read_state();
+                    st.tasks.get(&tid).cloned()
+                };
+                if let Some(snap) = snap_opt {
+                    let pid = snap
+                        .project_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                    let distilled = distill_evicted_task_summary(&snap, 0);
+                    let summary_text = distilled
+                        .get("summary")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&snap.title);
+                    self.record_checkpoint_to_stream_memory(
+                        pid,
+                        &tid,
+                        "auto-archive",
+                        &snap.title,
+                        summary_text,
+                    );
+                }
+                if self.set_task_archived(&tid, true).is_ok() {
+                    archived_count += 1;
+                }
+            }
+        }
+
+        // Tier 2: Size-capped eviction with deterministic summary persistence
+        let total_bytes_before = self.managed_sessions_bytes();
+        let mut current_bytes = total_bytes_before;
+        let mut evicted_count = 0usize;
+        let mut reclaimed_bytes = 0u64;
+
+        if max_sessions_bytes > 0 && current_bytes > max_sessions_bytes {
+            let target_bytes = (max_sessions_bytes.saturating_mul(80)) / 100;
+            let mut candidates: Vec<(bool, String, String)> = {
+                let st = self.read_state();
+                st.tasks
+                    .values()
+                    .filter(|t| is_terminal_task_status(&t.status))
+                    .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
+                    .collect()
+            };
+            // Archived tasks first (`false < true`), then oldest `updated_at` first
+            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+            let summaries_path = self.evicted_summaries_path();
+            if let Some(parent) = summaries_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+
+            for (_, _, tid) in candidates {
+                if current_bytes <= target_bytes {
+                    break;
+                }
+                let snap_opt = {
+                    let st = self.read_state();
+                    st.tasks.get(&tid).cloned()
+                };
+                let Some(snap) = snap_opt else {
+                    continue;
+                };
+                if !is_terminal_task_status(&snap.status) {
+                    continue;
+                }
+                let task_bytes = dir_size_bytes(&self.store.task_dir(&tid));
+                let summary_rec = distill_evicted_task_summary(&snap, task_bytes);
+                if append_jsonl_line(&summaries_path, &summary_rec).is_err() {
+                    // Fail closed: never delete history if summary persistence fails
+                    break;
+                }
+                if !snap.archived {
+                    let pid = snap
+                        .project_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                    let summary_text = summary_rec
+                        .get("summary")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&snap.title);
+                    self.record_checkpoint_to_stream_memory(
+                        pid,
+                        &tid,
+                        "auto-evict",
+                        &snap.title,
+                        summary_text,
+                    );
+                }
+                if self.remove_task_entry(&tid) {
+                    evicted_count += 1;
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(task_bytes);
+                    current_bytes = current_bytes.saturating_sub(task_bytes);
+                }
+            }
+        }
+
+        let total_bytes_after = self.managed_sessions_bytes();
+        json!({
+            "ok": true,
+            "archivedCount": archived_count,
+            "evictedCount": evicted_count,
+            "reclaimedBytes": reclaimed_bytes,
+            "totalBytesBefore": total_bytes_before,
+            "totalBytesAfter": total_bytes_after,
+            "limitBytes": max_sessions_bytes,
+            "autoArchiveAfterDays": auto_archive_after_days,
+            "summariesPath": self.evicted_summaries_path().display().to_string(),
+        })
+    }
+
+    pub(crate) fn spawn_storage_retention_loop(self: &std::sync::Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            loop {
+                let _ = rt.run_storage_retention_sweep();
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
+}
+
+fn is_terminal_task_status(st: &ha_types::TaskStatus) -> bool {
+    matches!(
+        st,
+        ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+    )
+}
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for ent in entries.flatten() {
+            total = total.saturating_add(dir_size_bytes(&ent.path()));
+        }
+    }
+    total
+}
+
+fn distill_evicted_task_summary(snap: &ha_types::TaskSnapshot, reclaimed_bytes: u64) -> Value {
+    let mut parts = Vec::new();
+    if let Some(ref ck) = snap.checkpoint {
+        if !ck.title.trim().is_empty() {
+            parts.push(ck.title.trim().to_string());
+        }
+        if !ck.summary.trim().is_empty() && ck.summary.trim() != ck.title.trim() {
+            parts.push(ck.summary.trim().to_string());
+        }
+    }
+    let out_clean = snap.output.trim();
+    if parts.is_empty() && !out_clean.is_empty() {
+        let clipped: String = out_clean.chars().take(360).collect();
+        parts.push(clipped);
+    }
+    if parts.is_empty() && !snap.directive.trim().is_empty() {
+        let clipped: String = snap.directive.trim().chars().take(240).collect();
+        parts.push(clipped);
+    }
+    let summary: String = parts.join(" — ").chars().take(480).collect();
+    json!({
+        "taskId": snap.task_id,
+        "projectId": snap.project_id,
+        "agentKey": snap.agent_key,
+        "title": snap.title,
+        "status": snap.status,
+        "createdAt": snap.created_at,
+        "updatedAt": snap.updated_at,
+        "evictedAt": chrono::Utc::now().to_rfc3339(),
+        "reclaimedBytes": reclaimed_bytes,
+        "summary": summary,
+    })
+}
+
+fn append_jsonl_line(path: &std::path::Path, val: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{}", val)?;
+    f.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn retention_sweep_auto_archives_and_summarizes_before_eviction_protecting_live_tasks() {
+        let dir = std::env::temp_dir().join(format!("ha-retention-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            max_sessions_mb: Some(1),
+            auto_archive_after_days: Some(7),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let old_ts = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+        let fresh_ts = chrono::Utc::now().to_rfc3339();
+
+        // Create 2 terminal tasks (1 old, 1 recent) and 1 live running task
+        for (tid, st, ts, blob_size) in [
+            ("task-old-done", ha_types::TaskStatus::Succeeded, old_ts.clone(), 40_000usize),
+            ("task-new-done", ha_types::TaskStatus::Succeeded, fresh_ts.clone(), 40_000usize),
+            ("task-live", ha_types::TaskStatus::Running, old_ts.clone(), 40_000usize),
+        ] {
+            let tdir = rt.store.task_dir(tid);
+            std::fs::create_dir_all(&tdir).unwrap();
+            let mut cm = BTreeMap::new();
+            cm.insert("title".into(), Value::String(format!("Title {tid}")));
+            cm.insert("directive".into(), Value::String("directive".into()));
+            cm.insert("projectId".into(), Value::String("proj-ret".into()));
+            let _ = rt.store.append(&rt.store.journal_path(tid), "task.created", cm);
+            if st == ha_types::TaskStatus::Succeeded {
+                let mut sm = BTreeMap::new();
+                sm.insert("outcome".into(), Value::String("succeeded".into()));
+                sm.insert("summary".into(), Value::String(format!("Final output for {tid}")));
+                let _ = rt.store.append(&rt.store.journal_path(tid), "task.closed", sm);
+            }
+            std::fs::write(tdir.join("trace.log"), vec![b'x'; blob_size]).unwrap();
+            let mut snap: ha_types::TaskSnapshot = serde_json::from_value(json!({
+                "taskId": tid,
+                "title": format!("Title {tid}"),
+                "directive": "directive",
+                "projectId": "proj-ret",
+                "status": st,
+                "ownerEpoch": 0,
+                "createdAt": ts,
+                "updatedAt": ts,
+                "output": format!("Final output for {tid}"),
+            }))
+            .unwrap();
+            snap.status = st;
+            rt.write_state().tasks.insert(tid.to_string(), snap);
+        }
+
+        // Run sweep with 60KB cap: old done task is auto-archived -> written to memory -> evicted with summary; live task stays untouched!
+        let res = rt.run_storage_retention_sweep_with_limits(60_000, 7);
+        assert_eq!(res["ok"], true);
+        assert!(res["archivedCount"].as_u64().unwrap() >= 1);
+        assert!(res["evictedCount"].as_u64().unwrap() >= 1);
+
+        assert!(rt.get_task("task-old-done").is_none(), "oldest terminal task must be evicted");
+        assert!(!rt.store.task_dir("task-old-done").exists(), "evicted task dir must be removed");
+        assert!(rt.get_task("task-live").is_some(), "live running task must NEVER be evicted");
+
+        let stream_mem_path = dir.join("memory").join("stream").join("proj-ret.jsonl");
+        let stream_mem_raw = std::fs::read_to_string(&stream_mem_path).expect("auto-archive must write summary to memory stream");
+        assert!(stream_mem_raw.contains("task-old-done"));
+        assert!(stream_mem_raw.contains("Final output for task-old-done"));
+
+        let summaries = rt.list_evicted_task_summaries(10);
+        assert!(!summaries.is_empty(), "evicted task summary must be persisted before deletion");
+        let old_sum = summaries
+            .iter()
+            .find(|s| s["taskId"] == "task-old-done")
+            .expect("evicted summary for task-old-done must exist");
+        assert!(!old_sum["summary"].as_str().unwrap_or("").is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

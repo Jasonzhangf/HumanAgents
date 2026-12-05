@@ -1073,6 +1073,14 @@ pub async fn post_daily_backup_run(State(st): State<AppState>) -> Json<Value> {
     }
 }
 
+pub async fn get_storage_retention(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.get_storage_retention_status())
+}
+
+pub async fn post_storage_retention_run(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.run_storage_retention_sweep())
+}
+
 pub async fn post_daily_backup_restore(
     State(st): State<AppState>,
     AxumPath(date): AxumPath<String>,

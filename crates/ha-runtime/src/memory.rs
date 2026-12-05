@@ -302,25 +302,53 @@ impl KernelRuntime {
     }
 
     /// Build prompt section of active memories:
-    /// - Approved memories are tagged `[已审批]`.
-    /// - Unapproved pending memories are STILL read by default, explicitly tagged `[未审批]`.
-    /// - Removed memories are completely excluded.
+    /// Canonical global memory index path (`~/.humanagent/memory/memory.md`).
+    pub fn global_memory_index_path(&self) -> PathBuf {
+        self.config.data_root.join("memory").join("memory.md")
+    }
+
+    /// Build context prompt from:
+    /// 1) Two-tier `memory.md` index (first 1000 bytes verbatim + progressive heading/link directory of remainder)
+    ///    for global `memory.md` and (when scoped) `memory/projects/<projectId>.md`.
+    /// 2) Active curated & stream memory entries:
+    ///    - Approved memories are tagged `[已审批]`.
+    ///    - Unapproved pending memories are STILL read by default, explicitly tagged `[未审批]`.
+    ///    - Removed memories are completely excluded.
     pub fn build_memory_context_prompt(&self, project_id: Option<&str>) -> String {
+        let mut sections = Vec::<String>::new();
+
+        let global_idx = self.global_memory_index_path();
+        if let Ok(raw) = std::fs::read_to_string(&global_idx) {
+            if let Some(rendered) = format_two_tier_memory_doc(&raw, &global_idx, "全局核心记忆 (memory.md)", 1000) {
+                sections.push(rendered);
+            }
+        }
+
+        if let Some(pid) = project_id.filter(|s| !s.trim().is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID) {
+            let proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
+            if let Ok(raw) = std::fs::read_to_string(&proj_doc) {
+                if let Some(rendered) = format_two_tier_memory_doc(&raw, &proj_doc, &format!("项目核心记忆 ({pid})"), 1000) {
+                    sections.push(rendered);
+                }
+            }
+        }
+
         let memories = self.list_active_memories(project_id);
-        if memories.is_empty() {
-            return String::new();
+        if !memories.is_empty() {
+            let mut lines = vec!["# Memory Context (Layer 1 Stream + Curated Memories)".to_string()];
+            for m in memories.iter().rev().take(24) {
+                let tag = if m.approved { "[已审批]" } else { "[未审批]" };
+                let scope_label = match m.scope {
+                    MemoryTargetScope::UserPreference => "用户偏好",
+                    MemoryTargetScope::GlobalMemory => "全局记忆",
+                    MemoryTargetScope::ProjectMemory => "项目记忆",
+                };
+                lines.push(format!("- {tag}[{scope_label}] {}: {}", m.title, m.content));
+            }
+            sections.push(lines.join("\n"));
         }
-        let mut lines = vec!["# Memory Context (Layer 1 Stream + Curated Memories)".to_string()];
-        for m in memories.iter().rev().take(24) {
-            let tag = if m.approved { "[已审批]" } else { "[未审批]" };
-            let scope_label = match m.scope {
-                MemoryTargetScope::UserPreference => "用户偏好",
-                MemoryTargetScope::GlobalMemory => "全局记忆",
-                MemoryTargetScope::ProjectMemory => "项目记忆",
-            };
-            lines.push(format!("- {tag}[{scope_label}] {}: {}", m.title, m.content));
-        }
-        lines.join("\n")
+
+        sections.join("\n\n")
     }
 
     pub fn list_pending_memories(&self) -> Vec<Value> {
@@ -757,6 +785,67 @@ impl KernelRuntime {
     }
 }
 
+/// Formats a `memory.md` file into two progressive context tiers:
+/// - Tier 1: the first `head_byte_limit` bytes (default 1000, UTF-8 char-boundary safe) verbatim,
+///   holding the description and the most critical facts.
+/// - Tier 2: a compact directory/TOC of headings and linked memory files in the remainder, with
+///   1-based line numbers so agents can progressively expand sections via `read_file`.
+pub(crate) fn format_two_tier_memory_doc(
+    raw: &str,
+    path: &std::path::Path,
+    label: &str,
+    head_byte_limit: usize,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_str = path.display().to_string();
+    if trimmed.len() <= head_byte_limit {
+        return Some(format!("# {label}\n来源：`{path_str}`\n\n{trimmed}"));
+    }
+
+    // Find the largest valid UTF-8 char boundary <= head_byte_limit
+    let mut split_at = head_byte_limit.min(trimmed.len());
+    while split_at > 0 && !trimmed.is_char_boundary(split_at) {
+        split_at -= 1;
+    }
+    let head = trimmed[..split_at].trim_end();
+    let rest = &trimmed[split_at..];
+    let head_lines = head.lines().count();
+
+    let mut toc = Vec::<String>::new();
+    for (idx, line) in rest.lines().enumerate() {
+        let ltrim = line.trim();
+        let line_no = head_lines + idx + 1;
+        if ltrim.starts_with('#') {
+            toc.push(format!("- L{line_no}: {ltrim}"));
+        } else if ltrim.contains("](") && (ltrim.starts_with('-') || ltrim.starts_with('*')) {
+            toc.push(format!("- L{line_no}: {ltrim}"));
+        }
+        if toc.len() >= 40 {
+            toc.push("- ... (更多目录项请通过 read_file 展开)".to_string());
+            break;
+        }
+    }
+
+    let mut out = format!(
+        "# {label}\n来源：`{path_str}`（首 {split_at} 字节核心摘要 + 目录索引，全文 {} 字节）\n\n{head}",
+        trimmed.len()
+    );
+    if !toc.is_empty() {
+        out.push_str("\n\n## 目录索引（按需使用 read_file 逐级展开）\n");
+        out.push_str(&toc.join("\n"));
+    } else {
+        out.push_str(&format!(
+            "\n\n[其余 {} 字节未展开，按需使用 read_file 读取 `{path_str}` L{} 起内容]",
+            trimmed.len().saturating_sub(split_at),
+            head_lines + 1
+        ));
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,6 +1004,38 @@ mod tests {
         assert!(
             rt.trigger_rejection_habit_reflection().is_none(),
             "rejecting a meta-reflection proposal must not recurse"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_tier_memory_md_loads_1000_byte_head_and_progressive_toc() {
+        let dir = std::env::temp_dir().join(format!("ha-mem-idx-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("memory")).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let head_desc = "# 项目核心事实\nDescription: HumanAgent 是分布式长程自主 Agent 运行时。\n";
+        let filler = "核心架构原则：骨架 + 算子 + 配置，状态由唯一真源驱动。\n".repeat(16);
+        let tail = "\n## 部署与多机互联\n详细部署步骤正文不应该在首屏全量注入（SECRET_TAIL_BODY_MARKER）。\n- [网络拓扑](memory/network.md)\n\n## 故障排查手册\n更多排障细节。\n";
+        let full_doc = format!("{head_desc}{filler}{tail}");
+        assert!(full_doc.len() > 1000);
+        std::fs::write(rt.global_memory_index_path(), &full_doc).unwrap();
+
+        let ctx = rt.build_memory_context_prompt(None);
+        assert!(ctx.contains("Description: HumanAgent 是分布式长程自主 Agent 运行时。"));
+        assert!(ctx.contains("## 目录索引"));
+        assert!(ctx.contains("## 部署与多机互联"));
+        assert!(ctx.contains("## 故障排查手册"));
+        assert!(ctx.contains("[网络拓扑](memory/network.md)"));
+        assert!(
+            !ctx.contains("SECRET_TAIL_BODY_MARKER"),
+            "remainder body beyond 1000 bytes must not be eagerly dumped into context"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

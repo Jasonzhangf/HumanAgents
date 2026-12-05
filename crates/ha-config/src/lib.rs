@@ -12,6 +12,16 @@ pub const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 262_144;
 pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
 pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
+pub const DEFAULT_MAX_SESSIONS_MB: u64 = 1024;
+pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
+
+fn default_max_sessions_mb() -> u64 {
+    DEFAULT_MAX_SESSIONS_MB
+}
+
+fn default_auto_archive_after_days() -> u64 {
+    DEFAULT_AUTO_ARCHIVE_AFTER_DAYS
+}
 
 fn default_true() -> bool {
     true
@@ -92,6 +102,10 @@ pub struct KernelRuntimeConfig {
     pub ceo_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advertise_url: Option<String>,
+    #[serde(default = "default_max_sessions_mb")]
+    pub max_sessions_mb: u64,
+    #[serde(default = "default_auto_archive_after_days")]
+    pub auto_archive_after_days: u64,
     pub max_concurrent_tasks: usize,
     pub context_window_tokens: usize,
     pub default_project_high_concurrency: bool,
@@ -121,6 +135,8 @@ pub struct ConfigOverrides {
     pub headless: Option<bool>,
     pub ceo_url: Option<String>,
     pub advertise_url: Option<String>,
+    pub max_sessions_mb: Option<u64>,
+    pub auto_archive_after_days: Option<u64>,
 }
 
 /// Lightweight TOML key-value & [section] parser compatible with ~/.humanagent/config.toml.
@@ -283,6 +299,14 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty());
+    let mut max_sessions_mb = std::env::var("HUMANAGENT_MAX_SESSIONS_MB")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MAX_SESSIONS_MB);
+    let mut auto_archive_after_days = std::env::var("HUMANAGENT_AUTO_ARCHIVE_DAYS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_AUTO_ARCHIVE_AFTER_DAYS);
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
         let internal = parse_simple_toml(&raw);
@@ -323,6 +347,14 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                 if !trimmed.is_empty() {
                     advertise_url = Some(trimmed.to_string());
                 }
+            }
+        }
+        if let Some(Value::Object(storage)) = toml.get("storage").or_else(|| toml.get("retention")) {
+            if let Some(n) = get_usize(storage, "max_sessions_mb").or_else(|| get_usize(storage, "maxSessionsMb")) {
+                max_sessions_mb = n as u64;
+            }
+            if let Some(n) = get_usize(storage, "auto_archive_after_days").or_else(|| get_usize(storage, "autoArchiveAfterDays")) {
+                auto_archive_after_days = n as u64;
             }
         }
         if let Some(Value::Object(exec)) = toml.get("execution") {
@@ -559,6 +591,12 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         let trimmed = u.trim().trim_end_matches('/').to_string();
         advertise_url = if trimmed.is_empty() { None } else { Some(trimmed) };
     }
+    if let Some(m) = ov.max_sessions_mb {
+        max_sessions_mb = m;
+    }
+    if let Some(d) = ov.auto_archive_after_days {
+        auto_archive_after_days = d;
+    }
     if let Some(u) = ov.rcc_base_url {
         rcc_base_url = u;
     }
@@ -665,6 +703,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         headless,
         ceo_url,
         advertise_url,
+        max_sessions_mb,
+        auto_archive_after_days,
         max_concurrent_tasks,
         context_window_tokens,
         default_project_high_concurrency,

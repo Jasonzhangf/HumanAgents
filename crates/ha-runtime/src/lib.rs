@@ -282,6 +282,7 @@ impl KernelRuntime {
             runtime.spawn_zterm_bridge_loop();
             runtime.spawn_cluster_infra_loop();
             runtime.spawn_subagent_stall_watchdog();
+            runtime.spawn_storage_retention_loop();
         }
         runtime
     }

@@ -44,6 +44,8 @@ pub fn build_router_with_options(
         .route("/api/nodes/{node_id}/rescue", post(node_proxy::post_node_rescue))
         .route("/api/daemon/releases", get(node_proxy::get_daemon_releases))
         .route("/api/daemon/rollback", post(node_proxy::post_daemon_rollback))
+        .route("/api/storage/retention", get(routes::api::get_storage_retention))
+        .route("/api/storage/retention/run", post(routes::api::post_storage_retention_run))
         .route("/acp", post(acp::post_acp_rpc))
         .route("/acp/events", get(acp::get_acp_events))
         .route("/api/health", get(routes::api::health))

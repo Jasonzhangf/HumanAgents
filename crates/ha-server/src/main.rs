@@ -86,6 +86,8 @@ async fn main() {
         headless: headless_flag,
         ceo_url: read_arg(&args, "--ceo-url"),
         advertise_url: read_arg(&args, "--advertise-url"),
+        max_sessions_mb: read_arg(&args, "--max-sessions-mb").and_then(|s| s.parse::<u64>().ok()),
+        auto_archive_after_days: read_arg(&args, "--auto-archive-days").and_then(|s| s.parse::<u64>().ok()),
     }));
 
     if cmd == "doctor" {
