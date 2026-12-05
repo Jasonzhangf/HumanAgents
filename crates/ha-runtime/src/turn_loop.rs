@@ -383,13 +383,12 @@ impl KernelRuntime {
                 return;
             };
 
-            let project_scope = snap
-                .project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-            let cache_key = Some(format!("ha-proj-{project_scope}"));
+            let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
+                snap.project_id.as_deref(),
+                role,
+                snap.subagent_role,
+                "turn",
+            ));
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
             let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -400,10 +399,6 @@ impl KernelRuntime {
             let mut live_compactions: u8 = 0;
             let mut last_failed_tool: Option<String> = None;
             let mut consecutive_tool_failures: u8 = 0;
-            let mut pending_failed_call_ids: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-            let mut pending_nudge_texts: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
 
             loop {
                 if *abort_rx.borrow() {
@@ -920,7 +915,6 @@ impl KernelRuntime {
                                 // cause upstream models to keep repeating empty responses.
                                 if empty_nudge_count == 1 || empty_nudge_count == 3 {
                                     let nudge_text = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。".to_string();
-                                    pending_nudge_texts.insert(nudge_text.clone());
                                     messages.push(ModelMessage {
                                         role: MessageRole::User,
                                         content: nudge_text,
@@ -955,14 +949,8 @@ impl KernelRuntime {
                             );
                             break;
                         }
-                        if !tool_calls.is_empty() && !pending_nudge_texts.is_empty() {
-                            ha_operators::context_op::prune_resolved_error_context(
-                                &mut messages,
-                                &std::collections::HashSet::new(),
-                                &pending_nudge_texts,
-                            );
-                            pending_nudge_texts.clear();
-                        }
+                        // Keep live-turn `messages` strictly append-only (matching DSH's KV-cache
+                        // discipline): do not mutate or prune earlier messages mid-turn.
                         messages.push(ModelMessage {
                             role: MessageRole::Assistant,
                             content: text.clone(),
@@ -996,7 +984,6 @@ impl KernelRuntime {
                                 if authority_nudge_count < 2 {
                                     authority_nudge_count += 1;
                                     let nudge_text = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。".to_string();
-                                    pending_nudge_texts.insert(nudge_text.clone());
                                     messages.push(ModelMessage {
                                         role: MessageRole::User,
                                         content: nudge_text,
@@ -1029,7 +1016,6 @@ impl KernelRuntime {
                                 if authority_nudge_count < 2 {
                                     authority_nudge_count += 1;
                                     let nudge_text = "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。".to_string();
-                                    pending_nudge_texts.insert(nudge_text.clone());
                                     messages.push(ModelMessage {
                                         role: MessageRole::User,
                                         content: nudge_text,
@@ -1260,8 +1246,6 @@ impl KernelRuntime {
                             seq_out
                         };
 
-                        let mut round_failed_call_ids: std::collections::HashSet<String> =
-                            std::collections::HashSet::new();
                         for (call, tr, duration_ms) in executed_batch {
                             let parsed_shell = tr
                                 .semantic
@@ -1272,9 +1256,6 @@ impl KernelRuntime {
                                 .as_ref()
                                 .map(|sh| sh.display_name.as_str())
                                 .unwrap_or(tr.name.as_str());
-                            if !tr.ok {
-                                round_failed_call_ids.insert(call.call_id.clone());
-                            }
                             let purpose_hint = call
                                 .arguments
                                 .get("purpose")
@@ -1430,22 +1411,12 @@ impl KernelRuntime {
                                 tool_call_id: Some(call.call_id.clone()),
                             });
                         }
-                        if !pending_failed_call_ids.is_empty() {
-                            ha_operators::context_op::prune_resolved_error_context(
-                                &mut messages,
-                                &pending_failed_call_ids,
-                                &pending_nudge_texts,
-                            );
-                            pending_nudge_texts.clear();
-                        }
-                        pending_failed_call_ids = round_failed_call_ids;
                         if !turn_ended && consecutive_tool_failures >= 3 {
                             consecutive_tool_failures = 0;
                             let fail_nudge = format!(
                                 "工具 {} 已连续失败 3 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。",
                                 last_failed_tool.as_deref().unwrap_or("tool")
                             );
-                            pending_nudge_texts.insert(fail_nudge.clone());
                             messages.push(ModelMessage {
                                 role: MessageRole::User,
                                 content: fail_nudge,

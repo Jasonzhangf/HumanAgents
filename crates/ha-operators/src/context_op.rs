@@ -1,4 +1,4 @@
-use ha_types::{CheckpointData, MessageRole, ModelMessage, TaskSnapshot};
+use ha_types::{CheckpointData, ConsoleAgentRole, MessageRole, ModelMessage, SubagentRole, TaskSnapshot};
 
 /// Pure context assembly operator: format active (non-removed) task checkpoints into a clearly
 /// quoted historical reference block with recency weights (title-only for older items,
@@ -310,15 +310,54 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     sections.join("\n\n")
 }
 
-/// Pure frozen static system prompt composer (base/role + workspace AGENTS.md + skills).
-/// Keeping this prefix free of per-turn dynamic checkpoints/timestamps preserves provider KV cache.
+/// Pure frozen static system prompt composer (shared workspace AGENTS.md + skills FIRST,
+/// followed by role-specific prompt). Placing cross-role shared workspace instructions at byte 0
+/// maximizes KV-cache prefix reuse while keeping per-turn dynamic checkpoints/timestamps out.
 pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
     let ws_ctx = load_workspace_instructions(workspace_cwd);
-    let mut parts = vec![role_prompt.trim().to_string()];
+    let mut parts: Vec<String> = Vec::new();
     if !ws_ctx.is_empty() {
         parts.push(ws_ctx);
     }
+    let role_trimmed = role_prompt.trim();
+    if !role_trimmed.is_empty() {
+        parts.push(role_trimmed.to_string());
+    }
     parts.join("\n\n")
+}
+
+/// Pure prompt cache key builder scoped by `(project, role/subagent_role, surface)`.
+/// Isolates distinct toolsets and system prompts (e.g. `explicit`, `implicit`, `memory`,
+/// `planner`, `reviewer`, `worker`, `intake`) so incompatible prefixes never collide or
+/// overwrite sticky routing state (`x-codex-turn-state`), while sharing cache across tasks
+/// of the same project and role.
+pub fn build_prompt_cache_key(
+    project_scope: Option<&str>,
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    surface: &str,
+) -> String {
+    let scope = project_scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+    let role_tag = match subagent_role {
+        Some(SubagentRole::Planner) => "planner",
+        Some(SubagentRole::Reviewer) => "reviewer",
+        Some(SubagentRole::Worker) => "worker",
+        None => match role {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+        },
+    };
+    let surf = surface.trim();
+    if surf.is_empty() || surf == "turn" {
+        format!("ha-proj-{scope}-{role_tag}")
+    } else {
+        format!("ha-proj-{scope}-{surf}-{role_tag}")
+    }
 }
 
 /// Pure historical reference message builder (Memory + Checkpoints) placed AFTER the frozen
@@ -632,5 +671,74 @@ mod tests {
             !prompt.contains("HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK"),
             "failed checkpoint summary must never pollute clean main context"
         );
+    }
+
+    #[test]
+    fn static_system_prompt_places_shared_workspace_prefix_before_role_prompt() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ha-prefix-order-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let _ = std::fs::write(tmp.join("AGENTS.md"), "SHARED_WORKSPACE_RULES_ANCHOR");
+        let p_explicit = assemble_static_system_prompt(
+            "ROLE_PROMPT_EXPLICIT",
+            Some(tmp.to_str().unwrap()),
+        );
+        let p_implicit = assemble_static_system_prompt(
+            "ROLE_PROMPT_IMPLICIT",
+            Some(tmp.to_str().unwrap()),
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let idx_shared = p_explicit
+            .find("SHARED_WORKSPACE_RULES_ANCHOR")
+            .expect("shared workspace AGENTS.md must be present");
+        let idx_role = p_explicit
+            .find("ROLE_PROMPT_EXPLICIT")
+            .expect("role prompt must be present");
+        assert!(
+            idx_shared < idx_role,
+            "shared workspace instructions must precede role prompt for KV cache prefix reuse"
+        );
+        // Byte-identical prefix up to role prompt start
+        assert_eq!(
+            &p_explicit[..idx_role],
+            &p_implicit[..p_implicit.find("ROLE_PROMPT_IMPLICIT").unwrap()],
+            "different roles in the same workspace must share an identical prefix"
+        );
+    }
+
+    #[test]
+    fn prompt_cache_key_isolates_roles_and_surfaces_while_sharing_same_role() {
+        let k_exp_1 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn");
+        let k_exp_2 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn");
+        let k_imp = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Implicit, None, "turn");
+        let k_plan = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Planner),
+            "turn",
+        );
+        let k_rev = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Reviewer),
+            "turn",
+        );
+        let k_intake = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "intake");
+        let k_global = build_prompt_cache_key(None, ConsoleAgentRole::Ceo, None, "turn");
+
+        assert_eq!(k_exp_1, k_exp_2);
+        assert_eq!(k_exp_1, "ha-proj-proj-a-explicit");
+        assert_eq!(k_imp, "ha-proj-proj-a-implicit");
+        assert_eq!(k_plan, "ha-proj-proj-a-planner");
+        assert_eq!(k_rev, "ha-proj-proj-a-reviewer");
+        assert_eq!(k_intake, "ha-proj-proj-a-intake-explicit");
+        assert_eq!(k_global, format!("ha-proj-{}-ceo", ha_types::DEFAULT_GLOBAL_PROJECT_ID));
+        assert_ne!(k_exp_1, k_imp);
+        assert_ne!(k_imp, k_plan);
+        assert_ne!(k_plan, k_rev);
+        assert_ne!(k_exp_1, k_intake);
     }
 }
