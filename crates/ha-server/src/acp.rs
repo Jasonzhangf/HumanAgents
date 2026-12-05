@@ -30,6 +30,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "cluster.rescue",
     "cluster.envelope",
     "daemon.rollback",
+    "daemon.ota_upgrade",
     "timeline.v2",
     "stats.usage",
 ];

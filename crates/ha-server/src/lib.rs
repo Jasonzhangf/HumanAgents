@@ -42,7 +42,18 @@ pub fn build_router_with_options(
         .route("/api/nodes", get(node_proxy::get_nodes))
         .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
         .route("/api/nodes/{node_id}/rescue", post(node_proxy::post_node_rescue))
+        .route("/api/nodes/{node_id}/upgrade", post(node_proxy::post_node_upgrade))
         .route("/api/daemon/releases", get(node_proxy::get_daemon_releases))
+        .route("/api/daemon/releases/artifacts", get(node_proxy::list_release_artifacts))
+        .route(
+            "/api/daemon/releases/artifacts/{os}/{arch}",
+            axum::routing::put(node_proxy::put_release_artifact),
+        )
+        .route(
+            "/api/daemon/releases/download/{os}/{arch}",
+            get(node_proxy::download_release_artifact),
+        )
+        .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
         .route("/api/daemon/rollback", post(node_proxy::post_daemon_rollback))
         .route("/api/storage/retention", get(routes::api::get_storage_retention))
         .route("/api/storage/retention/run", post(routes::api::post_storage_retention_run))
