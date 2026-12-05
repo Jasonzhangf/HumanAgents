@@ -30,6 +30,20 @@ export const apiClient = {
   restartDaemon: () => requestJson('/api/daemon/restart', {
     method: 'POST',
   }),
+  getProviders: () => requestJson('/api/providers').catch(() => ({ pool: [], subagentDefaults: {} })),
+  upsertProvider: (entry) => requestJson('/api/providers', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(entry),
+  }),
+  deleteProvider: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }),
+  updateProviderDefaults: (payload) => requestJson('/api/providers/defaults', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',

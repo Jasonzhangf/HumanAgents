@@ -6,6 +6,7 @@ import { openChangesModal, selectChangesModalFile, closeChangesModal } from './c
 import { openWorkspaceModal, closeWorkspaceModal } from './components/workspace-modal.js';
 import { openAccountModal } from './components/account-modal.js';
 import { openPermissionsModal } from './components/permissions-modal.js';
+import { openProvidersModal } from './components/providers-modal.js';
 import { renderStepItem } from './components/task-card.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
@@ -796,6 +797,12 @@ export function registerDomEvents(ctx) {
         }
         await refreshAll();
       }
+      return;
+    }
+    if (e.target.closest('button[data-open-providers-modal]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      void openProvidersModal({ onChanged: refreshAll });
       return;
     }
     if (e.target.closest('button[data-open-permissions-modal]')) {

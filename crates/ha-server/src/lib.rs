@@ -31,6 +31,9 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/liveness", get(routes::api::liveness))
         .route("/api/auth/session", get(routes::api::auth_session))
         .route("/api/runtime/status", get(routes::api::runtime_status))
+        .route("/api/providers", get(routes::api::get_providers).post(routes::api::post_provider))
+        .route("/api/providers/defaults", post(routes::api::post_provider_defaults))
+        .route("/api/providers/{id}", axum::routing::delete(routes::api::delete_provider))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
         .route(
             "/api/runtime/startup-gate",

@@ -13,6 +13,36 @@ pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
 pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderPoolEntry {
+    pub id: String,
+    /// "http" | "codex" | "agy"
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentDefaultConfig {
@@ -39,9 +69,12 @@ pub struct KernelRuntimeConfig {
     pub project_concurrency: BTreeMap<String, ProjectConcurrencyConfig>,
     pub sandbox: SandboxConfig,
     pub provider_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider_id: Option<String>,
     pub default_endpoint: ModelEndpointConfig,
     pub endpoints: BTreeMap<String, ModelEndpointConfig>,
     pub providers: BTreeMap<String, ModelEndpointConfig>,
+    pub provider_pool: BTreeMap<String, ProviderPoolEntry>,
     pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
 }
 
@@ -191,6 +224,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut timeout_ms: u64 = 120_000;
     let mut provider_mode = "rcc".to_string();
     let mut named_providers = BTreeMap::<String, ModelEndpointConfig>::new();
+    let mut provider_pool = BTreeMap::<String, ProviderPoolEntry>::new();
+    let mut default_provider_id: Option<String> = None;
     let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
@@ -270,6 +305,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     provider_mode = m.to_string();
                 }
             }
+            if let Some(dp) = get_str(prov, "defaultProvider").or_else(|| get_str(prov, "default_provider")) {
+                default_provider_id = Some(dp.to_string());
+            }
             if let Some(u) = get_str(prov, "baseUrl") {
                 rcc_base_url = u.to_string();
             }
@@ -289,21 +327,51 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         for (sec_name, sec_val) in &toml {
             let Value::Object(sec) = sec_val else { continue };
             if let Some(pid) = sec_name.strip_prefix("providers.").map(str::trim).filter(|s| !s.is_empty()) {
-                let p_proto = match get_str(sec, "protocol") {
-                    Some("anthropic") => ProviderProtocol::Anthropic,
-                    Some("responses") => ProviderProtocol::Responses,
-                    _ => protocol,
+                let raw_kind = get_str(sec, "kind").or_else(|| get_str(sec, "backend")).unwrap_or("");
+                let kind = if raw_kind.eq_ignore_ascii_case("codex")
+                    || (raw_kind.is_empty() && pid.to_ascii_lowercase().starts_with("codex"))
+                {
+                    "codex".to_string()
+                } else if raw_kind.eq_ignore_ascii_case("agy")
+                    || (raw_kind.is_empty() && pid.to_ascii_lowercase().starts_with("agy"))
+                {
+                    "agy".to_string()
+                } else {
+                    "http".to_string()
                 };
-                named_providers.insert(
-                    pid.to_string(),
-                    ModelEndpointConfig {
-                        protocol: p_proto,
-                        base_url: get_str(sec, "baseUrl").unwrap_or(&rcc_base_url).to_string(),
-                        api_key: get_str(sec, "apiKey").map(ToString::to_string),
-                        model: get_str(sec, "model").unwrap_or(&model).to_string(),
-                        timeout_ms: Some(sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0).unwrap_or(timeout_ms)),
-                    },
-                );
+                let enabled = get_bool(sec, "enabled").unwrap_or(true);
+                let pool_entry = ProviderPoolEntry {
+                    id: pid.to_string(),
+                    kind: kind.clone(),
+                    label: get_str(sec, "label").map(ToString::to_string),
+                    enabled,
+                    protocol: get_str(sec, "protocol").map(ToString::to_string),
+                    base_url: get_str(sec, "baseUrl").map(ToString::to_string),
+                    api_key: get_str(sec, "apiKey").map(ToString::to_string),
+                    profile: get_str(sec, "profile").map(ToString::to_string),
+                    model: get_str(sec, "model").map(ToString::to_string),
+                    effort: get_str(sec, "effort").map(ToString::to_string),
+                    timeout_ms: sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0),
+                };
+                provider_pool.insert(pid.to_string(), pool_entry);
+
+                if kind == "http" {
+                    let p_proto = match get_str(sec, "protocol") {
+                        Some("anthropic") => ProviderProtocol::Anthropic,
+                        Some("responses") => ProviderProtocol::Responses,
+                        _ => protocol,
+                    };
+                    named_providers.insert(
+                        pid.to_string(),
+                        ModelEndpointConfig {
+                            protocol: p_proto,
+                            base_url: get_str(sec, "baseUrl").unwrap_or(&rcc_base_url).to_string(),
+                            api_key: get_str(sec, "apiKey").map(ToString::to_string),
+                            model: get_str(sec, "model").unwrap_or(&model).to_string(),
+                            timeout_ms: Some(sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0).unwrap_or(timeout_ms)),
+                        },
+                    );
+                }
             } else if let Some(s_role) = sec_name.strip_prefix("subagents.").map(str::trim) {
                 if matches!(s_role, "planner" | "reviewer" | "worker") {
                     subagent_defaults.insert(
@@ -384,6 +452,34 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         providers.insert(k, v);
     }
 
+    // Ensure built-in default HTTP entries appear in provider_pool if not explicitly overridden
+    provider_pool.entry("anthropic".to_string()).or_insert_with(|| ProviderPoolEntry {
+        id: "anthropic".into(),
+        kind: "http".into(),
+        label: Some("Anthropic (RCC 默认)".into()),
+        enabled: true,
+        protocol: Some("anthropic".into()),
+        base_url: Some(default_endpoint.base_url.clone()),
+        api_key: None,
+        profile: None,
+        model: Some(default_endpoint.model.clone()),
+        effort: None,
+        timeout_ms: default_endpoint.timeout_ms,
+    });
+    provider_pool.entry("rcc".to_string()).or_insert_with(|| ProviderPoolEntry {
+        id: "rcc".into(),
+        kind: "http".into(),
+        label: Some("Responses (RCC 默认)".into()),
+        enabled: true,
+        protocol: Some("responses".into()),
+        base_url: Some(default_endpoint.base_url.clone()),
+        api_key: None,
+        profile: None,
+        model: Some(default_endpoint.model.clone()),
+        effort: None,
+        timeout_ms: default_endpoint.timeout_ms,
+    });
+
     let mut endpoints = BTreeMap::new();
     for role in [BrainRole::Interaction, BrainRole::Orchestration, BrainRole::Execution] {
         endpoints.insert(format!("{:?}", role).to_lowercase(), default_endpoint.clone());
@@ -421,11 +517,198 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         project_concurrency,
         sandbox,
         provider_mode,
+        default_provider_id,
         default_endpoint,
         endpoints,
         providers,
+        provider_pool,
         subagent_defaults,
     }
+}
+
+fn format_toml_value(val: &Value) -> String {
+    match val {
+        Value::String(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => format!("\"{}\"", val.to_string().replace('\\', "\\\\").replace('"', "\\\"")),
+    }
+}
+
+/// Serializes a parsed `[section]` TOML map cleanly back into deterministic TOML text.
+pub fn serialize_simple_toml(root: &BTreeMap<String, Value>) -> String {
+    let mut out = String::new();
+    for (k, v) in root {
+        if !v.is_object() {
+            out.push_str(&format!("{k} = {}\n", format_toml_value(v)));
+        }
+    }
+    for (sec, v) in root {
+        let Value::Object(map) = v else { continue };
+        if map.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("[{sec}]\n"));
+        for (k, fv) in map {
+            out.push_str(&format!("{k} = {}\n", format_toml_value(fv)));
+        }
+    }
+    out
+}
+
+fn write_config_toml_atomic(data_root: &Path, root: &BTreeMap<String, Value>) -> Result<(), String> {
+    let _ = fs::create_dir_all(data_root);
+    let path = data_root.join("config.toml");
+    let tmp = data_root.join(format!("config.toml.tmp.{}", std::process::id()));
+    let body = serialize_simple_toml(root);
+    fs::write(&tmp, body).map_err(|e| format!("failed to write temp config.toml: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("failed to commit config.toml: {e}"))
+}
+
+pub fn sanitize_provider_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 64 {
+        return Err("provider id must be 1..64 characters".into());
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+    {
+        return Err("provider id may only contain ASCII letters, digits, '-', '_', ':'".into());
+    }
+    Ok(id.to_string())
+}
+
+/// Upserts a `[providers.<id>]` entry into `<data_root>/config.toml` while preserving all other sections.
+pub fn upsert_provider_in_config_toml(
+    data_root: &Path,
+    entry: &ProviderPoolEntry,
+) -> Result<ProviderPoolEntry, String> {
+    let clean_id = sanitize_provider_id(&entry.id)?;
+    let kind = match entry.kind.trim().to_ascii_lowercase().as_str() {
+        "codex" => "codex".to_string(),
+        "agy" => "agy".to_string(),
+        "http" | "rcc" => "http".to_string(),
+        other => return Err(format!("unsupported provider kind: {other} (expected http|codex|agy)")),
+    };
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+
+    let sec_key = format!("providers.{clean_id}");
+    // Preserve existing apiKey if caller omitted apiKey while editing an existing HTTP entry
+    let existing_api_key = root
+        .get(&sec_key)
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("apiKey"))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+
+    let final_api_key = entry
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(existing_api_key);
+
+    let mut sec = serde_json::Map::new();
+    sec.insert("kind".into(), Value::String(kind.clone()));
+    sec.insert("enabled".into(), Value::Bool(entry.enabled));
+    if let Some(ref lbl) = entry.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("label".into(), Value::String((*lbl).to_string()));
+    }
+    if let Some(ref proto) = entry.protocol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("protocol".into(), Value::String((*proto).to_string()));
+    }
+    if let Some(ref url) = entry.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("baseUrl".into(), Value::String((*url).to_string()));
+    }
+    if let Some(ref key) = final_api_key {
+        sec.insert("apiKey".into(), Value::String(key.clone()));
+    }
+    if let Some(ref prof) = entry.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("profile".into(), Value::String((*prof).to_string()));
+    }
+    if let Some(ref model) = entry.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("model".into(), Value::String((*model).to_string()));
+    }
+    if let Some(ref effort) = entry.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sec.insert("effort".into(), Value::String((*effort).to_string()));
+    }
+    if let Some(t) = entry.timeout_ms.filter(|&x| x > 0) {
+        sec.insert("timeoutMs".into(), Value::Number(t.into()));
+    }
+
+    root.insert(sec_key, Value::Object(sec));
+    write_config_toml_atomic(data_root, &root)?;
+
+    let mut saved = entry.clone();
+    saved.id = clean_id;
+    saved.kind = kind;
+    saved.api_key = final_api_key;
+    Ok(saved)
+}
+
+/// Deletes a `[providers.<id>]` section from `<data_root>/config.toml`.
+pub fn delete_provider_from_config_toml(data_root: &Path, provider_id: &str) -> Result<bool, String> {
+    let clean_id = sanitize_provider_id(provider_id)?;
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+    let removed = root.remove(&format!("providers.{clean_id}")).is_some();
+    if removed {
+        write_config_toml_atomic(data_root, &root)?;
+    }
+    Ok(removed)
+}
+
+/// Updates `[provider] defaultProvider` and `[subagents.<role>]` in `<data_root>/config.toml`.
+pub fn update_provider_defaults_in_config_toml(
+    data_root: &Path,
+    default_provider: Option<&str>,
+    subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
+) -> Result<(), String> {
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+
+    if let Some(dp) = default_provider {
+        let entry = root
+            .entry("provider".to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Value::Object(map) = entry {
+            let trimmed = dp.trim();
+            if trimmed.is_empty() {
+                map.remove("defaultProvider");
+            } else {
+                map.insert("defaultProvider".into(), Value::String(trimmed.to_string()));
+            }
+        }
+    }
+
+    for role in ["worker", "planner", "reviewer"] {
+        let sec_key = format!("subagents.{role}");
+        if let Some(cfg) = subagent_defaults.get(role) {
+            let mut map = serde_json::Map::new();
+            if let Some(ref p) = cfg.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("provider".into(), Value::String((*p).to_string()));
+            }
+            if let Some(ref m) = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                map.insert("model".into(), Value::String((*m).to_string()));
+            }
+            if map.is_empty() {
+                root.remove(&sec_key);
+            } else {
+                root.insert(sec_key, Value::Object(map));
+            }
+        }
+    }
+
+    write_config_toml_atomic(data_root, &root)
 }
 
 const PROMPT_BASE: &str = include_str!("../prompts/base.md");
@@ -535,6 +818,82 @@ model = "claude-sonnet-4-6"
             })
         );
         assert_eq!(cfg.endpoints.get("review").unwrap().model, "claude-sonnet-4-6");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_trips_provider_pool_codex_agy_http_in_config_toml() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-pool-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        upsert_provider_in_config_toml(
+            &dir,
+            &ProviderPoolEntry {
+                id: "codex-gcm".into(),
+                kind: "codex".into(),
+                label: Some("Codex 订阅 (GCM)".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: Some("gcm".into()),
+                model: Some("gpt-5.4".into()),
+                effort: None,
+                timeout_ms: None,
+            },
+        )
+        .unwrap();
+        upsert_provider_in_config_toml(
+            &dir,
+            &ProviderPoolEntry {
+                id: "agy-flash".into(),
+                kind: "agy".into(),
+                label: Some("AGY Flash".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: None,
+                model: Some("gemini-3.8-flash".into()),
+                effort: Some("medium".into()),
+                timeout_ms: None,
+            },
+        )
+        .unwrap();
+
+        let mut subs = BTreeMap::new();
+        subs.insert(
+            "worker".into(),
+            SubagentDefaultConfig {
+                provider: Some("codex-gcm".into()),
+                model: Some("gpt-5.4".into()),
+            },
+        );
+        update_provider_defaults_in_config_toml(&dir, Some("codex-gcm"), &subs).unwrap();
+
+        let reloaded = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert_eq!(reloaded.default_provider_id.as_deref(), Some("codex-gcm"));
+        let codex = reloaded.provider_pool.get("codex-gcm").unwrap();
+        assert_eq!(codex.kind, "codex");
+        assert_eq!(codex.profile.as_deref(), Some("gcm"));
+        let agy = reloaded.provider_pool.get("agy-flash").unwrap();
+        assert_eq!(agy.kind, "agy");
+        assert_eq!(agy.effort.as_deref(), Some("medium"));
+        assert_eq!(
+            reloaded.subagent_defaults.get("worker").and_then(|s| s.provider.as_deref()),
+            Some("codex-gcm")
+        );
+
+        assert!(delete_provider_from_config_toml(&dir, "agy-flash").unwrap());
+        let after_del = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(!after_del.provider_pool.contains_key("agy-flash"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

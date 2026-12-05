@@ -69,6 +69,48 @@ pub async fn post_daemon_restart() -> Json<Value> {
     Json(crate::daemon::trigger_daemon_self_restart())
 }
 
+pub async fn get_providers(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.get_provider_pool_config())
+}
+
+pub async fn post_provider(
+    State(st): State<AppState>,
+    Json(entry): Json<ha_config::ProviderPoolEntry>,
+) -> Response {
+    match st.runtime.upsert_provider_pool_entry(entry) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_provider(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.delete_provider_pool_entry(&id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderDefaultsReq {
+    pub default_provider: Option<String>,
+    #[serde(default)]
+    pub subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
+}
+
+pub async fn post_provider_defaults(
+    State(st): State<AppState>,
+    Json(req): Json<ProviderDefaultsReq>,
+) -> Response {
+    match st.runtime.update_provider_defaults(req.default_provider, req.subagent_defaults) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({

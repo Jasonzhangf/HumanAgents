@@ -164,6 +164,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
         </div>
       </div>
       <span style="display:inline-flex;align-items:center;gap:4px;">
+        <button type="button" class="subtle-btn" data-open-providers-modal="1" title="管理 Provider 配置池与 config.toml">模型池</button>
         <button type="button" class="subtle-btn" data-open-permissions-modal="1" title="查看并激活守护进程系统权限">权限</button>
         <button type="button" class="subtle-btn" data-open-account-modal="1">${ztLoggedIn ? '账号' : '登录'}</button>
       </span>

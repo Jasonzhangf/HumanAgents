@@ -168,6 +168,9 @@ pub(crate) struct RuntimeState {
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
     pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
+    pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
+    pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    pub(crate) default_provider_id: Option<String>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
 }
@@ -224,6 +227,9 @@ impl KernelRuntime {
             .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| Client::new());
+        let initial_provider_pool = config.provider_pool.clone();
+        let initial_subagent_defaults = config.subagent_defaults.clone();
+        let initial_default_provider_id = config.default_provider_id.clone();
         let runtime = Arc::new(Self {
             config,
             store,
@@ -241,6 +247,9 @@ impl KernelRuntime {
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
                 pending_timers: HashMap::new(),
+                provider_pool: initial_provider_pool,
+                subagent_defaults: initial_subagent_defaults,
+                default_provider_id: initial_default_provider_id,
                 cluster: initial_cluster,
                 startup_inference_gate: StartupInferenceGateState::default(),
             }),
@@ -2761,34 +2770,49 @@ impl KernelRuntime {
         };
         let mut providers: Vec<Value> = Vec::new();
         let def = &self.config.default_endpoint;
-        let default_id = self
-            .config
-            .providers
-            .iter()
-            .find(|(_, ep)| ep.base_url == def.base_url && ep.model == def.model)
-            .map(|(k, _)| k.clone())
-            .unwrap_or_else(|| self.config.provider_mode.clone());
-        providers.push(json!({
-            "id": default_id,
-            "model": def.model,
-            "protocol": def.protocol,
-            "isDefault": true,
-        }));
-        let mut keys: Vec<&String> = self.config.providers.keys().collect();
-        keys.sort();
-        for k in keys {
-            if k == &default_id {
-                continue;
-            }
-            if let Some(ep) = self.config.providers.get(k) {
-                providers.push(json!({
-                    "id": k,
-                    "model": ep.model,
-                    "protocol": ep.protocol,
-                    "isDefault": false,
-                }));
-            }
-        }
+        let (default_id, providers) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let def_id = st
+                .default_provider_id
+                .clone()
+                .filter(|id| st.provider_pool.get(id).map(|e| e.enabled).unwrap_or(false))
+                .unwrap_or_else(|| {
+                    self.config
+                        .providers
+                        .iter()
+                        .find(|(_, ep)| ep.base_url == def.base_url && ep.model == def.model)
+                        .map(|(k, _)| k.clone())
+                        .unwrap_or_else(|| "anthropic".to_string())
+                });
+            let mut list: Vec<Value> = st
+                .provider_pool
+                .values()
+                .filter(|e| e.enabled)
+                .map(|e| {
+                    json!({
+                        "id": e.id,
+                        "kind": e.kind,
+                        "label": e.label,
+                        "model": e.model.clone().unwrap_or_else(|| {
+                            if e.kind == "http" { def.model.clone() } else { String::new() }
+                        }),
+                        "profile": e.profile,
+                        "protocol": e.protocol,
+                        "isDefault": e.id == def_id,
+                    })
+                })
+                .collect();
+            list.sort_by(|a, b| {
+                let da = a.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+                let db = b.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+                db.cmp(&da).then_with(|| {
+                    let ia = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let ib = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    ia.cmp(ib)
+                })
+            });
+            (def_id, list)
+        };
         json!({
             "ok": true,
             "engine": "rust",
@@ -2805,6 +2829,141 @@ impl KernelRuntime {
             "startupGate": self.get_startup_inference_gate(),
             "tasks": tasks,
         })
+    }
+
+    pub fn get_provider_pool_config(&self) -> Value {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let pool: Vec<Value> = st
+            .provider_pool
+            .values()
+            .map(|e| {
+                json!({
+                    "id": e.id,
+                    "kind": e.kind,
+                    "label": e.label,
+                    "enabled": e.enabled,
+                    "protocol": e.protocol,
+                    "baseUrl": e.base_url,
+                    "hasApiKey": e.api_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+                    "profile": e.profile,
+                    "model": e.model,
+                    "effort": e.effort,
+                    "timeoutMs": e.timeout_ms,
+                })
+            })
+            .collect();
+        json!({
+            "ok": true,
+            "configPath": self.config.data_root.join("config.toml").display().to_string(),
+            "defaultProvider": st.default_provider_id,
+            "pool": pool,
+            "subagentDefaults": st.subagent_defaults,
+        })
+    }
+
+    pub fn upsert_provider_pool_entry(
+        &self,
+        entry: ha_config::ProviderPoolEntry,
+    ) -> Result<Value, KernelError> {
+        let saved = ha_config::upsert_provider_in_config_toml(&self.config.data_root, &entry)
+            .map_err(KernelError::Invalid)?;
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.provider_pool.insert(saved.id.clone(), saved);
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    pub fn delete_provider_pool_entry(&self, provider_id: &str) -> Result<Value, KernelError> {
+        let _ = ha_config::delete_provider_from_config_toml(&self.config.data_root, provider_id)
+            .map_err(KernelError::Invalid)?;
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.provider_pool.remove(provider_id.trim());
+            if st.default_provider_id.as_deref() == Some(provider_id.trim()) {
+                st.default_provider_id = None;
+            }
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    pub fn update_provider_defaults(
+        &self,
+        default_provider: Option<String>,
+        subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    ) -> Result<Value, KernelError> {
+        ha_config::update_provider_defaults_in_config_toml(
+            &self.config.data_root,
+            default_provider.as_deref(),
+            &subagent_defaults,
+        )
+        .map_err(KernelError::Invalid)?;
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(dp) = default_provider {
+                let t = dp.trim();
+                st.default_provider_id = if t.is_empty() { None } else { Some(t.to_string()) };
+            }
+            for (role, cfg) in subagent_defaults {
+                if cfg.provider.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    && cfg.model.as_deref().map(str::trim).unwrap_or("").is_empty()
+                {
+                    st.subagent_defaults.remove(&role);
+                } else {
+                    st.subagent_defaults.insert(role, cfg);
+                }
+            }
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    /// Resolves whether `snap` should execute via the Codex subscription CLI backend,
+    /// consulting the live `provider_pool` (`config.toml`) and `subagent_defaults` first.
+    pub fn resolve_codex_spec_for_task(
+        &self,
+        snap: &TaskSnapshot,
+    ) -> Option<ha_operators::subagent_codex_op::CodexProviderSpec> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let role_key = snap.subagent_role.map(|r| match r {
+            ha_types::SubagentRole::Planner => "planner",
+            ha_types::SubagentRole::Reviewer => "reviewer",
+            ha_types::SubagentRole::Worker => "worker",
+        });
+        let effective_pid = snap
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                role_key.and_then(|rk| {
+                    st.subagent_defaults
+                        .get(rk)
+                        .and_then(|d| d.provider.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+            })
+            .or_else(|| st.default_provider_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
+        if let Some(pid) = effective_pid {
+            if let Some(entry) = st.provider_pool.get(pid) {
+                if entry.enabled && entry.kind == "codex" {
+                    return Some(ha_operators::subagent_codex_op::CodexProviderSpec {
+                        profile: entry.profile.clone(),
+                        model: entry.model.clone(),
+                    });
+                }
+                return None;
+            }
+            return ha_operators::subagent_codex_op::parse_codex_provider_spec(Some(pid));
+        }
+        None
     }
 
     fn record_and_count_recent_startups(&self) -> usize {

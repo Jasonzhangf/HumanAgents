@@ -16,7 +16,9 @@ export function syncProviderSelector(rtStatusRes) {
   if (!selEl) return;
   const currentVal = state.selectedProviderId || selEl.value || '';
   const optsHtml = rtStatusRes.providers.map((p) => {
-    const label = p.model ? `${p.id} · ${p.model}` : p.id;
+    const kindPrefix = p.kind === 'codex' ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');
+    const title = p.label || p.id;
+    const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
     return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (默认)' : ''}</option>`;
   }).join('');
   if (selEl.innerHTML !== optsHtml) {
