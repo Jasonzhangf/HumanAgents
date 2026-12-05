@@ -178,6 +178,9 @@ pub async fn responses_codec_op(
         body["tools"] = Value::Array(tools_json);
     }
 
+    let mut sent_headers: Vec<(String, String)> = vec![
+        ("content-type".into(), "application/json".into()),
+    ];
     let mut builder = client
         .post(&url)
         .header("content-type", "application/json")
@@ -187,12 +190,18 @@ pub async fn responses_codec_op(
             .header("OpenAI-Beta", "responses=experimental")
             .header("originator", "pi")
             .header("accept", "text/event-stream");
+        sent_headers.push(("OpenAI-Beta".into(), "responses=experimental".into()));
+        sent_headers.push(("originator".into(), "pi".into()));
+        sent_headers.push(("accept".into(), "text/event-stream".into()));
     }
     if let Some(key) = &req.endpoint.api_key {
-        builder = builder.header("authorization", format!("Bearer {key}"));
+        let auth = format!("Bearer {key}");
+        builder = builder.header("authorization", &auth);
+        sent_headers.push(("authorization".into(), auth));
     }
     for (hk, hv) in &req.endpoint.extra_headers {
         builder = builder.header(hk, hv);
+        sent_headers.push((hk.clone(), hv.clone()));
     }
     if let Some(ck) = &req.cache_key {
         if is_codex {
@@ -200,21 +209,43 @@ pub async fn responses_codec_op(
                 .header("session-id", ck)
                 .header("thread-id", ck)
                 .header("x-client-request-id", ck);
+            sent_headers.push(("session-id".into(), ck.clone()));
+            sent_headers.push(("thread-id".into(), ck.clone()));
+            sent_headers.push(("x-client-request-id".into(), ck.clone()));
             if let Ok(guard) = codex_turn_state_store().read() {
                 if let Some(turn_state) = guard.get(ck) {
                     builder = builder.header("x-codex-turn-state", turn_state);
+                    sent_headers.push(("x-codex-turn-state".into(), turn_state.clone()));
                 }
             }
         } else {
             builder = builder
                 .header("x-session-id", ck)
                 .header("x-routecodex-session-id", ck);
+            sent_headers.push(("x-session-id".into(), ck.clone()));
+            sent_headers.push(("x-routecodex-session-id".into(), ck.clone()));
         }
     }
+    let proto_label = if is_codex { "codex-responses" } else { "responses" };
 
     let resp = match builder.json(&body).send().await {
         Ok(r) => r,
         Err(err) => {
+            crate::model_sample_op::capture_model_sample_if_enabled(
+                proto_label,
+                &url,
+                &req.endpoint.model,
+                req.cache_key.as_deref(),
+                &sent_headers,
+                &body,
+                crate::model_sample_op::ModelSampleResponse {
+                    status: 0,
+                    response_turn_state: None,
+                    usage: None,
+                    finish_reason: None,
+                    error: Some(err.to_string()),
+                },
+            );
             on_event(ModelEvent::Error {
                 code: "provider.network".into(),
                 message: err.to_string(),
@@ -224,15 +255,15 @@ pub async fn responses_codec_op(
         }
     };
 
+    let response_turn_state = resp
+        .headers()
+        .get("x-codex-turn-state")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     if is_codex {
-        if let (Some(ck), Some(ts_val)) = (
-            req.cache_key.as_deref(),
-            resp.headers()
-                .get("x-codex-turn-state")
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
+        if let (Some(ck), Some(ts_val)) = (req.cache_key.as_deref(), response_turn_state.as_deref()) {
             if let Ok(mut guard) = codex_turn_state_store().write() {
                 guard.insert(ck.to_string(), ts_val.to_string());
             }
@@ -243,9 +274,25 @@ pub async fn responses_codec_op(
     if !status.is_success() {
         let code = status.as_u16();
         let text = resp.text().await.unwrap_or_default();
+        let msg = if text.is_empty() { format!("Responses HTTP {code}") } else { text };
+        crate::model_sample_op::capture_model_sample_if_enabled(
+            proto_label,
+            &url,
+            &req.endpoint.model,
+            req.cache_key.as_deref(),
+            &sent_headers,
+            &body,
+            crate::model_sample_op::ModelSampleResponse {
+                status: code,
+                response_turn_state,
+                usage: None,
+                finish_reason: None,
+                error: Some(msg.clone()),
+            },
+        );
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
-            message: if text.is_empty() { format!("Responses HTTP {code}") } else { text },
+            message: msg,
             retryable: code == 429 || code >= 500,
         });
         return;
@@ -309,6 +356,21 @@ pub async fn responses_codec_op(
             }
         }
         let usage = parse_responses_usage(json_body.get("usage"));
+        crate::model_sample_op::capture_model_sample_if_enabled(
+            proto_label,
+            &url,
+            &req.endpoint.model,
+            req.cache_key.as_deref(),
+            &sent_headers,
+            &body,
+            crate::model_sample_op::ModelSampleResponse {
+                status: status.as_u16(),
+                response_turn_state,
+                usage: usage.clone(),
+                finish_reason: Some(if tool_calls.is_empty() { "completed".into() } else { "tool_calls".into() }),
+                error: None,
+            },
+        );
         on_event(ModelEvent::Completed {
             text: full_text,
             tool_calls,
@@ -530,9 +592,25 @@ pub async fn responses_codec_op(
                         let tail_joined = sse_tail.iter().rev().take(3).cloned().collect::<Vec<_>>().join(" | ");
                         format!(" [sse_tail: {tail_joined}]")
                     };
+                    let full_err = format!("{msg}{tail_note}");
+                    crate::model_sample_op::capture_model_sample_if_enabled(
+                        proto_label,
+                        &url,
+                        &req.endpoint.model,
+                        req.cache_key.as_deref(),
+                        &sent_headers,
+                        &body,
+                        crate::model_sample_op::ModelSampleResponse {
+                            status: status.as_u16(),
+                            response_turn_state: response_turn_state.clone(),
+                            usage: usage.clone(),
+                            finish_reason: Some("error".into()),
+                            error: Some(full_err.clone()),
+                        },
+                    );
                     on_event(ModelEvent::Error {
                         code: "provider.stream_error".into(),
-                        message: format!("{msg}{tail_note}"),
+                        message: full_err,
                         retryable: false,
                     });
                     return;
@@ -542,6 +620,21 @@ pub async fn responses_codec_op(
         }
     }
 
+    crate::model_sample_op::capture_model_sample_if_enabled(
+        proto_label,
+        &url,
+        &req.endpoint.model,
+        req.cache_key.as_deref(),
+        &sent_headers,
+        &body,
+        crate::model_sample_op::ModelSampleResponse {
+            status: status.as_u16(),
+            response_turn_state,
+            usage: usage.clone(),
+            finish_reason: Some(if tool_calls.is_empty() { "completed".into() } else { "tool_calls".into() }),
+            error: None,
+        },
+    );
     on_event(ModelEvent::Completed {
         text: full_text,
         tool_calls,

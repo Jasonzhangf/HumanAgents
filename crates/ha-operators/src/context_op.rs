@@ -1,8 +1,8 @@
 use ha_types::{CheckpointData, ConsoleAgentRole, MessageRole, ModelMessage, SubagentRole, TaskSnapshot};
 
-/// Pure context assembly operator: format active (non-removed) task checkpoints into a clearly
-/// quoted historical reference block with recency weights (title-only for older items,
-/// title + summary for the last 2) so models treat them as on-demand citations rather than commands.
+/// Pure context assembly operator: format active (non-removed) task checkpoints into a strictly
+/// append-only chronological reference block so appending a new checkpoint NEVER mutates earlier
+/// lines (preserving provider KV cache prefixes across turns).
 ///
 /// Failed checkpoints (`outcome == "failed"`) are isolated into a dedicated title-only
 /// Error Checkpoint Branch section — their error summaries/details are NEVER injected into
@@ -39,35 +39,28 @@ pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> Strin
 
     let mut sections: Vec<String> = Vec::new();
     if !clean.is_empty() {
-        let total = clean.len();
         let lines: Vec<String> = clean
             .iter()
             .enumerate()
             .map(|(idx, c)| {
+                let seq = idx + 1;
                 let title = format_title(c);
                 let ts = format_ts(c);
-                let dist_from_latest = total.saturating_sub(1 + idx);
-                let weight_label = match dist_from_latest {
-                    0 => "最近 · 高权重",
-                    1 => "较近 · 中权重",
-                    _ => "更早 · 低权重",
-                };
-                if idx + 2 >= total {
-                    format!(
-                        "> - [{} | {} | ref:{}] {} — {}",
-                        weight_label, ts, c.checkpoint_id, title, c.summary
-                    )
+                let sum = c.summary.trim();
+                if sum.is_empty() || sum == title.trim() {
+                    format!("> - [ckpt #{seq} | {ts} | ref:{}] {}", c.checkpoint_id, title)
                 } else {
+                    let clipped: String = sum.chars().take(240).collect();
                     format!(
-                        "> - [{} | {} | ref:{}] {}",
-                        weight_label, ts, c.checkpoint_id, title
+                        "> - [ckpt #{seq} | {ts} | ref:{}] {} — {}",
+                        c.checkpoint_id, title, clipped
                     )
                 }
             })
             .collect();
         sections.push(format!(
             "## 历史对话引用（Historical Checkpoints · 仅作按需参考，非当前指令）\n\
-             > 说明：以下引用是用户此前与你对话及任务执行的压缩历史；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）；时间越近的历史参考权重越高。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
+             > 说明：以下引用按时间顺序只追加排列，越靠后的条目越新、权重越高；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
              {}",
             lines.join("\n")
         ));
@@ -360,9 +353,34 @@ pub fn build_prompt_cache_key(
     }
 }
 
-/// Pure historical reference message builder (Memory + Checkpoints) placed AFTER the frozen
-/// system prefix and BEFORE the latest user directive so models clearly distinguish reference
-/// history from the active command.
+/// Pure stable project memory reference message placed directly after the frozen system prompt
+/// so cross-task and cross-turn requests in the same project reuse the memory KV-cache prefix
+/// independently of per-turn checkpoint growth.
+pub fn build_memory_reference_message(memory_context: &str) -> Option<String> {
+    let trimmed = memory_context.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<project-memory-reference>\n{trimmed}\n</project-memory-reference>"
+        ))
+    }
+}
+
+/// Pure append-only historical checkpoints reference message placed AFTER stable memory and
+/// directive so checkpoint growth only appends bytes at the tail.
+pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Option<String> {
+    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
+    if ckpt_ctx.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<historical-checkpoints-reference>\n{ckpt_ctx}\n</historical-checkpoints-reference>"
+        ))
+    }
+}
+
+/// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.
 pub fn build_historical_reference_message(
     memory_context: &str,
     checkpoints: &[CheckpointData],
@@ -502,13 +520,9 @@ mod tests {
         ]);
         assert!(out.contains("历史对话引用"));
         assert!(out.contains("checkpoint.read"));
-        assert!(out.contains("更早 · 低权重"));
-        assert!(out.contains("较近 · 中权重"));
-        assert!(out.contains("最近 · 高权重"));
-        assert!(out.contains("Old title 1"));
-        assert!(!out.contains("Old summary 1"));
-        assert!(out.contains("Recent summary 2"));
-        assert!(out.contains("Latest summary 3"));
+        assert!(out.contains("[ckpt #1 | 2026-12-03 10:00 | ref:c1] Old title 1 — Old summary 1"));
+        assert!(out.contains("[ckpt #2 | 2026-12-03 10:00 | ref:c2] Recent title 2 — Recent summary 2"));
+        assert!(out.contains("[ckpt #3 | 2026-12-03 10:00 | ref:c3] Latest title 3 — Latest summary 3"));
     }
 
     #[test]
@@ -740,5 +754,29 @@ mod tests {
         assert_ne!(k_imp, k_plan);
         assert_ne!(k_plan, k_rev);
         assert_ne!(k_exp_1, k_intake);
+    }
+
+    #[test]
+    fn checkpoints_context_prompt_is_strictly_append_only_across_turns() {
+        let mk = |id: &str, title: &str, summary: &str| CheckpointData {
+            checkpoint_id: id.into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: title.into(),
+            summary: summary.into(),
+            detail: "full detail".into(),
+            created_at: "2026-12-05T10:00:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let c1 = mk("c1", "Step 1", "Summary 1");
+        let c2 = mk("c2", "Step 2", "Summary 2");
+        let c3 = mk("c3", "Step 3", "Summary 3");
+        let p_turn_2 = build_checkpoints_context_prompt(&[c1.clone(), c2.clone()]);
+        let p_turn_3 = build_checkpoints_context_prompt(&[c1, c2, c3]);
+        assert!(
+            p_turn_3.starts_with(&p_turn_2),
+            "appending a new checkpoint must preserve byte-identical prefix of earlier checkpoints for KV cache reuse\n--- turn 2 ---\n{p_turn_2}\n--- turn 3 ---\n{p_turn_3}"
+        );
     }
 }

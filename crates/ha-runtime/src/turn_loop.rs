@@ -126,13 +126,13 @@ impl KernelRuntime {
                 &role_system_prompt(role),
                 snap.workspace_cwd.as_deref(),
             );
-            let now_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let clock_anchor = ha_operators::context_op::build_step_clock_anchor(
-                snap.turn_count + 1,
-                1,
-                &now_iso,
-                None,
-            );
+            // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH
+            // KV-cache prefix discipline):
+            //   0. Frozen static system prompt (shared workspace AGENTS/skills -> role prompt)
+            //   1. Stable project memory reference (shared across tasks & turns in the project)
+            //   2. Stable task directive (never prefixed with dynamic wall-clock timestamps)
+            //   3. Append-only historical checkpoints (chronological, never rewrites earlier lines)
+            //   4+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
             let mut messages = vec![ModelMessage {
                 role: MessageRole::System,
                 content: static_sys,
@@ -140,12 +140,105 @@ impl KernelRuntime {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
             }];
-            if let Some(hist_ref) =
-                ha_operators::context_op::build_historical_reference_message(&mem_ctx, &snap.checkpoints)
+            if let Some(mem_ref) = ha_operators::context_op::build_memory_reference_message(&mem_ctx) {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: mem_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: snap.directive.clone(),
+                images: snap.images.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            if let Some(ckpt_ref) =
+                ha_operators::context_op::build_checkpoints_reference_message(&snap.checkpoints)
             {
                 messages.push(ModelMessage {
                     role: MessageRole::User,
-                    content: hist_ref,
+                    content: ckpt_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
+            // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
+            // ALWAYS see the user's latest decision and never re-ask an already-answered question.
+            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+            let mut followup_inputs: Vec<String> = Vec::new();
+            let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
+            let mut active_provider_notices: Vec<String> = Vec::new();
+            for entry in &journal_entries {
+                if entry.kind == "task.input" {
+                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                        let t = txt.trim();
+                        if !t.is_empty()
+                            && t != snap.directive.trim()
+                            && !t.starts_with("[Provider 失败闭合上报")
+                        {
+                            followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                        }
+                    }
+                    if let Some(imgs_val) = entry.data.get("images") {
+                        if let Ok(imgs) = serde_json::from_value::<Vec<ha_types::ImageAttachment>>(
+                            imgs_val.clone(),
+                        ) {
+                            followup_images.extend(imgs);
+                        }
+                    }
+                } else if entry.kind == "provider.escalation" {
+                    let child_tid = entry
+                        .data
+                        .get("childTaskId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let still_failed = if child_tid.is_empty() {
+                        false
+                    } else {
+                        self.get_task(child_tid)
+                            .map(|p| {
+                                !p.snapshot.archived
+                                    && p.snapshot.status == ha_types::TaskStatus::Failed
+                                    && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                            })
+                            .unwrap_or(false)
+                    };
+                    if still_failed {
+                        if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                            active_provider_notices.push(txt.trim().to_string());
+                        }
+                    }
+                }
+            }
+            if !followup_inputs.is_empty() {
+                let tail_start = followup_inputs.len().saturating_sub(8);
+                let recent_inputs = followup_inputs[tail_start..].join("\n\n");
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
+                        followup_inputs.len() - tail_start,
+                        recent_inputs
+                    ),
+                    images: followup_images,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            if !active_provider_notices.is_empty() {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
+                        active_provider_notices.len(),
+                        active_provider_notices.join("\n\n")
+                    ),
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
@@ -242,90 +335,6 @@ impl KernelRuntime {
                         tool_call_id: None,
                     });
                 }
-            }
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!("{clock_anchor}\n\n{}", snap.directive),
-                images: snap.images.clone(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-            // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
-            // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
-            // ALWAYS see the user's latest decision and never re-ask an already-answered question.
-            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
-            let mut followup_inputs: Vec<String> = Vec::new();
-            let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
-            let mut active_provider_notices: Vec<String> = Vec::new();
-            for entry in &journal_entries {
-                if entry.kind == "task.input" {
-                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
-                        let t = txt.trim();
-                        if !t.is_empty()
-                            && t != snap.directive.trim()
-                            && !t.starts_with("[Provider 失败闭合上报")
-                        {
-                            followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
-                        }
-                    }
-                    if let Some(imgs_val) = entry.data.get("images") {
-                        if let Ok(imgs) = serde_json::from_value::<Vec<ha_types::ImageAttachment>>(
-                            imgs_val.clone(),
-                        ) {
-                            followup_images.extend(imgs);
-                        }
-                    }
-                } else if entry.kind == "provider.escalation" {
-                    let child_tid = entry
-                        .data
-                        .get("childTaskId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let still_failed = if child_tid.is_empty() {
-                        false
-                    } else {
-                        self.get_task(child_tid)
-                            .map(|p| {
-                                !p.snapshot.archived
-                                    && p.snapshot.status == ha_types::TaskStatus::Failed
-                                    && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                            })
-                            .unwrap_or(false)
-                    };
-                    if still_failed {
-                        if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
-                            active_provider_notices.push(txt.trim().to_string());
-                        }
-                    }
-                }
-            }
-            if !active_provider_notices.is_empty() {
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: format!(
-                        "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
-                        active_provider_notices.len(),
-                        active_provider_notices.join("\n\n")
-                    ),
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
-            if !followup_inputs.is_empty() {
-                let tail_start = followup_inputs.len().saturating_sub(8);
-                let recent_inputs = followup_inputs[tail_start..].join("\n\n");
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: format!(
-                        "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
-                        followup_inputs.len() - tail_start,
-                        recent_inputs
-                    ),
-                    images: followup_images,
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
             }
 
             let mut used_failover = false;

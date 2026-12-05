@@ -78,6 +78,61 @@ async fn main() {
         return;
     }
 
+    if cmd == "dryrun-cache" {
+        let as_json = args.iter().any(|a| a == "--json");
+        let synthetic = args.iter().any(|a| a == "--synthetic");
+        let default_dir = std::env::var("HOME")
+            .map(|h| PathBuf::from(h).join(".humanagent").join("debug").join("model-samples"))
+            .unwrap_or_else(|_| PathBuf::from(".humanagent/debug/model-samples"));
+        let report = if synthetic {
+            let out_dir = read_arg(&args, "--out-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_dir.join("dryrun-synthetic"));
+            ha_operators::model_sample_op::run_synthetic_cache_dryrun(&out_dir)
+        } else {
+            let dir = read_arg(&args, "--dir")
+                .map(PathBuf::from)
+                .unwrap_or(default_dir);
+            ha_operators::model_sample_op::analyze_sample_dir(&dir)
+        };
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        } else {
+            println!(
+                "dryrun-cache: scanned={} valid={} groups={} pairs={} tools_match={}/{} instructions_match={}/{} avg_prefix_hit={:.1}%{}",
+                report.scanned_files,
+                report.valid_samples,
+                report.cache_key_groups,
+                report.compared_pairs,
+                report.pairs_with_tools_match,
+                report.compared_pairs,
+                report.pairs_with_instructions_match,
+                report.compared_pairs,
+                report.avg_theoretical_prefix_hit_pct,
+                report
+                    .avg_actual_cache_hit_pct
+                    .map(|v| format!(" avg_actual_cache_hit={v:.1}%"))
+                    .unwrap_or_default()
+            );
+            for p in &report.pairs {
+                println!(
+                    "  [{}] tools={} instr={} msgs={}/{} prefix={:.1}%{} div={}",
+                    p.cache_key,
+                    p.tools_identical,
+                    p.instructions_identical,
+                    p.matched_input_messages,
+                    p.prev_input_messages,
+                    p.theoretical_prefix_hit_pct,
+                    p.actual_cache_hit_pct
+                        .map(|v| format!(" actual={v:.1}%"))
+                        .unwrap_or_default(),
+                    p.first_divergence.as_deref().unwrap_or("none (100% prefix match)")
+                );
+            }
+        }
+        return;
+    }
+
     let port_ov = read_arg(&args, "--port").and_then(|s| s.parse::<u16>().ok());
     let headless_flag = if args.iter().any(|a| a == "--headless") {
         Some(true)

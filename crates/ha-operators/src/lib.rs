@@ -9,6 +9,7 @@ pub mod dag_sched_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod intake_op;
+pub mod model_sample_op;
 pub mod projection_op;
 pub mod retry_op;
 pub mod stats_op;
