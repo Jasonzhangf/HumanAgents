@@ -246,6 +246,138 @@ impl KernelRuntime {
                     None => Some(err(format!("unknown task: {tid}"))),
                 }
             }
+            "workspace.create" => {
+                if ha_types::ConsoleAgentRole::from_agent_key(holder) != ha_types::ConsoleAgentRole::Ceo {
+                    return Some(err(
+                        "角色边界拒绝：仅本地 CEO（gp-mvp:ceo）有权调用 workspace.create 创建工作区。"
+                            .to_string(),
+                    ));
+                }
+                let raw_cwd = call
+                    .arguments
+                    .get("cwd")
+                    .or_else(|| call.arguments.get("rootPath"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw_cwd.is_empty() {
+                    return Some(err("workspace.create 必须提供非空 cwd 目录路径。".to_string()));
+                }
+                let name = call
+                    .arguments
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let project_name = call
+                    .arguments
+                    .get("projectName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let create_if_missing = call
+                    .arguments
+                    .get("createIfMissing")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let machine_id = call
+                    .arguments
+                    .get("machineId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "local")
+                    .map(ToString::to_string);
+                let machine_name = call
+                    .arguments
+                    .get("machineName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+
+                if machine_id.is_none() {
+                    let path = std::path::Path::new(raw_cwd);
+                    if !path.exists() {
+                        if create_if_missing {
+                            if let Err(e) = std::fs::create_dir_all(path) {
+                                return Some(err(format!(
+                                    "创建本地目录失败（{raw_cwd}）：{e}"
+                                )));
+                            }
+                        } else {
+                            return Some(err(format!(
+                                "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
+                            )));
+                        }
+                    } else if !path.is_dir() {
+                        return Some(err(format!("指定路径不是目录：{raw_cwd}")));
+                    }
+                }
+
+                // Idempotent lookup: if a workspace with the exact same (cwd, machineId) already exists, return it.
+                let existing = {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.workspaces
+                        .workspaces
+                        .iter()
+                        .find(|w| w.cwd.trim() == raw_cwd && w.machine_id == machine_id)
+                        .cloned()
+                };
+                if let Some(ws) = existing {
+                    let proj_id = ws.projects.first().map(|p| p.id.clone());
+                    let explicit_key = proj_id
+                        .as_deref()
+                        .map(|pid| format!("{pid}:explicit"));
+                    return Some(ok(json!({
+                        "ok": true,
+                        "alreadyExists": true,
+                        "workspace": ws,
+                        "projectId": proj_id,
+                        "explicitAgentKey": explicit_key,
+                    })
+                    .to_string()));
+                }
+
+                let mut ws = self.create_workspace_with_machine(
+                    name,
+                    raw_cwd,
+                    machine_id,
+                    machine_name,
+                );
+                if let (Some(pname), Some(first_proj)) = (project_name, ws.projects.first()) {
+                    if let Ok(updated_proj) = self.update_project(&first_proj.id, Some(pname), None) {
+                        if let Some(p0) = ws.projects.first_mut() {
+                            *p0 = updated_proj;
+                        }
+                    }
+                }
+                let proj_id = ws.projects.first().map(|p| p.id.clone());
+                let explicit_key = proj_id
+                    .as_deref()
+                    .map(|pid| format!("{pid}:explicit"));
+                self.broadcast_update("workspaces.updated", json!({ "workspaceId": ws.id }));
+                self.record_dispatch_event(
+                    task_id,
+                    None,
+                    None,
+                    holder,
+                    explicit_key.as_deref(),
+                    None,
+                    None,
+                    "workspace.create",
+                    "created",
+                    None,
+                    Some(&format!("{} ({})", ws.name, ws.cwd)),
+                );
+                Some(ok(json!({
+                    "ok": true,
+                    "alreadyExists": false,
+                    "workspace": ws,
+                    "projectId": proj_id,
+                    "explicitAgentKey": explicit_key,
+                })
+                .to_string()))
+            }
             "task.create" => {
                 let title = call
                     .arguments
