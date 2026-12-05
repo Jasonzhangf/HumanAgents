@@ -994,6 +994,20 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .ask-choice-label { flex: 1; min-width: 0; line-height: 1.4; }
 .ask-choice-arrow { color: var(--muted); font-size: 13px; flex-shrink: 0; }
 .waiting-form[hidden] { display: none !important; }
+.non-explicit-readonly-bar {
+  margin: 8px 14px 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.non-explicit-readonly-bar.hidden { display: none !important; }
+.composer.hidden { display: none !important; }
 .mem-proj-group { gap: 10px; border: 1px solid var(--divider); border-radius: 8px; padding: 12px 14px; }
 .mem-cat-block { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 .mem-cand-row { background: var(--bg, #111318); border: 1px solid var(--divider); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }

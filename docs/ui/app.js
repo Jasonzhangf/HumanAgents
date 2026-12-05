@@ -146,9 +146,13 @@ function renderView() {
     els.agentTabPanelEl?.classList.add('hidden');
     els.agentSessionEl.classList.remove('hidden');
   }
-  const hasRunning = state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
+  const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit'));
+  const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
   const steerBtn = document.getElementById('steer-btn');
   if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);
+  els.chatForm?.classList.toggle('hidden', !isUserInputAllowed);
+  const roBar = document.getElementById('non-explicit-readonly-bar');
+  if (roBar) roBar.classList.toggle('hidden', isUserInputAllowed || !agent);
 
   if (agent) {
     const scopePrefix = state.scopeType === 'global' ? '全局' : (ws?.name || 'Workspace');
@@ -158,27 +162,18 @@ function renderView() {
     const agentStatus = selectAgentStatus(statusSnap, agent);
     els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     els.toggleRuntimeBtn.textContent = agent.live ? '停止 Runtime' : '启动 Runtime';
-    // Strict UI Boundary: non-explicit agents (Implicit / Memory) MUST NOT render a user chat input box.
-    const isUserInputAllowed = agent.role === 'ceo' || agent.role === 'explicit';
-    els.chatForm?.classList.toggle('hidden', !isUserInputAllowed);
-    const roBar = document.getElementById('non-explicit-readonly-bar');
-    if (roBar) {
-      roBar.classList.toggle('hidden', isUserInputAllowed);
-      if (!isUserInputAllowed) {
-        const roText = document.getElementById('non-explicit-readonly-text');
-        const jumpBtn = document.getElementById('jump-back-explicit-btn');
-        const explicitAgent = (proj?.agents || []).find((a) => a.role === 'ceo' || a.role === 'explicit');
-        if (roText) {
-          roText.textContent = `只读视图 · 请前往 ${explicitAgent?.name || '显式 Agent'} 对话`;
-        }
-        if (jumpBtn && explicitAgent) {
-          jumpBtn.onclick = () => {
-            state.viewMode = 'agent';
-            state.agentKey = explicitAgent.key;
-            state.selectedTaskId = null;
-            void refresh();
-          };
-        }
+    if (roBar && !isUserInputAllowed) {
+      const roText = document.getElementById('non-explicit-readonly-text');
+      const jumpBtn = document.getElementById('jump-back-explicit-btn');
+      const explicitAgent = (proj?.agents || []).find((a) => a.role === 'ceo' || a.role === 'explicit');
+      if (roText) roText.textContent = `只读观测视图 · 所有对话入口统一由 ${explicitAgent?.name || '显式 Agent'} 承接`;
+      if (jumpBtn && explicitAgent) {
+        jumpBtn.onclick = () => {
+          state.viewMode = 'agent';
+          state.agentKey = explicitAgent.key;
+          state.selectedTaskId = null;
+          void refresh();
+        };
       }
     }
   }

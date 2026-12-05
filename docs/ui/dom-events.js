@@ -694,6 +694,9 @@ export function registerDomEvents(ctx) {
     renderPendingImages();
     autoGrowChatInput();
     const { agent } = findCurrentSelection();
+    if (!agent || (agent.role !== 'ceo' && agent.role !== 'explicit')) {
+      return;
+    }
     state.pendingIntakeStartedAt = Date.now();
     state.pendingText = input || `（已附 ${imagesToSend.length} 张图片）`;
     renderChat(agent);
@@ -706,13 +709,11 @@ export function registerDomEvents(ctx) {
         await refreshAll();
         return;
       }
-      const isImplicitFocused = Boolean(agent && agent.role === 'implicit' && state.selectedTaskId);
       const selectedProvider = state.selectedProviderId || document.getElementById('provider-select')?.value || '';
       await apiClient.sendChat({
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
-        ...(agent ? { agentKey: agent.key } : {}),
-        ...(isImplicitFocused ? { taskId: state.selectedTaskId } : {}),
+        agentKey: agent.key,
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       });
       await refreshAll();
