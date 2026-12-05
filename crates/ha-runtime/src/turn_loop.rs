@@ -290,14 +290,19 @@ impl KernelRuntime {
             }
 
             let mut used_failover = false;
+            let mut tried_providers: std::collections::HashSet<String> = std::collections::HashSet::new();
             let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
-                Ok(ep_meta) => Some(ep_meta),
+                Ok(ep_meta) => {
+                    tried_providers.insert(ep_meta.1.clone());
+                    Some(ep_meta)
+                }
                 Err(err_msg) => {
                     if let Ok(Some(fb_meta)) = self
                         .resolve_fallback_endpoint_with_meta_for_task(&snap, "")
                         .await
                     {
                         used_failover = true;
+                        tried_providers.insert(fb_meta.1.clone());
                         let mut fm = BTreeMap::new();
                         fm.insert("reason".into(), Value::String(err_msg));
                         fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
@@ -313,10 +318,13 @@ impl KernelRuntime {
                             &snap,
                             &holder,
                             snap.provider_id.as_deref().unwrap_or("default"),
+                            "no-key",
                             "",
                             "provider.resolve_failed",
                             &fail_summary,
                             &[],
+                            &tried_providers,
+                            None,
                         );
                         None
                     }
@@ -450,40 +458,64 @@ impl KernelRuntime {
                                     )
                                     .await
                                 {
-                                    used_failover = true;
-                                    let mut fm = BTreeMap::new();
-                                    fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
-                                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
-                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                                    fm.insert("error".into(), Value::String(e.to_string()));
-                                    let _ = self
-                                        .store
-                                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
-                                    endpoint = fb_ep;
-                                    resolved_provider_id = fb_pid;
-                                    resolved_key_id = fb_key;
-                                    continue;
+                                    if tried_providers.insert(fb_pid.clone()) {
+                                        used_failover = true;
+                                        let mut fm = BTreeMap::new();
+                                        fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                        fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                        fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                        fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                        fm.insert("error".into(), Value::String(e.to_string()));
+                                        let _ = self
+                                            .store
+                                            .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                        endpoint = fb_ep;
+                                        resolved_provider_id = fb_pid;
+                                        resolved_key_id = fb_key;
+                                        continue;
+                                    }
                                 }
                             }
                             let err_summary = format!("AGY 执行失败（model={}）：{e}", endpoint.model);
-                            self.ensure_terminal_checkpoint_and_summary(
+                            self.escalate_terminal_task_failure(
                                 task_id,
-                                "failed",
-                                Some(&err_summary),
-                                "AGY 执行失败收口",
-                                &[],
+                                &snap,
+                                &holder,
+                                &resolved_provider_id,
+                                &resolved_key_id,
+                                &endpoint.model,
+                                "agy.exec_failed",
+                                &err_summary,
+                                &turn_file_changes,
+                                &tried_providers,
+                                Some(json!({ "backend": "agy", "directive": snap.directive.chars().take(600).collect::<String>() })),
                             );
-                            let mut fm = BTreeMap::new();
-                            fm.insert("code".into(), Value::String("agy.exec_failed".into()));
-                            fm.insert("error".into(), Value::String(err_summary.clone()));
-                            fm.insert("message".into(), Value::String(err_summary));
-                            let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
                             break;
                         }
                     }
                 }
                 step_index += 1;
+                const MAX_TURN_STEPS: usize = 80;
+                if step_index > MAX_TURN_STEPS {
+                    let loop_err = format!(
+                        "任务「{}」单轮步数已达到安全熔断上限（{} 步），为防止死循环已自动终止并上报派发方。",
+                        snap.title, MAX_TURN_STEPS
+                    );
+                    self.escalate_terminal_task_failure(
+                        task_id,
+                        &snap,
+                        &holder,
+                        &resolved_provider_id,
+                        &resolved_key_id,
+                        &endpoint.model,
+                        "runtime.max_steps_exceeded",
+                        &loop_err,
+                        &turn_file_changes,
+                        &tried_providers,
+                        None,
+                    );
+                    break;
+                }
                 if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
                     let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                     let anchor = ha_operators::context_op::build_step_clock_anchor(
@@ -740,21 +772,23 @@ impl KernelRuntime {
                                     )
                                     .await
                                 {
-                                    used_failover = true;
-                                    empty_nudge_count = 0;
-                                    let mut fm = BTreeMap::new();
-                                    fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
-                                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
-                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                                    fm.insert("error".into(), Value::String("consecutive_empty_responses".into()));
-                                    let _ = self
-                                        .store
-                                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
-                                    endpoint = fb_ep;
-                                    resolved_provider_id = fb_pid;
-                                    resolved_key_id = fb_key;
-                                    continue;
+                                    if tried_providers.insert(fb_pid.clone()) {
+                                        used_failover = true;
+                                        empty_nudge_count = 0;
+                                        let mut fm = BTreeMap::new();
+                                        fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                        fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                        fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                        fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                        fm.insert("error".into(), Value::String("consecutive_empty_responses".into()));
+                                        let _ = self
+                                            .store
+                                            .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                        endpoint = fb_ep;
+                                        resolved_provider_id = fb_pid;
+                                        resolved_key_id = fb_key;
+                                        continue;
+                                    }
                                 }
                             }
                             if empty_nudge_count < MAX_EMPTY_RETRIES {
@@ -808,10 +842,17 @@ impl KernelRuntime {
                                 &snap,
                                 &holder,
                                 &resolved_provider_id,
+                                &resolved_key_id,
                                 &endpoint.model,
                                 "UPSTREAM_EMPTY_RESPONSE",
                                 &empty_err,
                                 &turn_file_changes,
+                                &tried_providers,
+                                Some(json!({
+                                    "messageCount": messages.len(),
+                                    "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                                    "stepIndex": step_index,
+                                })),
                             );
                             break;
                         }
@@ -1273,40 +1314,68 @@ impl KernelRuntime {
                                 )
                                 .await
                             {
-                                let now_utc = chrono::Utc::now();
-                                self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                                    ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                                    ts_ms: now_utc.timestamp_millis(),
-                                    provider_id: resolved_provider_id.clone(),
-                                    key_id: resolved_key_id.clone(),
-                                    model: endpoint.model.clone(),
-                                    project_id: stat_project_id.clone(),
-                                    agent_key: holder.clone(),
-                                    agent_category: stat_agent_cat.to_string(),
-                                    work_role: stat_work_role.to_string(),
-                                    task_id: Some(task_id.to_string()),
-                                    ok: false,
-                                    error_code: Some(err.code.clone()),
-                                    input_tokens: 0,
-                                    output_tokens: 0,
-                                    cached_input_tokens: 0,
-                                    total_tokens: 0,
-                                    latency_ms: call_latency_ms,
-                                });
-                                used_failover = true;
-                                let mut fm = BTreeMap::new();
-                                fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
-                                fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
-                                fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                                fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                                fm.insert("error".into(), Value::String(err.message.clone()));
-                                let _ = self
-                                    .store
-                                    .append(&self.store.journal_path(task_id), "provider.failover", fm);
-                                endpoint = fb_ep;
-                                resolved_provider_id = fb_pid;
-                                resolved_key_id = fb_key;
-                                continue;
+                                if tried_providers.insert(fb_pid.clone()) {
+                                    let now_utc = chrono::Utc::now();
+                                    let _ = ha_operators::error_sample_op::save_error_sample(
+                                        &self.config.data_root,
+                                        ha_operators::error_sample_op::ErrorSampleRecord {
+                                            sample_id: format!("err-{}-{}", now_utc.timestamp_millis(), &uuid::Uuid::new_v4().simple().to_string()[..6]),
+                                            ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                            ts_ms: now_utc.timestamp_millis(),
+                                            phase: "execution.failover".into(),
+                                            code: err.code.clone(),
+                                            message: err.message.clone(),
+                                            retryable: err.retryable,
+                                            provider_id: resolved_provider_id.clone(),
+                                            key_id: resolved_key_id.clone(),
+                                            model: endpoint.model.clone(),
+                                            task_id: Some(task_id.to_string()),
+                                            agent_key: Some(holder.clone()),
+                                            project_id: Some(stat_project_id.clone()),
+                                            tried_providers: tried_providers.iter().cloned().collect(),
+                                            request_context: Some(json!({
+                                                "messageCount": messages.len(),
+                                                "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                                                "stepIndex": step_index,
+                                                "baseUrl": endpoint.base_url,
+                                            })),
+                                            raw_response_tail: Vec::new(),
+                                        },
+                                    );
+                                    self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                                        ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                        ts_ms: now_utc.timestamp_millis(),
+                                        provider_id: resolved_provider_id.clone(),
+                                        key_id: resolved_key_id.clone(),
+                                        model: endpoint.model.clone(),
+                                        project_id: stat_project_id.clone(),
+                                        agent_key: holder.clone(),
+                                        agent_category: stat_agent_cat.to_string(),
+                                        work_role: stat_work_role.to_string(),
+                                        task_id: Some(task_id.to_string()),
+                                        ok: false,
+                                        error_code: Some(err.code.clone()),
+                                        input_tokens: 0,
+                                        output_tokens: 0,
+                                        cached_input_tokens: 0,
+                                        total_tokens: 0,
+                                        latency_ms: call_latency_ms,
+                                    });
+                                    used_failover = true;
+                                    let mut fm = BTreeMap::new();
+                                    fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                    fm.insert("error".into(), Value::String(err.message.clone()));
+                                    let _ = self
+                                        .store
+                                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                    endpoint = fb_ep;
+                                    resolved_provider_id = fb_pid;
+                                    resolved_key_id = fb_key;
+                                    continue;
+                                }
                             }
                         }
                         let err_summary = format!(
@@ -1338,10 +1407,18 @@ impl KernelRuntime {
                             &snap,
                             &holder,
                             &resolved_provider_id,
+                            &resolved_key_id,
                             &endpoint.model,
                             &err.code,
                             &err_summary,
                             &turn_file_changes,
+                            &tried_providers,
+                            Some(json!({
+                                "messageCount": messages.len(),
+                                "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                                "stepIndex": step_index,
+                                "baseUrl": endpoint.base_url,
+                            })),
                         );
                         break;
                     }
@@ -1396,17 +1473,49 @@ impl KernelRuntime {
         snap: &ha_types::TaskSnapshot,
         holder: &str,
         provider_label: &str,
+        key_id: &str,
         model: &str,
         code: &str,
         err_summary: &str,
         turn_file_changes: &[FileChangeRecord],
+        tried_providers: &std::collections::HashSet<String>,
+        request_context: Option<Value>,
     ) {
+        let now_utc = chrono::Utc::now();
+        let sample_path = ha_operators::error_sample_op::save_error_sample(
+            &self.config.data_root,
+            ha_operators::error_sample_op::ErrorSampleRecord {
+                sample_id: format!(
+                    "err-{}-{}",
+                    now_utc.timestamp_millis(),
+                    &uuid::Uuid::new_v4().simple().to_string()[..6]
+                ),
+                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                ts_ms: now_utc.timestamp_millis(),
+                phase: "execution.terminal".into(),
+                code: code.to_string(),
+                message: err_summary.to_string(),
+                retryable: false,
+                provider_id: provider_label.to_string(),
+                key_id: key_id.to_string(),
+                model: model.to_string(),
+                task_id: Some(task_id.to_string()),
+                agent_key: Some(holder.to_string()),
+                project_id: Some(ha_types::project_id_from_agent_key(holder).to_string()),
+                tried_providers: tried_providers.iter().cloned().collect(),
+                request_context,
+                raw_response_tail: Vec::new(),
+            },
+        );
         let mut m = BTreeMap::new();
         m.insert("code".into(), Value::String(code.to_string()));
         m.insert("message".into(), Value::String(err_summary.to_string()));
         m.insert("providerId".into(), Value::String(provider_label.to_string()));
         m.insert("model".into(), Value::String(model.to_string()));
         m.insert("retryable".into(), Value::Bool(false));
+        if let Some(ref sp) = sample_path {
+            m.insert("errorSamplePath".into(), Value::String(sp.clone()));
+        }
         let _ = self
             .store
             .append(&self.store.journal_path(task_id), "task.error", m);
