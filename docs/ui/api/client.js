@@ -83,6 +83,7 @@ export const apiClient = {
   ).catch(() => ({ items: [], grouped: [] })),
   approveMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
   removeMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/remove`, { method: 'POST' }),
+  flushMemoryRejectionReflection: () => requestJson('/api/memory/rejection-reflection/flush', { method: 'POST' }).catch(() => null),
   searchCheckpoints: (params) => {
     const qs = new URLSearchParams(params);
     return requestJson(`/api/checkpoints/search?${qs.toString()}`).catch(() => ({ checkpoints: [] }));

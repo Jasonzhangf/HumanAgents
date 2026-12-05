@@ -49,6 +49,10 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
         .route("/api/memory/{id}/approve", post(routes::api::post_memory_approve))
         .route("/api/memory/{id}/remove", post(routes::api::post_memory_remove))
+        .route(
+            "/api/memory/rejection-reflection/flush",
+            post(routes::api::post_memory_rejection_reflection_flush),
+        )
         .route("/api/approvals", get(routes::api::get_approvals))
         .route("/api/checkpoints/search", get(routes::api::get_checkpoints_search))
         .route("/api/checkpoints/prune", post(routes::api::post_checkpoints_prune))

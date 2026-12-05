@@ -560,6 +560,7 @@ export function registerDomEvents(ctx) {
       if (cid) {
         removeMemBtn.disabled = true;
         await apiClient.removeMemory(cid);
+        state.hasUnflushedMemoryRejections = true;
         if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
         else await refreshAll();
       }

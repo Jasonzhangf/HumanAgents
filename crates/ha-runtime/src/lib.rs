@@ -167,6 +167,7 @@ pub struct KernelRuntime {
     pub(crate) state: RwLock<RuntimeState>,
     event_tx: broadcast::Sender<Value>,
     started_at: Instant,
+    pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
 }
 
 impl KernelRuntime {
@@ -200,6 +201,7 @@ impl KernelRuntime {
             }),
             event_tx,
             started_at: Instant::now(),
+            rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {

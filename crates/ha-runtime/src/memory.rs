@@ -189,7 +189,10 @@ impl KernelRuntime {
                 return None;
             }
         }
-        if closed.title.starts_with("[记忆审计") || closed.title.starts_with("[启动诊断") {
+        if closed.title.starts_with("[记忆审计")
+            || closed.title.starts_with("[启动诊断")
+            || closed.title.starts_with("[记忆偏好复盘")
+        {
             return None;
         }
         let marker = format!("[记忆审计:{}]", closed.task_id);
@@ -222,7 +225,7 @@ impl KernelRuntime {
             .unwrap_or(closed.output.as_str());
         let clipped_title: String = closed.title.chars().take(40).collect();
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 项目 Skill 补充检查与高价值缺失筛选（仅三类可调用 memory.propose_approval）：对照现有记忆与工作区 `.agents/skills/`，仅当发现**现有记忆中缺失且高价值**的以下三类内容时，才调用 `memory.propose_approval` 提交用户审批：\n   (a) Skills 补充建议（新沉淀的稳定流程、操作规范、工具边界或避坑守则）；\n   (b) 项目架构与流程的真实内容或新 Ontology（经代码核实的架构边界、主链路流程、新 Ontology 或语义冲突）；\n   (c) 重点错误记忆与痛苦记忆（返工/故障根因、踩坑教训、用户明确纠偏）。\n3. 零噪声禁令：严禁把常规执行过程流水账、启动诊断/自检、状态核对、常规交付摘要或已有重复事实提交审批。若本次未发现上述三类高价值缺失内容，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值 Skill/Ontology/错误记忆审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 项目 Skill 补充检查与高价值抽象筛选（仅三类可调用 memory.propose_approval）：对照现有记忆与工作区 `.agents/skills/`，仅当发现**现有记忆中缺失且高价值**的以下三类内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) Skills 补充建议（抽象出的稳定流程、操作规范、工具边界或避坑守则）；\n   (b) 项目架构与流程的真实内容或新 Ontology（经代码核实的架构边界、主链路规律、新 Ontology 或语义冲突）；\n   (c) 重点错误记忆与痛苦记忆（返工/故障的抽象根因、防复发规则与用户明确纠偏）。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
             closed.title, closed.task_id, outcome, summary, memory_agent_key
         );
         let created = self
@@ -404,6 +407,16 @@ impl KernelRuntime {
         let kind = if approved {
             "memory.approved"
         } else {
+            let is_meta_reflection = entry_opt
+                .as_ref()
+                .map(|e| {
+                    e.title.starts_with("用户对记忆 Agent")
+                        || e.title.starts_with("用户记忆筛选偏好")
+                })
+                .unwrap_or(false);
+            if !is_meta_reflection {
+                m.insert("trackReflection".into(), Value::Bool(true));
+            }
             "memory.removed"
         };
         let ok = self.store.append(&path, kind, m).is_ok();
@@ -434,6 +447,142 @@ impl KernelRuntime {
             }
         }
         ok
+    }
+
+    /// Schedule a debounced post-rejection habit reflection so that once the user finishes
+    /// rejecting a batch of memory proposals (and stops clicking / leaves), the Memory Agent
+    /// analyzes WHY they were rejected and proposes an abstracted `user_preference` rule.
+    pub fn schedule_rejection_habit_reflection(self: &std::sync::Arc<Self>, debounce_secs: u64) {
+        use std::sync::atomic::Ordering;
+        let gen = self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(debounce_secs)).await;
+            if rt.rejection_reflection_gen.load(Ordering::SeqCst) == gen {
+                let _ = rt.trigger_rejection_habit_reflection();
+            }
+        });
+    }
+
+    /// Immediately scan all un-reflected user-rejected memory proposals, mark them reflected
+    /// (idempotent watermark), and dispatch a `[记忆偏好复盘]` task to the Memory Agent to
+    /// abstract the user's rejection habit into a `user_preference` proposal ("memory about
+    /// the Memory Agent").
+    pub fn trigger_rejection_habit_reflection(self: &std::sync::Arc<Self>) -> Option<String> {
+        use std::sync::atomic::Ordering;
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let entries = self.store.replay(&path);
+        let mut by_id: std::collections::HashMap<String, MemoryEntry> =
+            std::collections::HashMap::new();
+        let mut reflected_ids: HashSet<String> = HashSet::new();
+        let mut unreflected_removed_ids: Vec<String> = Vec::new();
+        let mut seen_removed: HashSet<String> = HashSet::new();
+
+        for e in entries {
+            match e.kind.as_str() {
+                "memory.pending" => {
+                    if let Ok(entry) = serde_json::from_value::<MemoryEntry>(Value::Object(
+                        e.data.into_iter().collect(),
+                    )) {
+                        by_id.insert(entry.id.clone(), entry);
+                    }
+                }
+                "memory.rejection_reflected" => {
+                    if let Some(arr) = e.data.get("ids").and_then(|v| v.as_array()) {
+                        for id in arr.iter().filter_map(|v| v.as_str()) {
+                            reflected_ids.insert(id.to_string());
+                        }
+                    }
+                }
+                "memory.removed" => {
+                    let tracked = e
+                        .data
+                        .get("trackReflection")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if tracked {
+                        if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                            if seen_removed.insert(id.to_string()) {
+                                unreflected_removed_ids.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let batch: Vec<MemoryEntry> = unreflected_removed_ids
+            .into_iter()
+            .filter(|id| !reflected_ids.contains(id))
+            .filter_map(|id| by_id.remove(&id))
+            .filter(|e| {
+                !e.title.starts_with("用户对记忆 Agent")
+                    && !e.title.starts_with("用户记忆筛选偏好")
+            })
+            .collect();
+
+        if batch.is_empty() {
+            return None;
+        }
+
+        // Cancel any pending debounce timer and persist watermark BEFORE dispatching
+        self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst);
+        let batch_ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
+        let mut wm = BTreeMap::new();
+        wm.insert("ids".into(), json!(batch_ids));
+        let _ = self.store.append(&path, "memory.rejection_reflected", wm);
+
+        let samples = batch
+            .iter()
+            .take(15)
+            .enumerate()
+            .map(|(idx, e)| {
+                let snippet: String = e.content.chars().take(240).collect();
+                format!(
+                    "{}. [{} | {:?} | 项目:{}] 标题：{}\n   内容摘要：{}",
+                    idx + 1,
+                    e.id,
+                    e.scope,
+                    e.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+                    e.title,
+                    snippet.replace('\n', " ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let memory_agent_key = ha_types::agent_key_for_project(
+            DEFAULT_GLOBAL_PROJECT_ID,
+            ha_types::ConsoleAgentRole::Memory,
+        );
+        let directive = format!(
+            "[记忆偏好复盘 · 用户拒绝行为习惯抽象]\n用户刚刚在记忆审批中心拒绝了以下 {} 条记忆提案并已离开：\n{}\n\n请作为独立只读的记忆审计 Agent（{}），执行用户习惯复盘：\n1. 对照已有 `user-preferences.md`（已注入上下文），分析用户拒绝这批提案的共性原因（例如：过多描述单次项目/票号/PR 的具体执行过程、缺少“在什么情况下做什么”的抽象共有行为、粒度过细、属于常规状态播报或与已有记忆重复等）；\n2. 将该拒绝原因抽象为一条简洁、可执行的「用户对记忆 Agent 的筛选习惯规则」（按“触发场景 + 应当/禁止行为 + 原因”表达），作为用户对记忆 Agent 的长期偏好记忆；\n3. 调用 `memory.propose_approval(scope=\"user_preference\", title=\"用户对记忆 Agent 的筛选习惯：...\", content=\"...\")` 提交给用户审批（若已有完全一致的已审批偏好规则则不重复提交）；\n4. 完成后调用 `turn.end` 输出简洁复盘结论。",
+            batch.len(),
+            samples,
+            memory_agent_key
+        );
+
+        let created = self
+            .create_task(
+                crate::TaskCreateInput {
+                    title: format!("[记忆偏好复盘] 复盘 {} 条被拒提案并抽象用户习惯", batch.len()),
+                    directive,
+                    project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                    parent_task_id: None,
+                    creator_id: Some("framework-memory-auditor".into()),
+                    initial_owner: Some(memory_agent_key.clone()),
+                    agent_key: Some(memory_agent_key),
+                    workspace_cwd: self.find_project_cwd(DEFAULT_GLOBAL_PROJECT_ID),
+                    ..Default::default()
+                },
+                true,
+            )
+            .ok()?;
+        Some(created.snapshot.task_id)
     }
 
     /// Returns whether a task's checkpoint has already been written to Layer 1 stream memory.
@@ -597,6 +746,70 @@ mod tests {
         );
         // Midnight consolidation also excludes startup diagnostic tasks
         assert!(rt.run_daily_midnight_consolidation().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn post_rejection_habit_reflection_batches_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-reject-reflect-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let e1 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t1"),
+            "tkt-101 收尾状态播报",
+            "PR #101 已合并，核对了 3 个文件，未抽象为通用规则。",
+        );
+        let e2 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t2"),
+            "tkt-102 执行过程记录",
+            "本轮派发了 2 个只读 worker 并跑了 cargo check。",
+        );
+
+        assert!(rt.resolve_pending_memory(&e1.id, false));
+        assert!(rt.resolve_pending_memory(&e2.id, false));
+
+        // 1. Trigger reflection after user finishes rejecting & leaves
+        let reflect_tid = rt
+            .trigger_rejection_habit_reflection()
+            .expect("must dispatch [记忆偏好复盘] task for rejected batch");
+        let reflect_task = rt.get_task(&reflect_tid).unwrap();
+        assert!(reflect_task.snapshot.title.starts_with("[记忆偏好复盘]"));
+        assert!(reflect_task.snapshot.directive.contains("tkt-101 收尾状态播报"));
+        assert!(reflect_task.snapshot.directive.contains("tkt-102 执行过程记录"));
+        assert!(reflect_task.snapshot.directive.contains("user_preference"));
+
+        // 2. Idempotent watermark: calling again does not double-dispatch
+        assert!(
+            rt.trigger_rejection_habit_reflection().is_none(),
+            "already reflected rejections must not re-trigger"
+        );
+
+        // 3. Rejecting a meta-reflection proposal itself does not recurse
+        let meta = rt.propose_memory_for_approval(
+            MemoryTargetScope::UserPreference,
+            Some(DEFAULT_GLOBAL_PROJECT_ID),
+            Some(&reflect_tid),
+            "用户对记忆 Agent 的筛选习惯：禁止提交单次过程流水账",
+            "仅提交抽象的共有行为规则。",
+        );
+        assert!(rt.resolve_pending_memory(&meta.id, false));
+        assert!(
+            rt.trigger_rejection_habit_reflection().is_none(),
+            "rejecting a meta-reflection proposal must not recurse"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

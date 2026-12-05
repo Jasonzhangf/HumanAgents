@@ -69,6 +69,10 @@ function showOverviewShell(hideAgentControls = true) {
 }
 
 function renderView() {
+  if (state.viewMode !== 'memory-approvals' && state.hasUnflushedMemoryRejections) {
+    state.hasUnflushedMemoryRejections = false;
+    void apiClient.flushMemoryRejectionReflection();
+  }
   const { ws, proj, agent } = findCurrentSelection();
   if (proj && !state.projId) state.projId = proj.id;
   if (agent && !state.agentKey) state.agentKey = agent.key;
@@ -245,7 +249,23 @@ const sse = new EventSource('/api/events');
 sse.addEventListener('snapshot', () => { scheduleBackgroundRefresh(300); });
 sse.addEventListener('update', () => { scheduleBackgroundRefresh(500); });
 sse.onerror = () => { els.livenessBadgeEl.textContent = '重连中'; };
-window.addEventListener('beforeunload', () => { sse.close(); });
+const flushPendingRejectionsOnLeave = () => {
+  if (!state.hasUnflushedMemoryRejections) return;
+  state.hasUnflushedMemoryRejections = false;
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    navigator.sendBeacon('/api/memory/rejection-reflection/flush');
+  } else {
+    void apiClient.flushMemoryRejectionReflection();
+  }
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPendingRejectionsOnLeave();
+});
+window.addEventListener('pagehide', flushPendingRejectionsOnLeave);
+window.addEventListener('beforeunload', () => {
+  flushPendingRejectionsOnLeave();
+  sse.close();
+});
 setInterval(() => {
   const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
   if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);

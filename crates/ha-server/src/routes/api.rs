@@ -577,7 +577,19 @@ pub async fn post_memory_approve(State(st): State<AppState>, AxumPath(id): AxumP
 
 pub async fn post_memory_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.resolve_pending_memory(&id, false);
+    if ok {
+        st.runtime.schedule_rejection_habit_reflection(45);
+    }
     Json(json!({ "ok": ok, "id": id, "status": "removed" }))
+}
+
+pub async fn post_memory_rejection_reflection_flush(State(st): State<AppState>) -> Json<Value> {
+    let task_id = st.runtime.trigger_rejection_habit_reflection();
+    Json(json!({
+        "ok": true,
+        "triggered": task_id.is_some(),
+        "taskId": task_id
+    }))
 }
 
 #[derive(Deserialize)]
