@@ -4,9 +4,7 @@ import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from './components/changes-modal.js';
 import { openWorkspaceModal, closeWorkspaceModal } from './components/workspace-modal.js';
-import { openAccountModal } from './components/account-modal.js';
-import { openPermissionsModal } from './components/permissions-modal.js';
-import { openProvidersModal } from './components/providers-modal.js';
+import { openSettingsModal } from './components/settings-modal.js';
 import { renderStepItem } from './components/task-card.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
@@ -799,22 +797,30 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
+    const settingsBtn = e.target.closest('[data-open-settings-modal]');
+    if (settingsBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tab = settingsBtn.getAttribute('data-open-settings-modal') || 'providers';
+      void openSettingsModal({ tab, onChanged: refreshAll });
+      return;
+    }
     if (e.target.closest('button[data-open-providers-modal]')) {
       e.preventDefault();
       e.stopPropagation();
-      void openProvidersModal({ onChanged: refreshAll });
+      void openSettingsModal({ tab: 'providers', onChanged: refreshAll });
       return;
     }
     if (e.target.closest('button[data-open-permissions-modal]')) {
       e.preventDefault();
       e.stopPropagation();
-      void openPermissionsModal();
+      void openSettingsModal({ tab: 'permissions', onChanged: refreshAll });
       return;
     }
     if (e.target.closest('button[data-open-account-modal]')) {
       e.preventDefault();
       e.stopPropagation();
-      void openAccountModal({ onChanged: refreshAll });
+      void openSettingsModal({ tab: 'account', onChanged: refreshAll });
       return;
     }
     const brakeAllBtn = e.target.closest('button[data-emergency-stop-all]');
