@@ -1,7 +1,26 @@
 import { apiClient } from '../api/client.js';
-import { resolveProjectName } from '../state/store.js';
+import { state, resolveProjectName } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+
+let memoryRenderSeq = 0;
+
+function computeMemoryRenderSignature(scopeKey, groups) {
+  const parts = [scopeKey];
+  for (const g of groups) {
+    parts.push(`G:${g.group || ''}`);
+    for (const item of (g.items || [])) {
+      parts.push([
+        item.id || item.candidateId || '',
+        item.status || '',
+        item.title || '',
+        item.content || '',
+        item.createdAt || '',
+      ].join('\u001f'));
+    }
+  }
+  return parts.join('\u001e');
+}
 
 function scopeLabel(scope) {
   if (scope === 'project_memory') return '项目语义记忆';
@@ -88,9 +107,40 @@ export function renderPendingMemoryGroupsHtml(groups) {
 }
 
 export async function renderMemoryApprovalsView(containerEl, projectId) {
-  containerEl.innerHTML = '<div class="msg system">加载待审批记忆...</div>';
+  const seq = ++memoryRenderSeq;
+  const scopeKey = projectId ? `proj:${projectId}` : 'global';
+  const sameScopeRendered = Boolean(containerEl.querySelector('.mem-approvals-root'))
+    && containerEl.dataset.memViewScope === scopeKey;
+
+  if (!sameScopeRendered) {
+    containerEl.innerHTML = '<div class="msg system">加载待审批记忆...</div>';
+    containerEl.dataset.memViewScope = scopeKey;
+    delete containerEl.dataset.memRenderSig;
+  }
+
   const data = await apiClient.getMemoryPending(projectId);
+  if (seq !== memoryRenderSeq || state.viewMode !== 'memory-approvals') {
+    return;
+  }
+
   const groups = normalizePendingMemoryGroups(data, projectId);
+  const nextSig = computeMemoryRenderSignature(scopeKey, groups);
+  const stillSameScope = Boolean(containerEl.querySelector('.mem-approvals-root'))
+    && containerEl.dataset.memViewScope === scopeKey;
+
+  if (stillSameScope && containerEl.dataset.memRenderSig === nextSig) {
+    return;
+  }
+
+  const prevScrollTop = stillSameScope ? containerEl.scrollTop : 0;
+  const openDetailIds = new Set(
+    stillSameScope
+      ? Array.from(containerEl.querySelectorAll('.mem-cand-row[data-mem-id] details.mem-detail-fold[open]'))
+          .map((d) => d.closest('.mem-cand-row')?.getAttribute('data-mem-id'))
+          .filter(Boolean)
+      : [],
+  );
+
   const total = groups.reduce((acc, g) => acc + g.items.length, 0);
   const label = projectId ? ` · ${resolveProjectName(projectId)}` : '（全局）';
   const headerHtml = `
@@ -105,5 +155,20 @@ export async function renderMemoryApprovalsView(containerEl, projectId) {
   const bodyHtml = total === 0
     ? '<div class="msg system">当前范围暂无待审批记忆提案</div>'
     : `<div class="history-list">${renderPendingMemoryGroupsHtml(groups)}</div>`;
-  containerEl.innerHTML = headerHtml + bodyHtml;
+  containerEl.innerHTML = `<div class="mem-approvals-root">${headerHtml}${bodyHtml}</div>`;
+  containerEl.dataset.memViewScope = scopeKey;
+  containerEl.dataset.memRenderSig = nextSig;
+
+  if (openDetailIds.size > 0) {
+    for (const row of containerEl.querySelectorAll('.mem-cand-row[data-mem-id]')) {
+      const cid = row.getAttribute('data-mem-id');
+      if (cid && openDetailIds.has(cid)) {
+        const fold = row.querySelector('details.mem-detail-fold');
+        if (fold) fold.open = true;
+      }
+    }
+  }
+  if (stillSameScope) {
+    containerEl.scrollTop = prevScrollTop;
+  }
 }

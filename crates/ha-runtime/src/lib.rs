@@ -2441,10 +2441,21 @@ mod tests {
         assert_eq!(steps[2].title, "Edited step title");
         assert_eq!(steps[2].previous_title.as_deref(), Some("Original step title"));
 
-        // Two-layer memory lifecycle: scan -> read as [未审批] -> approve writes file as [已审批] -> remove deletes from memory & file -> unrelated request evicts memorized checkpoint
-        let mem = rt
-            .scan_completed_task_for_memory(&approve_task.snapshot.task_id)
-            .expect("completed task must produce pending memory");
+        // Two-layer memory lifecycle: scan records Layer 1 stream memory only (no auto-pending noise);
+        // curated proposals enter [未审批] -> approve writes file as [已审批] -> remove deletes from memory & file -> unrelated request evicts memorized checkpoint
+        assert!(
+            rt.scan_completed_task_for_memory(&approve_task.snapshot.task_id)
+                .is_none(),
+            "routine task scan must record stream memory without auto-enqueuing pending approval"
+        );
+        assert!(rt.is_task_memorized("p2", &approve_task.snapshot.task_id));
+        let mem = rt.propose_memory_for_approval(
+            ha_types::MemoryTargetScope::ProjectMemory,
+            Some("p2"),
+            Some(&approve_task.snapshot.task_id),
+            "need-approval ontology rule",
+            "审批通过后必须写入长期架构规则（need-approval）",
+        );
         assert!(!mem.approved);
         let ctx_unapproved = rt.build_memory_context_prompt(Some("p2"));
         assert!(ctx_unapproved.contains("[未审批]"));

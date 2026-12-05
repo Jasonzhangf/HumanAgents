@@ -1,7 +1,7 @@
 use crate::KernelRuntime;
 use ha_types::{
-    is_global_project, MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
+    MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -102,7 +102,8 @@ impl KernelRuntime {
                 matches!(
                     t.snapshot.status,
                     TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
-                )
+                ) && !t.snapshot.title.starts_with("[启动诊断")
+                    && !t.snapshot.title.starts_with("[记忆审计")
             })
             .take(15)
             .map(|t| {
@@ -221,7 +222,7 @@ impl KernelRuntime {
             .unwrap_or(closed.output.as_str());
         let clipped_title: String = closed.title.chars().take(40).collect();
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}\n\n请作为独立只读的记忆审计 Agent（{}），立即执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 项目 Skill 补充检查：检查工作区 `.agents/skills/` 与本次实操过程，判断是否有新沉淀的稳定流程、操作规范或避坑规则需要补充到项目 Skill；\n3. 项目记忆与用户偏好沉淀：提炼本次新确认的项目事实、架构决策、约束或用户纠偏偏好，调用 memory.commit_default 记录流记忆，对值得长期入库的新事实、Skill 补充建议或语义冲突调用 memory.propose_approval 提交用户审批；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了新的项目 Skill 或项目记忆审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 项目 Skill 补充检查与高价值缺失筛选（仅三类可调用 memory.propose_approval）：对照现有记忆与工作区 `.agents/skills/`，仅当发现**现有记忆中缺失且高价值**的以下三类内容时，才调用 `memory.propose_approval` 提交用户审批：\n   (a) Skills 补充建议（新沉淀的稳定流程、操作规范、工具边界或避坑守则）；\n   (b) 项目架构与流程的真实内容或新 Ontology（经代码核实的架构边界、主链路流程、新 Ontology 或语义冲突）；\n   (c) 重点错误记忆与痛苦记忆（返工/故障根因、踩坑教训、用户明确纠偏）。\n3. 零噪声禁令：严禁把常规执行过程流水账、启动诊断/自检、状态核对、常规交付摘要或已有重复事实提交审批。若本次未发现上述三类高价值缺失内容，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值 Skill/Ontology/错误记忆审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
             closed.title, closed.task_id, outcome, summary, memory_agent_key
         );
         let created = self
@@ -243,10 +244,12 @@ impl KernelRuntime {
         Some(created.snapshot.task_id)
     }
 
-    /// Memory Agent post-task scan:
-    /// 1. Writes completed checkpoint into Layer 1 stream memory.
-    /// 2. Classifies lessons/facts/preferences into user_preference / global_memory / project_memory
-    ///    and enqueues a pending approval item (read by default as [未审批] until approved or removed).
+    /// Post-task Layer 1 stream memory recorder:
+    /// Records completed task checkpoints into Layer 1 stream memory ONLY.
+    /// Does NOT auto-enqueue routine task execution summaries into `pending.jsonl` —
+    /// approval proposals must come exclusively from curated high-value Memory Agent
+    /// proposals (`memory.propose_approval`: Skill supplements, missing real architecture /
+    /// workflow / Ontology facts, and painful error memories).
     pub fn scan_completed_task_for_memory(&self, task_id: &str) -> Option<MemoryEntry> {
         let snap = self.state.read().unwrap().tasks.get(task_id).cloned()?;
         if !matches!(
@@ -276,7 +279,7 @@ impl KernelRuntime {
             return None;
         }
 
-        // Layer 1: always enter stream memory first
+        // Layer 1: record into stream memory only (never auto-spam pending approval queue)
         self.record_checkpoint_to_stream_memory(
             &proj_id,
             task_id,
@@ -284,49 +287,7 @@ impl KernelRuntime {
             &snap.title,
             summary_trimmed,
         );
-
-        let combined = format!("{} {} {}", snap.title, snap.directive, summary_trimmed);
-        let lower = combined.to_ascii_lowercase();
-        let scope = if combined.contains("偏好")
-            || combined.contains("喜好")
-            || combined.contains("习惯")
-            || lower.contains("preference")
-            || lower.contains("user style")
-        {
-            MemoryTargetScope::UserPreference
-        } else if is_global_project(&proj_id)
-            || combined.contains("全局")
-            || combined.contains("AGENTS.md")
-        {
-            MemoryTargetScope::GlobalMemory
-        } else {
-            MemoryTargetScope::ProjectMemory
-        };
-
-        let target_path = self.memory_target_file(&scope, Some(&proj_id));
-        let entry = MemoryEntry {
-            id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            scope,
-            project_id: Some(proj_id),
-            task_id: Some(task_id.to_string()),
-            checkpoint_id: Some(ckpt_id),
-            title: snap.title.clone(),
-            content: summary_trimmed.chars().take(400).collect(),
-            target_file: target_path.display().to_string(),
-            status: MemoryApprovalStatus::Pending,
-            approved: false,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        };
-
-        let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
-        if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
-            let mut m = BTreeMap::new();
-            for (k, v) in map {
-                m.insert(k, v);
-            }
-            let _ = self.store.append(&pending_path, "memory.pending", m);
-        }
-        Some(entry)
+        None
     }
 
     /// Reconstruct all non-removed memory entries (both approved and unapproved/pending).
@@ -584,6 +545,58 @@ mod tests {
         assert!(rt.resolve_pending_memory(&e2.id, false));
         let prompt_after_remove = rt.build_memory_context_prompt(Some("p1"));
         assert!(!prompt_after_remove.contains("这条错误记忆应被移除"), "Removed memory must not remain in prompt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_completed_task_never_auto_enqueues_pending_approval() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-no-autospam-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        let created = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "[启动诊断] 状态自检与异常修复".into(),
+                    directive: "启动自检".into(),
+                    project_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id.clone();
+        {
+            let mut st = rt.state.write().unwrap();
+            if let Some(t) = st.tasks.get_mut(&tid) {
+                t.status = TaskStatus::Succeeded;
+                t.output = "启动诊断四步完成，本轮零派发。".into();
+            }
+        }
+
+        // Routine / startup task scan writes stream memory only, zero pending approval items
+        assert!(rt.scan_completed_task_for_memory(&tid).is_none());
+        assert!(rt.is_task_memorized("p1", &tid));
+        let grouped = rt.list_pending_memories_grouped(Some("p1"));
+        assert_eq!(
+            grouped
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(99),
+            0,
+            "routine task scan must never pollute pending approval queue"
+        );
+        // Midnight consolidation also excludes startup diagnostic tasks
+        assert!(rt.run_daily_midnight_consolidation().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
