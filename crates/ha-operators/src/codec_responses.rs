@@ -294,6 +294,7 @@ pub async fn responses_codec_op(
     // Maps either `item_id` (official OpenAI/Codex Responses SSE key) or `call_id` -> (call_id, raw_name, args_buf).
     let mut pending_args: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     let mut emitted_call_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut sse_tail: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(20);
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut usage: Option<ModelUsage> = None;
     let mut buf = String::new();
@@ -311,6 +312,10 @@ pub async fn responses_codec_op(
             if raw.is_empty() || raw == "[DONE]" {
                 continue;
             }
+            if sse_tail.len() >= 20 {
+                sse_tail.pop_front();
+            }
+            sse_tail.push_back(raw.chars().take(400).collect());
             let Ok(evt) = serde_json::from_str::<Value>(raw) else {
                 continue;
             };
@@ -468,9 +473,15 @@ pub async fn responses_codec_op(
                         .or_else(|| evt.get("error").and_then(|e| e.get("message")).and_then(|v| v.as_str()))
                         .or_else(|| evt.get("message").and_then(|v| v.as_str()))
                         .unwrap_or("Responses stream failed");
+                    let tail_note = if sse_tail.is_empty() {
+                        String::new()
+                    } else {
+                        let tail_joined = sse_tail.iter().rev().take(3).cloned().collect::<Vec<_>>().join(" | ");
+                        format!(" [sse_tail: {tail_joined}]")
+                    };
                     on_event(ModelEvent::Error {
                         code: "provider.stream_error".into(),
-                        message: msg.to_string(),
+                        message: format!("{msg}{tail_note}"),
                         retryable: false,
                     });
                     return;

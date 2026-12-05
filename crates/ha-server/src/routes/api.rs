@@ -194,6 +194,27 @@ pub async fn get_usage_stats(
     Json(st.runtime.query_usage_stats(&q))
 }
 
+#[derive(Deserialize)]
+pub struct ErrorSamplesQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn get_error_samples(
+    State(st): State<AppState>,
+    Query(q): Query<ErrorSamplesQuery>,
+) -> Json<Value> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let items = ha_operators::error_sample_op::load_recent_error_samples(
+        &st.runtime.config.data_root,
+        limit,
+    );
+    Json(json!({
+        "ok": true,
+        "count": items.len(),
+        "items": items,
+    }))
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({

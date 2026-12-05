@@ -561,12 +561,14 @@ impl JsonlStore {
                         proxy_agent = None;
                     }
                 }
-                "task.error" => {
+                "task.error" | "task.failed" => {
                     status = TaskStatus::Failed;
                     active_lease = None;
                     error = Some(TaskErrorInfo {
-                        code: str_field(d, "code").unwrap_or_else(|| "task.error".to_string()),
-                        message: str_field(d, "message").unwrap_or_else(|| "unknown error".to_string()),
+                        code: str_field(d, "code").unwrap_or_else(|| entry.kind.clone()),
+                        message: str_field(d, "message")
+                            .or_else(|| str_field(d, "error"))
+                            .unwrap_or_else(|| "unknown error".to_string()),
                         retryable: d.get("retryable").and_then(|v| v.as_bool()).unwrap_or(false),
                     });
                 }

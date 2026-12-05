@@ -649,7 +649,47 @@ impl KernelRuntime {
         let (raw_text, usage) = match intake_res {
             Ok(pair) => pair,
             Err(e) => {
-                let msg = format!("上游模型路由暂时失败（{}）：{}", e.code, e.message);
+                let now_utc = chrono::Utc::now();
+                let sample_path = ha_operators::error_sample_op::save_error_sample(
+                    &self.config.data_root,
+                    ha_operators::error_sample_op::ErrorSampleRecord {
+                        sample_id: format!(
+                            "err-{}-{}",
+                            now_utc.timestamp_millis(),
+                            &uuid::Uuid::new_v4().simple().to_string()[..6]
+                        ),
+                        ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        ts_ms: now_utc.timestamp_millis(),
+                        phase: "intake".into(),
+                        code: e.code.clone(),
+                        message: e.message.clone(),
+                        retryable: e.retryable,
+                        provider_id: self
+                            .state
+                            .read()
+                            .unwrap_or_else(|x| x.into_inner())
+                            .default_provider_id
+                            .clone()
+                            .unwrap_or_else(|| "default".into()),
+                        key_id: "no-key".into(),
+                        model: self.config.default_endpoint.model.clone(),
+                        task_id: None,
+                        agent_key: Some(agent_key.to_string()),
+                        project_id: Some(ha_types::project_id_from_agent_key(agent_key).to_string()),
+                        tried_providers: vec!["default".into()],
+                        request_context: Some(json!({ "inputPreview": text.chars().take(400).collect::<String>() })),
+                        raw_response_tail: Vec::new(),
+                    },
+                );
+                let msg = format!(
+                    "上游模型路由暂时失败（{}）：{}{}",
+                    e.code,
+                    e.message,
+                    sample_path
+                        .as_deref()
+                        .map(|p| format!("\n错误样本已保存：{p}"))
+                        .unwrap_or_default()
+                );
                 return ha_operators::intake_op::IntakeParseResult {
                     decision: ExplicitIntakeDecision::Answer { answer: msg },
                     session_title: None,

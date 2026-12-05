@@ -474,12 +474,15 @@ impl KernelRuntime {
                         .get_task(linked_tid)
                         .map(|p| {
                             !p.snapshot.archived
+                                && p.snapshot.stage != Some(TaskStage::Closed)
                                 && !matches!(
                                     p.snapshot.status,
                                     TaskStatus::Running
                                         | TaskStatus::Queued
                                         | TaskStatus::Waiting
                                         | TaskStatus::Blocked
+                                        | TaskStatus::Failed
+                                        | TaskStatus::Succeeded
                                 )
                         })
                         .unwrap_or(false);
