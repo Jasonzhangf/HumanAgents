@@ -703,23 +703,53 @@ export function renderToolDiffHtml(fileChange, opts = {}) {
   const path = String(fileChange.path || '').trim();
   const added = Number(fileChange.added || 0);
   const removed = Number(fileChange.removed || 0);
+  let oldLn = 0;
+  let newLn = 0;
+  let hasHunk = false;
   const linesHtml = visible.map((line) => {
+    if (line.startsWith('@@')) {
+      const m = line.match(/@@\s*-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s*@@/);
+      if (m) {
+        oldLn = Number(m[1]) || 1;
+        newLn = Number(m[2]) || 1;
+        hasHunk = true;
+      }
+      return `<div class="tool-diff-line diff-hunk"><span class="tool-diff-ln"></span><span class="tool-diff-code">${escHtml(line)}</span></div>`;
+    }
+    if (line.startsWith('+++') || line.startsWith('---')) {
+      if (opts.compact) return '';
+      return `<div class="tool-diff-line diff-meta"><span class="tool-diff-ln"></span><span class="tool-diff-code">${escHtml(line)}</span></div>`;
+    }
     let cls = 'diff-ctx';
-    if (line.startsWith('@@')) cls = 'diff-hunk';
-    else if (line.startsWith('+++') || line.startsWith('---')) cls = 'diff-meta';
-    else if (line.startsWith('+')) cls = 'diff-add';
-    else if (line.startsWith('-')) cls = 'diff-del';
-    return `<div class="tool-diff-line ${cls}">${escHtml(line || ' ')}</div>`;
+    let lnText = '';
+    if (line.startsWith('+')) {
+      cls = 'diff-add';
+      if (hasHunk) { lnText = String(newLn); newLn += 1; }
+    } else if (line.startsWith('-')) {
+      cls = 'diff-del';
+      if (hasHunk) { lnText = String(oldLn); oldLn += 1; }
+    } else if (hasHunk) {
+      lnText = String(newLn);
+      oldLn += 1;
+      newLn += 1;
+    }
+    return `<div class="tool-diff-line ${cls}"><span class="tool-diff-ln">${lnText}</span><span class="tool-diff-code">${escHtml(line || ' ')}</span></div>`;
   }).join('');
   const truncHtml = rawLines.length > maxLines
-    ? `<div class="tool-diff-line diff-meta">… 已省略其余 ${rawLines.length - maxLines} 行</div>`
+    ? `<div class="tool-diff-line diff-meta"><span class="tool-diff-ln"></span><span class="tool-diff-code">… 已省略其余 ${rawLines.length - maxLines} 行</span></div>`
     : '';
-  return `<div class="tool-diff-box">
+  const closeBtnHtml = opts.closable
+    ? '<button type="button" class="diff-popover-close" data-close-diff-popover="1" aria-label="关闭">×</button>'
+    : '';
+  return `<div class="tool-diff-box${opts.compact ? ' is-popover' : ''}">
     <div class="tool-diff-head">
       <button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'diff')}</button>
-      <span class="tool-diff-stats">
-        ${added > 0 ? `<span class="diff-stat-add">+${added}</span>` : ''}
-        ${removed > 0 ? `<span class="diff-stat-del">-${removed}</span>` : ''}
+      <span class="tool-diff-head-right">
+        <span class="tool-diff-stats">
+          ${added > 0 ? `<span class="diff-stat-add">+${added}</span>` : ''}
+          ${removed > 0 ? `<span class="diff-stat-del">-${removed}</span>` : ''}
+        </span>
+        ${closeBtnHtml}
       </span>
     </div>
     <div class="tool-diff-lines">${linesHtml}${truncHtml}</div>
