@@ -2,8 +2,14 @@ use futures_util::StreamExt;
 use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ProviderProtocol, ToolCall};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
+
+fn codex_turn_state_store() -> &'static RwLock<HashMap<String, String>> {
+    static STORE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(HashMap::new()))
+}
 
 fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
     match serde_json::from_str::<Value>(raw) {
@@ -192,7 +198,13 @@ pub async fn responses_codec_op(
         if is_codex {
             builder = builder
                 .header("session-id", ck)
+                .header("thread-id", ck)
                 .header("x-client-request-id", ck);
+            if let Ok(guard) = codex_turn_state_store().read() {
+                if let Some(turn_state) = guard.get(ck) {
+                    builder = builder.header("x-codex-turn-state", turn_state);
+                }
+            }
         } else {
             builder = builder
                 .header("x-session-id", ck)
@@ -211,6 +223,21 @@ pub async fn responses_codec_op(
             return;
         }
     };
+
+    if is_codex {
+        if let (Some(ck), Some(ts_val)) = (
+            req.cache_key.as_deref(),
+            resp.headers()
+                .get("x-codex-turn-state")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            if let Ok(mut guard) = codex_turn_state_store().write() {
+                guard.insert(ck.to_string(), ts_val.to_string());
+            }
+        }
+    }
 
     let status = resp.status();
     if !status.is_success() {

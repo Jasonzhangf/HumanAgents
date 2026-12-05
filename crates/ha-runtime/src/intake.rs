@@ -641,7 +641,15 @@ impl KernelRuntime {
             ],
             tools: Vec::new(),
             stream: false,
-            cache_key: Some(format!("ha-intake-{agent_key}")),
+            cache_key: Some({
+                let pid = ha_types::project_id_from_agent_key(agent_key);
+                let scope = if pid.is_empty() {
+                    ha_types::DEFAULT_GLOBAL_PROJECT_ID
+                } else {
+                    pid
+                };
+                format!("ha-proj-{scope}")
+            }),
         };
         let client = self.client.clone();
         let intake_res = ha_operators::retry_op::run_with_retry(

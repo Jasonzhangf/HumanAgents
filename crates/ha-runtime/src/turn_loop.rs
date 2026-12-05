@@ -383,7 +383,13 @@ impl KernelRuntime {
                 return;
             };
 
-            let cache_key = Some(format!("ha-task-{task_id}"));
+            let project_scope = snap
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+            let cache_key = Some(format!("ha-proj-{project_scope}"));
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
             let mut turn_tool_trace: Vec<String> = Vec::new();

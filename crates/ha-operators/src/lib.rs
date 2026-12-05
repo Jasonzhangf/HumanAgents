@@ -173,12 +173,23 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let (tx2, rx2) = tokio::sync::oneshot::channel::<String>();
         tokio::spawn(async move {
             if let Ok((mut sock, _)) = listener.accept().await {
                 let mut buf = [0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
                 let _ = tx.send(req_str);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nx-codex-turn-state: sticky-tok-42\r\nConnection: close\r\n\r\n{codex_sse}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = tx2.send(req_str);
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{codex_sse}"
                 );
@@ -230,10 +241,47 @@ mod tests {
         assert!(captured.contains("POST /codex/responses"), "got:\n{captured}");
         assert!(captured.to_ascii_lowercase().contains("chatgpt-account-id: acct_codex_99"));
         assert!(captured.to_ascii_lowercase().contains("openai-beta: responses=experimental"));
+        assert!(captured.to_ascii_lowercase().contains("session-id: sess-1"));
+        assert!(captured.to_ascii_lowercase().contains("thread-id: sess-1"));
+        assert!(captured.to_ascii_lowercase().contains("x-client-request-id: sess-1"));
+        assert!(captured.contains("\"prompt_cache_key\":\"sess-1\""));
         assert!(captured.contains("\"store\":false"));
         assert!(captured.contains("\"instructions\":\"You are Codex.\""));
         assert!(captured.contains("\"name\":\"file__read\""), "expected sanitized tool name, got:\n{captured}");
         assert!(!captured.contains("\"name\":\"file.read\""), "dotted tool name must not be sent to Codex");
+
+        // Second request with the same cache_key must echo the sticky `x-codex-turn-state` header
+        let mut codex_events_2 = Vec::new();
+        invoke_model_codec(
+            &client,
+            &ModelRequest {
+                endpoint: ModelEndpointConfig {
+                    protocol: ProviderProtocol::CodexResponses,
+                    base_url: format!("http://{addr}"),
+                    api_key: Some("oauth-jwt-token".into()),
+                    model: "gpt-6.2-sol".into(),
+                    timeout_ms: Some(5_000),
+                    extra_headers: std::collections::BTreeMap::new(),
+                },
+                messages: vec![ModelMessage {
+                    role: MessageRole::User,
+                    content: "pong".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                }],
+                tools: vec![],
+                stream: true,
+                cache_key: Some("sess-1".into()),
+            },
+            |ev| codex_events_2.push(ev),
+        )
+        .await;
+        let captured2 = rx2.await.unwrap();
+        assert!(
+            captured2.to_ascii_lowercase().contains("x-codex-turn-state: sticky-tok-42"),
+            "second Codex request must echo sticky x-codex-turn-state, got:\n{captured2}"
+        );
         let codex_calls: Vec<_> = codex_events
             .iter()
             .filter_map(|e| match e {
