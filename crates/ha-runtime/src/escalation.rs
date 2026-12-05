@@ -10,6 +10,51 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 impl KernelRuntime {
+    /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present,
+    /// otherwise root ancestor `task_id` via `parent_task_id` chain). Used both to group
+    /// multi-item approvals under one Ticket in the Approval Inbox and to enforce the
+    /// single-requester-role-per-chain invariant.
+    pub fn resolve_lineage_root_key(&self, snap: &TaskSnapshot) -> (String, String) {
+        if let Some(start_tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let tickets = self.list_structured_tickets(None);
+            let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> = tickets
+                .iter()
+                .map(|t| (t.ticket_id.as_str(), t))
+                .collect();
+            let mut cur_id = start_tkt_id;
+            let mut root_id = start_tkt_id.to_string();
+            let mut root_title = snap.title.clone();
+            let mut seen = HashSet::new();
+            while seen.insert(cur_id.to_string()) {
+                if let Some(rec) = by_id.get(cur_id) {
+                    root_id = rec.ticket_id.clone();
+                    root_title = rec.title.clone();
+                    if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
+                        cur_id = parent_tkt;
+                        continue;
+                    }
+                }
+                break;
+            }
+            return (root_id, root_title);
+        }
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut cur = snap;
+        let mut visited = HashSet::new();
+        visited.insert(cur.task_id.clone());
+        while let Some(pid) = cur.parent_task_id.as_deref() {
+            if !visited.insert(pid.to_string()) {
+                break;
+            }
+            if let Some(parent) = st.tasks.get(pid) {
+                cur = parent;
+            } else {
+                break;
+            }
+        }
+        (cur.task_id.clone(), cur.title.clone())
+    }
+
     /// Resolve the SOLE legal target for an Implicit Agent's `ask.agent` call:
     /// the immediate upstream agent that dispatched/issued this ticket or task (never `user`).
     pub fn resolve_ticket_issuer(&self, snap: &TaskSnapshot) -> String {
@@ -211,6 +256,40 @@ impl KernelRuntime {
             .get(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+
+        // Single-Role-Per-Chain Approval Invariant:
+        // On the same Ticket / task lineage chain, two different roles are NEVER allowed to
+        // hold concurrent pending approval requests. Multiple approval items in the same ticket
+        // must come from the same requester role.
+        let (my_root_key, _) = self.resolve_lineage_root_key(&snap);
+        let my_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
+        let active_others: Vec<TaskSnapshot> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.task_id != task_id
+                        && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                })
+                .cloned()
+                .collect()
+        };
+        for other in active_others {
+            let (other_root_key, _) = self.resolve_lineage_root_key(&other);
+            if other_root_key == my_root_key {
+                if let Some(existing_ap) = other.pending_approval.as_ref() {
+                    let existing_role =
+                        ha_types::ConsoleAgentRole::from_agent_key(&existing_ap.requested_by);
+                    if existing_role != my_role {
+                        return Err(KernelError::Invalid(format!(
+                            "单链单审批红线：同一 Ticket/任务链条（{}）上已有来自 {} 的待审批请求，同一链条不允许两个不同角色同时发起审批。",
+                            my_root_key, existing_ap.requested_by
+                        )));
+                    }
+                }
+            }
+        }
 
         let (chain, origin_initiator, current_approver, requires_human) =
             self.build_escalation_chain(&snap, requested_by, &kind);
@@ -699,5 +778,186 @@ impl KernelRuntime {
                     || t.snapshot.creator_id.as_deref() == Some(key)
             })
             .collect()
+    }
+
+    /// Unified Email-Style Approval Inbox:
+    /// Groups all pending approvals across all projects by `projectId` -> `ticketKey` (root ticket
+    /// or root task lineage) so single-item and multi-item (e.g. 5 items in one ticket) approvals
+    /// can be reviewed per-item and submitted together in one click.
+    pub fn list_approval_inbox(&self) -> Value {
+        let pending_tasks: Vec<ProjectedTask> = self
+            .list_tasks(None)
+            .into_iter()
+            .filter(|t| !t.snapshot.archived)
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            .collect();
+
+        let proj_names: std::collections::HashMap<String, String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect()
+        };
+
+        struct TicketGroupAcc {
+            ticket_key: String,
+            ticket_title: String,
+            project_id: String,
+            project_name: String,
+            requested_by: String,
+            origin_initiator: String,
+            created_at: String,
+            items: Vec<Value>,
+        }
+
+        let mut by_ticket: BTreeMap<String, TicketGroupAcc> = BTreeMap::new();
+        for pt in pending_tasks {
+            let s = &pt.snapshot;
+            let (ticket_key, ticket_title) = self.resolve_lineage_root_key(s);
+            let proj_id = s
+                .project_id
+                .clone()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+            let proj_name = proj_names
+                .get(&proj_id)
+                .cloned()
+                .unwrap_or_else(|| proj_id.clone());
+            let ap = s.pending_approval.as_ref();
+            let requested_by = ap
+                .map(|a| a.requested_by.clone())
+                .or_else(|| s.agent_key.clone())
+                .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
+            let origin_initiator = ap
+                .map(|a| a.origin_initiator.clone())
+                .unwrap_or_else(|| self.resolve_origin_initiator(s));
+            let created_at = ap
+                .map(|a| a.created_at.clone())
+                .unwrap_or_else(|| s.updated_at.clone());
+            let reason = ap
+                .map(|a| a.reason.clone())
+                .or_else(|| s.waiting_question.clone())
+                .unwrap_or_else(|| s.title.clone());
+            let options: Vec<String> = s
+                .pending_ask
+                .as_ref()
+                .map(|pa| pa.options.iter().map(|o| o.label.clone()).collect())
+                .unwrap_or_default();
+            let item_val = json!({
+                "taskId": s.task_id,
+                "approvalId": ap.map(|a| a.approval_id.clone()).unwrap_or_else(|| format!("ask-{}", s.task_id)),
+                "kind": ap.map(|a| json!(a.kind)).unwrap_or_else(|| json!("feedback")),
+                "status": s.status,
+                "title": s.title,
+                "reason": reason,
+                "options": options,
+                "requestedBy": requested_by,
+                "createdAt": created_at,
+            });
+            let acc = by_ticket.entry(ticket_key.clone()).or_insert_with(|| TicketGroupAcc {
+                ticket_key: ticket_key.clone(),
+                ticket_title: ticket_title.clone(),
+                project_id: proj_id.clone(),
+                project_name: proj_name.clone(),
+                requested_by: requested_by.clone(),
+                origin_initiator: origin_initiator.clone(),
+                created_at: created_at.clone(),
+                items: Vec::new(),
+            });
+            if created_at > acc.created_at {
+                acc.created_at = created_at;
+            }
+            acc.items.push(item_val);
+        }
+
+        let mut ticket_list: Vec<Value> = by_ticket
+            .into_values()
+            .map(|g| {
+                json!({
+                    "ticketKey": g.ticket_key,
+                    "ticketTitle": g.ticket_title,
+                    "projectId": g.project_id,
+                    "projectName": g.project_name,
+                    "requestedBy": g.requested_by,
+                    "originInitiator": g.origin_initiator,
+                    "createdAt": g.created_at,
+                    "itemCount": g.items.len(),
+                    "items": g.items,
+                })
+            })
+            .collect();
+        ticket_list.sort_by(|a, b| {
+            let ta = a.get("createdAt").and_then(|v| v.as_str()).unwrap_or("");
+            let tb = b.get("createdAt").and_then(|v| v.as_str()).unwrap_or("");
+            tb.cmp(ta)
+        });
+
+        let mut by_proj: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
+        let mut total_items = 0usize;
+        for t in &ticket_list {
+            let pid = t.get("projectId").and_then(|v| v.as_str()).unwrap_or("gp-mvp").to_string();
+            let pname = t.get("projectName").and_then(|v| v.as_str()).unwrap_or(&pid).to_string();
+            let ic = t.get("itemCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            total_items += ic;
+            by_proj.entry(pid).or_insert_with(|| (pname, Vec::new())).1.push(t.clone());
+        }
+        let projects: Vec<Value> = by_proj
+            .into_iter()
+            .map(|(pid, (pname, tks))| {
+                let ic: usize = tks
+                    .iter()
+                    .map(|x| x.get("itemCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize)
+                    .sum();
+                json!({
+                    "projectId": pid,
+                    "projectName": pname,
+                    "ticketCount": tks.len(),
+                    "itemCount": ic,
+                    "tickets": tks,
+                })
+            })
+            .collect();
+
+        json!({
+            "totalTickets": ticket_list.len(),
+            "totalItems": total_items,
+            "projects": projects,
+            "tickets": ticket_list,
+        })
+    }
+
+    /// Resolve 1..N approval items for a ticket in a single batch submission from the Approval Inbox.
+    pub async fn resolve_approval_inbox_batch(
+        self: &Arc<Self>,
+        items: Vec<(String, String, Option<String>)>,
+        actor: &str,
+    ) -> Value {
+        let mut results = Vec::new();
+        let mut resolved = 0usize;
+        let mut failed = 0usize;
+        for (task_id, decision, note) in items {
+            match self
+                .resolve_task_approval(&task_id, &decision, actor, note.as_deref())
+                .await
+            {
+                Ok(_) => {
+                    resolved += 1;
+                    results.push(json!({ "taskId": task_id, "decision": decision, "ok": true }));
+                }
+                Err(e) => {
+                    failed += 1;
+                    results.push(json!({ "taskId": task_id, "decision": decision, "ok": false, "error": e.to_string() }));
+                }
+            }
+        }
+        json!({
+            "ok": failed == 0,
+            "resolvedCount": resolved,
+            "failedCount": failed,
+            "results": results,
+        })
     }
 }

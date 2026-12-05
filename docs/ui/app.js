@@ -9,6 +9,7 @@ import { renderTaskHistoryView } from './views/task-history-view.js';
 import { renderProjectOverview } from './views/project-overview.js';
 import { renderGlobalDashboardView } from './views/global-dashboard.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
+import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { registerDomEvents } from './dom-events.js';
 
@@ -84,6 +85,14 @@ function renderView() {
     els.headerCwdEl.textContent = '独立于 CEO 自身任务与项目 Board';
     showOverviewShell(true);
     renderGlobalDashboardView(els.projectOverviewEl);
+    return;
+  }
+  if (state.viewMode === 'approval-inbox') {
+    els.headerTitleEl.textContent = '审批收件箱 · 全项目 Ticket 统一审批';
+    els.livenessBadgeEl.textContent = '单链单审批 · 一次提交';
+    els.headerCwdEl.textContent = '按项目与 Ticket 分组展示，支持单单多条逐项勾选后一次性审批';
+    showOverviewShell(true);
+    void renderApprovalInboxView(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'memory-approvals') {

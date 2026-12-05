@@ -377,6 +377,9 @@ pub async fn get_project_overview(State(st): State<AppState>, AxumPath(id): Axum
 }
 
 pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+    let proj_id = ha_types::project_id_from_agent_key(&key);
+    let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
+    let unified = st.runtime.unified_state_snapshot(&key, pid_opt);
     let tasks: Vec<Value> = st
         .runtime
         .list_tasks_for_agent(Some(&key))
@@ -391,8 +394,9 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
         .collect();
     Json(json!({
         "agentKey": key,
-        "board": [],
-        "tickets": [],
+        "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
+        "tickets": unified.get("tickets").cloned().unwrap_or_else(|| json!([])),
+        "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
         "inbox": st.runtime.list_agent_inbox(&key),
         "allowedPaths": st.runtime.list_agent_allowed_paths(&key),
         "tasks": tasks,
@@ -667,8 +671,55 @@ pub async fn post_agent_ticket(
     AxumPath(key): AxumPath<String>,
     Json(body): Json<TicketBody>,
 ) -> Json<Value> {
-    let ok = st.runtime.add_project_board_item(&key, &body.ticket, true);
-    Json(json!({ "ok": ok }))
+    let proj_id = ha_types::project_id_from_agent_key(&key);
+    let target_proj = if proj_id.is_empty() {
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID
+    } else {
+        proj_id
+    };
+    match st.runtime.create_structured_ticket(
+        target_proj,
+        "feature",
+        body.ticket.trim(),
+        body.ticket.trim(),
+        None,
+        &key,
+        None,
+    ) {
+        Ok(rec) => Json(json!({ "ok": true, "ticket": rec })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+pub async fn get_approvals_inbox(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.list_approval_inbox())
+}
+
+#[derive(Deserialize)]
+pub struct InboxDecisionItem {
+    #[serde(rename = "taskId")]
+    task_id: String,
+    decision: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct InboxResolveBody {
+    items: Vec<InboxDecisionItem>,
+    actor: Option<String>,
+}
+
+pub async fn post_approvals_inbox_resolve(
+    State(st): State<AppState>,
+    Json(body): Json<InboxResolveBody>,
+) -> Json<Value> {
+    let actor = body.actor.as_deref().unwrap_or("human");
+    let batch: Vec<(String, String, Option<String>)> = body
+        .items
+        .into_iter()
+        .map(|i| (i.task_id, i.decision, i.note))
+        .collect();
+    Json(st.runtime.resolve_approval_inbox_batch(batch, actor).await)
 }
 
 #[derive(Deserialize)]

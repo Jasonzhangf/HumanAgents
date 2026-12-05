@@ -128,6 +128,15 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const globalLiveCount = statusSnap.globalLiveCount;
   const globalBlockedCount = statusSnap.globalWaitingCount;
   const isDashSel = state.viewMode === 'global-dashboard';
+  const isInboxSel = state.viewMode === 'approval-inbox';
+  const inboxCard = `
+    <div class="proj-node ${isInboxSel ? 'selected-proj' : ''}" style="margin-top:6px;">
+      <button type="button" class="history-row ${isInboxSel ? 'active' : ''} ${globalBlockedCount > 0 ? 'needs-attention' : ''}" data-open-approval-inbox="1">
+        <span><strong>审批收件箱</strong></span>
+        <span class="${globalBlockedCount > 0 ? 'proj-busy-badge waiting' : 'muted'}">${globalBlockedCount > 0 ? `待审 ${globalBlockedCount}` : '无待审'}</span>
+      </button>
+    </div>
+  `;
   const dashCard = `
     <div class="proj-node ${isDashSel ? 'selected-proj' : ''}" style="margin-top:6px;">
       <button type="button" class="history-row ${isDashSel ? 'active' : ''}" data-open-global-dashboard="1">
@@ -163,7 +172,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
-  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + dashCard;
+  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard;
   if (globalProjListEl.dataset.lastHtml !== nextGlobalHtml) {
     globalProjListEl.dataset.lastHtml = nextGlobalHtml;
     globalProjListEl.innerHTML = nextGlobalHtml;

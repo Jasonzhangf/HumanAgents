@@ -64,6 +64,11 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
             post(routes::api::post_daily_backup_restore),
         )
         .route("/api/approvals", get(routes::api::get_approvals))
+        .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
+        .route(
+            "/api/approvals/inbox/resolve",
+            post(routes::api::post_approvals_inbox_resolve),
+        )
         .route("/api/checkpoints/search", get(routes::api::get_checkpoints_search))
         .route("/api/checkpoints/prune", post(routes::api::post_checkpoints_prune))
         .route("/api/tasks", get(routes::api::list_tasks).post(routes::api::create_task))

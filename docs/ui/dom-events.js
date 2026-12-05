@@ -8,6 +8,7 @@ import { openAccountModal } from './components/account-modal.js';
 import { renderStepItem } from './components/task-card.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
+import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { pushNavSnapshot, restoreNavSnapshot } from './views/session-view.js';
 
 function isAgentImplicit(agentKey) {
@@ -563,6 +564,92 @@ export function registerDomEvents(ctx) {
         state.hasUnflushedMemoryRejections = true;
         if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
         else await refreshAll();
+      }
+      return;
+    }
+    if (e.target.closest('[data-open-approval-inbox]')) {
+      state.viewMode = 'approval-inbox';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const inboxSelectBtn = e.target.closest('[data-inbox-select-ticket]');
+    if (inboxSelectBtn) {
+      state.selectedInboxTicketKey = inboxSelectBtn.getAttribute('data-inbox-select-ticket');
+      void renderApprovalInboxView(projectOverviewEl, true);
+      return;
+    }
+    const inboxMarkAllBtn = e.target.closest('[data-inbox-mark-all]');
+    if (inboxMarkAllBtn) {
+      const dec = inboxMarkAllBtn.getAttribute('data-inbox-mark-all');
+      const tkKey = inboxMarkAllBtn.getAttribute('data-ticket-key');
+      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
+      if (tk && dec) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        for (const item of (tk.items || [])) {
+          const cur = state.inboxDrafts.get(item.taskId) || { decision: 'approve', note: '' };
+          cur.decision = dec;
+          state.inboxDrafts.set(item.taskId, cur);
+        }
+        void renderApprovalInboxView(projectOverviewEl, true);
+      }
+      return;
+    }
+    const inboxDecBtn = e.target.closest('[data-inbox-item-decision]');
+    if (inboxDecBtn) {
+      const dec = inboxDecBtn.getAttribute('data-inbox-item-decision');
+      const tid = inboxDecBtn.getAttribute('data-task-id');
+      if (tid && dec) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        const cur = state.inboxDrafts.get(tid) || { decision: 'approve', note: '' };
+        cur.decision = dec;
+        state.inboxDrafts.set(tid, cur);
+        void renderApprovalInboxView(projectOverviewEl, true);
+      }
+      return;
+    }
+    const inboxOptBtn = e.target.closest('[data-inbox-item-opt]');
+    if (inboxOptBtn) {
+      const opt = inboxOptBtn.getAttribute('data-inbox-item-opt');
+      const tid = inboxOptBtn.getAttribute('data-task-id');
+      if (tid && opt) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        const cur = state.inboxDrafts.get(tid) || { decision: 'approve', note: '' };
+        cur.decision = 'approve';
+        cur.note = opt;
+        state.inboxDrafts.set(tid, cur);
+        void renderApprovalInboxView(projectOverviewEl, true);
+      }
+      return;
+    }
+    const inboxSubmitBtn = e.target.closest('[data-inbox-submit-ticket]');
+    if (inboxSubmitBtn) {
+      const tkKey = inboxSubmitBtn.getAttribute('data-inbox-submit-ticket');
+      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
+      if (tk) {
+        inboxSubmitBtn.disabled = true;
+        inboxSubmitBtn.textContent = '提交中...';
+        const payload = (tk.items || []).map((item) => {
+          const draft = state.inboxDrafts?.get(item.taskId) || { decision: 'approve', note: '' };
+          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(item.taskId)}"]`);
+          const noteVal = noteEl ? noteEl.value.trim() : (draft.note || '').trim();
+          return {
+            taskId: item.taskId,
+            decision: draft.decision === 'reject' ? 'reject' : 'approve',
+            note: noteVal || undefined,
+          };
+        });
+        await apiClient.resolveApprovalInbox(payload, 'human');
+        for (const item of (tk.items || [])) {
+          state.inboxDrafts?.delete(item.taskId);
+        }
+        await refreshAll();
+        if (state.viewMode === 'approval-inbox') {
+          await renderApprovalInboxView(projectOverviewEl, true);
+        }
       }
       return;
     }

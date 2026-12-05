@@ -74,13 +74,21 @@ impl KernelRuntime {
                     .or(snap.project_id.as_deref());
                 Some(ok(self.scope_status(holder, pid).to_string()))
             }
-            "board.read" | "session.list" => {
+            "board.read" => {
                 let pid = call
                     .arguments
                     .get("projectId")
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref());
-                Some(ok(json!({ "projectId": pid, "tasks": self.list_tasks(pid) }).to_string()))
+                Some(ok(self.unified_state_snapshot(holder, pid).to_string()))
+            }
+            "session.list" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                Some(ok(self.list_agent_sessions_summary(holder, pid).to_string()))
             }
             "checkpoint.search" => {
                 let kw = call.arguments.get("keyword").and_then(|v| v.as_str());

@@ -3194,3 +3194,134 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-unified-inbox-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("InboxProj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ticket [tkt-inbox-1] 统一审批测试".into(),
+                directive: "Root ticket".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let c1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "子项 1：删旧配置".into(),
+                directive: "Item 1".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(root.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let c2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "子项 2：改端口配置".into(),
+                directive: "Item 2".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(root.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Same role (Implicit) proposing 2 items on the same ticket chain succeeds
+    rt.escalate_task_blocked_with_options(
+        &c1.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "是否允许删除旧配置？",
+        &["允许删除".into(), "保留旧配置".into()],
+        &implicit_key,
+    )
+    .unwrap();
+    rt.escalate_task_blocked_with_options(
+        &c2.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "是否允许调整端口？",
+        &["允许调整".into(), "保持默认".into()],
+        &implicit_key,
+    )
+    .unwrap();
+
+    // 2. Different role (Explicit) proposing an approval on the SAME chain MUST be rejected
+    let conflict = rt.escalate_task_blocked_with_options(
+        &root.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "显式角色试图在同一链条再发一个审批",
+        &[],
+        &explicit_key,
+    );
+    assert!(
+        conflict.is_err() && conflict.unwrap_err().to_string().contains("单链单审批红线"),
+        "two different roles on the same chain must not hold concurrent pending approvals"
+    );
+
+    // 3. Approval inbox groups both items under ONE ticket with project & ticket metadata
+    let inbox = rt.list_approval_inbox();
+    assert_eq!(inbox["totalTickets"], 1);
+    assert_eq!(inbox["totalItems"], 2);
+    assert_eq!(inbox["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["tickets"][0]["projectId"], proj_id);
+    assert_eq!(inbox["tickets"][0]["items"].as_array().unwrap().len(), 2);
+
+    // 4. Unified non-UI state snapshot exposes board lanes, scope, tickets, and approvals from one source
+    let unified = rt.unified_state_snapshot(&explicit_key, Some(&proj_id));
+    assert!(unified.get("board").and_then(|b| b.get("waiting")).is_some());
+    assert!(unified.get("scope").is_some());
+    assert!(unified.get("tickets").is_some());
+
+    // 5. Batch resolve both items in ONE call
+    let batch_res = rt
+        .resolve_approval_inbox_batch(
+            vec![
+                (c1.snapshot.task_id.clone(), "approve".into(), Some("允许删除".into())),
+                (c2.snapshot.task_id.clone(), "reject".into(), Some("保持默认".into())),
+            ],
+            "human",
+        )
+        .await;
+    assert_eq!(batch_res["ok"], true);
+    assert_eq!(batch_res["resolvedCount"], 2);
+    assert_eq!(rt.list_approval_inbox()["totalTickets"], 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

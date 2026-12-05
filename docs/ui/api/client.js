@@ -66,6 +66,11 @@ export const apiClient = {
   getApprovals: (agentKey) => requestJson(
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
+  getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
+  resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
+    method: 'POST',
+    body: JSON.stringify({ items, actor }),
+  }),
   getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),
   getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
     const params = new URLSearchParams();

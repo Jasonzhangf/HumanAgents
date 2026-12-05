@@ -2399,6 +2399,87 @@ impl KernelRuntime {
             "contextWindowTokens": self.config.context_window_tokens,
         })
     }
+
+    /// Single authoritative non-UI state projection entry/exit:
+    /// converges `scope_status`, structured `tickets.jsonl`, `tasks`, board lanes, and pending approvals
+    /// so `board.read`, `GET /api/agents/{key}/state`, and internal callers never drift.
+    pub fn unified_state_snapshot(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
+        let scope = self.scope_status(caller_agent_key, project_id);
+        let tasks = self.list_tasks(project_id);
+        let tickets = self.list_structured_tickets(project_id);
+        let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
+        let mut lanes = serde_json::Map::new();
+        let lane = |pred: fn(TaskStatus) -> bool| -> Vec<Value> {
+            tasks
+                .iter()
+                .filter(|t| pred(t.snapshot.status))
+                .map(|t| {
+                    json!({
+                        "taskId": t.snapshot.task_id,
+                        "ticketId": t.snapshot.ticket_id,
+                        "title": t.snapshot.title,
+                        "status": t.snapshot.status,
+                        "semanticStage": t.semantic_stage,
+                        "agentKey": t.snapshot.agent_key,
+                        "currentOwner": t.snapshot.current_owner,
+                        "updatedAt": t.snapshot.updated_at,
+                    })
+                })
+                .collect()
+        };
+        lanes.insert("running".into(), json!(lane(|s| matches!(s, TaskStatus::Running | TaskStatus::Queued))));
+        lanes.insert("waiting".into(), json!(lane(|s| matches!(s, TaskStatus::Waiting | TaskStatus::Blocked))));
+        lanes.insert("readyForReview".into(), json!(lane(|s| s == TaskStatus::ReadyForReview)));
+        lanes.insert("completedRecent".into(), json!(lane(|s| matches!(s, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped)).into_iter().take(12).collect::<Vec<_>>()));
+
+        json!({
+            "projectId": project_id,
+            "agentKey": caller_agent_key,
+            "scope": scope,
+            "board": Value::Object(lanes),
+            "tickets": tickets,
+            "approvals": approvals,
+            "tasks": tasks,
+        })
+    }
+
+    /// Distinct session-metadata reader for `session.list` (decoupled from `board.read`):
+    /// reports session chat count, active tasks, and local error-slot title index.
+    pub fn list_agent_sessions_summary(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
+        let chat_count = self.read_chat_history(Some(caller_agent_key)).len();
+        let error_slots = self.list_session_error_slot(caller_agent_key);
+        let agent_tasks = self.list_tasks_for_agent(Some(caller_agent_key));
+        let active_count = agent_tasks
+            .iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Blocked))
+            .count();
+        let sessions: Vec<Value> = agent_tasks
+            .iter()
+            .take(20)
+            .map(|t| {
+                json!({
+                    "taskId": t.snapshot.task_id,
+                    "ticketId": t.snapshot.ticket_id,
+                    "title": t.snapshot.title,
+                    "status": t.snapshot.status,
+                    "agentKey": t.snapshot.agent_key,
+                    "projectId": t.snapshot.project_id,
+                    "checkpointCount": t.snapshot.checkpoints.len(),
+                    "updatedAt": t.snapshot.updated_at,
+                })
+            })
+            .collect();
+        json!({
+            "agentKey": caller_agent_key,
+            "projectId": project_id,
+            "chatMessageCount": chat_count,
+            "activeSessionTasks": active_count,
+            "errorSlotCount": error_slots.len(),
+            "errorSlots": error_slots,
+            "sessions": sessions,
+            "tasks": agent_tasks,
+        })
+    }
 }
 
 fn to_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static str {
