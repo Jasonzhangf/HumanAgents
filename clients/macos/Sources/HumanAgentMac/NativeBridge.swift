@@ -1,0 +1,112 @@
+import Foundation
+import AppKit
+import WebKit
+import UserNotifications
+
+enum EndpointNormalizer {
+    static let defaultLocal = "http://127.0.0.1:10086"
+    static let defaultPort = 10086
+    static let storageKey = "ai.humanagent.mac.activeEndpoint"
+
+    static func normalize(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://") {
+            guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") else { return nil }
+            return trimmed
+        }
+        if trimmed.contains(":") {
+            return "http://\(trimmed)"
+        }
+        return "http://\(trimmed):\(defaultPort)"
+    }
+
+    static func loadActive() -> String {
+        if let saved = UserDefaults.standard.string(forKey: storageKey),
+           let norm = normalize(saved) {
+            return norm
+        }
+        return defaultLocal
+    }
+
+    static func saveActive(_ url: String) {
+        UserDefaults.standard.set(url, forKey: storageKey)
+    }
+}
+
+struct BridgeCommandPayload: Decodable {
+    let action: String
+    let title: String?
+    let body: String?
+    let baseUrl: String?
+    let url: String?
+}
+
+final class NativeBridge: NSObject, WKScriptMessageHandler {
+    weak var controller: MainWindowController?
+
+    static func bootstrapScript(activeEndpoint: String) -> WKUserScript {
+        let escaped = activeEndpoint
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let js = """
+        window.__HA_CLIENT_BOOTSTRAP__ = {
+          protocolVersion: 1,
+          platform: "macos",
+          mode: "local-host-and-ui",
+          capabilities: {
+            remoteUiOnly: false,
+            canHostLocalDaemon: true,
+            supportsNativeNotifications: true,
+            supportsClipboardImages: true,
+            supportsEndpointSwitcher: true
+          },
+          activeEndpoint: "\(escaped)",
+          endpoints: [
+            { id: "local", label: "Local Daemon", baseUrl: "\(EndpointNormalizer.defaultLocal)", isDefault: true }
+          ]
+        };
+        """
+        return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "humanagent",
+              let raw = message.body as? String,
+              let data = raw.data(using: .utf8),
+              let cmd = try? JSONDecoder().decode(BridgeCommandPayload.self, from: data) else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            switch cmd.action {
+            case "notify":
+                self.postNotification(title: cmd.title ?? "HumanAgent", body: cmd.body ?? "")
+            case "switchEndpoint":
+                if let next = cmd.baseUrl, let norm = EndpointNormalizer.normalize(next) {
+                    self.controller?.switchEndpoint(norm)
+                }
+            case "openEndpointPicker":
+                self.controller?.promptEndpointSwitch()
+            case "openExternal":
+                if let urlStr = cmd.url, let u = URL(string: urlStr) {
+                    NSWorkspace.shared.open(u)
+                }
+            case "restartLocalDaemon":
+                self.controller?.restartLocalDaemon()
+            default:
+                break
+            }
+        }
+    }
+
+    private func postNotification(title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
+    }
+}

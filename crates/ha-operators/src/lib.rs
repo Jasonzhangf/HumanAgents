@@ -9,6 +9,7 @@ pub mod dag_sched_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod intake_op;
+pub mod model_sample_op;
 pub mod projection_op;
 pub mod retry_op;
 pub mod stats_op;
@@ -246,7 +247,11 @@ mod tests {
         assert!(captured.to_ascii_lowercase().contains("x-client-request-id: sess-1"));
         assert!(captured.contains("\"prompt_cache_key\":\"sess-1\""));
         assert!(captured.contains("\"store\":false"));
-        assert!(captured.contains("\"instructions\":\"You are Codex.\""));
+        assert!(captured.contains("\"instructions\":\"You are HumanAgent.\""));
+        assert!(
+            captured.contains("\"role\":\"developer\"") && captured.contains("\"content\":\"You are Codex.\""),
+            "system prompt must be sent as developer input message for Codex KV caching, got:\n{captured}"
+        );
         assert!(captured.contains("\"name\":\"file__read\""), "expected sanitized tool name, got:\n{captured}");
         assert!(!captured.contains("\"name\":\"file.read\""), "dotted tool name must not be sent to Codex");
 

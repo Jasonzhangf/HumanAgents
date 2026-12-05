@@ -300,6 +300,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ha-client-core"
+version = "0.1.0"
+dependencies = [
+ "ha-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ha-code-intel"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Pure remote-UI client connects to LAN / Tailscale humanagent-rs daemons over HTTP or HTTPS -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

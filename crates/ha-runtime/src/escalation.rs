@@ -1007,6 +1007,16 @@ impl KernelRuntime {
             .list_tasks(None)
             .into_iter()
             .filter(|t| !t.snapshot.archived)
+            .filter(|t| {
+                let is_mem = t
+                    .snapshot
+                    .agent_key
+                    .as_deref()
+                    .map(|k| ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory)
+                    .unwrap_or(false)
+                    || t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor");
+                !is_mem
+            })
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
             // Provider/runtime errors without an explicit approval or question are errors,
             // NEVER human approvals (they trigger failover or escalate as errors to parent/issuer).

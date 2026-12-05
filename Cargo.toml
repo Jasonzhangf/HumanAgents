@@ -8,6 +8,7 @@ members = [
   "crates/ha-operators",
   "crates/ha-runtime",
   "crates/ha-server",
+  "crates/ha-client-core",
 ]
 
 [workspace.package]

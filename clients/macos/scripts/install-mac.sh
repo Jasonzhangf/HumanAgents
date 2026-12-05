@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+INSTALL_DIR="${HUMANAGENT_MAC_INSTALL_DIR:-/Applications}"
+APP_BUNDLE="$INSTALL_DIR/HumanAgent.app"
+SIGN_ID="${HUMANAGENT_MAC_SIGN_IDENTITY:--}"
+BUNDLE_ID="ai.humanagent.mac"
+
+cd "$MAC_DIR"
+swift build -c release
+BIN_PATH="$MAC_DIR/.build/release/HumanAgentMac"
+if [[ ! -x "$BIN_PATH" ]]; then
+  echo "error: built binary not found at $BIN_PATH" >&2
+  exit 1
+fi
+
+STAGE_APP="$(mktemp -d)/HumanAgent.app"
+mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
+cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/HumanAgentMac"
+chmod +x "$STAGE_APP/Contents/MacOS/HumanAgentMac"
+
+cat > "$STAGE_APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>HumanAgent</string>
+  <key>CFBundleDisplayName</key>
+  <string>HumanAgent</string>
+  <key>CFBundleIdentifier</key>
+  <string>${BUNDLE_ID}</string>
+  <key>CFBundleExecutable</key>
+  <string>HumanAgentMac</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
+</dict>
+</plist>
+EOF
+
+codesign --force --deep --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$STAGE_APP"
+codesign --verify --deep --strict "$STAGE_APP"
+
+rm -rf "$APP_BUNDLE"
+mv "$STAGE_APP" "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+echo "Installed & signed: $APP_BUNDLE"

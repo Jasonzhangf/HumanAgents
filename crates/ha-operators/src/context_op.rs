@@ -1,8 +1,8 @@
-use ha_types::{CheckpointData, MessageRole, ModelMessage, TaskSnapshot};
+use ha_types::{CheckpointData, ConsoleAgentRole, MessageRole, ModelMessage, SubagentRole, TaskSnapshot};
 
-/// Pure context assembly operator: format active (non-removed) task checkpoints into a clearly
-/// quoted historical reference block with recency weights (title-only for older items,
-/// title + summary for the last 2) so models treat them as on-demand citations rather than commands.
+/// Pure context assembly operator: format active (non-removed) task checkpoints into a strictly
+/// append-only chronological reference block so appending a new checkpoint NEVER mutates earlier
+/// lines (preserving provider KV cache prefixes across turns).
 ///
 /// Failed checkpoints (`outcome == "failed"`) are isolated into a dedicated title-only
 /// Error Checkpoint Branch section — their error summaries/details are NEVER injected into
@@ -39,35 +39,28 @@ pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> Strin
 
     let mut sections: Vec<String> = Vec::new();
     if !clean.is_empty() {
-        let total = clean.len();
         let lines: Vec<String> = clean
             .iter()
             .enumerate()
             .map(|(idx, c)| {
+                let seq = idx + 1;
                 let title = format_title(c);
                 let ts = format_ts(c);
-                let dist_from_latest = total.saturating_sub(1 + idx);
-                let weight_label = match dist_from_latest {
-                    0 => "最近 · 高权重",
-                    1 => "较近 · 中权重",
-                    _ => "更早 · 低权重",
-                };
-                if idx + 2 >= total {
-                    format!(
-                        "> - [{} | {} | ref:{}] {} — {}",
-                        weight_label, ts, c.checkpoint_id, title, c.summary
-                    )
+                let sum = c.summary.trim();
+                if sum.is_empty() || sum == title.trim() {
+                    format!("> - [ckpt #{seq} | {ts} | ref:{}] {}", c.checkpoint_id, title)
                 } else {
+                    let clipped: String = sum.chars().take(240).collect();
                     format!(
-                        "> - [{} | {} | ref:{}] {}",
-                        weight_label, ts, c.checkpoint_id, title
+                        "> - [ckpt #{seq} | {ts} | ref:{}] {} — {}",
+                        c.checkpoint_id, title, clipped
                     )
                 }
             })
             .collect();
         sections.push(format!(
             "## 历史对话引用（Historical Checkpoints · 仅作按需参考，非当前指令）\n\
-             > 说明：以下引用是用户此前与你对话及任务执行的压缩历史；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）；时间越近的历史参考权重越高。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
+             > 说明：以下引用按时间顺序只追加排列，越靠后的条目越新、权重越高；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
              {}",
             lines.join("\n")
         ));
@@ -310,20 +303,147 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     sections.join("\n\n")
 }
 
-/// Pure frozen static system prompt composer (base/role + workspace AGENTS.md + skills).
-/// Keeping this prefix free of per-turn dynamic checkpoints/timestamps preserves provider KV cache.
+/// Pure frozen static system prompt composer following pi-style stability layering:
+///   1. Global cwd-independent instructions (`Global AGENTS.md` + global/humanagent Skills)
+///   2. Role-specific static prompt (`role_prompt`) — shared across different projects/worktrees
+///   3. Project/workspace-specific trailing block (`Project AGENTS.md` + workspace Skills)
+/// Keeping cwd-independent blocks ahead of project-specific blocks maximizes KV-cache prefix
+/// reuse across projects, worktrees, tasks, and turns.
 pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
-    let ws_ctx = load_workspace_instructions(workspace_cwd);
-    let mut parts = vec![role_prompt.trim().to_string()];
-    if !ws_ctx.is_empty() {
-        parts.push(ws_ctx);
+    let bd = inspect_workspace_instructions(workspace_cwd);
+    let mut global_parts: Vec<String> = Vec::new();
+    let mut project_parts: Vec<String> = Vec::new();
+
+    for a in &bd.agents_md {
+        let block = format!("## {}\n{}", a.scope, a.content);
+        if a.scope == "Project AGENTS.md" {
+            project_parts.push(block);
+        } else {
+            global_parts.push(block);
+        }
+    }
+
+    let global_skills: Vec<String> = bd
+        .skills
+        .iter()
+        .filter(|s| s.scope != "workspace")
+        .map(|s| format!("- {}: {}", s.name, s.description))
+        .collect();
+    if !global_skills.is_empty() {
+        global_parts.push(format!("## Available Skills\n{}", global_skills.join("\n")));
+    }
+
+    let workspace_skills: Vec<String> = bd
+        .skills
+        .iter()
+        .filter(|s| s.scope == "workspace")
+        .map(|s| format!("- {}: {}", s.name, s.description))
+        .collect();
+    if !workspace_skills.is_empty() {
+        project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if !global_parts.is_empty() {
+        parts.push(global_parts.join("\n\n"));
+    }
+    let role_trimmed = role_prompt.trim();
+    if !role_trimmed.is_empty() {
+        parts.push(role_trimmed.to_string());
+    }
+    if !project_parts.is_empty() {
+        parts.push(project_parts.join("\n\n"));
     }
     parts.join("\n\n")
 }
 
-/// Pure historical reference message builder (Memory + Checkpoints) placed AFTER the frozen
-/// system prefix and BEFORE the latest user directive so models clearly distinguish reference
-/// history from the active command.
+/// Deterministic 64-character clamp for OpenAI Responses / Codex `prompt_cache_key`
+/// (aligned with `pi-ai`'s `clampOpenAIPromptCacheKey`). Short keys pass through unchanged;
+/// overlong keys preserve a readable prefix plus a 16-hex-char SHA-256 suffix.
+pub fn clamp_prompt_cache_key(raw: &str) -> String {
+    const MAX_LEN: usize = 64;
+    if raw.len() <= MAX_LEN {
+        return raw.to_string();
+    }
+    let digest = crate::codex_oauth_op::sha256(raw.as_bytes());
+    let mut hash16 = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hash16, "{b:02x}");
+    }
+    let prefix_budget = MAX_LEN - 1 - hash16.len(); // 47 chars
+    let prefix: String = raw
+        .chars()
+        .take(prefix_budget)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string();
+    format!("{prefix}-{hash16}")
+}
+
+/// Pure prompt cache key builder scoped by `(project, role/subagent_role, surface)`.
+/// Isolates distinct toolsets and system prompts (e.g. `explicit`, `implicit`, `memory`,
+/// `planner`, `reviewer`, `worker`, `intake`) so incompatible prefixes never collide or
+/// overwrite sticky routing state (`x-codex-turn-state`), while sharing cache across tasks
+/// of the same project and role. Always clamped to `<= 64` characters.
+pub fn build_prompt_cache_key(
+    project_scope: Option<&str>,
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    surface: &str,
+) -> String {
+    let scope = project_scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+    let role_tag = match subagent_role {
+        Some(SubagentRole::Planner) => "planner",
+        Some(SubagentRole::Reviewer) => "reviewer",
+        Some(SubagentRole::Worker) => "worker",
+        None => match role {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+        },
+    };
+    let surf = surface.trim();
+    let raw = if surf.is_empty() || surf == "turn" {
+        format!("ha-proj-{scope}-{role_tag}")
+    } else {
+        format!("ha-proj-{scope}-{surf}-{role_tag}")
+    };
+    clamp_prompt_cache_key(&raw)
+}
+
+/// Pure stable project memory reference message placed directly after the frozen system prompt
+/// so cross-task and cross-turn requests in the same project reuse the memory KV-cache prefix
+/// independently of per-turn checkpoint growth.
+pub fn build_memory_reference_message(memory_context: &str) -> Option<String> {
+    let trimmed = memory_context.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<project-memory-reference>\n{trimmed}\n</project-memory-reference>"
+        ))
+    }
+}
+
+/// Pure append-only historical checkpoints reference message placed AFTER stable memory and
+/// directive so checkpoint growth only appends bytes at the tail.
+pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Option<String> {
+    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
+    if ckpt_ctx.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<historical-checkpoints-reference>\n{ckpt_ctx}\n</historical-checkpoints-reference>"
+        ))
+    }
+}
+
+/// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.
 pub fn build_historical_reference_message(
     memory_context: &str,
     checkpoints: &[CheckpointData],
@@ -463,13 +583,9 @@ mod tests {
         ]);
         assert!(out.contains("历史对话引用"));
         assert!(out.contains("checkpoint.read"));
-        assert!(out.contains("更早 · 低权重"));
-        assert!(out.contains("较近 · 中权重"));
-        assert!(out.contains("最近 · 高权重"));
-        assert!(out.contains("Old title 1"));
-        assert!(!out.contains("Old summary 1"));
-        assert!(out.contains("Recent summary 2"));
-        assert!(out.contains("Latest summary 3"));
+        assert!(out.contains("[ckpt #1 | 2026-12-03 10:00 | ref:c1] Old title 1 — Old summary 1"));
+        assert!(out.contains("[ckpt #2 | 2026-12-03 10:00 | ref:c2] Recent title 2 — Recent summary 2"));
+        assert!(out.contains("[ckpt #3 | 2026-12-03 10:00 | ref:c3] Latest title 3 — Latest summary 3"));
     }
 
     #[test]
@@ -631,6 +747,106 @@ mod tests {
         assert!(
             !prompt.contains("HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK"),
             "failed checkpoint summary must never pollute clean main context"
+        );
+    }
+
+    #[test]
+    fn static_system_prompt_layers_global_then_role_then_project_workspace() {
+        let tmp_a = std::env::temp_dir().join(format!("ha-layer-a-{}", std::process::id()));
+        let tmp_b = std::env::temp_dir().join(format!("ha-layer-b-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_a);
+        let _ = std::fs::create_dir_all(&tmp_b);
+        let _ = std::fs::write(tmp_a.join("AGENTS.md"), "PROJECT_A_ONLY_RULES");
+        let _ = std::fs::write(tmp_b.join("AGENTS.md"), "PROJECT_B_ONLY_RULES");
+
+        let p_a = assemble_static_system_prompt("ROLE_PROMPT_PLANNER", Some(tmp_a.to_str().unwrap()));
+        let p_b = assemble_static_system_prompt("ROLE_PROMPT_PLANNER", Some(tmp_b.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&tmp_a);
+        let _ = std::fs::remove_dir_all(&tmp_b);
+
+        let idx_role_a = p_a.find("ROLE_PROMPT_PLANNER").expect("role prompt present");
+        let idx_proj_a = p_a.find("PROJECT_A_ONLY_RULES").expect("project A AGENTS.md present");
+        assert!(
+            idx_role_a < idx_proj_a,
+            "cwd-independent role prompt must precede project-specific AGENTS.md (pi-style layering)"
+        );
+        let role_end_a = idx_role_a + "ROLE_PROMPT_PLANNER".len();
+        let role_end_b = p_b.find("ROLE_PROMPT_PLANNER").unwrap() + "ROLE_PROMPT_PLANNER".len();
+        assert_eq!(
+            &p_a[..role_end_a],
+            &p_b[..role_end_b],
+            "same role across different projects/worktrees must share byte-identical prefix through role prompt"
+        );
+    }
+
+    #[test]
+    fn prompt_cache_key_clamps_to_64_chars_deterministically_without_collisions() {
+        let long_a = "proj--Volumes-extension-code-very-long-workspace-directory-name-alpha";
+        let long_b = "proj--Volumes-extension-code-very-long-workspace-directory-name-bravo";
+        let ka1 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake");
+        let ka2 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake");
+        let kb = build_prompt_cache_key(Some(long_b), ConsoleAgentRole::Explicit, None, "intake");
+
+        assert!(ka1.len() <= 64, "prompt_cache_key must be <= 64 chars, got {} ({ka1})", ka1.len());
+        assert!(kb.len() <= 64, "prompt_cache_key must be <= 64 chars, got {} ({kb})", kb.len());
+        assert_eq!(ka1, ka2, "clamped key must be deterministic");
+        assert_ne!(ka1, kb, "distinct long project scopes must not collide after clamping");
+    }
+
+    #[test]
+    fn prompt_cache_key_isolates_roles_and_surfaces_while_sharing_same_role() {
+        let k_exp_1 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn");
+        let k_exp_2 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn");
+        let k_imp = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Implicit, None, "turn");
+        let k_plan = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Planner),
+            "turn",
+        );
+        let k_rev = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Reviewer),
+            "turn",
+        );
+        let k_intake = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "intake");
+        let k_global = build_prompt_cache_key(None, ConsoleAgentRole::Ceo, None, "turn");
+
+        assert_eq!(k_exp_1, k_exp_2);
+        assert_eq!(k_exp_1, "ha-proj-proj-a-explicit");
+        assert_eq!(k_imp, "ha-proj-proj-a-implicit");
+        assert_eq!(k_plan, "ha-proj-proj-a-planner");
+        assert_eq!(k_rev, "ha-proj-proj-a-reviewer");
+        assert_eq!(k_intake, "ha-proj-proj-a-intake-explicit");
+        assert_eq!(k_global, format!("ha-proj-{}-ceo", ha_types::DEFAULT_GLOBAL_PROJECT_ID));
+        assert_ne!(k_exp_1, k_imp);
+        assert_ne!(k_imp, k_plan);
+        assert_ne!(k_plan, k_rev);
+        assert_ne!(k_exp_1, k_intake);
+    }
+
+    #[test]
+    fn checkpoints_context_prompt_is_strictly_append_only_across_turns() {
+        let mk = |id: &str, title: &str, summary: &str| CheckpointData {
+            checkpoint_id: id.into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: title.into(),
+            summary: summary.into(),
+            detail: "full detail".into(),
+            created_at: "2026-12-05T10:00:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let c1 = mk("c1", "Step 1", "Summary 1");
+        let c2 = mk("c2", "Step 2", "Summary 2");
+        let c3 = mk("c3", "Step 3", "Summary 3");
+        let p_turn_2 = build_checkpoints_context_prompt(&[c1.clone(), c2.clone()]);
+        let p_turn_3 = build_checkpoints_context_prompt(&[c1, c2, c3]);
+        assert!(
+            p_turn_3.starts_with(&p_turn_2),
+            "appending a new checkpoint must preserve byte-identical prefix of earlier checkpoints for KV cache reuse\n--- turn 2 ---\n{p_turn_2}\n--- turn 3 ---\n{p_turn_3}"
         );
     }
 }

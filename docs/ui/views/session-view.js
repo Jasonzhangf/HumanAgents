@@ -347,7 +347,10 @@ function isLiveSessionTaskStatus(status) {
 }
 
 function isHumanAttentionTask(t) {
-  return Boolean(t && isAttentionTaskStatus(t.status) && t?.pendingApproval?.requiresHuman !== false);
+  if (!t || !isAttentionTaskStatus(t.status)) return false;
+  if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
+  if (String(t.agentKey || '').endsWith(':memory') || t.creatorId === 'framework-memory-auditor') return false;
+  return t?.pendingApproval?.requiresHuman !== false;
 }
 
 function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {

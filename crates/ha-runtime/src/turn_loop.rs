@@ -126,13 +126,13 @@ impl KernelRuntime {
                 &role_system_prompt(role),
                 snap.workspace_cwd.as_deref(),
             );
-            let now_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let clock_anchor = ha_operators::context_op::build_step_clock_anchor(
-                snap.turn_count + 1,
-                1,
-                &now_iso,
-                None,
-            );
+            // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH
+            // KV-cache prefix discipline):
+            //   0. Frozen static system prompt (shared workspace AGENTS/skills -> role prompt)
+            //   1. Stable project memory reference (shared across tasks & turns in the project)
+            //   2. Stable task directive (never prefixed with dynamic wall-clock timestamps)
+            //   3. Append-only historical checkpoints (chronological, never rewrites earlier lines)
+            //   4+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
             let mut messages = vec![ModelMessage {
                 role: MessageRole::System,
                 content: static_sys,
@@ -140,12 +140,105 @@ impl KernelRuntime {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
             }];
-            if let Some(hist_ref) =
-                ha_operators::context_op::build_historical_reference_message(&mem_ctx, &snap.checkpoints)
+            if let Some(mem_ref) = ha_operators::context_op::build_memory_reference_message(&mem_ctx) {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: mem_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: snap.directive.clone(),
+                images: snap.images.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            if let Some(ckpt_ref) =
+                ha_operators::context_op::build_checkpoints_reference_message(&snap.checkpoints)
             {
                 messages.push(ModelMessage {
                     role: MessageRole::User,
-                    content: hist_ref,
+                    content: ckpt_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
+            // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
+            // ALWAYS see the user's latest decision and never re-ask an already-answered question.
+            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+            let mut followup_inputs: Vec<String> = Vec::new();
+            let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
+            let mut active_provider_notices: Vec<String> = Vec::new();
+            for entry in &journal_entries {
+                if entry.kind == "task.input" {
+                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                        let t = txt.trim();
+                        if !t.is_empty()
+                            && t != snap.directive.trim()
+                            && !t.starts_with("[Provider 失败闭合上报")
+                        {
+                            followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                        }
+                    }
+                    if let Some(imgs_val) = entry.data.get("images") {
+                        if let Ok(imgs) = serde_json::from_value::<Vec<ha_types::ImageAttachment>>(
+                            imgs_val.clone(),
+                        ) {
+                            followup_images.extend(imgs);
+                        }
+                    }
+                } else if entry.kind == "provider.escalation" {
+                    let child_tid = entry
+                        .data
+                        .get("childTaskId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let still_failed = if child_tid.is_empty() {
+                        false
+                    } else {
+                        self.get_task(child_tid)
+                            .map(|p| {
+                                !p.snapshot.archived
+                                    && p.snapshot.status == ha_types::TaskStatus::Failed
+                                    && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                            })
+                            .unwrap_or(false)
+                    };
+                    if still_failed {
+                        if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                            active_provider_notices.push(txt.trim().to_string());
+                        }
+                    }
+                }
+            }
+            if !followup_inputs.is_empty() {
+                let tail_start = followup_inputs.len().saturating_sub(8);
+                let recent_inputs = followup_inputs[tail_start..].join("\n\n");
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
+                        followup_inputs.len() - tail_start,
+                        recent_inputs
+                    ),
+                    images: followup_images,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            if !active_provider_notices.is_empty() {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
+                        active_provider_notices.len(),
+                        active_provider_notices.join("\n\n")
+                    ),
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
@@ -243,89 +336,37 @@ impl KernelRuntime {
                     });
                 }
             }
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!("{clock_anchor}\n\n{}", snap.directive),
-                images: snap.images.clone(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-            // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
-            // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
-            // ALWAYS see the user's latest decision and never re-ask an already-answered question.
-            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
-            let mut followup_inputs: Vec<String> = Vec::new();
-            let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
-            let mut active_provider_notices: Vec<String> = Vec::new();
-            for entry in &journal_entries {
-                if entry.kind == "task.input" {
-                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
-                        let t = txt.trim();
-                        if !t.is_empty()
-                            && t != snap.directive.trim()
-                            && !t.starts_with("[Provider 失败闭合上报")
-                        {
-                            followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
-                        }
+
+            // Honor task-level exponential error backoff before hitting providers again
+            // (prevents back-to-back retry storms when child escalations or patrol wakeups re-enqueue a failing task).
+            if let Some((err_count, wait_dur)) = self.remaining_task_error_backoff(task_id) {
+                let mut bm = BTreeMap::new();
+                bm.insert("attempt".into(), Value::from(err_count as u64));
+                bm.insert("delayMs".into(), Value::from(wait_dur.as_millis() as u64));
+                bm.insert(
+                    "error".into(),
+                    Value::String("consecutive_error_backoff".into()),
+                );
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(task_id), "task.retry", bm);
+                let aborted_during_backoff = tokio::select! {
+                    biased;
+                    _ = abort_rx.changed() => *abort_rx.borrow(),
+                    _ = tokio::time::sleep(wait_dur) => false,
+                };
+                if aborted_during_backoff {
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                        self.write_state().tasks.insert(task_id.to_string(), rebuilt);
                     }
-                    if let Some(imgs_val) = entry.data.get("images") {
-                        if let Ok(imgs) = serde_json::from_value::<Vec<ha_types::ImageAttachment>>(
-                            imgs_val.clone(),
-                        ) {
-                            followup_images.extend(imgs);
-                        }
+                    {
+                        let mut st = self.write_state();
+                        st.active.remove(task_id);
+                        st.abort_txs.remove(task_id);
                     }
-                } else if entry.kind == "provider.escalation" {
-                    let child_tid = entry
-                        .data
-                        .get("childTaskId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let still_failed = if child_tid.is_empty() {
-                        false
-                    } else {
-                        self.get_task(child_tid)
-                            .map(|p| {
-                                !p.snapshot.archived
-                                    && p.snapshot.status == ha_types::TaskStatus::Failed
-                                    && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                            })
-                            .unwrap_or(false)
-                    };
-                    if still_failed {
-                        if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
-                            active_provider_notices.push(txt.trim().to_string());
-                        }
-                    }
+                    self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+                    return;
                 }
-            }
-            if !active_provider_notices.is_empty() {
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: format!(
-                        "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
-                        active_provider_notices.len(),
-                        active_provider_notices.join("\n\n")
-                    ),
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
-            if !followup_inputs.is_empty() {
-                let tail_start = followup_inputs.len().saturating_sub(8);
-                let recent_inputs = followup_inputs[tail_start..].join("\n\n");
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: format!(
-                        "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
-                        followup_inputs.len() - tail_start,
-                        recent_inputs
-                    ),
-                    images: followup_images,
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
             }
 
             let mut used_failover = false;
@@ -383,13 +424,12 @@ impl KernelRuntime {
                 return;
             };
 
-            let project_scope = snap
-                .project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-            let cache_key = Some(format!("ha-proj-{project_scope}"));
+            let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
+                snap.project_id.as_deref(),
+                role,
+                snap.subagent_role,
+                "turn",
+            ));
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
             let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -400,10 +440,6 @@ impl KernelRuntime {
             let mut live_compactions: u8 = 0;
             let mut last_failed_tool: Option<String> = None;
             let mut consecutive_tool_failures: u8 = 0;
-            let mut pending_failed_call_ids: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-            let mut pending_nudge_texts: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
 
             loop {
                 if *abort_rx.borrow() {
@@ -608,7 +644,7 @@ impl KernelRuntime {
                     let c_client = self.client.clone();
                     let compacted_text = run_with_retry(
                         2,
-                        400,
+                        2_000,
                         |_| {
                             let c = c_client.clone();
                             let r = compact_req.clone();
@@ -680,7 +716,7 @@ impl KernelRuntime {
                 let transient_retry_limit = if !used_failover { 3 } else { 10 };
                 let retry_fut = run_with_retry(
                     transient_retry_limit,
-                    500,
+                    2_000,
                     |_| {
                         let c = client.clone();
                         let r = req.clone();
@@ -757,6 +793,7 @@ impl KernelRuntime {
 
                 match res {
                     Ok((text, tool_calls, usage, model_duration_ms, first_token_ms)) => {
+                        self.clear_task_error_backoff(task_id);
                         let now_utc = chrono::Utc::now();
                         let u_in = usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0);
                         let u_out = usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0);
@@ -920,7 +957,6 @@ impl KernelRuntime {
                                 // cause upstream models to keep repeating empty responses.
                                 if empty_nudge_count == 1 || empty_nudge_count == 3 {
                                     let nudge_text = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。".to_string();
-                                    pending_nudge_texts.insert(nudge_text.clone());
                                     messages.push(ModelMessage {
                                         role: MessageRole::User,
                                         content: nudge_text,
@@ -955,14 +991,8 @@ impl KernelRuntime {
                             );
                             break;
                         }
-                        if !tool_calls.is_empty() && !pending_nudge_texts.is_empty() {
-                            ha_operators::context_op::prune_resolved_error_context(
-                                &mut messages,
-                                &std::collections::HashSet::new(),
-                                &pending_nudge_texts,
-                            );
-                            pending_nudge_texts.clear();
-                        }
+                        // Keep live-turn `messages` strictly append-only (matching DSH's KV-cache
+                        // discipline): do not mutate or prune earlier messages mid-turn.
                         messages.push(ModelMessage {
                             role: MessageRole::Assistant,
                             content: text.clone(),
@@ -996,7 +1026,6 @@ impl KernelRuntime {
                                 if authority_nudge_count < 2 {
                                     authority_nudge_count += 1;
                                     let nudge_text = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。".to_string();
-                                    pending_nudge_texts.insert(nudge_text.clone());
                                     messages.push(ModelMessage {
                                         role: MessageRole::User,
                                         content: nudge_text,
@@ -1029,7 +1058,6 @@ impl KernelRuntime {
                                 if authority_nudge_count < 2 {
                                     authority_nudge_count += 1;
                                     let nudge_text = "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。".to_string();
-                                    pending_nudge_texts.insert(nudge_text.clone());
                                     messages.push(ModelMessage {
                                         role: MessageRole::User,
                                         content: nudge_text,
@@ -1260,8 +1288,6 @@ impl KernelRuntime {
                             seq_out
                         };
 
-                        let mut round_failed_call_ids: std::collections::HashSet<String> =
-                            std::collections::HashSet::new();
                         for (call, tr, duration_ms) in executed_batch {
                             let parsed_shell = tr
                                 .semantic
@@ -1272,9 +1298,6 @@ impl KernelRuntime {
                                 .as_ref()
                                 .map(|sh| sh.display_name.as_str())
                                 .unwrap_or(tr.name.as_str());
-                            if !tr.ok {
-                                round_failed_call_ids.insert(call.call_id.clone());
-                            }
                             let purpose_hint = call
                                 .arguments
                                 .get("purpose")
@@ -1430,22 +1453,12 @@ impl KernelRuntime {
                                 tool_call_id: Some(call.call_id.clone()),
                             });
                         }
-                        if !pending_failed_call_ids.is_empty() {
-                            ha_operators::context_op::prune_resolved_error_context(
-                                &mut messages,
-                                &pending_failed_call_ids,
-                                &pending_nudge_texts,
-                            );
-                            pending_nudge_texts.clear();
-                        }
-                        pending_failed_call_ids = round_failed_call_ids;
                         if !turn_ended && consecutive_tool_failures >= 3 {
                             consecutive_tool_failures = 0;
                             let fail_nudge = format!(
                                 "工具 {} 已连续失败 3 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。",
                                 last_failed_tool.as_deref().unwrap_or("tool")
                             );
-                            pending_nudge_texts.insert(fail_nudge.clone());
                             messages.push(ModelMessage {
                                 role: MessageRole::User,
                                 content: fail_nudge,
@@ -1527,6 +1540,16 @@ impl KernelRuntime {
                                     endpoint = fb_ep;
                                     resolved_provider_id = fb_pid;
                                     resolved_key_id = fb_key;
+                                    let failover_wait = std::time::Duration::from_secs(2);
+                                    tokio::select! {
+                                        biased;
+                                        _ = abort_rx.changed() => {
+                                            if *abort_rx.borrow() {
+                                                break;
+                                            }
+                                        }
+                                        _ = tokio::time::sleep(failover_wait) => {}
+                                    }
                                     continue;
                                 }
                             }
@@ -1672,6 +1695,11 @@ impl KernelRuntime {
         let _ = self
             .store
             .append(&self.store.journal_path(task_id), "task.error", m);
+        self.record_task_error_backoff(task_id);
+
+        let is_memory_agent = ha_types::ConsoleAgentRole::from_agent_key(holder)
+            == ha_types::ConsoleAgentRole::Memory
+            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
 
         if let Ok(failed_ckpt) = commit_checkpoint(
             &self.store,
@@ -1683,7 +1711,11 @@ impl KernelRuntime {
                 compressed: Some(CompressedCheckpoint {
                     summary: err_summary.to_string(),
                     purpose: Some(snap.title.clone()),
-                    process: Some("主/备 Provider 均失败，已按闭合错误链终止并上报派发方".into()),
+                    process: Some(if is_memory_agent {
+                        "记忆 Provider 不可用，已记录错误并放弃本轮（等待恢复或下次触发再执行）".into()
+                    } else {
+                        "主/备 Provider 均失败，已按闭合错误链终止并上报派发方".into()
+                    }),
                     result: Some(err_summary.to_string()),
                     key_facts: Vec::new(),
                     artifacts: Vec::new(),
@@ -1698,6 +1730,55 @@ impl KernelRuntime {
                 &failed_ckpt.checkpoint_id,
                 &failed_ckpt.title,
             );
+        }
+
+        // Memory Agent is strictly independent and background-only: when its provider fails,
+        // NEVER hand off to CEO/Explicit, NEVER mark Blocked, and NEVER raise a human approval.
+        // Record the failure for deferred retry / recovery and close the failed run cleanly.
+        if is_memory_agent {
+            let mut deferred = BTreeMap::new();
+            deferred.insert("taskId".into(), Value::String(task_id.to_string()));
+            deferred.insert("title".into(), Value::String(snap.title.clone()));
+            deferred.insert("agentKey".into(), Value::String(holder.to_string()));
+            if let Some(ref pid) = snap.project_id {
+                deferred.insert("projectId".into(), Value::String(pid.clone()));
+            }
+            deferred.insert("providerId".into(), Value::String(provider_label.to_string()));
+            deferred.insert("model".into(), Value::String(model.to_string()));
+            deferred.insert("code".into(), Value::String(code.to_string()));
+            deferred.insert("message".into(), Value::String(err_summary.to_string()));
+            if let Some(ref sp) = sample_path {
+                deferred.insert("errorSamplePath".into(), Value::String(sp.clone()));
+            }
+            let deferred_path = self
+                .config
+                .data_root
+                .join("memory")
+                .join("deferred-failures.jsonl");
+            let _ = self.store.append(&deferred_path, "memory.provider_failed", deferred);
+
+            let mut cm = BTreeMap::new();
+            cm.insert("closedBy".into(), Value::String("framework-memory-auditor".into()));
+            cm.insert("outcome".into(), Value::String("failed".into()));
+            cm.insert("deferredRetry".into(), Value::Bool(true));
+            cm.insert("reason".into(), Value::String(err_summary.to_string()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "task.closed", cm);
+            self.record_dispatch_event(
+                task_id,
+                snap.parent_task_id.as_deref(),
+                snap.ticket_id.as_deref(),
+                holder,
+                snap.creator_id.as_deref(),
+                snap.subagent_role,
+                snap.task_kind,
+                "task.failed",
+                "failed",
+                None,
+                Some(err_summary),
+            );
+            return;
         }
 
         if let Some(ref parent_tid) = snap.parent_task_id {
