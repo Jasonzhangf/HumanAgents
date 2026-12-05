@@ -724,33 +724,35 @@ impl KernelRuntime {
                             total_tokens: u_tot,
                             latency_ms: call_latency_ms,
                         });
-                        let req_id = self.next_hierarchical_request_id(
-                            &holder,
-                            snap.ticket_id.as_deref().or(Some(task_id)),
-                        );
-                        let cache_hit = usage.as_ref().and_then(|u| {
-                            match (u.input_tokens, u.cached_input_tokens) {
-                                (Some(i), Some(c)) if i > 0 => {
-                                    Some(((c as f64 / i as f64) * 1000.0).round() / 10.0)
+                        if self.save_success_logs_enabled() {
+                            let req_id = self.next_hierarchical_request_id(
+                                &holder,
+                                snap.ticket_id.as_deref().or(Some(task_id)),
+                            );
+                            let cache_hit = usage.as_ref().and_then(|u| {
+                                match (u.input_tokens, u.cached_input_tokens) {
+                                    (Some(i), Some(c)) if i > 0 => {
+                                        Some(((c as f64 / i as f64) * 1000.0).round() / 10.0)
+                                    }
+                                    _ => None,
                                 }
-                                _ => None,
-                            }
-                        });
-                        let mut dbg_data = BTreeMap::new();
-                        dbg_data.insert("requestId".into(), Value::String(req_id));
-                        dbg_data.insert("taskId".into(), Value::String(task_id.to_string()));
-                        dbg_data.insert("agentKey".into(), Value::String(holder.clone()));
-                        dbg_data.insert("phase".into(), Value::String("execution".into()));
-                        dbg_data.insert("model".into(), Value::String(endpoint.model.clone()));
-                        dbg_data.insert(
-                            "request".into(),
-                            json!({ "messages": messages, "tools": tools }),
-                        );
-                        dbg_data.insert(
-                            "response".into(),
-                            json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
-                        );
-                        let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
+                            });
+                            let mut dbg_data = BTreeMap::new();
+                            dbg_data.insert("requestId".into(), Value::String(req_id));
+                            dbg_data.insert("taskId".into(), Value::String(task_id.to_string()));
+                            dbg_data.insert("agentKey".into(), Value::String(holder.clone()));
+                            dbg_data.insert("phase".into(), Value::String("execution".into()));
+                            dbg_data.insert("model".into(), Value::String(endpoint.model.clone()));
+                            dbg_data.insert(
+                                "request".into(),
+                                json!({ "messages": messages, "tools": tools }),
+                            );
+                            dbg_data.insert(
+                                "response".into(),
+                                json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
+                            );
+                            let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
+                        }
 
                         if !text.is_empty() {
                             let mut tm = BTreeMap::new();
@@ -1011,11 +1013,16 @@ impl KernelRuntime {
                             }
                             break;
                         }
+                        let save_success_logs = self.save_success_logs_enabled();
                         let tctx = ToolContext {
                             task_id,
                             agent_key: snap.agent_key.as_deref(),
                             workspace_root: &ws_root,
-                            logs_root: Some(&self.config.logs_root),
+                            logs_root: if save_success_logs {
+                                Some(&self.config.logs_root)
+                            } else {
+                                None
+                            },
                             sandbox: &self.config.sandbox,
                         };
                         let mut turn_ended = false;
@@ -1040,7 +1047,11 @@ impl KernelRuntime {
                                 let tid_owned = task_id.to_string();
                                 let akey_owned = snap.agent_key.clone();
                                 let ws_owned = ws_root.clone();
-                                let logs_owned = self.config.logs_root.clone();
+                                let logs_owned = if save_success_logs {
+                                    Some(self.config.logs_root.clone())
+                                } else {
+                                    None
+                                };
                                 let sb_owned = self.config.sandbox.clone();
                                 set.spawn(async move {
                                     let t0 = std::time::Instant::now();
@@ -1048,7 +1059,7 @@ impl KernelRuntime {
                                         task_id: &tid_owned,
                                         agent_key: akey_owned.as_deref(),
                                         workspace_root: &ws_owned,
-                                        logs_root: Some(&logs_owned),
+                                        logs_root: logs_owned.as_deref(),
                                         sandbox: &sb_owned,
                                     };
                                     let res = run_tool_operator(&ctx, &call).await;

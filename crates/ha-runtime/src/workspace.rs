@@ -431,8 +431,34 @@ impl KernelRuntime {
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         st.sandbox_mode = mode;
-        save_runtime_settings(&self.config.data_root, mode, &st.project_overrides);
+        save_runtime_settings(
+            &self.config.data_root,
+            mode,
+            &st.project_overrides,
+            st.save_success_logs,
+        );
         mode
+    }
+
+    /// Returns whether normal/successful request-response debug logs should be persisted.
+    /// Error logs/samples are ALWAYS persisted separately under `<data_root>/logs/errors/`.
+    pub fn save_success_logs_enabled(&self) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .save_success_logs
+    }
+
+    pub fn set_save_success_logs(&self, enabled: bool) -> bool {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        st.save_success_logs = enabled;
+        save_runtime_settings(
+            &self.config.data_root,
+            st.sandbox_mode,
+            &st.project_overrides,
+            enabled,
+        );
+        enabled
     }
 
     pub(crate) fn find_project_cwd(&self, project_id: &str) -> Option<String> {
@@ -526,7 +552,12 @@ impl KernelRuntime {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.project_overrides
                 .insert(project_id.to_string(), cur.clone());
-            save_runtime_settings(&self.config.data_root, st.sandbox_mode, &st.project_overrides);
+            save_runtime_settings(
+                &self.config.data_root,
+                st.sandbox_mode,
+                &st.project_overrides,
+                st.save_success_logs,
+            );
         }
         cur
     }
@@ -663,13 +694,17 @@ pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegist
 
 pub(crate) fn load_runtime_settings(
     data_root: &std::path::Path,
-) -> (Option<SandboxMode>, std::collections::HashMap<String, ProjectConcurrencyConfig>) {
+) -> (
+    Option<SandboxMode>,
+    std::collections::HashMap<String, ProjectConcurrencyConfig>,
+    bool,
+) {
     let path = data_root.join("runtime-settings.json");
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, std::collections::HashMap::new());
+        return (None, std::collections::HashMap::new(), false);
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, std::collections::HashMap::new());
+        return (None, std::collections::HashMap::new(), false);
     };
     let mode = val
         .get("sandboxMode")
@@ -678,17 +713,23 @@ pub(crate) fn load_runtime_settings(
         .get("projectOverrides")
         .and_then(|v| serde_json::from_value::<std::collections::HashMap<String, ProjectConcurrencyConfig>>(v.clone()).ok())
         .unwrap_or_default();
-    (mode, overrides)
+    let save_success_logs = val
+        .get("saveSuccessLogs")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    (mode, overrides, save_success_logs)
 }
 
 pub(crate) fn save_runtime_settings(
     data_root: &std::path::Path,
     mode: SandboxMode,
     overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
+    save_success_logs: bool,
 ) {
     let payload = serde_json::json!({
         "sandboxMode": mode,
         "projectOverrides": overrides,
+        "saveSuccessLogs": save_success_logs,
     });
     if let Ok(json) = serde_json::to_string_pretty(&payload) {
         let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);

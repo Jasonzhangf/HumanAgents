@@ -74,6 +74,7 @@ pub fn build_router_with_options(
         .route("/api/stats/usage", get(routes::api::get_usage_stats))
         .route("/api/stats/errors", get(routes::api::get_error_samples))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
+        .route("/api/runtime/logging", post(routes::api::set_runtime_logging))
         .route(
             "/api/runtime/startup-gate",
             get(routes::api::get_startup_gate),
