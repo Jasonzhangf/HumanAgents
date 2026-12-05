@@ -1,3 +1,4 @@
+pub mod daemon;
 mod routes;
 
 use axum::routing::{get, patch, post};

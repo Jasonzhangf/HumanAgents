@@ -22,10 +22,14 @@ pub fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
 }
 
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
+    let node = crate::daemon::read_node_identity(&st.runtime.config.data_root);
     Json(json!({
         "ok": true,
         "engine": "rust",
         "tasks": st.runtime.list_tasks(None).len(),
+        "nodeId": node.as_ref().map(|n| n.node_id.clone()),
+        "role": node.as_ref().map(|n| n.role.clone()),
+        "leaseEpoch": node.as_ref().map(|n| n.lease_epoch),
     }))
 }
 

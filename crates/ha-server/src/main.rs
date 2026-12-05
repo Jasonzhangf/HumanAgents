@@ -59,7 +59,7 @@ async fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
     if matches!(cmd, "--help" | "-h" | "help") {
-        println!("Usage: humanagent-rs <serve|doctor> [--port N] [--host HOST] [--data-root PATH] [--ui-root PATH] [--provider rcc|fake] [--model NAME]");
+        println!("Usage: humanagent-rs <serve|doctor|daemon <install|status|restart|uninstall>> [--port N] [--host HOST] [--data-root PATH] [--ui-root PATH] [--node-id NAME] [--role active_ceo|local_president]");
         return;
     }
 
@@ -78,6 +78,36 @@ async fn main() {
         return;
     }
 
+    let ui_root = read_arg(&args, "--ui-root")
+        .or_else(|| std::env::var("HUMANAGENT_UI_ROOT").ok())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.data_root.join("ui"));
+
+    if cmd == "daemon" {
+        let sub = args.get(1).map(String::as_str).unwrap_or("status");
+        let node_id_ov = read_arg(&args, "--node-id");
+        let role_ov = read_arg(&args, "--role");
+        match ha_server::daemon::run_daemon_subcommand(
+            sub,
+            &cfg.data_root,
+            &ui_root,
+            cfg.port,
+            node_id_ov.as_deref(),
+            role_ov.as_deref(),
+        ) {
+            Ok(v) => {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                return;
+            }
+            Err(e) => {
+                eprintln!("Daemon error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let _ = ha_server::daemon::ensure_node_identity(&cfg.data_root, None, None, cfg.port);
+
     let _runtime_lock = match acquire_runtime_lock(&cfg.data_root) {
         Ok(g) => g,
         Err(e) => {
@@ -85,11 +115,6 @@ async fn main() {
             std::process::exit(1);
         }
     };
-
-    let ui_root = read_arg(&args, "--ui-root")
-        .or_else(|| std::env::var("HUMANAGENT_UI_ROOT").ok())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| cfg.data_root.join("ui"));
 
     // Strictly ONE KernelRuntime instance per serve process.
     let runtime = KernelRuntime::new(cfg.clone(), false);
