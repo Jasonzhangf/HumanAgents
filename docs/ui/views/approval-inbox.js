@@ -19,10 +19,14 @@ function computeInboxSignature(data, selectedTicketKey) {
   return parts.join('\u001e');
 }
 
-function getDraftForItem(taskId) {
+function getDraftForItem(taskId, hasOptions = false) {
   if (!state.inboxDrafts) state.inboxDrafts = new Map();
   if (!state.inboxDrafts.has(taskId)) {
-    state.inboxDrafts.set(taskId, { decision: 'approve', note: '' });
+    state.inboxDrafts.set(taskId, {
+      decision: hasOptions ? 'option' : 'approve',
+      selectedOption: '',
+      note: '',
+    });
   }
   return state.inboxDrafts.get(taskId);
 }
@@ -95,6 +99,10 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
         </div>
       `).join('');
 
+  const hasBinaryItems = Boolean(
+    selectedTicket && (selectedTicket.items || []).some((it) => !Array.isArray(it.options) || it.options.length === 0),
+  );
+
   const rightDetailHtml = !selectedTicket
     ? '<div class="msg system" style="margin:16px;">选择左侧 Ticket 查看并一次性完成审批</div>'
     : `
@@ -107,34 +115,44 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
           </div>
           <h3 style="margin:6px 0 0;font-size:15px;">${esc(selectedTicket.ticketTitle || selectedTicket.ticketKey)}</h3>
         </div>
+        ${hasBinaryItems ? `
         <div class="inbox-quick-bar">
           <button type="button" class="subtle-btn" data-inbox-mark-all="approve" data-ticket-key="${esc(selectedTicket.ticketKey)}">全部标记批准</button>
           <button type="button" class="subtle-btn danger-btn" data-inbox-mark-all="reject" data-ticket-key="${esc(selectedTicket.ticketKey)}">全部标记拒绝</button>
-        </div>
+        </div>` : ''}
       </div>
       <div class="inbox-items-list">
         ${(selectedTicket.items || []).map((item, idx) => {
-          const draft = getDraftForItem(item.taskId);
-          const opts = Array.isArray(item.options) ? item.options : [];
+          const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
+          const hasOptions = opts.length > 0;
+          const draft = getDraftForItem(item.taskId, hasOptions);
+          const selectedIdx = hasOptions ? opts.indexOf(draft.selectedOption || '') : -1;
+          const headerControl = hasOptions
+            ? `<span class="inbox-choice-badge ${selectedIdx >= 0 ? 'picked' : 'pending'}">${selectedIdx >= 0 ? `已选方案 ${selectedIdx + 1}` : '请选择方案'}</span>`
+            : `<div class="inbox-item-toggle">
+                <button type="button" class="subtle-btn ${draft.decision === 'approve' ? 'active-approve' : ''}" data-inbox-item-decision="approve" data-task-id="${esc(item.taskId)}">批准</button>
+                <button type="button" class="subtle-btn danger-btn ${draft.decision === 'reject' ? 'active-reject' : ''}" data-inbox-item-decision="reject" data-task-id="${esc(item.taskId)}">拒绝</button>
+              </div>`;
           return `
             <div class="inbox-item-card" data-inbox-item-task="${esc(item.taskId)}">
               <div class="inbox-item-head">
                 <span class="inbox-item-idx">第 ${idx + 1} 项</span>
                 <span class="inbox-item-title">${esc(item.title || item.taskId)}</span>
-                <div class="inbox-item-toggle">
-                  <button type="button" class="subtle-btn ${draft.decision === 'approve' ? 'active-approve' : ''}" data-inbox-item-decision="approve" data-task-id="${esc(item.taskId)}">批准</button>
-                  <button type="button" class="subtle-btn danger-btn ${draft.decision === 'reject' ? 'active-reject' : ''}" data-inbox-item-decision="reject" data-task-id="${esc(item.taskId)}">拒绝</button>
-                </div>
+                ${headerControl}
               </div>
               <div class="inbox-item-reason md-body">${renderMarkdown(item.reason || '请确认此项操作')}</div>
-              ${opts.length > 0 ? `
-                <div class="inbox-opt-chips">
-                  ${opts.map((opt) => `
-                    <button type="button" class="subtle-btn inbox-opt-chip ${draft.note === opt ? 'selected' : ''}" data-inbox-item-opt="${esc(opt)}" data-task-id="${esc(item.taskId)}">${esc(opt)}</button>
-                  `).join('')}
+              ${hasOptions ? `
+                <div class="inbox-opt-list">
+                  ${opts.map((opt, optIdx) => {
+                    const isPicked = draft.selectedOption === opt;
+                    return `<button type="button" class="inbox-opt-card ${isPicked ? 'selected' : ''}" data-inbox-item-opt="${esc(opt)}" data-task-id="${esc(item.taskId)}">
+                      <span class="inbox-opt-radio">${isPicked ? '✓' : (optIdx + 1)}</span>
+                      <span class="inbox-opt-text">${esc(opt)}</span>
+                    </button>`;
+                  }).join('')}
                 </div>
               ` : ''}
-              <input type="text" class="inbox-item-note" data-inbox-item-note="${esc(item.taskId)}" placeholder="补充意见或选择上方快捷选项（可选）..." value="${esc(draft.note || '')}" />
+              <input type="text" class="inbox-item-note" data-inbox-item-note="${esc(item.taskId)}" placeholder="${hasOptions ? '补充说明（选填；如选择「其他」请在此填写具体指示）...' : '补充意见（可选）...'}" value="${esc(draft.note || '')}" />
             </div>
           `;
         }).join('')}

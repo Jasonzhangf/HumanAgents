@@ -618,11 +618,18 @@ export function registerDomEvents(ctx) {
       const tid = inboxOptBtn.getAttribute('data-task-id');
       if (tid && opt) {
         if (!state.inboxDrafts) state.inboxDrafts = new Map();
-        const cur = state.inboxDrafts.get(tid) || { decision: 'approve', note: '' };
+        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+        const cur = state.inboxDrafts.get(tid) || { decision: 'option', selectedOption: '', note: '' };
         cur.decision = 'approve';
-        cur.note = opt;
+        cur.selectedOption = opt;
+        if (noteEl) cur.note = noteEl.value;
         state.inboxDrafts.set(tid, cur);
-        void renderApprovalInboxView(projectOverviewEl, true);
+        void renderApprovalInboxView(projectOverviewEl, true).then(() => {
+          if (/其他|自定义|other/i.test(opt)) {
+            const nextInput = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+            if (nextInput) nextInput.focus();
+          }
+        });
       }
       return;
     }
@@ -631,18 +638,43 @@ export function registerDomEvents(ctx) {
       const tkKey = inboxSubmitBtn.getAttribute('data-inbox-submit-ticket');
       const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
       if (tk) {
+        const payload = [];
+        for (let i = 0; i < (tk.items || []).length; i += 1) {
+          const item = tk.items[i];
+          const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
+          const hasOptions = opts.length > 0;
+          const draft = state.inboxDrafts?.get(item.taskId) || { decision: hasOptions ? 'option' : 'approve', selectedOption: '', note: '' };
+          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(item.taskId)}"]`);
+          const customNote = noteEl ? noteEl.value.trim() : (draft.note || '').trim();
+          const chosenOpt = (draft.selectedOption || '').trim();
+          if (hasOptions) {
+            if (!chosenOpt && !customNote) {
+              window.alert(`第 ${i + 1} 项「${item.title || item.taskId}」包含多个决策选项，请先选择一个方案或填写自定义说明后再提交。`);
+              return;
+            }
+            if (/其他|自定义|other/i.test(chosenOpt) && !customNote) {
+              window.alert(`第 ${i + 1} 项选择了「${chosenOpt}」，请在下方输入框填写具体说明后再提交。`);
+              if (noteEl) noteEl.focus();
+              return;
+            }
+            const finalNote = (/其他|自定义|other/i.test(chosenOpt) && customNote)
+              ? customNote
+              : (chosenOpt && customNote ? `${chosenOpt}\n补充说明：${customNote}` : (chosenOpt || customNote));
+            payload.push({
+              taskId: item.taskId,
+              decision: 'approve',
+              note: finalNote,
+            });
+          } else {
+            payload.push({
+              taskId: item.taskId,
+              decision: draft.decision === 'reject' ? 'reject' : 'approve',
+              note: customNote || undefined,
+            });
+          }
+        }
         inboxSubmitBtn.disabled = true;
         inboxSubmitBtn.textContent = '提交中...';
-        const payload = (tk.items || []).map((item) => {
-          const draft = state.inboxDrafts?.get(item.taskId) || { decision: 'approve', note: '' };
-          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(item.taskId)}"]`);
-          const noteVal = noteEl ? noteEl.value.trim() : (draft.note || '').trim();
-          return {
-            taskId: item.taskId,
-            decision: draft.decision === 'reject' ? 'reject' : 'approve',
-            note: noteVal || undefined,
-          };
-        });
         await apiClient.resolveApprovalInbox(payload, 'human');
         for (const item of (tk.items || [])) {
           state.inboxDrafts?.delete(item.taskId);
