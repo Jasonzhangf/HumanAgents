@@ -232,7 +232,8 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     const isExp = state.expandedRemoteNodes?.has(n.nodeId) || state.activeNodeId === n.nodeId;
     const isActiveNode = state.activeNodeId === n.nodeId;
     const snap = state.remoteNodeSnapshots?.[n.nodeId] || null;
-    const nodeLabel = n.nickname || n.displayName || n.nodeId;
+    const rawLabel = n.nickname || n.displayName || n.nodeId;
+    const nodeLabel = String(rawLabel).split('|')[0].trim() || n.nodeId;
     const modeLabel = n.connectionMode === 'direct' ? '直连' : '隧道';
     let innerHtml = '';
     if (isExp) {

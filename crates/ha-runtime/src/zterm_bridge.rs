@@ -112,9 +112,15 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let device_name = dev
+                let raw_name = dev
                     .get("deviceName")
                     .and_then(|v| v.as_str())
+                    .unwrap_or(&device_id);
+                let device_name = raw_name
+                    .split('|')
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .unwrap_or(&device_id)
                     .to_string();
                 let online = dev
@@ -139,6 +145,33 @@ impl KernelRuntime {
                 if !has_humanagent {
                     return None;
                 }
+                let ha_port = ha_app
+                    .and_then(|a| a.get("metadata"))
+                    .and_then(|m| m.get("port"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(10086);
+                let endpoints = dev
+                    .get("daemon")
+                    .and_then(|d| d.get("endpoints"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let pick_host = |kind: &str| -> Option<String> {
+                    endpoints.iter().find_map(|ep| {
+                        if ep.get("kind").and_then(|v| v.as_str()) == Some(kind) {
+                            ep.get("host")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|h| !h.is_empty() && *h != "127.0.0.1" && *h != "localhost")
+                                .map(ToString::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                };
+                // Prefer Tailscale IP for reliable cross-network direct access, fallback to LAN IP
+                let direct_host = pick_host("tailscale").or_else(|| pick_host("lan"));
+                let endpoint_url = direct_host.map(|h| format!("http://{h}:{ha_port}"));
                 let remote_projects = ha_app
                     .and_then(|a| a.get("metadata"))
                     .and_then(|m| m.get("projects"))
@@ -150,6 +183,7 @@ impl KernelRuntime {
                     "isLocal": device_id == rt.device_id,
                     "online": online,
                     "hasHumanAgent": true,
+                    "endpointUrl": endpoint_url,
                     "projects": remote_projects,
                 }))
             })

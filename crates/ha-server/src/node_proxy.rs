@@ -107,15 +107,22 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 continue;
             }
             let nick = nicknames.get(dev_id).cloned();
+            let short_dev_name = m
+                .get("deviceName")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.split('|').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let display_name = nick
                 .as_deref()
-                .or_else(|| {
-                    m.get("deviceName")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
+                .or(short_dev_name)
                 .unwrap_or(dev_id);
+            let zt_endpoint = m
+                .get("endpointUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             nodes.push(json!({
                 "nodeId": dev_id,
                 "nickname": nick,
@@ -124,7 +131,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 "role": "local_president",
                 "online": true,
                 "hasHumanAgent": true,
-                "endpointUrl": Value::Null,
+                "endpointUrl": zt_endpoint,
                 "daemonVersion": Value::Null,
                 "os": m.get("os").and_then(|v| v.as_str()).unwrap_or("unknown"),
                 "arch": m.get("arch").and_then(|v| v.as_str()).unwrap_or("unknown"),
@@ -200,7 +207,7 @@ pub async fn proxy_to_node(
     }
 
     let cluster = st.runtime.cluster_status();
-    let target_base = if node_id == cluster.local_node_id {
+    let mut target_base = if node_id == cluster.local_node_id {
         st.runtime.config.advertise_url.clone()
     } else {
         cluster
@@ -208,6 +215,23 @@ pub async fn proxy_to_node(
             .get(&node_id)
             .and_then(|peer| if peer.online { peer.endpoint_url.clone() } else { None })
     };
+    if target_base.is_none() && node_id != cluster.local_node_id {
+        let zt_machines = st.runtime.zterm_list_machines().await;
+        if let Some(arr) = zt_machines.get("machines").and_then(|v| v.as_array()) {
+            target_base = arr.iter().find_map(|m| {
+                let id = m.get("deviceId").and_then(|v| v.as_str())?;
+                if id == node_id {
+                    m.get("endpointUrl")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                } else {
+                    None
+                }
+            });
+        }
+    }
 
     let method = req.method().clone();
     let query_raw = req.uri().query().map(ToString::to_string);
