@@ -384,6 +384,18 @@ export function registerDomEvents(ctx) {
       if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
       return;
     }
+    const debugPickReqBtn = e.target.closest('button[data-debug-pick-req]');
+    if (debugPickReqBtn) {
+      const idx = Number(debugPickReqBtn.getAttribute('data-debug-pick-req'));
+      const isNewest = debugPickReqBtn.getAttribute('data-debug-is-newest') === '1';
+      if (!Number.isNaN(idx) && idx >= 0) {
+        state.debugFollowLatest = isNewest;
+        state.debugReqIndex = isNewest ? null : idx;
+        const sel = findCurrentSelection();
+        void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
     const debugPickTaskBtn = e.target.closest('button[data-debug-pick-task]');
     if (debugPickTaskBtn) {
       e.preventDefault();
@@ -394,6 +406,7 @@ export function registerDomEvents(ctx) {
         state.debugSelectedAgentKey = akey;
         state.debugSelectedTaskId = tid;
         state.debugAgentKey = akey;
+        state.debugFollowLatest = true;
         state.debugReqIndex = null;
         state.debugLocked = true;
         const sel = findCurrentSelection();
@@ -410,6 +423,7 @@ export function registerDomEvents(ctx) {
         state.debugSelectedAgentKey = akey;
         state.debugSelectedTaskId = null;
         state.debugAgentKey = akey;
+        state.debugFollowLatest = true;
         state.debugSessionFilter = 'all';
         state.debugLocked = true;
         state.debugReqIndex = null;

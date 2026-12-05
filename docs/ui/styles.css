@@ -847,6 +847,61 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .reg-sep { color: var(--muted); flex-shrink: 0; }
 .reg-val { color: var(--text); white-space: pre-wrap; }
 
+.debug-pane-top {
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+.debug-pane-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.debug-req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 190px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  padding: 4px;
+}
+.debug-req-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.debug-req-row:hover { background: var(--surface); border-color: var(--divider); }
+.debug-req-row.active { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.65); color: #fde68a; }
+.debug-req-num { color: var(--muted); flex-shrink: 0; min-width: 28px; }
+.debug-req-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debug-req-latest-tag { font-size: 9.5px; padding: 0 5px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: #7dd3fc; flex-shrink: 0; }
+.debug-req-ts { font-size: 10px; color: var(--muted); flex-shrink: 0; }
+.debug-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .debug-static-tree {
   display: flex;
   flex-direction: column;

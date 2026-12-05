@@ -1,6 +1,6 @@
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../state/store.js';
-import { esc, isTerminalTaskStatus } from '../operators/task-tree.js';
+import { esc } from '../operators/task-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 
@@ -36,7 +36,7 @@ function normalizeProjectAgents(p) {
   if (!hasMem && p.id) {
     const memKey = resolveProjectAgentKey(p.id, 'memory');
     if (memKey) {
-      base.push({ key: memKey, name: '记忆 Agent', role: 'memory', live: false, runtimeStatus: 'idle' });
+      base.push({ key: memKey, name: '记忆', role: 'memory', live: false, runtimeStatus: 'idle' });
     }
   }
   return base;
@@ -84,11 +84,11 @@ function tasksForAgent(agent, projId, isGlobal) {
   );
 }
 
-function buildRegistryDirectoryHtml(selectedAgentKey, selectedTaskId) {
+function buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId) {
   const projects = collectAllStaticProjects();
   if (projects.length === 0) return '<div class="muted" style="font-size:11px;">暂无项目</div>';
   return `
-    <section class="debug-static-tree reg-tree" aria-label="Debug 目录">
+    <div class="debug-pane-top reg-tree" aria-label="Session 目录">
       ${projects.map(({ groupLabel, proj, isGlobal }) => {
         const agents = normalizeProjectAgents(proj);
         const projHasSel = agents.some((a) => a.key === selectedAgentKey);
@@ -135,37 +135,8 @@ function buildRegistryDirectoryHtml(selectedAgentKey, selectedTaskId) {
           </details>
         `;
       }).join('')}
-    </section>
+    </div>
   `;
-}
-
-function computePairDiff(prevItem, currItem, currIndex) {
-  if (!prevItem || !currItem) return null;
-  const pData = prevItem.data || {};
-  const cData = currItem.data || {};
-  const prevId = pData.requestId || `#${currIndex}`;
-  const currId = cData.requestId || `#${currIndex + 1}`;
-  const pMsgs = Array.isArray(pData.request?.messages) ? pData.request.messages : [];
-  const cMsgs = Array.isArray(cData.request?.messages) ? cData.request.messages : [];
-  const requestAdded = [];
-  const requestRemoved = [];
-  const requestChanged = [];
-  if (cMsgs.length > pMsgs.length) {
-    for (let i = pMsgs.length; i < cMsgs.length; i += 1) {
-      const m = cMsgs[i] || {};
-      const preview = String(m.content || (Array.isArray(m.toolCalls) ? m.toolCalls.map((t) => t.name).join(',') : '')).replace(/\s+/g, ' ').slice(0, 80);
-      requestAdded.push(`#${i + 1} [${m.role || 'msg'}]: ${preview || '(空)'}`);
-    }
-  } else if (cMsgs.length < pMsgs.length) {
-    requestRemoved.push(`消息数：${pMsgs.length} → ${cMsgs.length}`);
-  }
-  const responseChanged = [];
-  const pTools = Array.isArray(pData.response?.toolCalls) ? pData.response.toolCalls.map((t) => t.name) : [];
-  const cTools = Array.isArray(cData.response?.toolCalls) ? cData.response.toolCalls.map((t) => t.name) : [];
-  if (pTools.join(',') !== cTools.join(',')) {
-    responseChanged.push(`工具：[${pTools.join(', ') || '无'}] → [${cTools.join(', ') || '无'}]`);
-  }
-  return { prevRequestId: prevId, currRequestId: currId, requestAdded, requestRemoved, requestChanged, responseChanged };
 }
 
 export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
@@ -180,49 +151,54 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
     `;
     return;
   }
-  if (!debugPaneEl.dataset.scrollBound) {
-    debugPaneEl.dataset.scrollBound = '1';
-    debugPaneEl.setAttribute('tabindex', '0');
-    debugPaneEl.addEventListener('keydown', (ev) => {
-      if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
-        const total = Number(debugPaneEl.dataset.reqTotal || '0');
-        if (total <= 0) return;
-        ev.preventDefault();
-        const curRaw = Number(debugPaneEl.dataset.reqIdx ?? '-1');
-        const cur = curRaw >= 0 ? curRaw : (state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1));
-        state.debugReqIndex = ev.key === 'ArrowUp' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
-        const sel = findCurrentSelection();
-        void renderDebugPane(debugPaneEl, sel.agent, null);
-      }
-    });
-  }
 
-  const prevDebugScroll = debugPaneEl.scrollTop;
+  const prevTopScroll = debugPaneEl.querySelector('.debug-pane-top')?.scrollTop || 0;
+  const prevListScroll = debugPaneEl.querySelector('.debug-req-list')?.scrollTop || 0;
+  const prevDetailScroll = debugPaneEl.querySelector('.debug-detail-body')?.scrollTop || 0;
   const prevDebugFolds = captureFoldState(debugPaneEl);
+
   const selectedAgentKey = state.debugSelectedAgentKey || null;
   const selectedTaskId = state.debugSelectedTaskId || null;
-  const treeHtml = buildRegistryDirectoryHtml(selectedAgentKey, selectedTaskId);
+  const followLatest = state.debugFollowLatest !== false;
+  const topTreeHtml = buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId);
 
-  let detailHtml = '';
+  let bottomHtml = '';
   if (selectedAgentKey) {
-    const data = await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, state.debugReqIndex).catch(() => null);
+    const queryIdx = followLatest ? null : state.debugReqIndex;
+    const data = await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, queryIdx).catch(() => null);
     if (data?.view) {
       const { staticSections, checkpoints, liveTurn, contextBudget } = data.view;
       const budget = contextBudget || null;
       const reqIndexList = Array.isArray(data.requestIndex) ? data.requestIndex : [];
       const totalReqs = Number.isInteger(data.totalRequests) ? data.totalRequests : reqIndexList.length;
+      const activeIdx = Number.isInteger(data.activeIndex) ? data.activeIndex : (totalReqs > 0 ? totalReqs - 1 : -1);
 
       debugPaneEl.dataset.reqTotal = String(totalReqs);
-      const serverActiveIdx = Number.isInteger(data.activeIndex) ? data.activeIndex : (totalReqs > 0 ? totalReqs - 1 : -1);
-      if (totalReqs > 0 && state.debugReqIndex === null) {
-        state.debugReqIndex = serverActiveIdx;
-      }
-      const reqIdx = totalReqs > 0 ? serverActiveIdx : -1;
-      debugPaneEl.dataset.reqIdx = String(reqIdx);
-      const activeReqItem = data.activeRequest || null;
-      const prevReqItem = data.prevRequest || null;
-      const activeReqData = activeReqItem?.data || null;
-      const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '');
+      debugPaneEl.dataset.reqIdx = String(activeIdx);
+
+      // Reverse chronological list (newest at top, scroll down for older requests).
+      // Clicking the newest item enables follow-latest; clicking any older item sticks to it.
+      const reversedListHtml = totalReqs > 0
+        ? `<div class="debug-req-list" aria-label="请求列表（倒序）">
+            ${[...reqIndexList].reverse().map((r) => {
+              const i = Number(r.index);
+              const isSelected = i === activeIdx;
+              const isNewest = i === totalReqs - 1;
+              const tsShort = r.ts ? String(r.ts).slice(11, 19) : '';
+              return `
+                <button type="button" class="debug-req-row${isSelected ? ' active' : ''}" data-debug-pick-req="${i}" data-debug-is-newest="${isNewest ? '1' : '0'}">
+                  <span class="debug-req-num">#${i + 1}</span>
+                  <span class="debug-req-id">${esc(r.requestId || `#${i + 1}`)}</span>
+                  ${isNewest && followLatest ? '<span class="debug-req-latest-tag">最新</span>' : ''}
+                  ${tsShort ? `<span class="debug-req-ts">${esc(tsShort)}</span>` : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>`
+        : '<div class="muted" style="font-size:11px;padding:6px 2px;">暂无请求</div>';
+
+      const activeReqData = data.activeRequest?.data || null;
+      const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${activeIdx + 1}` : '');
       const reqStruct = activeReqData?.request || null;
       const respStruct = activeReqData?.response || null;
       const respUsage = (respStruct && typeof respStruct === 'object' && respStruct.usage) ? respStruct.usage : null;
@@ -233,27 +209,6 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
       const reqMessagesPreview = reqMessages.length > 0
         ? reqMessages.map((m, idx) => `[#${idx + 1} ${m.role || 'msg'}] ${String(m.content || (m.toolCalls ? JSON.stringify(m.toolCalls) : '')).slice(0, 600)}`).join('\n\n')
         : '（无消息）';
-
-      const diffObj = reqIdx > 0 ? (activeReqItem?.diffWithPrev || computePairDiff(prevReqItem, activeReqItem, reqIdx)) : null;
-      const reqDiffAdded = diffObj?.requestAdded ?? diffObj?.added ?? [];
-      const reqDiffRemoved = diffObj?.requestRemoved ?? diffObj?.removed ?? [];
-      const respDiffChanged = diffObj?.responseChanged ?? [];
-
-      const diffHtml = state.debugShowDiff && diffObj
-        ? `<div class="debug-diff-card">
-            <div class="diff-block debug-diff-lines">${[
-              ...reqDiffAdded.map((l) => `<div class="diff-line add"><span class="diff-sig">+</span><span>${esc(l)}</span></div>`),
-              ...reqDiffRemoved.map((l) => `<div class="diff-line del"><span class="diff-sig">-</span><span>${esc(l)}</span></div>`),
-              ...respDiffChanged.map((l) => `<div class="diff-line chg"><span class="diff-sig">~</span><span>${esc(l)}</span></div>`),
-            ].join('') || '<div class="diff-line ctx">无变化</div>'}</div>
-          </div>`
-        : '';
-
-      const reqSelectHtml = totalReqs > 0
-        ? `<select id="debug-req-select" class="debug-select compact" aria-label="选择请求">
-            ${reqIndexList.map((r, i) => `<option value="${i}"${i === reqIdx ? ' selected' : ''}>#${i + 1} / ${totalReqs} · ${esc(r.requestId || `#${i + 1}`)}</option>`).join('')}
-          </select>`
-        : '';
 
       const usageLine = [
         activeReqData?.model || '',
@@ -267,32 +222,24 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
         ? checkpoints.map((c) => renderCheckpoint3LayerItem(selectedTaskId || '', c, { openLevel2: false })).join('')
         : '<div class="muted">无</div>';
 
-      detailHtml = `
-        <div class="debug-nav-row">
-          ${reqSelectHtml || '<span class="muted" style="font-size:11px;">暂无请求记录</span>'}
-          <span class="debug-nav-btns">
-            ${totalReqs > 0 ? `<button type="button" class="subtle-btn" data-debug-nav="prev"${reqIdx <= 0 ? ' disabled' : ''}>↑</button>` : ''}
-            ${totalReqs > 0 ? `<button type="button" class="subtle-btn" data-debug-nav="next"${reqIdx >= totalReqs - 1 ? ' disabled' : ''}>↓</button>` : ''}
-            ${totalReqs > 1 ? `<button type="button" class="subtle-btn${state.debugShowDiff ? ' active-toggle' : ''}" data-debug-diff-toggle="1">Diff</button>` : ''}
-            <button type="button" class="subtle-btn" data-debug-clear-selection="1" title="关闭详情">×</button>
-          </span>
-        </div>
-        ${usageLine ? `<div class="debug-req-meta"><span>${esc(usageLine)}</span></div>` : ''}
-        ${diffHtml}
-        <div class="reg-tree">
-          <details class="reg-node" data-fold-key="dbg-live-msgs"><summary>Request 消息 (${reqMessages.length || liveTurn.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre></div></details>
-          ${activeReqData ? renderRegistryTree(`Request (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false) : ''}
-          ${respTextOnly ? `<details class="reg-node" data-fold-key="dbg-resp-text"><summary>Response 文本 (${respTextOnly.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(respTextOnly)}</pre></div></details>` : ''}
-          ${respToolCalls.length > 0 ? `<details class="reg-node" data-fold-key="dbg-resp-tools"><summary>工具调用 (${respToolCalls.length})</summary><div class="reg-children">${respToolCalls.map((tc, i) => `<details class="reg-node" data-fold-key="dbg-tc-${i}"><summary>${esc(tc.name || 'tool')}</summary><div class="reg-children"><pre>${esc(typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2))}</pre></div></details>`).join('')}</div></details>` : ''}
-          ${respStruct ? renderRegistryTree(`Response (${reqIdLabel})`, respStruct, false) : ''}
-          <details class="reg-node" data-fold-key="dbg-prompts"><summary>Prompt / 工具 (${(staticSections.tools || []).length})</summary><div class="reg-children"><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre><pre>${esc(toolsText)}</pre></div></details>
-          <details class="reg-node" data-fold-key="dbg-ckpts"><summary>Checkpoints (${checkpoints.length})</summary><div class="reg-children">${ckptHtml}</div></details>
+      bottomHtml = `
+        <div class="debug-pane-bottom">
+          ${reversedListHtml}
+          <div class="debug-detail-body">
+            ${usageLine ? `<div class="debug-req-meta"><span>${esc(usageLine)}</span></div>` : ''}
+            <div class="reg-tree">
+              <details class="reg-node" data-fold-key="dbg-live-msgs"><summary>Request 消息 (${reqMessages.length || liveTurn.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre></div></details>
+              ${activeReqData ? renderRegistryTree(`Request (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false) : ''}
+              ${respTextOnly ? `<details class="reg-node" data-fold-key="dbg-resp-text"><summary>Response 文本 (${respTextOnly.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(respTextOnly)}</pre></div></details>` : ''}
+              ${respToolCalls.length > 0 ? `<details class="reg-node" data-fold-key="dbg-resp-tools"><summary>工具调用 (${respToolCalls.length})</summary><div class="reg-children">${respToolCalls.map((tc, i) => `<details class="reg-node" data-fold-key="dbg-tc-${i}"><summary>${esc(tc.name || 'tool')}</summary><div class="reg-children"><pre>${esc(typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2))}</pre></div></details>`).join('')}</div></details>` : ''}
+              ${respStruct ? renderRegistryTree(`Response (${reqIdLabel})`, respStruct, false) : ''}
+              <details class="reg-node" data-fold-key="dbg-prompts"><summary>Prompt / 工具 (${(staticSections.tools || []).length})</summary><div class="reg-children"><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre><pre>${esc(toolsText)}</pre></div></details>
+              <details class="reg-node" data-fold-key="dbg-ckpts"><summary>Checkpoints (${checkpoints.length})</summary><div class="reg-children">${ckptHtml}</div></details>
+            </div>
+          </div>
         </div>
       `;
     }
-  } else {
-    debugPaneEl.dataset.reqTotal = '0';
-    debugPaneEl.dataset.reqIdx = '-1';
   }
 
   const nextDebugHtml = `
@@ -303,20 +250,17 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
         <button type="button" class="subtle-btn" data-debug-close="1" title="关闭">×</button>
       </span>
     </div>
-    ${treeHtml}
-    ${detailHtml}
+    ${topTreeHtml}
+    ${bottomHtml}
   `;
   if (debugPaneEl.dataset.lastHtml === nextDebugHtml) return;
   debugPaneEl.dataset.lastHtml = nextDebugHtml;
   debugPaneEl.innerHTML = nextDebugHtml;
   restoreFoldState(debugPaneEl, prevDebugFolds);
-  document.getElementById('debug-req-select')?.addEventListener('change', (ev) => {
-    const idx = Number(ev.target.value);
-    if (!Number.isNaN(idx) && idx >= 0) {
-      state.debugReqIndex = idx;
-      const sel = findCurrentSelection();
-      void renderDebugPane(debugPaneEl, sel.agent, null);
-    }
-  });
-  debugPaneEl.scrollTop = prevDebugScroll;
+  const topEl = debugPaneEl.querySelector('.debug-pane-top');
+  if (topEl) topEl.scrollTop = prevTopScroll;
+  const listEl = debugPaneEl.querySelector('.debug-req-list');
+  if (listEl) listEl.scrollTop = prevListScroll;
+  const detailEl = debugPaneEl.querySelector('.debug-detail-body');
+  if (detailEl) detailEl.scrollTop = prevDetailScroll;
 }
