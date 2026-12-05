@@ -568,7 +568,29 @@ export function registerDomEvents(ctx) {
         await apiClient.removeMemory(cid);
         state.hasUnflushedMemoryRejections = true;
         if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
-        else await refreshAll();
+        await refreshAll();
+      }
+      return;
+    }
+    const reviseMemBtn = e.target.closest('button[data-revise-mem]');
+    if (reviseMemBtn) {
+      const cid = reviseMemBtn.getAttribute('data-revise-mem');
+      const card = reviseMemBtn.closest('.mem-cand-row');
+      const input = card?.querySelector('.mem-comment-input');
+      const comment = String(input?.value || '').trim();
+      if (!comment) {
+        if (input) {
+          input.focus();
+          input.placeholder = '请先输入修改意见，再点击打回重整';
+        }
+        return;
+      }
+      if (cid) {
+        reviseMemBtn.disabled = true;
+        reviseMemBtn.textContent = '重整中...';
+        await apiClient.reviseMemory(cid, comment);
+        if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+        await refreshAll();
       }
       return;
     }
@@ -980,6 +1002,34 @@ export function registerDomEvents(ctx) {
         void openPanel(panelKind);
         return;
       }
+    }
+    const openDocBtn = e.target.closest('[data-open-doc-path]');
+    if (openDocBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const docPath = openDocBtn.getAttribute('data-open-doc-path');
+      const docCwd = openDocBtn.getAttribute('data-doc-cwd') || '';
+      if (docPath) {
+        void openPanel('doc', { path: docPath, cwd: docCwd });
+      }
+      return;
+    }
+    const sysOpenDocBtn = e.target.closest('[data-system-open-doc]');
+    if (sysOpenDocBtn) {
+      e.preventDefault();
+      const docPath = sysOpenDocBtn.getAttribute('data-system-open-doc');
+      const docCwd = sysOpenDocBtn.getAttribute('data-doc-cwd') || '';
+      if (docPath) {
+        sysOpenDocBtn.disabled = true;
+        const orig = sysOpenDocBtn.textContent;
+        sysOpenDocBtn.textContent = '已调用系统打开';
+        await apiClient.openFileInSystem(docPath, docCwd).catch(() => null);
+        setTimeout(() => {
+          sysOpenDocBtn.disabled = false;
+          sysOpenDocBtn.textContent = orig;
+        }, 1200);
+      }
+      return;
     }
     const enterTaskBtn = e.target.closest('[data-enter-task]');
     if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {

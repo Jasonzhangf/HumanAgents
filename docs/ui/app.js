@@ -107,7 +107,7 @@ function renderView() {
   }
   if (state.viewMode === 'memory-approvals') {
     els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${proj?.name || '项目'} / 记忆审批` : '全局 MVP 总控 / 记忆审批';
-    els.livenessBadgeEl.textContent = '双层记忆入库审批';
+    els.livenessBadgeEl.textContent = '记忆审批';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
     void renderMemoryApprovalsView(els.projectOverviewEl, state.memoryApprovalProjId);
@@ -221,14 +221,27 @@ async function refreshAll() {
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
-    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes] = await Promise.all([
+    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes, memPendingRes] = await Promise.all([
       apiClient.getChatHistory(state.agentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
       apiClient.getRuntimeStatus().catch(() => null),
       apiClient.getZTermMachines().catch(() => null),
       apiClient.getClusterStatus().catch(() => null),
+      apiClient.getMemoryPending().catch(() => null),
     ]);
+    const memItems = Array.isArray(memPendingRes?.items)
+      ? memPendingRes.items
+      : (Array.isArray(memPendingRes?.grouped)
+        ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : []))
+        : []);
+    const memByProj = new Map();
+    for (const item of memItems) {
+      const pid = item?.projectId || 'gp-mvp';
+      memByProj.set(pid, (memByProj.get(pid) || 0) + 1);
+    }
+    state.pendingMemoryTotal = memItems.length;
+    state.pendingMemoryByProject = memByProj;
     state.ztermInfo = ztermRes;
     state.clusterStatus = clusterRes;
     state.messages = chatRes.messages || [];

@@ -55,6 +55,16 @@ export function normalizePendingMemoryGroups(data, projectId = null) {
   return Array.from(byGroup.values());
 }
 
+function formatRelativeTime(iso) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return `${Math.floor(diffSec / 86400)} 天前`;
+}
+
 export function renderPendingMemoryGroupsHtml(groups) {
   if (!Array.isArray(groups) || groups.length === 0) return '';
   return groups.map((g) => {
@@ -64,44 +74,46 @@ export function renderPendingMemoryGroupsHtml(groups) {
       : (Array.isArray(g.categories) ? g.categories.flatMap((c) => c.items || []) : []);
     if (items.length === 0) return '';
     return `
-      <div class="sub-card mem-proj-group">
-        <div class="ctx-head">
-          <strong>${esc(groupTitle)}</strong>
-          <span class="task-meta">${items.length} 条待审</span>
+      <section class="mem-proj-group">
+        <div class="mem-group-head">
+          <h4>${esc(groupTitle)}</h4>
+          <span class="mem-count-pill">${items.length}</span>
         </div>
-        <div class="mem-cat-block">
+        <div class="mem-card-grid">
           ${items.map((item) => {
             const cid = item.id || item.candidateId || '';
             const raw = String(item.content || '').trim();
-            const firstLines = raw.split('\n').slice(0, 6).join('\n');
-            const isLong = raw.length > 320 || raw.split('\n').length > 6;
-            const previewMd = isLong ? `${firstLines.slice(0, 320)}…` : raw;
             const taskId = item.taskId || item.sourceTaskId || '';
             const projLabel = item.projectId ? resolveProjectName(item.projectId) : '';
-            const sourceMeta = [
-              cid ? `ID ${cid}` : '',
-              item.scope ? scopeLabel(item.scope) : '',
-              projLabel ? `项目 ${projLabel}` : '',
-              taskId ? `来源 ${taskId}` : '',
+            const relTime = formatRelativeTime(item.createdAt);
+            const hoverDetails = [
+              cid ? `ID: ${cid}` : '',
+              projLabel ? `项目: ${projLabel}` : '',
+              taskId ? `来源: ${taskId}` : '',
               item.createdAt ? new Date(item.createdAt).toLocaleString() : '',
             ].filter(Boolean).join(' · ');
             return `
-              <div class="mem-cand-row" data-mem-id="${esc(cid)}">
-                <div class="mem-cand-head">
-                  <span class="mem-cand-title">${esc(item.title || cid || '未命名记忆提案')}</span>
-                  <span class="task-meta">${esc(sourceMeta)}</span>
-                </div>
-                <div class="mem-cand-preview md-body">${renderMarkdown(previewMd)}</div>
-                ${isLong ? `<details class="mem-detail-fold"><summary>展开完整详情（${raw.length} 字符）</summary><div class="md-body" style="margin-top:6px;">${renderMarkdown(raw)}</div></details>` : ''}
-                <div class="mem-actions">
-                  <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">审批入库</button>
-                  <button type="button" class="subtle-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝并移除</button>
-                </div>
-              </div>
+              <article class="mem-cand-row" data-mem-id="${esc(cid)}">
+                <header class="mem-cand-head">
+                  <h5 class="mem-cand-title">${esc(item.title || '未命名记忆提案')}</h5>
+                  <span class="mem-cand-meta" title="${esc(hoverDetails)}">${esc([scopeLabel(item.scope), relTime].filter(Boolean).join(' · '))}</span>
+                </header>
+                <div class="mem-cand-body md-body">${renderMarkdown(raw)}</div>
+                <footer class="mem-actions">
+                  <div class="mem-comment-row">
+                    <input type="text" class="mem-comment-input" placeholder="补充修改意见，打回让记忆 Agent 重新整理..." />
+                    <button type="button" class="subtle-btn mem-btn" data-revise-mem="${esc(cid)}">打回重整</button>
+                  </div>
+                  <div class="mem-decision-row">
+                    <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">入库</button>
+                    <button type="button" class="subtle-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝</button>
+                  </div>
+                </footer>
+              </article>
             `;
           }).join('')}
         </div>
-      </div>
+      </section>
     `;
   }).join('');
 }

@@ -1,6 +1,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import { renderMarkdown } from '../operators/checkpoint-view.js';
 import {
   computeStatusSnapshot,
   selectProjectStatus,
@@ -137,6 +138,15 @@ export async function renderGlobalDashboardView(containerEl) {
         <span class="dash-pill ${pillClass}">${esc(as.shortLabel)}</span>
       </button>`;
     }).join('');
+    const latestTask = (snap.projectTasks.get(p.id) || [])
+      .slice()
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''))[0] || null;
+    const latestSummaryMd = latestTask
+      ? String(latestTask.checkpoint?.compressed?.result || latestTask.checkpoint?.summary || latestTask.title || '').trim()
+      : '';
+    const projectMdBlock = latestSummaryMd
+      ? `<div class="dash-proj-md md-body">${renderMarkdown(latestSummaryMd.slice(0, 240))}</div>`
+      : '';
     return `
       <section class="dash-block">
         <div class="dash-block-head">
@@ -146,12 +156,13 @@ export async function renderGlobalDashboardView(containerEl) {
           </div>
           ${statusBadge}
         </div>
+        ${projectMdBlock}
         <div class="dash-block-body">
           ${agentRows}
         </div>
         <div class="dash-block-foot">
           <span class="dash-foot-path" title="${esc(p.cwd || '')}">${esc(p.cwd || '')}</span>
-          <button type="button" class="subtle-btn" data-select-agent="${esc(defaultAgent)}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">进入会话 ›</button>
+          <button type="button" class="subtle-btn" data-select-agent="${esc(defaultAgent)}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">进入 ›</button>
         </div>
       </section>
     `;

@@ -105,6 +105,9 @@ pub fn build_router_with_options(
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
         .route("/api/memory/{id}/approve", post(routes::api::post_memory_approve))
         .route("/api/memory/{id}/remove", post(routes::api::post_memory_remove))
+        .route("/api/memory/{id}/revise", post(routes::api::post_memory_revise))
+        .route("/api/files/read", get(routes::api::get_file_read))
+        .route("/api/files/open", post(routes::api::post_file_open))
         .route(
             "/api/memory/rejection-reflection/flush",
             post(routes::api::post_memory_rejection_reflection_flush),

@@ -9,6 +9,7 @@ import {
   formatElapsed,
   renderMarkdown,
   renderExpandableMd,
+  extractDocPaths,
 } from '../operators/checkpoint-view.js';
 import { formatTaskTrackingBadge } from './status-badge.js';
 import {
@@ -231,7 +232,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
   const isErrorState = t.status === 'blocked' || t.status === 'failed';
   const errHtml = isErrorState
-    ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
+    ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「轨迹」查看详情')}${esc(guidance)}</div>`
     : '';
   const steps = Array.isArray(t.steps) ? t.steps : [];
   const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
@@ -297,11 +298,29 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '已通过 ask.agent 回传上游派发者')}</div>
         </div>`)
     : '';
+  const referencedDocs = (showApprovalCard || t.status === 'waiting')
+    ? extractDocPaths([
+        approval?.reason,
+        t.waitingQuestion,
+        t.pendingAsk?.question,
+        t.checkpoint?.summary,
+        ...(Array.isArray(t.planSteps) ? t.planSteps.map((s) => s.title) : []),
+      ].filter(Boolean).join('\n'))
+    : [];
+  const approvalDocsHtml = referencedDocs.length > 0
+    ? `<div class="approval-doc-bar">
+        <span class="approval-doc-label">待审文档</span>
+        <div class="approval-doc-chips">
+          ${referencedDocs.slice(0, 6).map((p) => `<button type="button" class="doc-path-chip highlight" data-open-doc-path="${esc(p)}" data-doc-cwd="${esc(t.workspaceCwd || '')}" title="点击在右侧预览完整文档">📄 ${esc(p)}</button>`).join('')}
+        </div>
+      </div>`
+    : '';
   const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
   const waitingHtml = t.status === 'waiting'
     ? (allowUserAction
       ? `<div class="task-waiting">
           <div class="ask-question-label">请确认</div>
+          ${approvalDocsHtml}
           <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
           ${askOptsHtml}
           <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
@@ -366,7 +385,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         <div class="task-actions" style="margin-top:8px;">
           <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
-          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>
           ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
           ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button>` : ''}
           <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>

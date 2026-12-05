@@ -9,11 +9,51 @@ export function formatElapsed(iso) {
   return `${m}m${s}s`;
 }
 
+const DOC_PATH_RE = /(?:(?:~|\/)[A-Za-z0-9._\-\/]+|[A-Za-z0-9._\-]+(?:\/[A-Za-z0-9._\-]+)+)\.(?:md|markdown|txt|json|ya?ml|toml)(?::\d+(?:-\d+)?)?/g;
+
+export function extractDocPaths(rawText) {
+  const src = String(rawText || '');
+  const found = [];
+  const seen = new Set();
+  for (const m of src.matchAll(DOC_PATH_RE)) {
+    const p = m[0];
+    if (p.startsWith('http://') || p.startsWith('https://')) continue;
+    if (!seen.has(p)) {
+      seen.add(p);
+      found.push(p);
+    }
+  }
+  return found;
+}
+
+function renderDocChipHtml(pathStr) {
+  return `<button type="button" class="doc-path-chip" data-open-doc-path="${esc(pathStr)}" title="点击在右侧预览文档">${esc(pathStr)}</button>`;
+}
+
 export function formatInlineMd(escapedText) {
-  return escapedText
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+  const codeTokens = [];
+  let s = escapedText.replace(/`([^`\n]+)`/g, (_, inner) => {
+    const idx = codeTokens.length;
+    const trimmed = inner.trim();
+    if (/^(?:(?:~|\/)[A-Za-z0-9._\-\/]+|[A-Za-z0-9._\-]+(?:\/[A-Za-z0-9._\-]+)+)\.(?:md|markdown|txt|json|ya?ml|toml)(?::\d+(?:-\d+)?)?$/.test(trimmed)) {
+      codeTokens.push(renderDocChipHtml(trimmed));
+    } else {
+      codeTokens.push(`<code>${inner}</code>`);
+    }
+    return `\u0000CODE${idx}\u0000`;
+  });
+  s = s.replace(DOC_PATH_RE, (match, offset, full) => {
+    const before = full.slice(Math.max(0, offset - 8), offset);
+    if (before.endsWith('://') || before.endsWith('http:') || before.endsWith('https:')) {
+      return match;
+    }
+    return renderDocChipHtml(match);
+  });
+  s = s
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    .replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
+  return s;
 }
 
 export function renderMarkdown(raw) {

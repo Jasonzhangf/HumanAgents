@@ -42,7 +42,7 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
     ${outcomeBrief ? `<div class="${(t.status === 'blocked' || t.status === 'failed') ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
     <div class="task-actions" style="margin-top:4px;padding-left:22px;">
       <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>
-      <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+      <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>
       <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
       <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
     </div>

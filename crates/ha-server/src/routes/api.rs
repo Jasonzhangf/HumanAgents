@@ -40,7 +40,11 @@ pub async fn get_cluster_status(State(st): State<AppState>) -> Json<Value> {
 }
 
 pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
-    Json(crate::daemon::probe_daemon_permissions(&st.runtime.config.data_root))
+    let data_root = st.runtime.config.data_root.clone();
+    let res = tokio::task::spawn_blocking(move || crate::daemon::probe_daemon_permissions(&data_root))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false }));
+    Json(res)
 }
 
 #[derive(Deserialize)]
@@ -843,6 +847,171 @@ pub async fn post_memory_remove(State(st): State<AppState>, AxumPath(id): AxumPa
         st.runtime.schedule_rejection_habit_reflection(45);
     }
     Json(json!({ "ok": ok, "id": id, "status": "removed" }))
+}
+
+pub async fn post_memory_revise(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let comment = body
+        .get("comment")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    match st.runtime.revise_pending_memory(&id, comment) {
+        Ok(Some(task_id)) => Json(json!({ "ok": true, "id": id, "status": "revising", "taskId": task_id })),
+        Ok(None) => Json(json!({ "ok": false, "id": id, "error": "pending memory not found" })),
+        Err(err) => Json(json!({ "ok": false, "id": id, "error": err.to_string() })),
+    }
+}
+
+fn resolve_doc_path_in_workspaces(
+    st: &AppState,
+    raw_path: &str,
+    hint_cwd: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let trimmed = raw_path.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip optional :line or :line-line suffix (e.g. docs/foo.md:65)
+    let clean = trimmed
+        .split_once(':')
+        .and_then(|(left, right)| {
+            if !left.is_empty()
+                && right
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '-' || c == 'L' || c == '#')
+            {
+                Some(left)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(trimmed);
+    let expanded = if let Some(rest) = clean.strip_prefix("~/") {
+        std::env::var("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(rest))
+            .unwrap_or_else(|_| std::path::PathBuf::from(clean))
+    } else {
+        std::path::PathBuf::from(clean)
+    };
+    if expanded.is_absolute() && expanded.is_file() {
+        return Some(expanded);
+    }
+    if let Some(cwd) = hint_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = std::path::PathBuf::from(cwd).join(&expanded);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let ws_snap = st.runtime.list_workspaces();
+    for w in &ws_snap.workspaces {
+        if !w.cwd.trim().is_empty() {
+            let cand = std::path::PathBuf::from(&w.cwd).join(&expanded);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        for p in &w.projects {
+            if !p.cwd.trim().is_empty() {
+                let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for p in &ws_snap.global_projects {
+        if !p.cwd.trim().is_empty() {
+            let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub async fn get_file_read(
+    State(st): State<AppState>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let raw_path = q.get("path").map(String::as_str).unwrap_or("");
+    let hint_cwd = q.get("cwd").map(String::as_str);
+    let Some(resolved) = resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd) else {
+        return Json(json!({
+            "ok": false,
+            "error": format!("未找到文档：{raw_path}")
+        }));
+    };
+    match std::fs::read(&resolved) {
+        Ok(bytes) => {
+            const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+            let truncated = bytes.len() > MAX_PREVIEW_BYTES;
+            let slice = if truncated {
+                &bytes[..MAX_PREVIEW_BYTES]
+            } else {
+                &bytes[..]
+            };
+            let content = String::from_utf8_lossy(slice).to_string();
+            let name = resolved
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| raw_path.to_string());
+            let ext = resolved
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_markdown = matches!(ext.as_str(), "md" | "markdown" | "mdx");
+            Json(json!({
+                "ok": true,
+                "path": resolved.display().to_string(),
+                "name": name,
+                "isMarkdown": is_markdown,
+                "truncated": truncated,
+                "content": content,
+            }))
+        }
+        Err(err) => Json(json!({
+            "ok": false,
+            "error": format!("读取文档失败：{err}")
+        })),
+    }
+}
+
+pub async fn post_file_open(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let raw_path = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let hint_cwd = body.get("cwd").and_then(|v| v.as_str());
+    let Some(resolved) = resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd) else {
+        return Json(json!({
+            "ok": false,
+            "error": format!("未找到文档：{raw_path}")
+        }));
+    };
+    let status = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&resolved).status()
+    } else {
+        std::process::Command::new("xdg-open").arg(&resolved).status()
+    };
+    match status {
+        Ok(s) if s.success() => Json(json!({
+            "ok": true,
+            "path": resolved.display().to_string()
+        })),
+        Ok(s) => Json(json!({
+            "ok": false,
+            "error": format!("系统打开返回退出码：{s}")
+        })),
+        Err(err) => Json(json!({
+            "ok": false,
+            "error": format!("无法调用系统程序打开：{err}")
+        })),
+    }
 }
 
 pub async fn post_memory_rejection_reflection_flush(State(st): State<AppState>) -> Json<Value> {

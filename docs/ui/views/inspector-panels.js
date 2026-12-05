@@ -80,6 +80,38 @@ export async function openPanel(kind, taskId, els) {
     debugPaneEl,
   } = els;
   state.activePanel = kind;
+  if (kind === 'doc') {
+    const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
+    state.activeDocPreview = docReq;
+    sidePanelEl.classList.remove('hidden');
+    debugPaneEl?.classList.add('hidden');
+    const docPath = docReq.path || state.activeDocPreview?.path || '';
+    const docCwd = docReq.cwd || state.activeDocPreview?.cwd || '';
+    const shortName = docPath.split('/').pop() || docPath || '文档';
+    panelTitleEl.textContent = `文档 · ${shortName}`;
+    panelContentEl.innerHTML = '<div class="muted">正在读取文档...</div>';
+    try {
+      const res = await apiClient.readFile(docPath, docCwd);
+      if (!res?.ok) {
+        panelContentEl.innerHTML = `<div class="task-error">${esc(res?.error || '无法读取文档')}</div>`;
+        return;
+      }
+      const bodyContent = res.isMarkdown
+        ? `<div class="doc-preview-body md-body">${renderMarkdown(res.content || '')}</div>`
+        : `<pre class="doc-preview-code"><code>${esc(res.content || '')}</code></pre>`;
+      panelContentEl.innerHTML = `
+        <div class="doc-preview-toolbar">
+          <span class="doc-preview-path" title="${esc(res.path || docPath)}">${esc(res.path || docPath)}</span>
+          <button type="button" class="subtle-btn" data-system-open-doc="${esc(res.path || docPath)}" data-doc-cwd="${esc(docCwd)}">用系统打开</button>
+        </div>
+        ${res.truncated ? '<div class="muted" style="font-size:11.5px;margin-bottom:8px;">文档超过 512 KB，仅预览前 512 KB</div>' : ''}
+        ${bodyContent}
+      `;
+    } catch (err) {
+      panelContentEl.innerHTML = `<div class="task-error">读取文档失败：${esc(err?.message || String(err))}</div>`;
+    }
+    return;
+  }
   if (taskId) state.selectedTaskId = taskId;
   const isMainTab = MAIN_TAB_PANELS.has(kind);
   const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
@@ -216,7 +248,7 @@ export async function openPanel(kind, taskId, els) {
   }
 
   if (kind === 'trace') {
-    panelTitleEl.textContent = '只读观测（分层注册表）';
+    panelTitleEl.textContent = '执行轨迹';
     if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
     const res = await apiClient.getTaskTrace(targetTaskId);
     const entries = Array.isArray(res.entries) ? res.entries : [];

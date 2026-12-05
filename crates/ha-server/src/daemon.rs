@@ -110,9 +110,7 @@ fn probe_zterm_ready() -> bool {
 }
 
 fn probe_rcc_ready() -> bool {
-    let home = home_dir();
-    let rcc = home.join(".rcc");
-    rcc.exists() && std::fs::read_dir(&rcc).map(|mut it| it.next().is_some()).unwrap_or(false)
+    home_dir().join(".rcc").exists()
 }
 
 pub fn macos_app_bundle_path() -> PathBuf {

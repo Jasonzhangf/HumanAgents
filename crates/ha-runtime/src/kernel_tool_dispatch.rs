@@ -816,6 +816,23 @@ impl KernelRuntime {
                     .get("content")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let title_trim = title.trim();
+                let is_routine_startup_or_log = title_trim.starts_with("[启动诊断")
+                    || title_trim.starts_with("[启动自检")
+                    || title_trim.starts_with("启动诊断")
+                    || title_trim.starts_with("每日全项目复盘总结")
+                    || content.starts_with("每日 00:00 跨项目收敛总结");
+                let mentions_danger = content.contains("高危")
+                    || content.contains("危险")
+                    || content.contains("数据丢失")
+                    || content.contains("安全事故")
+                    || content.contains("破坏性");
+                if is_routine_startup_or_log && !mentions_danger {
+                    return Some(err(
+                        "拒绝低价值流水账提案：常规启动诊断与每日任务事件清单不得进入记忆审批（除非发生高危安全或数据损毁事故）。请只提炼项目级抽象、可复用方法或高价值架构规则。"
+                            .to_string(),
+                    ));
+                }
                 let conflict = call.arguments.get("conflict").and_then(|v| v.as_str());
                 let full_content = if let Some(c) = conflict {
                     format!("{content}\n[冲突说明] {c}")

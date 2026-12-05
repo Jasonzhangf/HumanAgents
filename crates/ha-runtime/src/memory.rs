@@ -92,59 +92,12 @@ impl KernelRuntime {
         entry
     }
 
-    /// Run a daily cross-project consolidation summary (triggered after 00:00 midnight for CEO).
+    /// Daily midnight consolidation: NEVER auto-dump raw 15-task event logs into Memory Approval.
+    /// Routine "what happened today" summaries have no durable value; only genuine project-level
+    /// abstractions, reusable methods, and architecture rules proposed by the Memory Agent belong
+    /// in the approval queue.
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
-        let today_prefix = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let tasks = self.list_tasks_raw(None, true);
-        let summaries: Vec<String> = tasks
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t.snapshot.status,
-                    TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
-                ) && !t.snapshot.title.starts_with("[启动诊断")
-                    && !t.snapshot.title.starts_with("[记忆审计")
-            })
-            .take(15)
-            .map(|t| {
-                let sum = t
-                    .snapshot
-                    .checkpoint
-                    .as_ref()
-                    .map(|c| c.summary.as_str())
-                    .unwrap_or(&t.snapshot.title);
-                format!(
-                    "[{}] {} ({:?}): {}",
-                    t.snapshot.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
-                    t.snapshot.title,
-                    t.snapshot.status,
-                    sum.chars().take(120).collect::<String>()
-                )
-            })
-            .collect();
-        if summaries.is_empty() {
-            return None;
-        }
-        let body = format!(
-            "每日 00:00 跨项目收敛总结（{today_prefix}，共 {} 项）：\n{}",
-            summaries.len(),
-            summaries.join("\n")
-        );
-        let entry = self.propose_memory_for_approval(
-            MemoryTargetScope::GlobalMemory,
-            Some(DEFAULT_GLOBAL_PROJECT_ID),
-            None,
-            &format!("每日全项目复盘总结 ({today_prefix})"),
-            &body,
-        );
-        self.append_chat(
-            "system",
-            &format!("记忆 Agent 已完成每日 00:00 全项目复盘收敛（待审批：{}）", entry.id),
-            Some(DEFAULT_CEO_AGENT_KEY),
-            None,
-            &[],
-        );
-        Some(entry)
+        None
     }
 
     /// Spawn a zero-polling background timer that wakes once per day at local 00:00:05
@@ -404,6 +357,65 @@ impl KernelRuntime {
             .filter_map(|m| serde_json::to_value(m).ok())
             .collect();
         json!({ "items": items_json, "grouped": grouped })
+    }
+
+    /// Sends a user revision comment back to the Memory Agent so it re-organizes and
+    /// re-submits an improved, cleanly formatted Markdown memory proposal.
+    pub fn revise_pending_memory(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+        comment: &str,
+    ) -> Result<Option<String>, crate::KernelError> {
+        let trimmed = comment.trim();
+        if trimmed.is_empty() {
+            return Err(crate::KernelError::Invalid("修改意见不能为空".into()));
+        }
+        let target = self
+            .list_pending_memories()
+            .into_iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id));
+        let Some(entry) = target else {
+            return Ok(None);
+        };
+        let _ = self.resolve_pending_memory(id, false);
+        let pid = entry
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+            .to_string();
+        let mem_agent = format!("{pid}:memory");
+        let scope_str = entry
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("project_memory");
+        let orig_title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未命名记忆提案");
+        let orig_content = entry
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let directive = format!(
+            "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\", title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{}\n【原内容】\n{}\n\n【用户修改意见】\n{}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。",
+            orig_title, orig_content, trimmed
+        );
+        let cwd = self.find_project_cwd(&pid);
+        let created = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("[记忆修订] {orig_title}"),
+                directive,
+                workspace_cwd: cwd,
+                project_id: Some(pid),
+                agent_key: Some(mem_agent.clone()),
+                initial_owner: Some(mem_agent),
+                creator_id: Some("user".to_string()),
+                ..Default::default()
+            },
+            true,
+        )?;
+        Ok(Some(created.snapshot.task_id))
     }
 
     pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {

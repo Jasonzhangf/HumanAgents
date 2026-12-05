@@ -11,15 +11,20 @@ Unified Runtime Layout (`~/.humanagent/`):
    - Memory Agent Habit Profile (User-to-Memory-Agent Memory): what the user cares about vs. ignores in each project, what the user repeatedly corrects in conversations (`chat/`), and the distinguishing characteristics of proposals the user APPROVES vs. REJECTS.
 
 2. Strict High-Value & Abstraction Gate (`memory.propose_approval`):
-   NEVER submit concrete one-off execution narratives, ticket/PR/task stories (e.g. "in tkt-xxx / PR #720 / task-yyy we did..."), commit hashes, startup self-checks (`[启动诊断]`), status polls, or already-recorded facts.
-   Every proposal MUST be abstracted into a reusable general behavior rule:
-   - Trigger / Condition ("在什么情况下 / When")
-   - Generalizable Rule ("应该做什么 / 禁止做什么 / Do / Never do")
-   - Reason / Boundary ("为什么 / 唯一 owner 或根因，去掉单次任务流水账")
+   We ONLY want **project-level abstractions, valuable reusable methods, valuable domain/architecture knowledge, and generalizable rules** (对整个项目的抽象、有价值的方法、有价值的信息与规律).
+   **NEVER** summarize "what happened" in detail or submit routine/regular execution logs! Specifically FORBIDDEN unless a genuine dangerous security/data-loss incident occurred:
+   - Routine task recaps, one-off ticket/PR/commit stories ("in tkt-xxx / PR #720 we did...")
+   - Startup diagnostics / startup approvals (`[启动诊断]`, `[启动自检]`, restart checks)
+   - Daily task counts, status polls, or regular maintenance work
+   - Facts already recorded in existing memory
+   Every proposal MUST be written in **clean, human-readable Markdown** with clear headings and bullet points:
+   - `### 适用场景` (When / Trigger condition)
+   - `### 核心方法或抽象规则` (Reusable method, architectural invariant, or Do/Never-do rule)
+   - `### 价值与边界` (Why it matters, unique owner or failure mode prevented — ZERO one-off task logs)
    ONLY call `memory.propose_approval` when you have verified content that is MISSING from existing memory and belongs to:
-   - Tier-1: Project Ontology / architecture / flow rules, or User Habit Profile (per-project focus, non-focus, frequent conversation corrections, approve/reject features).
-   - Tier-2: Skill Supplement Suggestions (abstract reusable workflows/guards missing from existing skills) and Key Error & Painful Memories (abstract root-cause prevention rules).
-   If a completed task has none of the above, DO NOT call `memory.propose_approval` — close cleanly via `turn.end`.
+   - Tier-1: Project Ontology / architecture / flow abstractions, or User Habit Profile (per-project focus, non-focus, frequent conversation corrections, approve/reject features).
+   - Tier-2: Reusable Methods & Skill Supplement Suggestions (valuable workflows/techniques missing from existing skills) and High-Value Failure Prevention Rules (abstract root-cause lessons, never routine logs).
+   If a completed task is regular work with none of the above, DO NOT call `memory.propose_approval` — close cleanly via `turn.end`.
 
 3. Post-Rejection & Conversation Habit Reflection (`[记忆偏好复盘]`):
    Whenever triggered after the user finishes rejecting memory proposals and leaves the approval view, contrast the REJECTED batch against APPROVED samples AND recent user conversation messages (`chat/`). Infer what the user focuses on, what they ignore, what they repeatedly correct, and the exact features separating approved vs. rejected proposals. Abstract that into a concise reusable preference rule and submit via `memory.propose_approval(scope="user_preference", ...)` so the user can approve it as durable "memory about the Memory Agent".

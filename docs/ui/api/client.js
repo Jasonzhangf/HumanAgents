@@ -242,6 +242,21 @@ export const apiClient = {
   ).catch(() => ({ items: [], grouped: [] })),
   approveMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
   removeMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/remove`, { method: 'POST' }),
+  reviseMemory: (id, comment) => requestJson(`/api/memory/${encodeURIComponent(id)}/revise`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ comment }),
+  }),
+  readFile: (path, cwd = '') => {
+    const qs = new URLSearchParams({ path });
+    if (cwd) qs.set('cwd', cwd);
+    return requestJson(`/api/files/read?${qs.toString()}`);
+  },
+  openFileInSystem: (path, cwd = '') => requestJson('/api/files/open', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path, cwd }),
+  }),
   flushMemoryRejectionReflection: () => requestJson('/api/memory/rejection-reflection/flush', { method: 'POST' }).catch(() => null),
   searchCheckpoints: (params) => {
     const qs = new URLSearchParams(params);

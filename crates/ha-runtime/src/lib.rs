@@ -3901,9 +3901,10 @@ mod tests {
         assert!(mem_tools.contains(&"comm.send"));
         assert!(!mem_tools.contains(&"file.write"));
         assert!(!mem_tools.contains(&"shell"));
-        let daily = rt.run_daily_midnight_consolidation().expect("daily summary must be generated");
-        assert_eq!(daily.scope, ha_types::MemoryTargetScope::GlobalMemory);
-        assert!(!daily.approved);
+        assert!(
+            rt.run_daily_midnight_consolidation().is_none(),
+            "midnight consolidation must NOT auto-dump raw task event logs"
+        );
 
         // 3-layer Checkpoint (title/summary/detail/createdAt), edit, search, dry-run preview, and prune
         let t_with_ckpt = rt.get_task(&approve_task.snapshot.task_id).unwrap();
