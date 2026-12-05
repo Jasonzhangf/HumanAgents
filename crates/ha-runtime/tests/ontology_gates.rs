@@ -3447,3 +3447,114 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     let _ = std::fs::remove_dir_all(&dir_ceo);
     let _ = std::fs::remove_dir_all(&dir_pres);
 }
+
+#[tokio::test]
+async fn gate_delegated_standby_turn_end_and_project_rule_dispatch_injection() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-standby-rules-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ws-rules");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("AGENTS.md"),
+        "# Project Rules\n- 标准交付：merge 到 main 并 push origin/main。\n- 真实前端 E2E 黑盒回归验证必须通过。\n- 交付前必须完成独立 Review 与架构审查。\n",
+    )
+    .unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ws-rules", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ticket [tkt-rules-1] Big Ticket".into(),
+                directive: "Implement feature X".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Explicit dispatches Big Ticket via task.create -> project AGENTS.md Git/E2E/Review rules auto-injected
+    let mut create_args = std::collections::BTreeMap::new();
+    create_args.insert("title".into(), serde_json::Value::String("Implement feature X".into()));
+    create_args.insert("directive".into(), serde_json::Value::String("Implement feature X cleanly".into()));
+    create_args.insert("toAgentKey".into(), serde_json::Value::String(implicit_key.clone()));
+    let create_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-dispatch-1".into(),
+                name: "task.create".into(),
+                arguments: create_args,
+            },
+            &[],
+        )
+        .await
+        .expect("task.create handled");
+    assert!(create_res.ok, "task.create must succeed: {}", create_res.output);
+    let created_json: serde_json::Value = serde_json::from_str(&create_res.output).unwrap();
+    let child_id = created_json["taskId"].as_str().unwrap().to_string();
+    let child_task = rt.get_task(&child_id).unwrap();
+    assert!(
+        child_task.snapshot.directive.contains("Git 交付")
+            && child_task.snapshot.directive.contains("端到端（E2E）验证")
+            && child_task.snapshot.directive.contains("任务与架构 Review"),
+        "Big Ticket dispatch must auto-append project AGENTS.md Git/E2E/Review rules: {}",
+        child_task.snapshot.directive
+    );
+
+    // 2. While child is still live/queued, parent calling turn.end MUST stay in delegated standby
+    //    (NEVER flip to ReadyForReview and NEVER prematurely return ownership to creator!)
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("Dispatched to implicit, waiting for child".into()));
+    let end_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-end-1".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .expect("turn.end handled");
+    assert!(end_res.ok, "turn.end must succeed: {}", end_res.output);
+    let end_json: serde_json::Value = serde_json::from_str(&end_res.output).unwrap();
+    assert_eq!(end_json["standbyWaitingChildren"].as_bool(), Some(true));
+    assert!(end_json["returnedToCreator"].is_null());
+
+    let after_parent = rt.get_task(&parent.snapshot.task_id).unwrap();
+    assert_ne!(
+        after_parent.snapshot.status,
+        ha_types::TaskStatus::ReadyForReview,
+        "parent with live delegated children must NEVER flip to ReadyForReview on turn.end"
+    );
+    assert_eq!(
+        after_parent.snapshot.current_owner.as_deref(),
+        Some(explicit_key.as_str()),
+        "parent with live delegated children must keep current_owner until children finish"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

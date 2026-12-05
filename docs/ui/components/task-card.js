@@ -137,7 +137,7 @@ export function getSubtasksForRoot(rootTaskId, pool = null) {
   for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
   for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
   const all = Array.from(merged.values());
-  return all.filter((item) => item.taskId !== rootTaskId && resolveRootTaskId(item, merged) === rootTaskId);
+  return all.filter((item) => item.taskId !== rootTaskId && (item.parentTaskId === rootTaskId || resolveRootTaskId(item, merged) === rootTaskId));
 }
 
 export function renderSubtasksHtml(subtasks) {
@@ -310,7 +310,13 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
-  const subtasksHtml = renderSubtasksHtml(getSubtasksForRoot(t.taskId, opts.taskPool));
+  const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
+  const hasLiveSubtasks = subtasks.some((s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s.status));
+  const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
+  // Issuer-Closes Law: tickets/tasks issued by an Agent are accepted & closed by that issuer Agent
+  // (never by asking the user to click "验收关闭"), and no parent with live children can be closed.
+  const canUserClose = t.status === 'ready_for_review' && !isAgentIssued && !hasLiveSubtasks;
+  const subtasksHtml = renderSubtasksHtml(subtasks);
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const canEnterDirect = state.selectedTaskId !== t.taskId;
@@ -337,7 +343,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
-        ${t.status === 'ready_for_review' ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
+        ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
         ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
         ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
         ${!isLiveTask ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}

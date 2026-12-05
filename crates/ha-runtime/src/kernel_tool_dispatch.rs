@@ -6,7 +6,83 @@ use ha_types::{
     TaskStage, ToolCall, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde_json::json;
+use std::path::Path;
 use std::sync::Arc;
+
+/// Inspect the target project's `AGENTS.md` at Big Ticket dispatch time and automatically
+/// append any project-mandated delivery gates (Git merge/push, E2E verification, and
+/// code/architecture review) that are not yet stated in the directive.
+pub(crate) fn augment_directive_with_project_rules(
+    directive: &str,
+    workspace_cwd: Option<&str>,
+) -> String {
+    let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+        return directive.to_string();
+    };
+    let agents_path = Path::new(cwd).join("AGENTS.md");
+    let Ok(raw) = std::fs::read_to_string(&agents_path) else {
+        return directive.to_string();
+    };
+    let rules_text: String = raw.chars().take(32_768).collect();
+    let lower_rules = rules_text.to_ascii_lowercase();
+    let lower_dir = directive.to_ascii_lowercase();
+
+    let mut reqs: Vec<&'static str> = Vec::new();
+
+    // 1. Git delivery (merge to main / push origin/main / local rebuild & restart)
+    let needs_git_delivery = lower_rules.contains("origin/main")
+        || lower_rules.contains("git push")
+        || rules_text.contains("merge 到 main")
+        || lower_rules.contains("merge to main")
+        || rules_text.contains("标准交付");
+    let dir_mentions_git = lower_dir.contains("origin/main")
+        || lower_dir.contains("git push")
+        || lower_dir.contains("merge");
+    if needs_git_delivery && !dir_mentions_git {
+        reqs.push(
+            "- Git 交付（项目 AGENTS.md 要求）：完成提交、合入 main、push origin/main，并按项目规则重建产物/重启本地实例与清理 worktree。",
+        );
+    }
+
+    // 2. End-to-End (E2E) / real-entry black-box & frontend verification
+    let needs_e2e = lower_rules.contains("e2e")
+        || rules_text.contains("端到端")
+        || rules_text.contains("黑盒回归")
+        || rules_text.contains("真实前端")
+        || rules_text.contains("真实入口");
+    let dir_mentions_e2e = lower_dir.contains("e2e")
+        || directive.contains("端到端")
+        || directive.contains("黑盒")
+        || directive.contains("真实前端");
+    if needs_e2e && !dir_mentions_e2e {
+        reqs.push(
+            "- 端到端（E2E）验证（项目 AGENTS.md 要求）：必须经真实入口/前端完成端到端黑盒回归验证并附可复现证据，不能仅凭单测或编译替代。",
+        );
+    }
+
+    // 3. Task Review / Code Review & Architecture Review
+    let needs_review = lower_rules.contains("独立 review")
+        || lower_rules.contains("review 合同")
+        || lower_rules.contains("code review")
+        || lower_rules.contains("architecture review")
+        || rules_text.contains("独立审查")
+        || (rules_text.contains("架构") && lower_rules.contains("review"));
+    let dir_mentions_review = lower_dir.contains("review") || directive.contains("审查");
+    if needs_review && !dir_mentions_review {
+        reqs.push(
+            "- 任务与架构 Review（项目 AGENTS.md 要求）：提交/交付前必须完成独立代码与架构 Review 并附审查结论；显式 Agent 验收关闭前须核验上述全部交付与审查证据。",
+        );
+    }
+
+    if reqs.is_empty() {
+        return directive.to_string();
+    }
+    format!(
+        "{}\n\n[项目规则默认验收要求（来自 AGENTS.md，派发自动补全）]\n{}",
+        directive.trim_end(),
+        reqs.join("\n")
+    )
+}
 
 impl KernelRuntime {
     pub async fn handle_kernel_tool(
@@ -310,12 +386,20 @@ impl KernelRuntime {
                 let assignee_str = to_agent
                     .as_deref()
                     .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                let effective_directive = if matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                ) {
+                    augment_directive_with_project_rules(&directive, target_cwd.as_deref())
+                } else {
+                    directive
+                };
                 let minted_ticket_id = self
                     .mint_dispatch_ticket(
                         dispatch_proj,
                         snap.ticket_id.as_deref(),
                         &title,
-                        &directive,
+                        &effective_directive,
                         &creator_key,
                         Some(task_id),
                         assignee_str,
@@ -326,7 +410,7 @@ impl KernelRuntime {
                 match self.create_task(
                     TaskCreateInput {
                         title,
-                        directive,
+                        directive: effective_directive,
                         project_id: target_proj_id,
                         parent_task_id: Some(task_id.to_string()),
                         ticket_id: minted_ticket_id.clone(),
@@ -752,12 +836,15 @@ impl KernelRuntime {
                     .arguments
                     .get("assigneeAgentKey")
                     .and_then(|v| v.as_str());
+                let target_proj_cwd = self.find_project_cwd(target_proj);
+                let effective_desc =
+                    augment_directive_with_project_rules(desc, target_proj_cwd.as_deref());
                 if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj) {
                     let payload = json!({
                         "projectId": target_proj,
                         "kind": kind,
                         "title": title,
-                        "description": desc,
+                        "description": effective_desc,
                         "fromAgentKey": holder,
                         "fromTaskId": task_id,
                     });
@@ -782,7 +869,7 @@ impl KernelRuntime {
                     target_proj,
                     kind,
                     title,
-                    desc,
+                    &effective_desc,
                     assignee,
                     holder,
                     Some(task_id),
@@ -1328,11 +1415,11 @@ impl KernelRuntime {
                         0,
                         self.config.context_window_tokens,
                     );
-                    // Reconcile any remaining open plan steps before returning ownership
-                    self.reconcile_plan_steps_on_terminal(task_id, &outcome);
+                    let has_inflight_children = self.has_inflight_delegations(task_id);
                     if ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::Memory {
                         // Independent Memory Agent audit tasks self-close cleanly upon turn.end
                         // without waking Explicit/CEO or leaving orphan ReadyForReview items.
+                        self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         if let Ok(closed_mem) = task_close_op(
                             &self.store,
                             task_id,
@@ -1349,7 +1436,19 @@ impl KernelRuntime {
                             "task.updated",
                             json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
                         );
+                    } else if has_inflight_children {
+                        // Delegated Standby Law: when this parent task still has live/in-flight
+                        // child tasks or open tickets, ending this coordination turn MUST NOT mark
+                        // the task `ready_for_review`, MUST NOT resolve its bound ticket, and MUST
+                        // NOT return ownership prematurely. It remains in delegated standby until
+                        // its children finish and wake the parent for final acceptance.
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": task_id, "standbyWaitingChildren": true }),
+                        );
                     } else {
+                        // Reconcile any remaining open plan steps before returning ownership
+                        self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket
                         if let Some(ref bound_tkt) = snap.ticket_id {
                             let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
@@ -1389,7 +1488,8 @@ impl KernelRuntime {
                 {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
                 }
-                let returned_to = if !should_rollback {
+                let standby_waiting_children = !should_rollback && self.has_inflight_delegations(task_id);
+                let returned_to = if !should_rollback && !standby_waiting_children {
                     snap.creator_id.as_deref().filter(|c| *c != holder)
                 } else {
                     None
@@ -1398,6 +1498,7 @@ impl KernelRuntime {
                     json!({
                         "committed": true,
                         "outcome": outcome,
+                        "standbyWaitingChildren": standby_waiting_children,
                         "returnedToCreator": returned_to,
                     })
                     .to_string(),
