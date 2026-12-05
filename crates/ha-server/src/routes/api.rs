@@ -165,6 +165,16 @@ pub async fn delete_provider_oauth(
     }
 }
 
+pub async fn get_provider_quota(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.get_provider_quota(&id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
 pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
     let env = st.runtime.promote_local_to_active_ceo();
     Json(json!({
