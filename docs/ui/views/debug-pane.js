@@ -275,26 +275,23 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   `;
 
   if (selectedAgentKey) {
-    const data = await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId).catch(() => null);
+    const data = await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, state.debugReqIndex).catch(() => null);
     if (data?.view) {
       const { staticSections, checkpoints, failedAttempts, liveTurn, contextBudget } = data.view;
       const budget = contextBudget || null;
-      const rawReqList = Array.isArray(data.requests) ? data.requests : [];
-      const reqList = selectedTaskId
-        ? rawReqList.filter((r) => r?.data?.taskId === selectedTaskId)
-        : rawReqList;
+      const reqIndexList = Array.isArray(data.requestIndex) ? data.requestIndex : [];
+      const totalReqs = Number.isInteger(data.totalRequests) ? data.totalRequests : reqIndexList.length;
 
-      debugPaneEl.dataset.reqTotal = String(reqList.length);
-      if (reqList.length > 0 && state.debugReqIndex === null) {
-        // Pin to the selected request index on first open so incoming requests NEVER jump the view.
-        state.debugReqIndex = reqList.length - 1;
+      debugPaneEl.dataset.reqTotal = String(totalReqs);
+      const serverActiveIdx = Number.isInteger(data.activeIndex) ? data.activeIndex : (totalReqs > 0 ? totalReqs - 1 : -1);
+      if (totalReqs > 0 && state.debugReqIndex === null) {
+        // Pin to the initial index on first open so incoming requests NEVER jump the view.
+        state.debugReqIndex = serverActiveIdx;
       }
-      const reqIdx = reqList.length > 0
-        ? Math.max(0, Math.min(state.debugReqIndex ?? (reqList.length - 1), reqList.length - 1))
-        : -1;
+      const reqIdx = totalReqs > 0 ? serverActiveIdx : -1;
       debugPaneEl.dataset.reqIdx = String(reqIdx);
-      const activeReqItem = reqIdx >= 0 ? reqList[reqIdx] : null;
-      const prevReqItem = reqIdx > 0 ? reqList[reqIdx - 1] : null;
+      const activeReqItem = data.activeRequest || null;
+      const prevReqItem = data.prevRequest || null;
       const activeReqData = activeReqItem?.data || null;
       const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${reqIdx + 1}` : '无请求');
       const reqStruct = activeReqData?.request || null;
@@ -326,7 +323,7 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
         ? (totalDiffCount > 0 ? ` (+${reqDiffAdded.length} -${reqDiffRemoved.length} ~${reqDiffChanged.length + respDiffChanged.length})` : ' (无变化)')
         : '';
 
-      const diffHtml = state.debugShowDiff && reqList.length > 0
+      const diffHtml = state.debugShowDiff && totalReqs > 0
         ? (diffObj
           ? `<div class="debug-diff-card">
               <div class="debug-diff-head">
@@ -355,13 +352,12 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
           : '<div class="debug-diff-card"><div class="muted">当前为首条请求（#1），无上一轮可做 Diff 对比</div></div>')
         : '';
 
-      const reqSelectHtml = reqList.length > 0
+      const reqSelectHtml = totalReqs > 0
         ? `<select id="debug-req-select" class="debug-select compact" aria-label="按序号选择请求">
-            ${reqList.map((r, i) => {
-              const rd = r.data || {};
-              const ph = rd.phase === 'intake' ? '理解' : '执行';
-              const rid = rd.requestId || `#${i + 1}`;
-              return `<option value="${i}"${i === reqIdx ? ' selected' : ''}>#${i + 1} / ${reqList.length} · ${esc(rid)} · ${ph}</option>`;
+            ${reqIndexList.map((r, i) => {
+              const ph = r.phase === 'intake' ? '理解' : '执行';
+              const rid = r.requestId || `#${i + 1}`;
+              return `<option value="${i}"${i === reqIdx ? ' selected' : ''}>#${i + 1} / ${totalReqs} · ${esc(rid)} · ${ph}</option>`;
             }).join('')}
           </select>`
         : '';
@@ -439,12 +435,12 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
           </div>
           <button type="button" class="subtle-btn" data-debug-clear-selection="1">收起详情</button>
         </div>
-        ${reqList.length > 0 ? `
+        ${totalReqs > 0 ? `
           <div class="debug-nav-row">
             ${reqSelectHtml}
             <span class="debug-nav-btns">
               <button type="button" class="subtle-btn" data-debug-nav="prev"${reqIdx <= 0 ? ' disabled' : ''}>↑ 上一轮</button>
-              <button type="button" class="subtle-btn" data-debug-nav="next"${reqIdx >= reqList.length - 1 ? ' disabled' : ''}>↓ 下一轮</button>
+              <button type="button" class="subtle-btn" data-debug-nav="next"${reqIdx >= totalReqs - 1 ? ' disabled' : ''}>↓ 下一轮</button>
               <button type="button" class="subtle-btn${state.debugShowDiff ? ' active-toggle' : ''}" data-debug-diff-toggle="1">${state.debugShowDiff ? '隐藏 Diff' : 'Diff'}${esc(diffBadge)}</button>
             </span>
           </div>

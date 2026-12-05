@@ -375,6 +375,8 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
 pub struct DebugContextQuery {
     #[serde(rename = "taskId")]
     task_id: Option<String>,
+    #[serde(rename = "reqIndex")]
+    req_index: Option<usize>,
 }
 
 pub async fn get_agent_debug_context(
@@ -401,36 +403,68 @@ pub async fn get_agent_debug_context(
         .map(|t| t.snapshot.checkpoints.clone())
         .unwrap_or_default();
     let ckpt_count = ckpts.len();
-    let all_recent_reqs_raw = st.runtime.store.replay_tail(
-        &st.runtime.agent_debug_trace_path(&key),
-        200,
-        8 * 1024 * 1024,
-    );
-    let recent_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        all_recent_reqs_raw
+    // Read the complete request history with ZERO artificial cap; return a lightweight
+    // index of every historical request plus full detail only for the single requested
+    // index (and its predecessor for Diff), so users can browse #1..#N freely without limits.
+    let all_reqs_raw = st
+        .runtime
+        .store
+        .replay(&st.runtime.agent_debug_trace_path(&key));
+    let filtered_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        all_reqs_raw
             .into_iter()
             .filter(|r| r.data.get("taskId").and_then(|v| v.as_str()) == Some(tid))
             .collect()
     } else {
-        all_recent_reqs_raw
+        all_reqs_raw
     };
+    let total_requests = filtered_reqs_raw.len();
+    let active_idx_opt = if total_requests == 0 {
+        None
+    } else {
+        Some(
+            q.req_index
+                .map(|idx| idx.min(total_requests - 1))
+                .unwrap_or(total_requests - 1),
+        )
+    };
+    let request_index: Vec<Value> = filtered_reqs_raw
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            json!({
+                "index": i,
+                "seq": entry.seq,
+                "ts": entry.ts,
+                "requestId": entry.data.get("requestId").and_then(|v| v.as_str()),
+                "taskId": entry.data.get("taskId").and_then(|v| v.as_str()),
+                "phase": entry.data.get("phase").and_then(|v| v.as_str()),
+                "model": entry.data.get("model").and_then(|v| v.as_str()),
+            })
+        })
+        .collect();
+    let active_request = active_idx_opt
+        .and_then(|idx| filtered_reqs_raw.get(idx))
+        .map(|entry| compact_debug_request(entry, true));
+    let prev_request = active_idx_opt
+        .and_then(|idx| idx.checked_sub(1))
+        .and_then(|idx| filtered_reqs_raw.get(idx))
+        .map(|entry| compact_debug_request(entry, false));
     let sys_tokens = 256usize;
     let role_tokens = (role_prompt.len() / 4).max(32);
     let tools_tokens = tools.len() * 48;
     let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
-    let live_turn_tokens = recent_reqs_raw
-        .last()
+    let live_turn_tokens = active_idx_opt
+        .and_then(|idx| filtered_reqs_raw.get(idx))
         .and_then(|r| r.data.get("response"))
         .and_then(|resp| resp.get("usage"))
         .and_then(|u| u.get("inputTokens"))
         .and_then(|v| v.as_u64())
         .map(|v| v as usize)
         .unwrap_or(0);
-    let last_idx = recent_reqs_raw.len().saturating_sub(1);
-    let recent_reqs: Vec<Value> = recent_reqs_raw
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| compact_debug_request(entry, i == last_idx))
+    let recent_reqs: Vec<Value> = [prev_request.clone(), active_request.clone()]
+        .into_iter()
+        .flatten()
         .collect();
     let compact_ckpts: Vec<_> = ckpts
         .iter()
@@ -464,6 +498,11 @@ pub async fn get_agent_debug_context(
     ]);
     Json(json!({
         "agentKey": key,
+        "totalRequests": total_requests,
+        "activeIndex": active_idx_opt,
+        "requestIndex": request_index,
+        "activeRequest": active_request,
+        "prevRequest": prev_request,
         "requests": recent_reqs,
         "taskLayers": task_layers,
         "view": {

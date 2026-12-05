@@ -67,8 +67,13 @@ export const apiClient = {
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
   getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),
-  getAgentDebugContext: (agentKey, taskId) => {
-    const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
+  getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
+    const params = new URLSearchParams();
+    if (taskId) params.set('taskId', taskId);
+    if (reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex))) {
+      params.set('reqIndex', String(reqIndex));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/debug-context${qs}`);
   },
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
