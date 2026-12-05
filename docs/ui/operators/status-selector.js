@@ -124,10 +124,14 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
     const role = roleFromAgentKey(agentKey);
     const isExplicitOrCeo = role === 'explicit' || role === 'ceo';
     const isImplicit = role === 'implicit';
-    const isReasoning = Boolean(t.activeLease);
+    const isReasoning = Boolean(t.activeLease) || t.runtimeStatus === 'busy';
+    const waitingOnTimer = Boolean(t.waitingOnTimer) && !isReasoning;
     const delegatedExplicitNotReasoning = isExplicitOrCeo && parentsWithOpenChild.has(t.taskId) && !isReasoning;
-    // Implicit agent holds a single ticket at a time and must NEVER appear Idle while holding an open ticket.
-    const countsAsLive = isImplicit ? true : (live && !delegatedExplicitNotReasoning);
+    // Busy strictly means actively executing inference (request / response / tool execution).
+    // Tasks parked waiting on a built-in timer are NOT busy.
+    const countsAsLive = waitingOnTimer
+      ? false
+      : (isImplicit ? (live || isReasoning) : (live && !delegatedExplicitNotReasoning));
 
     if (countsAsLive) {
       globalLiveCount += 1;

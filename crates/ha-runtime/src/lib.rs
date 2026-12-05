@@ -37,6 +37,8 @@ pub struct ProjectedTask {
     pub snapshot: TaskSnapshot,
     pub runtime_status: AgentRuntimeStatus,
     pub semantic_stage: String,
+    #[serde(default)]
+    pub waiting_on_timer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +166,7 @@ pub(crate) struct RuntimeState {
     pub(crate) sandbox_mode: SandboxMode,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
+    pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
 }
@@ -236,6 +239,7 @@ impl KernelRuntime {
                 sandbox_mode,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
+                pending_timers: HashMap::new(),
                 cluster: initial_cluster,
                 startup_inference_gate: StartupInferenceGateState::default(),
             }),
@@ -663,9 +667,18 @@ impl KernelRuntime {
                 created_at: effective.updated_at.clone(),
             });
         }
+        let waiting_on_timer = !is_active
+            && self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_timers
+                .values()
+                .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
         let runtime_status = if is_active {
             AgentRuntimeStatus::Busy
-        } else if is_queued
+        } else if waiting_on_timer
+            || is_queued
             || matches!(
                 effective.status,
                 TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
@@ -675,11 +688,16 @@ impl KernelRuntime {
         } else {
             AgentRuntimeStatus::Offline
         };
-        let semantic_stage = to_semantic_stage(effective.status, effective.stage).to_string();
+        let semantic_stage = if waiting_on_timer {
+            "等待定时唤醒".to_string()
+        } else {
+            to_semantic_stage(effective.status, effective.stage).to_string()
+        };
         ProjectedTask {
             snapshot: effective,
             runtime_status,
             semantic_stage,
+            waiting_on_timer,
         }
     }
 
@@ -1546,8 +1564,8 @@ impl KernelRuntime {
         }
     }
 
-    /// Returns `true` when `agent_key` currently has any live (`Running`/`Queued`) task
-    /// in the active pool or dispatch queue. Used by patrol loops to defer delivery while busy.
+    /// Returns `true` when `agent_key` is actively executing or queued for inference
+    /// (request / response / tool execution). Waiting on a built-in timer is NOT busy.
     pub fn is_agent_busy(&self, agent_key: &str) -> bool {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         st.tasks.values().any(|t| {
@@ -1559,9 +1577,17 @@ impl KernelRuntime {
             if !owned {
                 return false;
             }
-            st.active.contains(&t.task_id)
-                || st.queue.iter().any(|q| q == &t.task_id)
-                || matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
+            if st.active.contains(&t.task_id) || st.queue.iter().any(|q| q == &t.task_id) {
+                return true;
+            }
+            let waiting_on_timer = st
+                .pending_timers
+                .values()
+                .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
+            if waiting_on_timer {
+                return false;
+            }
+            matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
         })
     }
 
@@ -1638,6 +1664,10 @@ impl KernelRuntime {
             reason: reason.to_string(),
             fire_at,
         };
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.pending_timers.insert(timer_id.clone(), rec.clone());
+        }
         if tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
             let holder_s = holder_agent.to_string();
@@ -1646,6 +1676,10 @@ impl KernelRuntime {
             let tmr_id = timer_id;
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(clamped_secs)).await;
+                {
+                    let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                    st.pending_timers.remove(&tmr_id);
+                }
                 while rt.is_agent_busy(&holder_s) {
                     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                 }
@@ -1741,6 +1775,14 @@ impl KernelRuntime {
                     let is_active_running =
                         st.active.contains(&t.task_id) || t.status == TaskStatus::Running;
                     if !is_active_running {
+                        return None;
+                    }
+                    let waiting_on_timer = !st.active.contains(&t.task_id)
+                        && st
+                            .pending_timers
+                            .values()
+                            .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
+                    if waiting_on_timer {
                         return None;
                     }
                     let holder = t

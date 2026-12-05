@@ -3720,11 +3720,6 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
             .contains(&sub.snapshot.task_id)
     );
 
-    // 1.5 Built-in one-shot timer (`timer.schedule`) works for waits > 2 minutes without shell `sleep`
-    let timer_rec = rt.schedule_timer(&implicit_key, Some(parent.snapshot.task_id.clone()), 180, "等待外部构建完成");
-    assert!(timer_rec.timer_id.starts_with("tmr-"));
-    assert_eq!(timer_rec.delay_secs, 180);
-
     // 2. Patrol busy-deferral: while subscriber agent is busy (subagent Running), patrol MUST defer and NOT send
     let patrol = rt.subscribe_patrol(&implicit_key, 60, vec![], "定时外部环境检查");
     assert!(rt.is_agent_busy(&implicit_key));
@@ -3762,6 +3757,54 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
     );
     assert_eq!(count_patrol_msgs(), 1);
     rt.unsubscribe_patrol(&patrol.subscription_id);
+
+    // 4. Built-in one-shot timer (`timer.schedule`): waiting on a timer is NOT busy and NOT stalled!
+    let timer_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Timer-waiting worker".into(),
+                directive: "Wait for external build via timer".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut ts_data = std::collections::BTreeMap::new();
+    ts_data.insert("note".into(), serde_json::Value::String("started".into()));
+    let _ = store.append(&store.journal_path(&timer_task.snapshot.task_id), "task.started", ts_data);
+    let rt_tmr = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let timer_rec = rt_tmr.schedule_timer(
+        &implicit_key,
+        Some(timer_task.snapshot.task_id.clone()),
+        180,
+        "等待外部构建完成",
+    );
+    assert!(timer_rec.timer_id.starts_with("tmr-"));
+    assert_eq!(timer_rec.delay_secs, 180);
+    assert!(
+        !rt_tmr.is_agent_busy(&implicit_key),
+        "agent waiting on built-in timer (not executing inference) must NOT be counted as busy"
+    );
+    let projected_tmr = rt_tmr.get_task(&timer_task.snapshot.task_id).unwrap();
+    assert!(projected_tmr.waiting_on_timer);
+    assert_eq!(projected_tmr.runtime_status, ha_types::AgentRuntimeStatus::Idle);
+    assert!(
+        !rt_tmr
+            .detect_stalled_active_tasks_at(300, future_now)
+            .contains(&timer_task.snapshot.task_id),
+        "task parked on built-in timer must NOT be flagged as stalled"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

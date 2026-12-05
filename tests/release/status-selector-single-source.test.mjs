@@ -151,5 +151,34 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
   const rcExpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'explicit');
   const rcImpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'implicit');
   assert.equal(selectAgentStatus(delSnap, rcExpAgent).runtimeStatus, 'idle', 'delegated explicit not reasoning must be idle');
-  assert.equal(selectAgentStatus(delSnap, rcImpAgent).runtimeStatus, 'busy', 'implicit holding open waiting ticket must be busy (never idle)');
+  assert.equal(selectAgentStatus(delSnap, rcImpAgent).runtimeStatus, 'idle', 'implicit waiting without active inference must be idle');
+
+  // 6. Timer-waiting task is NOT busy; active inference (request/response/tool) IS busy.
+  const timerSnap = computeStatusSnapshot([
+    {
+      taskId: 't-imp-timer',
+      title: 'Waiting on built-in timer',
+      status: 'running',
+      runtimeStatus: 'idle',
+      waitingOnTimer: true,
+      projectId: 'proj-rc',
+      agentKey: 'proj-rc:implicit',
+      currentOwner: 'proj-rc:implicit',
+    },
+  ], globalProjects, workspaces);
+  assert.equal(selectAgentStatus(timerSnap, rcImpAgent).runtimeStatus, 'idle', 'implicit waiting on timer must NOT be busy');
+
+  const inferSnap = computeStatusSnapshot([
+    {
+      taskId: 't-imp-infer',
+      title: 'Actively running inference',
+      status: 'running',
+      runtimeStatus: 'busy',
+      waitingOnTimer: false,
+      projectId: 'proj-rc',
+      agentKey: 'proj-rc:implicit',
+      currentOwner: 'proj-rc:implicit',
+    },
+  ], globalProjects, workspaces);
+  assert.equal(selectAgentStatus(inferSnap, rcImpAgent).runtimeStatus, 'busy', 'implicit actively doing inference must be busy');
 });
