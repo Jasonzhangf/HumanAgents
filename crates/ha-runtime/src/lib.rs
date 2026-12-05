@@ -178,6 +178,7 @@ pub(crate) struct RuntimeState {
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
+    pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
 }
 
 struct ActiveTaskGuard {
@@ -272,6 +273,7 @@ impl KernelRuntime {
                 quota_cache: HashMap::new(),
                 cluster: initial_cluster,
                 startup_inference_gate: StartupInferenceGateState::default(),
+                task_error_backoff: HashMap::new(),
             }),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
@@ -300,6 +302,35 @@ impl KernelRuntime {
 
     pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
         self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records a consecutive terminal error for `task_id` and returns the exponential backoff
+    /// duration (5s -> 10s -> 20s -> 40s -> 60s cap) before this task may hit a provider again.
+    pub(crate) fn record_task_error_backoff(&self, task_id: &str) -> std::time::Duration {
+        let mut st = self.write_state();
+        let prev_count = st.task_error_backoff.get(task_id).map(|(c, _)| *c).unwrap_or(0);
+        let next_count = prev_count.saturating_add(1).min(10);
+        let shift = next_count.saturating_sub(1).min(4);
+        let delay_secs = (5u64.saturating_mul(1u64 << shift)).min(60);
+        let delay = std::time::Duration::from_secs(delay_secs);
+        st.task_error_backoff
+            .insert(task_id.to_string(), (next_count, Instant::now() + delay));
+        delay
+    }
+
+    pub(crate) fn clear_task_error_backoff(&self, task_id: &str) {
+        self.write_state().task_error_backoff.remove(task_id);
+    }
+
+    pub(crate) fn remaining_task_error_backoff(&self, task_id: &str) -> Option<(u32, std::time::Duration)> {
+        let st = self.read_state();
+        let &(count, until) = st.task_error_backoff.get(task_id)?;
+        let now = Instant::now();
+        if until > now {
+            Some((count, until.duration_since(now)))
+        } else {
+            None
+        }
     }
 
     pub fn read_task_journal_tail(

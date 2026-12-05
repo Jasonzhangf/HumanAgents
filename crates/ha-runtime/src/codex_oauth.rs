@@ -907,14 +907,18 @@ impl KernelRuntime {
                     .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
                     .cloned()
             });
-            let fallback_model = role_model.or_else(|| {
-                st.default_model_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
+            let resolved_model = found.as_ref().and_then(|entry| {
+                resolve_model_for_provider_entry(
+                    entry,
+                    snap.model_override.as_deref(),
+                    role_model.as_deref(),
+                    role_provider,
+                    st.default_provider_id.as_deref(),
+                    st.default_model_id.as_deref(),
+                    snap_provider,
+                )
             });
-            (found, fallback_model)
+            (found, resolved_model)
         };
 
         let Some(entry) = entry_opt else {
@@ -946,8 +950,8 @@ impl KernelRuntime {
             let mut extra_headers = entry.headers.clone();
             extra_headers.insert("chatgpt-account-id".to_string(), account_id);
             let model = chosen_model
-                .or_else(|| entry.models.first().cloned())
                 .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| entry.models.first().cloned())
                 .unwrap_or_else(|| "gpt-5.4".to_string());
             let base_url = entry
                 .base_url
@@ -966,8 +970,8 @@ impl KernelRuntime {
 
         if entry.kind == "agy" {
             let model = chosen_model
-                .or_else(|| entry.models.first().cloned())
                 .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| entry.models.first().cloned())
                 .ok_or_else(|| format!("AGY provider '{}' 未配置模型，请先拉取 `agy models` 并选择模型", entry.id))?;
             let pm = entry
                 .prompt_mode
@@ -1003,8 +1007,8 @@ impl KernelRuntime {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
         let model = chosen_model
-            .or_else(|| entry.models.first().cloned())
             .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| entry.models.first().cloned())
             .unwrap_or_else(|| self.config.default_endpoint.model.clone());
         Ok(ModelEndpointConfig {
             protocol,
@@ -1014,5 +1018,151 @@ impl KernelRuntime {
             timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
             extra_headers: entry.headers.clone(),
         })
+    }
+}
+
+/// Resolves the effective model for a target `ProviderPoolEntry` without leaking another
+/// provider's default or role model across provider boundaries (e.g., failing over from
+/// `rcc-responses` / `deepseek-v4.1-flash` to `codex-oauth` / `gpt-6.1-terra`).
+pub(crate) fn resolve_model_for_provider_entry(
+    entry: &ha_config::ProviderPoolEntry,
+    snap_model_override: Option<&str>,
+    role_model: Option<&str>,
+    role_provider: Option<&str>,
+    default_provider_id: Option<&str>,
+    default_model_id: Option<&str>,
+    snap_provider_override: Option<&str>,
+) -> Option<String> {
+    fn clean<'a>(v: Option<&'a str>) -> Option<&'a str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    // 1. Explicit per-task or failover `model_override` always takes highest priority.
+    if let Some(ov) = clean(snap_model_override) {
+        return Some(ov.to_string());
+    }
+
+    let entry_canon = ha_config::canonical_provider_id(&entry.id);
+    let default_provider_canon = clean(default_provider_id)
+        .map(ha_config::canonical_provider_id)
+        .unwrap_or("rcc-responses");
+    let model_supported_by_entry = |m: &str| -> bool {
+        entry.models.is_empty() || entry.models.iter().any(|cand| cand == m)
+    };
+
+    // 2. Role-configured model only applies if it belongs to this provider (or is in its model catalog).
+    if let Some(rm) = clean(role_model) {
+        let role_matches_entry = match clean(role_provider) {
+            Some(rp) => ha_config::canonical_provider_id(rp) == entry_canon,
+            None => {
+                // Role has no explicit provider -> inherits default provider unless snap switched away.
+                let switched_away = clean(snap_provider_override)
+                    .map(|sp| ha_config::canonical_provider_id(sp) != default_provider_canon)
+                    .unwrap_or(false);
+                !switched_away && entry_canon == default_provider_canon
+            }
+        };
+        if (role_matches_entry && model_supported_by_entry(rm))
+            || (!entry.models.is_empty() && entry.models.iter().any(|cand| cand == rm))
+        {
+            return Some(rm.to_string());
+        }
+    }
+
+    // 3. Global default model only applies when targeting the global default provider.
+    if let Some(dm) = clean(default_model_id) {
+        if entry_canon == default_provider_canon && model_supported_by_entry(dm) {
+            return Some(dm.to_string());
+        }
+    }
+
+    // 4. Provider entry's own configured model, then first catalog entry.
+    clean(entry.model.as_deref())
+        .map(ToString::to_string)
+        .or_else(|| entry.models.first().cloned())
+}
+
+#[cfg(test)]
+mod model_resolution_tests {
+    use super::resolve_model_for_provider_entry;
+    use ha_config::ProviderPoolEntry;
+    use std::collections::BTreeMap;
+
+    fn make_entry(id: &str, kind: &str, model: Option<&str>, models: &[&str]) -> ProviderPoolEntry {
+        ProviderPoolEntry {
+            id: id.to_string(),
+            label: Some(id.to_string()),
+            kind: kind.to_string(),
+            enabled: true,
+            base_url: None,
+            api_key: None,
+            protocol: None,
+            model: model.map(ToString::to_string),
+            models: models.iter().map(|s| s.to_string()).collect(),
+            headers: BTreeMap::new(),
+            timeout_ms: None,
+            prompt_mode: None,
+            effort: None,
+            profile: None,
+        }
+    }
+
+    #[test]
+    fn failover_uses_snap_model_override_instead_of_global_default() {
+        let codex = make_entry(
+            "codex-oauth",
+            "codex-oauth",
+            Some("gpt-6.2-sol"),
+            &["gpt-6.2-sol", "gpt-6.1-terra"],
+        );
+        let chosen = resolve_model_for_provider_entry(
+            &codex,
+            Some("gpt-6.1-terra"),
+            None,
+            None,
+            Some("rcc-responses"),
+            Some("deepseek-v4.1-flash"),
+            Some("codex-oauth"),
+        );
+        assert_eq!(chosen.as_deref(), Some("gpt-6.1-terra"));
+    }
+
+    #[test]
+    fn switching_to_codex_without_override_never_leaks_rcc_default_or_role_model() {
+        let codex = make_entry(
+            "codex-oauth",
+            "codex-oauth",
+            Some("gpt-6.2-sol"),
+            &["gpt-6.2-sol", "gpt-6.1-terra"],
+        );
+        let chosen = resolve_model_for_provider_entry(
+            &codex,
+            None,
+            Some("deepseek-v4.1-flash"),
+            None,
+            Some("rcc-responses"),
+            Some("deepseek-v4.1-flash"),
+            Some("codex-oauth"),
+        );
+        assert_eq!(chosen.as_deref(), Some("gpt-6.2-sol"));
+    }
+
+    #[test]
+    fn primary_default_provider_keeps_global_default_model() {
+        let rcc = make_entry(
+            "rcc-responses",
+            "http",
+            Some("deepseek-v4.1-flash"),
+            &["deepseek-v4.1-flash", "gpt-5.5"],
+        );
+        let chosen = resolve_model_for_provider_entry(
+            &rcc,
+            None,
+            None,
+            None,
+            Some("rcc-responses"),
+            Some("deepseek-v4.1-flash"),
+            None,
+        );
+        assert_eq!(chosen.as_deref(), Some("deepseek-v4.1-flash"));
     }
 }

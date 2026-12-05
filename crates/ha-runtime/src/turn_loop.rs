@@ -337,6 +337,38 @@ impl KernelRuntime {
                 }
             }
 
+            // Honor task-level exponential error backoff before hitting providers again
+            // (prevents back-to-back retry storms when child escalations or patrol wakeups re-enqueue a failing task).
+            if let Some((err_count, wait_dur)) = self.remaining_task_error_backoff(task_id) {
+                let mut bm = BTreeMap::new();
+                bm.insert("attempt".into(), Value::from(err_count as u64));
+                bm.insert("delayMs".into(), Value::from(wait_dur.as_millis() as u64));
+                bm.insert(
+                    "error".into(),
+                    Value::String("consecutive_error_backoff".into()),
+                );
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(task_id), "task.retry", bm);
+                let aborted_during_backoff = tokio::select! {
+                    biased;
+                    _ = abort_rx.changed() => *abort_rx.borrow(),
+                    _ = tokio::time::sleep(wait_dur) => false,
+                };
+                if aborted_during_backoff {
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                        self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                    }
+                    {
+                        let mut st = self.write_state();
+                        st.active.remove(task_id);
+                        st.abort_txs.remove(task_id);
+                    }
+                    self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+                    return;
+                }
+            }
+
             let mut used_failover = false;
             let mut tried_providers: std::collections::HashSet<String> = std::collections::HashSet::new();
             let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
@@ -612,7 +644,7 @@ impl KernelRuntime {
                     let c_client = self.client.clone();
                     let compacted_text = run_with_retry(
                         2,
-                        400,
+                        2_000,
                         |_| {
                             let c = c_client.clone();
                             let r = compact_req.clone();
@@ -684,7 +716,7 @@ impl KernelRuntime {
                 let transient_retry_limit = if !used_failover { 3 } else { 10 };
                 let retry_fut = run_with_retry(
                     transient_retry_limit,
-                    500,
+                    2_000,
                     |_| {
                         let c = client.clone();
                         let r = req.clone();
@@ -761,6 +793,7 @@ impl KernelRuntime {
 
                 match res {
                     Ok((text, tool_calls, usage, model_duration_ms, first_token_ms)) => {
+                        self.clear_task_error_backoff(task_id);
                         let now_utc = chrono::Utc::now();
                         let u_in = usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0);
                         let u_out = usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0);
@@ -1507,6 +1540,16 @@ impl KernelRuntime {
                                     endpoint = fb_ep;
                                     resolved_provider_id = fb_pid;
                                     resolved_key_id = fb_key;
+                                    let failover_wait = std::time::Duration::from_secs(2);
+                                    tokio::select! {
+                                        biased;
+                                        _ = abort_rx.changed() => {
+                                            if *abort_rx.borrow() {
+                                                break;
+                                            }
+                                        }
+                                        _ = tokio::time::sleep(failover_wait) => {}
+                                    }
                                     continue;
                                 }
                             }
@@ -1652,6 +1695,7 @@ impl KernelRuntime {
         let _ = self
             .store
             .append(&self.store.journal_path(task_id), "task.error", m);
+        self.record_task_error_backoff(task_id);
 
         let is_memory_agent = ha_types::ConsoleAgentRole::from_agent_key(holder)
             == ha_types::ConsoleAgentRole::Memory

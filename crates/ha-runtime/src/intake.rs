@@ -651,7 +651,7 @@ impl KernelRuntime {
         let client = self.client.clone();
         let intake_res = ha_operators::retry_op::run_with_retry(
             3,
-            400,
+            2_000,
             |_| {
                 let c = client.clone();
                 let r = req.clone();

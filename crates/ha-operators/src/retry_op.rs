@@ -17,6 +17,24 @@ impl std::fmt::Display for RetryError {
 
 impl std::error::Error for RetryError {}
 
+pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
+
+/// Computes capped exponential backoff with +/-20% jitter.
+/// `attempt` is 1-based (`1, 2, 3, ...`).
+pub fn compute_backoff_delay_ms(
+    attempt: usize,
+    base_delay_ms: u64,
+    max_delay_ms: u64,
+    jitter_seed: u64,
+) -> u64 {
+    let shift = attempt.saturating_sub(1).min(6) as u32;
+    let raw_ms = base_delay_ms
+        .saturating_mul(1u64 << shift)
+        .min(max_delay_ms.max(1));
+    let jitter_pct = 80 + (jitter_seed % 41); // 80..=120 (+/-20%)
+    (raw_ms.saturating_mul(jitter_pct) / 100).max(1)
+}
+
 /// Retries transient/retryable errors up to `max_retries` (default 10) with capped exponential backoff.
 pub async fn run_with_retry<T, F, Fut, OnRetry>(
     max_retries: usize,
@@ -78,15 +96,17 @@ where
                     return Err(err);
                 }
                 attempt += 1;
-                let shift = (attempt - 1).min(5) as u32;
-                let raw_ms = (base_delay_ms.saturating_mul(1u64 << shift)).min(15_000);
                 // +/-20% jitter using subsec nanos to avoid synchronized thundering-herd retries
                 let nanos = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.subsec_nanos() as u64)
                     .unwrap_or(0);
-                let jitter_pct = 80 + (nanos % 41); // 80..=120
-                let delay_ms = (raw_ms.saturating_mul(jitter_pct) / 100).max(1);
+                let delay_ms = compute_backoff_delay_ms(
+                    attempt,
+                    base_delay_ms,
+                    DEFAULT_MAX_BACKOFF_MS,
+                    nanos,
+                );
                 on_retry(attempt, delay_ms, &err);
                 if let Some(ref mut rx) = abort_rx {
                     tokio::select! {
@@ -186,5 +206,20 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "task.aborted");
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn exponential_backoff_grows_and_caps_at_60s() {
+        // jitter_seed = 20 -> jitter_pct = 100% (exact base curve)
+        assert_eq!(compute_backoff_delay_ms(1, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 2_000);
+        assert_eq!(compute_backoff_delay_ms(2, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 4_000);
+        assert_eq!(compute_backoff_delay_ms(3, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 8_000);
+        assert_eq!(compute_backoff_delay_ms(4, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 16_000);
+        assert_eq!(compute_backoff_delay_ms(5, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 32_000);
+        assert_eq!(compute_backoff_delay_ms(6, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 60_000);
+        assert_eq!(compute_backoff_delay_ms(10, 2_000, DEFAULT_MAX_BACKOFF_MS, 20), 60_000);
+        // Jitter bounds (+/-20%)
+        assert_eq!(compute_backoff_delay_ms(1, 2_000, DEFAULT_MAX_BACKOFF_MS, 0), 1_600);
+        assert_eq!(compute_backoff_delay_ms(1, 2_000, DEFAULT_MAX_BACKOFF_MS, 40), 2_400);
     }
 }
