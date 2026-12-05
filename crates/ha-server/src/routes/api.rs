@@ -22,15 +22,40 @@ pub fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
 }
 
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
+    let cluster = st.runtime.cluster_status();
     let node = crate::daemon::read_node_identity(&st.runtime.config.data_root);
     Json(json!({
         "ok": true,
         "engine": "rust",
         "tasks": st.runtime.list_tasks(None).len(),
-        "nodeId": node.as_ref().map(|n| n.node_id.clone()),
-        "role": node.as_ref().map(|n| n.role.clone()),
-        "leaseEpoch": node.as_ref().map(|n| n.lease_epoch),
+        "nodeId": node.as_ref().map(|n| n.node_id.clone()).unwrap_or(cluster.local_node_id),
+        "role": cluster.role,
+        "leaseEpoch": cluster.lease_epoch,
+        "activeCeoNodeId": cluster.active_ceo_node_id,
     }))
+}
+
+pub async fn get_cluster_status(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.runtime.cluster_status()))
+}
+
+pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
+    let env = st.runtime.promote_local_to_active_ceo();
+    Json(json!({
+        "ok": true,
+        "cluster": st.runtime.cluster_status(),
+        "handover": env,
+    }))
+}
+
+pub async fn post_cluster_envelope(
+    State(st): State<AppState>,
+    Json(env): Json<ha_operators::cluster_op::ClusterEnvelope>,
+) -> Response {
+    match st.runtime.receive_cluster_envelope(env) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
 }
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {

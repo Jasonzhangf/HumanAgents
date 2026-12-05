@@ -1,4 +1,5 @@
 mod checkpoint_mgmt;
+mod cluster;
 mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
@@ -130,6 +131,7 @@ pub(crate) struct RuntimeState {
     pub(crate) sandbox_mode: SandboxMode,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
+    pub(crate) cluster: ha_operators::cluster_op::ClusterState,
 }
 
 struct ActiveTaskGuard {
@@ -177,6 +179,7 @@ impl KernelRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
         let (saved_sandbox, saved_overrides) = load_runtime_settings(&config.data_root);
+        let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -199,6 +202,7 @@ impl KernelRuntime {
                 sandbox_mode,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
+                cluster: initial_cluster,
             }),
             event_tx,
             started_at: Instant::now(),
@@ -210,6 +214,7 @@ impl KernelRuntime {
             runtime.restore_patrol_subscriptions();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
+            runtime.spawn_cluster_infra_loop();
         }
         runtime
     }

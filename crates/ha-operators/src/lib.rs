@@ -1,4 +1,5 @@
 pub mod checkpoint_op;
+pub mod cluster_op;
 pub mod codec_anthropic;
 pub mod codec_responses;
 pub mod context_op;

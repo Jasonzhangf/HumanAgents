@@ -2917,6 +2917,117 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
 }
 
 #[tokio::test]
+async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
+    let dir_a = std::env::temp_dir().join(format!("ha-gate-cluster-a-{}", std::process::id()));
+    let dir_b = std::env::temp_dir().join(format!("ha-gate-cluster-b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::create_dir_all(&dir_a);
+    let _ = std::fs::create_dir_all(&dir_b);
+    let ws_b = dir_b.join("ws-b");
+    let _ = std::fs::create_dir_all(&ws_b);
+
+    // Seed node.json identities: mac-studio = active_ceo (epoch 1), macbookair = local_president (epoch 1)
+    std::fs::write(
+        dir_a.join("node.json"),
+        serde_json::json!({
+            "nodeId": "mac-studio",
+            "accountId": "jason",
+            "role": "active_ceo",
+            "leaseEpoch": 1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_b.join("node.json"),
+        serde_json::json!({
+            "nodeId": "macbookair",
+            "accountId": "jason",
+            "role": "local_president",
+            "leaseEpoch": 1
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let rt_studio = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_a.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let rt_air = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_b.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+
+    // 1) Local President (macbookair) registers a project and pushes InfraSyncSnapshot to Active CEO (mac-studio)
+    let _ = rt_air.create_workspace("AirWS", ws_b.to_str().unwrap());
+    let snap_env = rt_air.build_local_infra_envelope(
+        ha_operators::cluster_op::ClusterEnvelopeKind::InfraSyncSnapshot,
+        Some("mac-studio".into()),
+    );
+    let sync_res = rt_studio.receive_cluster_envelope(snap_env).unwrap();
+    assert_eq!(sync_res["accepted"].as_bool(), Some(true));
+    let studio_st = rt_studio.cluster_status();
+    let air_peer = studio_st.peers.get("macbookair").expect("macbookair peer must be synced");
+    assert_eq!(air_peer.role, ha_operators::cluster_op::ClusterNodeRole::LocalPresident);
+    assert!(
+        !air_peer.projects.is_empty(),
+        "Active CEO must receive macbookair project registry via Infrastructure sync (zero LLM turns)"
+    );
+
+    // 2) Manual handover: macbookair promotes to Active CEO (epoch 2) -> mac-studio MUST demote to LocalPresident
+    let handover_env = rt_air.promote_local_to_active_ceo();
+    assert_eq!(handover_env.lease_epoch, 2);
+    let demote_res = rt_studio.receive_cluster_envelope(handover_env).unwrap();
+    assert_eq!(demote_res["demotedToPresident"].as_bool(), Some(true));
+    let studio_after = rt_studio.cluster_status();
+    assert_eq!(
+        studio_after.role,
+        ha_operators::cluster_op::ClusterNodeRole::LocalPresident
+    );
+    assert_eq!(studio_after.lease_epoch, 2);
+    assert_eq!(studio_after.active_ceo_node_id.as_deref(), Some("macbookair"));
+
+    // 3) Stale epoch 1 heartbeat from partitioned old CEO MUST be rejected (`stale_epoch`)
+    let stale_hb = ha_operators::cluster_op::ClusterEnvelope {
+        protocol: ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION.into(),
+        message_id: "stale-1".into(),
+        idempotency_key: "stale:1".into(),
+        kind: ha_operators::cluster_op::ClusterEnvelopeKind::CeoHeartbeat,
+        from_node_id: "old-ceo".into(),
+        to_node_id: None,
+        account_id: Some("jason".into()),
+        lease_epoch: 1,
+        sync_version: 1,
+        sent_at_ms: 999,
+        role: Some(ha_operators::cluster_op::ClusterNodeRole::ActiveCeo),
+        os: Some("macos".into()),
+        arch: Some("aarch64".into()),
+        live_tasks: 0,
+        waiting_tasks: 0,
+        open_tickets: 0,
+        projects: vec![],
+    };
+    let stale_err = rt_studio.receive_cluster_envelope(stale_hb).unwrap_err();
+    assert!(
+        stale_err.to_string().contains("stale_epoch"),
+        "stale epoch heartbeat must be rejected, got: {stale_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[tokio::test]
 async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     let dir = std::env::temp_dir().join(format!(
         "ha-explicit-idle-ask-agent-{}",

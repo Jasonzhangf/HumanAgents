@@ -310,6 +310,13 @@ impl KernelRuntime {
         let sender_dev = rec.sender_device_id.clone();
         let body = &rec.envelope.body;
         match rec.envelope.topic.as_str() {
+            ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION => {
+                if let Ok(env) =
+                    serde_json::from_value::<ha_operators::cluster_op::ClusterEnvelope>(body.clone())
+                {
+                    let _ = self.receive_cluster_envelope(env);
+                }
+            }
             "ticket.create" => {
                 let project_id = body
                     .get("projectId")

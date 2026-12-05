@@ -17,6 +17,9 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
     let state = AppState { runtime, ui_root };
     Router::new()
         .route("/api/health", get(routes::api::health))
+        .route("/api/cluster/status", get(routes::api::get_cluster_status))
+        .route("/api/cluster/promote", post(routes::api::post_cluster_promote))
+        .route("/api/cluster/envelope", post(routes::api::post_cluster_envelope))
         .route("/api/liveness", get(routes::api::liveness))
         .route("/api/auth/session", get(routes::api::auth_session))
         .route("/api/runtime/status", get(routes::api::runtime_status))
