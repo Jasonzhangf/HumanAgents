@@ -1015,6 +1015,14 @@ impl KernelRuntime {
             .into_iter()
             .filter(|t| !t.snapshot.archived)
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            // Provider/runtime errors without an explicit approval or question are errors,
+            // NEVER human approvals (they trigger failover or escalate as errors to parent/issuer).
+            .filter(|t| {
+                !(t.snapshot.error.is_some()
+                    && t.snapshot.pending_approval.is_none()
+                    && t.snapshot.waiting_question.is_none()
+                    && t.snapshot.pending_ask.is_none())
+            })
             // Only surface approvals that genuinely require human approval (`requires_human != false`).
             // Internal Implicit -> Explicit/CEO triage requests stay with Explicit/CEO and do NOT
             // disturb the human Approval Inbox.

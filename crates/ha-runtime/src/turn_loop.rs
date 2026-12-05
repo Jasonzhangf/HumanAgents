@@ -599,8 +599,12 @@ impl KernelRuntime {
                     cache_key: cache_key.clone(),
                 };
                 let client = self.client.clone();
+                // Non-retryable errors (e.g. 400/401/403) halt immediately in `run_with_retry` and trigger
+                // instant backup-provider failover. For transient errors (429/502/503/504), retry primary
+                // up to 3 times before failing over to backup; once on backup (or no backup), retry up to 10 times.
+                let transient_retry_limit = if !used_failover { 3 } else { 10 };
                 let retry_fut = run_with_retry(
-                    10,
+                    transient_retry_limit,
                     500,
                     |_| {
                         let c = client.clone();
