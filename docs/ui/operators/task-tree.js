@@ -86,3 +86,83 @@ export function computeProjectStats(tasks, serverStats = {}) {
     activeAgents: activeAgents > 0 ? activeAgents : (serverStats.activeAgents || 0),
   };
 }
+
+export function formatTimelineTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  if (sameDay) {
+    return `今日 ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function sortNewestFirst(list, getTs = (x) => x?.updatedAt || x?.createdAt || x?.ts, getSeq = (x) => x?.seq || 0) {
+  return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+    const ta = Date.parse(getTs(a) || '') || 0;
+    const tb = Date.parse(getTs(b) || '') || 0;
+    if (tb !== ta) return tb - ta;
+    return (Number(getSeq(b)) || 0) - (Number(getSeq(a)) || 0);
+  });
+}
+
+export function resolveMachineName(stateObj) {
+  const cs = stateObj?.clusterStatus || {};
+  const zt = stateObj?.ztermAuth || {};
+  const raw = cs.nodeName || cs.selfNodeName || zt?.user?.username || cs.selfNodeId || 'local';
+  return String(raw).trim().replace(/\s+/g, '-') || 'local';
+}
+
+export function formatAgentAddress({ machine, projectName, agentName }) {
+  const m = String(machine || 'local').trim() || 'local';
+  const p = String(projectName || '全局').trim() || '全局';
+  const a = String(agentName || 'Agent').trim() || 'Agent';
+  return `${m}.${p}.${a}`;
+}
+
+export function resolveAgentAddress(agentKey, stateObj) {
+  const machine = resolveMachineName(stateObj);
+  const key = String(agentKey || '').trim();
+  const globals = Array.isArray(stateObj?.globalProjects) ? stateObj.globalProjects : [];
+  const workspaces = Array.isArray(stateObj?.workspaces) ? stateObj.workspaces : [];
+  for (const p of globals) {
+    const a = (p.agents || []).find((x) => x.key === key);
+    if (a) return formatAgentAddress({ machine, projectName: p.name || p.id, agentName: a.name || formatOwnerLabel(key) });
+  }
+  for (const w of workspaces) {
+    for (const p of (w.projects || [])) {
+      const a = (p.agents || []).find((x) => x.key === key);
+      if (a) return formatAgentAddress({ machine, projectName: p.name || w.name || p.id, agentName: a.name || formatOwnerLabel(key) });
+    }
+  }
+  const fallbackName = formatOwnerLabel(key);
+  return formatAgentAddress({ machine, projectName: '全局', agentName: fallbackName });
+}
+
+export function formatInboxBodyMarkdown(raw) {
+  let text = String(raw || '').trim();
+  if (!text) return '';
+  // Split compact inline bullet lists (`： - `, `。 - `, or ` - task-...`) onto separate Markdown lines
+  text = text
+    .replace(/(?<=[:：;；。.)）])\s*-\s+(?=[^\s-])/g, '\n- ')
+    .replace(/\s+-\s+(?=task-[a-z0-9]|\[)/gi, '\n- ');
+  // Pretty-print trailing JSON payload if present
+  const jsonIdx = text.lastIndexOf('{');
+  if (jsonIdx >= 0 && text.endsWith('}')) {
+    const candidate = text.slice(jsonIdx);
+    try {
+      const parsed = JSON.parse(candidate);
+      const prefix = text.slice(0, jsonIdx).trim();
+      const pretty = JSON.stringify(parsed, null, 2);
+      return prefix ? `${prefix}\n\n\`\`\`json\n${pretty}\n\`\`\`` : `\`\`\`json\n${pretty}\n\`\`\``;
+    } catch {
+      // Not standalone JSON; keep original text
+    }
+  }
+  return text;
+}

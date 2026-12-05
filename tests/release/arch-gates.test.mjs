@@ -147,6 +147,31 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   assert.equal(hierarchy.roots.length, 1);
   assert.equal(hierarchy.childrenByParent.get('t-root')?.length, 1);
 
+  const sorted = taskTree.sortNewestFirst([
+    { id: 'old', updatedAt: '2026-12-01T10:00:00Z' },
+    { id: 'new', updatedAt: '2026-12-05T09:00:00Z' },
+    { id: 'mid', updatedAt: '2026-12-03T12:00:00Z' },
+  ]);
+  assert.deepEqual(sorted.map((x) => x.id), ['new', 'mid', 'old']);
+  assert.ok(taskTree.formatTimelineTime('2026-12-01T08:30:00Z').length > 0);
+  assert.equal(
+    taskTree.formatAgentAddress({ machine: 'Jason', projectName: 'humanagent', agentName: 'CEO' }),
+    'Jason.humanagent.CEO',
+  );
+  assert.equal(
+    taskTree.resolveAgentAddress('proj-1:explicit', {
+      clusterStatus: { nodeName: 'mac-studio' },
+      workspaces: [{ name: 'ws', projects: [{ id: 'proj-1', name: 'humanagent', agents: [{ key: 'proj-1:explicit', name: '显式 Agent' }] }] }],
+    }),
+    'mac-studio.humanagent.显式 Agent',
+  );
+  const formattedInbox = taskTree.formatInboxBodyMarkdown('检查结果: {"ok":true,"anomalyIds":[]}');
+  assert.ok(formattedInbox.includes('```json'));
+  assert.ok(formattedInbox.includes('"ok": true'));
+  const formattedBullets = taskTree.formatInboxBodyMarkdown('摘要： - task-a1b2c3 (Succeeded): ok。 - task-d4e5f6 (Succeeded): done');
+  assert.ok(formattedBullets.includes('\n- task-a1b2c3'));
+  assert.ok(formattedBullets.includes('\n- task-d4e5f6'));
+
   const ckptView = await import(new URL('../../docs/ui/operators/checkpoint-view.js', import.meta.url).href);
   assert.ok(ckptView.renderMarkdown('**hi**').includes('<strong>hi</strong>'));
   assert.ok(ckptView.renderExpandableMd('a'.repeat(250), 100).includes('<details'));

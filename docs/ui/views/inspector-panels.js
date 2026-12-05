@@ -1,6 +1,16 @@
 import { apiClient } from '../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
-import { esc, formatOwnerLabel } from '../operators/task-tree.js';
+import {
+  esc,
+  formatOwnerLabel,
+  formatTimelineTime,
+  sortNewestFirst,
+  resolveMachineName,
+  formatAgentAddress,
+  resolveAgentAddress,
+  formatInboxBodyMarkdown,
+} from '../operators/task-tree.js';
+import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { isShellWrapperTool, resolveToolDisplay } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
@@ -352,24 +362,29 @@ export async function openPanel(kind, taskId, els) {
   if (kind === 'tickets') {
     targetTitleEl.textContent = `Ticket 调用链 · ${agent.name}`;
     const projId = state.projId;
-    const ticketTasks = (state.allTasks || [])
-      .filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key))
-      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const ticketTasks = sortNewestFirst(
+      (state.allTasks || [])
+        .filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key)),
+    );
     const ticketFlowHtml = ticketTasks.map((tk) => {
       const fromLabel = formatOwnerLabel(tk.creatorId || 'user');
       const toLabel = formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
       const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
       const statusCls = ['running', 'queued'].includes(tk.status) ? 'live' : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+      const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
       return `
-        <div class="flow-ticket-card ${statusCls}">
+        <div class="flow-ticket-card timeline-item ${statusCls}">
           <div class="flow-ticket-head">
             <strong title="${esc(tk.title)}">${esc(tk.title)}</strong>
-            ${formatTaskTrackingBadge(tk)}
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+              ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+              ${formatTaskTrackingBadge(tk)}
+            </span>
           </div>
           <div class="flow-ticket-chain">
             <span class="flow-mini-box origin">${esc(fromLabel)}</span>
             <span class="flow-inline-arrow">──▶</span>
-            <span class="flow-mini-box current">${esc(toLabel)} · <code>${esc(tk.taskId)}</code></span>
+            <span class="flow-mini-box current">${esc(toLabel)}</span>
             ${kids.length > 0 ? `<span class="flow-inline-arrow">──▶</span><span class="flow-mini-box">子任务 ${kids.length}</span>` : ''}
           </div>
           <div class="flow-box-actions">
@@ -379,10 +394,11 @@ export async function openPanel(kind, taskId, els) {
         </div>
       `;
     }).join('');
+    const ticketAddr = resolveAgentAddress(agent.key, state);
     const nextTicketsHtml = [
-      `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agent.key)}</span></div>`,
+      `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(ticketAddr)}</span></div>`,
       `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
-      ticketFlowHtml || '<div class="muted" style="font-size:12px;">当前作用域暂无跨项目 Ticket 调用链</div>',
+      ticketFlowHtml ? `<div class="timeline-list">${ticketFlowHtml}</div>` : '<div class="muted" style="font-size:12px;">当前作用域暂无跨项目 Ticket 调用链</div>',
     ].join('');
     if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
       targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
@@ -440,28 +456,58 @@ export async function openPanel(kind, taskId, els) {
   }
 
   const agentState = await apiClient.getAgentState(agent.key);
-  const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
+  const currentAddr = resolveAgentAddress(agent.key, state);
+  const sessionHeader = `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(currentAddr)}</span></div>`;
   if (kind === 'board') {
     renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
   } else if (kind === 'inbox') {
     targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
+    const machine = resolveMachineName(state);
     const allAgents = [
-      ...state.globalProjects.flatMap((p) => p.agents.map((a) => ({ label: `全局 / ${p.name} / ${a.name}`, key: a.key }))),
-      ...state.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents.map((a) => ({ label: `${w.name} / ${p.name} / ${a.name}`, key: a.key })))),
+      ...state.globalProjects.flatMap((p) => p.agents.map((a) => ({
+        label: formatAgentAddress({ machine, projectName: p.name || p.id, agentName: a.name }),
+        key: a.key,
+      }))),
+      ...state.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents.map((a) => ({
+        label: formatAgentAddress({ machine, projectName: p.name || w.name || p.id, agentName: a.name }),
+        key: a.key,
+      })))),
     ].filter((a) => a.key !== agent.key);
-    const items = agentState.inbox || [];
+    const items = sortNewestFirst(
+      (agentState.inbox || []).filter((m) => m.kind !== 'memory.pending_approval'),
+      (m) => m.ts || m.data?.createdAt || m.data?.ts,
+      (m) => m.seq || 0,
+    );
+    const inboxListHtml = items.length === 0
+      ? '<div class="msg system">收件箱为空</div>'
+      : `<div class="timeline-list">${items.map((m) => {
+          const subject = m.data?.subject || (m.kind === 'patrol.tick' ? '周期巡检回执' : '消息');
+          const rawBody = m.data?.body || m.data?.prompt || '';
+          const timeLabel = formatTimelineTime(m.ts || m.data?.createdAt || m.data?.ts);
+          const fromKey = m.data?.from || m.data?.fromAgentKey || '';
+          const fromAddr = fromKey ? resolveAgentAddress(fromKey, state) : '';
+          return `<div class="sub-card timeline-item inbox-msg-card">
+            <div class="inbox-msg-head">
+              <strong>${esc(subject)}</strong>
+              <span class="inbox-msg-meta">
+                ${fromAddr ? `<span class="board-role-pill">${esc(fromAddr)}</span>` : ''}
+                ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+              </span>
+            </div>
+            <div class="md-body inbox-msg-body">${renderMarkdown(formatInboxBodyMarkdown(rawBody))}</div>
+          </div>`;
+        }).join('')}</div>`;
     targetContentEl.innerHTML = [
       sessionHeader,
       `<form class="sub-card" id="panel-comm-form">
-        <strong>向其他 Agent 投递消息</strong>
+        <strong>向其他 Agent 投递消息（寻址格式：machine.项目.名字）</strong>
         <select id="comm-target" style="background:var(--surface);color:var(--text);border:none;border-radius:6px;padding:6px;">${allAgents.map((a) => `<option value="${esc(a.key)}">${esc(a.label)}</option>`).join('')}</select>
         <input id="comm-body" type="text" placeholder="输入消息内容..." style="background:var(--surface);color:var(--text);border:none;border-radius:6px;padding:6px;" required />
         <button type="submit" class="send-btn">投递</button>
         <div id="comm-feedback" class="task-meta"></div>
       </form>`,
-      ...(items.filter((m) => m.kind !== 'memory.pending_approval').length === 0
-        ? ['<div class="msg system">收件箱为空</div>']
-        : items.filter((m) => m.kind !== 'memory.pending_approval').map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || (m.kind === 'patrol.tick' ? '周期巡检回执' : '消息'))}</strong><span>${esc(m.data?.body || m.data?.prompt || '')}</span></div>`)),
+      `<div class="debug-section-title" style="margin-top:8px;">消息时间线（最新在上 → 历史在下 · ${items.length}）</div>`,
+      inboxListHtml,
     ].join('');
     document.getElementById('panel-comm-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();

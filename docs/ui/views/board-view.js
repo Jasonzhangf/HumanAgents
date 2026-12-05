@@ -1,6 +1,13 @@
 import { apiClient } from '../api/client.js';
 import { state, resolveProjectAgentKey } from '../state/store.js';
-import { esc, formatOwnerLabel, buildTaskHierarchy, isLiveTaskStatus } from '../operators/task-tree.js';
+import {
+  esc,
+  formatOwnerLabel,
+  buildTaskHierarchy,
+  isLiveTaskStatus,
+  formatTimelineTime,
+  sortNewestFirst,
+} from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
 
@@ -43,18 +50,25 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const kids = childrenByParent.get(t.taskId) || [];
     return kids.some((c) => isLiveSt(c.status) || hasLiveDescendant(c, seen));
   };
-  const inProgressTasks = rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveDescendant(t));
-  const pendingTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status));
-  const completedTasks = rootTasks.filter((t) => !inProgressTasks.includes(t) && !pendingTasks.includes(t));
+  const inProgressTasks = sortNewestFirst(
+    rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveDescendant(t)),
+  );
+  const pendingTasks = sortNewestFirst(
+    rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status)),
+  );
+  const completedTasks = sortNewestFirst(
+    rootTasks.filter((t) => !inProgressTasks.includes(t) && !pendingTasks.includes(t)),
+  );
 
   const renderBoardTreeNode = (t, depth = 0, visited = new Set()) => {
     if (visited.has(t.taskId)) return '';
     const nextVisited = new Set(visited);
     nextVisited.add(t.taskId);
-    const children = childrenByParent.get(t.taskId) || [];
+    const children = sortNewestFirst(childrenByParent.get(t.taskId) || []);
     const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
     const targetImplicitKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || agent.key;
     const isLiveNode = isLiveTaskStatus(t);
+    const timeLabel = formatTimelineTime(t.updatedAt || t.createdAt);
     const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('');
 
     if (depth > 0) {
@@ -67,6 +81,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
           ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
         </span>
         <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
@@ -86,7 +101,10 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <span class="board-role-pill">${esc(ownerRole)}</span>
         ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
       </span>
-      ${formatTaskTrackingBadge(t)}
+      <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+        ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+        ${formatTaskTrackingBadge(t)}
+      </span>
     `;
     const rootBody = `
       ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
@@ -102,9 +120,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   };
 
   const historyBoardHtml = `
-    <div class="debug-section-title" style="margin-top:12px;">二、历史记录（按父子任务树分层 · ${completedTasks.length}）</div>
+    <div class="debug-section-title" style="margin-top:12px;">二、历史时间线（最新在上 → 历史在下 · ${completedTasks.length}）</div>
     ${completedTasks.length > 0
-      ? `<ul class="win-tree">${completedTasks.slice(0, 20).map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>`
+      ? `<ul class="win-tree timeline-list">${completedTasks.slice(0, 20).map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>`
       : '<div class="muted">暂无未归档历史记录</div>'}
     <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
     <form class="waiting-form archive-search-form" data-archive-search-form="board">
