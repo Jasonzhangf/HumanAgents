@@ -378,44 +378,32 @@ impl KernelRuntime {
                 }
                 ExplicitIntakeDecision::RouteProject {
                     project_id,
-                    directive,
                     ..
                 } => {
                     return self.route_to_project_explicit(
                         eff_agent,
                         &project_id,
-                        &directive,
+                        text,
                         images,
                         chosen_provider,
                     );
                 }
                 ExplicitIntakeDecision::RouteTask {
                     task_id: target_tid,
-                    directive,
                     ..
                 } => {
                     // Concurrent Multi-Request & Strict Hierarchy Law:
                     // Normal user chat (without explicit UI `Steer` button) MUST ALWAYS land on
-                    // the Explicit/CEO agent as its own concurrent task so multiple user requests
-                    // are all accepted & dispatched without bypassing Explicit or hijacking an
-                    // unrelated running `:implicit` task.
+                    // the Explicit/CEO agent as its own concurrent task with the user's verbatim
+                    // input (never rewriting user input and never hijacking an `:implicit` task).
                     let eff_target = eff_agent.to_string();
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
-                    let enriched_directive = if let Some(existing) = self.get_task(&target_tid) {
-                        format!(
-                            "{directive}\n\n[参考在途任务：{target_tid}（{}，当前责任人：{}）。若本请求是独立新目标，请直接为本项目隐式 Agent 新建并发任务派发，不要打断无关在途任务；仅当用户明确要求修正该在途任务时再调整它。]",
-                            existing.snapshot.title,
-                            existing.snapshot.current_owner.as_deref().unwrap_or("unknown"),
-                        )
-                    } else {
-                        directive
-                    };
                     let title: String = text.chars().take(60).collect();
                     let created = self.create_task(
                         TaskCreateInput {
                             title,
-                            directive: enriched_directive,
+                            directive: text.to_string(),
                             project_id: proj_id,
                             creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),
@@ -472,21 +460,18 @@ impl KernelRuntime {
                 }
                 ExplicitIntakeDecision::Dispatch {
                     title,
-                    directive,
+                    directive: _,
                     target_agent_key: _,
                 } => {
                     // Strict Human -> Explicit/CEO -> Implicit Hierarchy:
-                    // User chat sent to CEO or a project's Explicit Agent ALWAYS lands on that
-                    // Explicit/CEO agent first so it can inspect state, answer questions directly,
-                    // route to a project Explicit via ticket.create, or explicitly delegate to
-                    // `:implicit` via task.create. Never bypass Explicit/CEO straight into `:implicit`.
+                    // Preserve user input verbatim without LLM rewriting.
                     let eff_target = eff_agent.to_string();
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
                     let created = self.create_task(
                         TaskCreateInput {
                             title,
-                            directive,
+                            directive: text.to_string(),
                             project_id: proj_id,
                             creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),

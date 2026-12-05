@@ -4834,6 +4834,34 @@ mod tests {
             .unwrap();
         let pid = parent.snapshot.task_id.clone();
 
+        // 1) Parent Implicit task dispatches a Planner first (satisfying Planner -> Worker contract),
+        //    then an explicit Reviewer (`subagentRole="reviewer"`) and a write-scoped Worker.
+        let plan_res = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent.snapshot,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-plan-first".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "制定核心算子修复计划",
+                        "directive": "产出执行合同",
+                        "subagentRole": "planner",
+                        "writeScope": [],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(plan_res.ok, "planner dispatch must succeed: {}", plan_res.output);
+        let plan_tid = serde_json::from_str::<Value>(&plan_res.output).unwrap()["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let _ = rt.close_task_by_actor(&plan_tid, "gp-mvp:implicit", Some("计划合同已完成"));
+
         let rev_res = rt
             .handle_kernel_tool(
                 &pid,
@@ -4845,7 +4873,7 @@ mod tests {
                     arguments: mk_args(json!({
                         "title": "P1a 只读复核：验证算子边界",
                         "directive": "独立复核代码改动",
-                        "subagentRole": "worker",
+                        "subagentRole": "reviewer",
                         "writeScope": [],
                     })),
                 },
@@ -4859,7 +4887,7 @@ mod tests {
         assert_eq!(
             rt.get_task(&rev_tid).unwrap().snapshot.subagent_role,
             Some(ha_types::SubagentRole::Reviewer),
-            "read-only review task must be framework-forced to Reviewer"
+            "explicit reviewer subagentRole must be preserved"
         );
 
         // 2) Dispatch a write-scoped worker -> `turn.end(succeeded)` MUST be rejected until Reviewer completes!
@@ -4904,7 +4932,9 @@ mod tests {
         assert!(!blocked_end.ok, "turn.end without completed reviewer must be rejected");
         assert!(blocked_end.output.contains("reviewer"));
 
-        // 3) Complete the reviewer -> `turn.end(succeeded)` now succeeds!
+        // 3) Complete the reviewer (mints runtime ReviewReceipt) -> `turn.end(succeeded)` now succeeds!
+        let rev_snap = rt.get_task(&rev_tid).unwrap().snapshot;
+        let _ = rt.mint_review_receipt_for_parent(&rev_snap, "gp-mvp:implicit", "succeeded", "独立复核通过");
         let _ = rt.close_task_by_actor(&rev_tid, "gp-mvp:implicit", Some("独立复核通过"));
         let allowed_end = rt
             .handle_kernel_tool(

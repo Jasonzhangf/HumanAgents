@@ -6,83 +6,13 @@ use ha_types::{
     TaskStage, ToolCall, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde_json::json;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Inspect the target project's `AGENTS.md` at Big Ticket dispatch time and automatically
 /// append any project-mandated delivery gates (Git merge/push, E2E verification, and
 /// code/architecture review) that are not yet stated in the directive.
-pub(crate) fn augment_directive_with_project_rules(
-    directive: &str,
-    workspace_cwd: Option<&str>,
-) -> String {
-    let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) else {
-        return directive.to_string();
-    };
-    let agents_path = Path::new(cwd).join("AGENTS.md");
-    let Ok(raw) = std::fs::read_to_string(&agents_path) else {
-        return directive.to_string();
-    };
-    let rules_text: String = raw.chars().take(32_768).collect();
-    let lower_rules = rules_text.to_ascii_lowercase();
-    let lower_dir = directive.to_ascii_lowercase();
-
-    let mut reqs: Vec<&'static str> = Vec::new();
-
-    // 1. Git delivery (merge to main / push origin/main / local rebuild & restart)
-    let needs_git_delivery = lower_rules.contains("origin/main")
-        || lower_rules.contains("git push")
-        || rules_text.contains("merge 到 main")
-        || lower_rules.contains("merge to main")
-        || rules_text.contains("标准交付");
-    let dir_mentions_git = lower_dir.contains("origin/main")
-        || lower_dir.contains("git push")
-        || lower_dir.contains("merge");
-    if needs_git_delivery && !dir_mentions_git {
-        reqs.push(
-            "- Git 交付（项目 AGENTS.md 要求）：完成提交、合入 main、push origin/main，并按项目规则重建产物/重启本地实例与清理 worktree。",
-        );
-    }
-
-    // 2. End-to-End (E2E) / real-entry black-box & frontend verification
-    let needs_e2e = lower_rules.contains("e2e")
-        || rules_text.contains("端到端")
-        || rules_text.contains("黑盒回归")
-        || rules_text.contains("真实前端")
-        || rules_text.contains("真实入口");
-    let dir_mentions_e2e = lower_dir.contains("e2e")
-        || directive.contains("端到端")
-        || directive.contains("黑盒")
-        || directive.contains("真实前端");
-    if needs_e2e && !dir_mentions_e2e {
-        reqs.push(
-            "- 端到端（E2E）验证（项目 AGENTS.md 要求）：必须经真实入口/前端完成端到端黑盒回归验证并附可复现证据，不能仅凭单测或编译替代。",
-        );
-    }
-
-    // 3. Task Review / Code Review & Architecture Review
-    let needs_review = lower_rules.contains("独立 review")
-        || lower_rules.contains("review 合同")
-        || lower_rules.contains("code review")
-        || lower_rules.contains("architecture review")
-        || rules_text.contains("独立审查")
-        || (rules_text.contains("架构") && lower_rules.contains("review"));
-    let dir_mentions_review = lower_dir.contains("review") || directive.contains("审查");
-    if needs_review && !dir_mentions_review {
-        reqs.push(
-            "- 任务与架构 Review（项目 AGENTS.md 要求）：提交/交付前必须完成独立代码与架构 Review 并附审查结论；显式 Agent 验收关闭前须核验上述全部交付与审查证据。",
-        );
-    }
-
-    if reqs.is_empty() {
-        return directive.to_string();
-    }
-    format!(
-        "{}\n\n[项目规则默认验收要求（来自 AGENTS.md，派发自动补全）]\n{}",
-        directive.trim_end(),
-        reqs.join("\n")
-    )
-}
+// Project rules are loaded once into the frozen static system prompt (AGENTS.md + Skills);
+// never patch-rewrite or mutate user/agent directives at dispatch time.
 
 impl KernelRuntime {
     pub async fn handle_kernel_tool(
@@ -494,36 +424,8 @@ impl KernelRuntime {
                     // dispatching additional independent tasks to `:implicit` while earlier
                     // tasks are still running (duplicate titles remain guarded below).
                 }
-                let mut parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
+                let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
                     .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
-                // Framework-Forced Role Classification: never rely on prompt compliance alone.
-                // When Implicit Orchestrator spawns a read-only planning or review/audit child,
-                // force `Planner` or `Reviewer` so it deterministically routes to configured role providers.
-                if caller_role == ha_types::ConsoleAgentRole::Implicit && write_scope.is_empty() {
-                    let probe_text = format!("{} {}", title, directive).to_lowercase();
-                    let is_plan_intent = probe_text.contains("修复计划")
-                        || probe_text.contains("方案规划")
-                        || probe_text.contains("实施计划")
-                        || probe_text.contains("调查报告")
-                        || probe_text.contains("planner");
-                    let is_review_intent = probe_text.contains("独立复核")
-                        || probe_text.contains("只读复核")
-                        || probe_text.contains("独立审查")
-                        || probe_text.contains("independent review")
-                        || probe_text.contains("code review")
-                        || probe_text.contains("reviewer")
-                        || probe_text.contains("只读审计")
-                        || probe_text.contains("只读清点");
-                    if parsed_subagent_role != Some(ha_types::SubagentRole::Planner)
-                        && parsed_subagent_role != Some(ha_types::SubagentRole::Reviewer)
-                    {
-                        if is_review_intent {
-                            parsed_subagent_role = Some(ha_types::SubagentRole::Reviewer);
-                        } else if is_plan_intent {
-                            parsed_subagent_role = Some(ha_types::SubagentRole::Planner);
-                        }
-                    }
-                }
                 // Single-Dispatch Forward-Completion Guard: never dispatch a duplicate live copy
                 // of the same logical task (same normalized title in the same project scope).
                 let norm_title = title.trim().to_lowercase();
@@ -563,14 +465,7 @@ impl KernelRuntime {
                 let assignee_str = to_agent
                     .as_deref()
                     .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-                let mut effective_directive = if matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                ) {
-                    augment_directive_with_project_rules(&directive, target_cwd.as_deref())
-                } else {
-                    directive
-                };
+                let mut effective_directive = directive;
                 let parsed_task_kind = call
                     .arguments
                     .get("taskKind")
@@ -1094,23 +989,6 @@ impl KernelRuntime {
                     .get("content")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let title_trim = title.trim();
-                let is_routine_startup_or_log = title_trim.starts_with("[启动诊断")
-                    || title_trim.starts_with("[启动自检")
-                    || title_trim.starts_with("启动诊断")
-                    || title_trim.starts_with("每日全项目复盘总结")
-                    || content.starts_with("每日 00:00 跨项目收敛总结");
-                let mentions_danger = content.contains("高危")
-                    || content.contains("危险")
-                    || content.contains("数据丢失")
-                    || content.contains("安全事故")
-                    || content.contains("破坏性");
-                if is_routine_startup_or_log && !mentions_danger {
-                    return Some(err(
-                        "拒绝低价值流水账提案：常规启动诊断与每日任务事件清单不得进入记忆审批（除非发生高危安全或数据损毁事故）。请只提炼项目级抽象、可复用方法或高价值架构规则。"
-                            .to_string(),
-                    ));
-                }
                 let conflict = call.arguments.get("conflict").and_then(|v| v.as_str());
                 let full_content = if let Some(c) = conflict {
                     format!("{content}\n[冲突说明] {c}")
@@ -1146,9 +1024,7 @@ impl KernelRuntime {
                     .arguments
                     .get("assigneeAgentKey")
                     .and_then(|v| v.as_str());
-                let target_proj_cwd = self.find_project_cwd(target_proj);
-                let effective_desc =
-                    augment_directive_with_project_rules(desc, target_proj_cwd.as_deref());
+                let effective_desc = desc.to_string();
                 if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj) {
                     let payload = json!({
                         "projectId": target_proj,
@@ -1594,12 +1470,6 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                if is_routine_engineering_ask(q, &options) {
-                    return Some(err(
-                        "自主裁决门禁拒绝打扰用户：当前提问属于常规标准工程流程选择（补测试 / 独立 review / 派发 implicit / push 或 PR 一次闭环 / 是否另开一票）。用户已长期明确授权「默认采用最标准正规方案」：该补测试就补测试、该独立 review 就派独立 reviewer、该派给 :implicit 就直接派发、该 push/PR 就按项目 AGENTS.md 一次闭环。严禁就此调用 ask.user 等待人类拍板；请直接由你（或跨项目时由 CEO）自主裁决并立即下发执行。"
-                            .to_string(),
-                    ));
-                }
                 match self.escalate_task_blocked_with_options(
                     task_id,
                     ha_types::ApprovalKind::Feedback,
@@ -1915,87 +1785,5 @@ impl KernelRuntime {
             }
             _ => None,
         }
-    }
-}
-
-/// Detects routine engineering workflow questions (adding tests, dispatching independent review,
-/// dispatching to implicit, pushing/creating PR, or splitting tickets) that MUST be adjudicated
-/// autonomously by CEO/Explicit rather than blocking on `ask.user`.
-/// Always returns `false` (allowing `ask.user`) if any genuinely sensitive/destructive/production
-/// keyword is present.
-fn is_routine_engineering_ask(question: &str, options: &[String]) -> bool {
-    let mut combined = question.to_ascii_lowercase();
-    for opt in options {
-        combined.push(' ');
-        combined.push_str(&opt.to_ascii_lowercase());
-    }
-    const SENSITIVE_KEYWORDS: &[&str] = &[
-        "rm -rf",
-        "删除",
-        "清空",
-        "格式化",
-        "diskutil",
-        "force push",
-        "强推",
-        "reset --hard",
-        "drop table",
-        "生产环境",
-        "production",
-        "费用",
-        "付费",
-        "billing",
-        "密码",
-        "密钥",
-        "凭据",
-        "oauth",
-        "登录",
-        "tcc",
-        "回滚",
-    ];
-    if SENSITIVE_KEYWORDS.iter().any(|kw| combined.contains(kw)) {
-        return false;
-    }
-    const ROUTINE_ENG_SIGNALS: &[&str] = &[
-        "独立 review",
-        "独立review",
-        "独立审查",
-        "架构 review",
-        "派给 implicit",
-        "派 implicit",
-        "派给implicit",
-        "补测试",
-        "补第",
-        "push/pr",
-        "push / pr",
-        "一次闭环",
-        "另开一票",
-        "先不派 review",
-        "review 过再",
-        "review 通过后",
-    ];
-    let hit_count = ROUTINE_ENG_SIGNALS
-        .iter()
-        .filter(|sig| combined.contains(*sig))
-        .count();
-    hit_count >= 2
-}
-
-#[cfg(test)]
-mod routine_ask_guard_tests {
-    use super::is_routine_engineering_ask;
-
-    #[test]
-    fn blocks_routine_test_review_push_ask_and_allows_destructive_ask() {
-        let q = "按项目 AGENTS.md，仍缺独立架构 review -> push -> PR。有两种合理走法，请定：";
-        let opts = vec![
-            "补第 5 测试 + 独立 review 一并派给 implicit，review 过再统一 push/PR（一次闭环，推荐）".into(),
-            "不补第 5 测试，直接派独立 review + push/PR".into(),
-            "本票先结案，独立 review 与 PR 另开一票".into(),
-        ];
-        assert!(is_routine_engineering_ask(q, &opts));
-
-        let destructive_q = "检测到旧目录有未备份数据，是否确认执行删除？";
-        let destructive_opts = vec!["确认删除".into(), "保留".into()];
-        assert!(!is_routine_engineering_ask(destructive_q, &destructive_opts));
     }
 }
