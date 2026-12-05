@@ -659,12 +659,13 @@ impl KernelRuntime {
                                 ConsoleAgentRole::Implicit
                             );
                             // Strict No-Wait / No-Silent-Stop Law for Non-Explicit Agents (Implicit & Sub-Agents):
-                            // They may NEVER stop with plain text or wait in place. Every turn MUST either
-                            // pass work down (`task.create` / `ticket.create`) or return a structured contract
-                            // report upward (`turn.end(outcome, summary)` / `ticket.resolve` / `permission.request`).
+                            // They may ONLY pause inference when they have an active anchor guaranteed to wake them:
+                            // either in-flight delegated children (`has_inflight_delegations`) OR an active built-in
+                            // timer (`has_pending_timer`). Otherwise every turn MUST pass work down or report upward.
                             if is_non_explicit_worker
                                 && !is_already_closed
                                 && !self.has_inflight_delegations(task_id)
+                                && !self.has_pending_timer(task_id)
                             {
                                 if authority_nudge_count < 2 {
                                     authority_nudge_count += 1;

@@ -3792,6 +3792,8 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
     );
     assert!(timer_rec.timer_id.starts_with("tmr-"));
     assert_eq!(timer_rec.delay_secs, 180);
+    assert!(rt_tmr.has_pending_timer(&timer_task.snapshot.task_id));
+    assert!(dir.join("pending-timers.json").exists(), "pending timers must persist across restarts");
     assert!(
         !rt_tmr.is_agent_busy(&implicit_key),
         "agent waiting on built-in timer (not executing inference) must NOT be counted as busy"
