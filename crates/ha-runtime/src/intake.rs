@@ -608,10 +608,7 @@ impl KernelRuntime {
         let mut dbg = BTreeMap::new();
         dbg.insert(
             "requestId".into(),
-            Value::String(format!(
-                "req-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..8]
-            )),
+            Value::String(self.next_hierarchical_request_id(agent_key, Some("s0"))),
         );
         dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
         dbg.insert("phase".into(), Value::String("intake".into()));

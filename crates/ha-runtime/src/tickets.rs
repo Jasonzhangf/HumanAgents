@@ -50,7 +50,8 @@ impl KernelRuntime {
                     if let Some(tid) = str_f("ticketId") {
                         if let Some(rec) = by_id.get_mut(&tid) {
                             rec.status = TicketStatus::Resolved;
-                            if let Some(res) = str_f("resolution") {
+                            if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
+                                rec.summary = Some(res.clone());
                                 rec.resolution = Some(res);
                             }
                             rec.updated_at = e.ts;
@@ -61,7 +62,11 @@ impl KernelRuntime {
                     if let Some(tid) = str_f("ticketId") {
                         if let Some(rec) = by_id.get_mut(&tid) {
                             rec.status = TicketStatus::Rejected;
-                            if let Some(res) = str_f("reason").or_else(|| str_f("resolution")) {
+                            if let Some(res) = str_f("summary")
+                                .or_else(|| str_f("reason"))
+                                .or_else(|| str_f("resolution"))
+                            {
+                                rec.summary = Some(res.clone());
                                 rec.resolution = Some(res);
                             }
                             rec.updated_at = e.ts;
@@ -79,6 +84,124 @@ impl KernelRuntime {
         out
     }
 
+    /// Generates the next monotonically increasing root ticket ID with origin prefix:
+    /// - From CEO: `tkt-ceo-0001`, `tkt-ceo-0002`, ...
+    /// - From a Project: `tkt-<projectId>-0001`, `tkt-<projectId>-0002`, ...
+    /// - From External / Remote: `tkt-ext-0001`, `tkt-ext-0002`, ...
+    pub fn next_root_ticket_id(&self, from_agent_key: &str) -> String {
+        let origin_seg = if ha_types::is_ceo_agent(from_agent_key) {
+            "ceo".to_string()
+        } else if from_agent_key.starts_with("ext:")
+            || from_agent_key.starts_with("remote:")
+            || from_agent_key.eq_ignore_ascii_case("external")
+        {
+            "ext".to_string()
+        } else {
+            let proj = project_id_from_agent_key(from_agent_key);
+            if proj.is_empty() {
+                "ext".to_string()
+            } else if ha_types::is_global_project(proj) {
+                "ceo".to_string()
+            } else {
+                proj.to_string()
+            }
+        };
+        let prefix = format!("tkt-{origin_seg}-");
+        let existing = self.list_structured_tickets(None);
+        let mut max_seq: usize = 0;
+        for t in existing {
+            if t.parent_ticket_id.is_none() {
+                if let Some(rest) = t.ticket_id.strip_prefix(&prefix) {
+                    if !rest.contains('.') {
+                        if let Ok(n) = rest.parse::<usize>() {
+                            if n > max_seq {
+                                max_seq = n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        format!("{prefix}{:04}", max_seq + 1)
+    }
+
+    /// Generates the next hierarchical sub-ticket ID (`<parent>.1`, `<parent>.2`, ...)
+    /// under an existing parent ticket ID so every sub-agent dispatch follows `ticket.subticket` coding.
+    pub fn next_sub_ticket_id(&self, parent_ticket_id: &str) -> String {
+        let prefix = format!("{parent_ticket_id}.");
+        let existing = self.list_structured_tickets(None);
+        let mut max_seq: usize = 0;
+        for t in existing {
+            if t.parent_ticket_id.as_deref() == Some(parent_ticket_id) {
+                if let Some(rest) = t.ticket_id.strip_prefix(&prefix) {
+                    if let Ok(n) = rest.parse::<usize>() {
+                        if n > max_seq {
+                            max_seq = n;
+                        }
+                    }
+                }
+            }
+        }
+        format!("{parent_ticket_id}.{}", max_seq + 1)
+    }
+
+    /// Mints an internal hierarchical ticket/sub-ticket bound to a `task.create` dispatch
+    /// (`tkt-<8hex>` for root Explicit/CEO -> Implicit dispatch; `<parent>.N` for Implicit -> Sub-Agent).
+    pub fn mint_dispatch_ticket(
+        &self,
+        project_id: &str,
+        parent_ticket_id: Option<&str>,
+        title: &str,
+        description: &str,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        assignee_agent_key: &str,
+        linked_task_id: Option<&str>,
+    ) -> Result<TicketRecord, KernelError> {
+        let ticket_id = match parent_ticket_id.filter(|s| !s.trim().is_empty()) {
+            Some(pt) => self.next_sub_ticket_id(pt),
+            None => self.next_root_ticket_id(from_agent_key),
+        };
+        let caller_proj = project_id_from_agent_key(from_agent_key);
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let rec = TicketRecord {
+            ticket_id: ticket_id.clone(),
+            parent_ticket_id: parent_ticket_id.map(ToString::to_string),
+            project_id: project_id.to_string(),
+            kind: if parent_ticket_id.is_some() {
+                "subticket".into()
+            } else {
+                "task".into()
+            },
+            title: title.to_string(),
+            description: description.to_string(),
+            status: TicketStatus::InProgress,
+            assignee_agent_key: assignee_agent_key.to_string(),
+            from_agent_key: from_agent_key.to_string(),
+            from_project_id: if caller_proj.is_empty() {
+                None
+            } else {
+                Some(caller_proj.to_string())
+            },
+            from_task_id: from_task_id.map(ToString::to_string),
+            linked_task_id: linked_task_id.map(ToString::to_string),
+            summary: None,
+            resolution: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let obj = serde_json::to_value(&rec)?;
+        let data: BTreeMap<String, Value> = obj
+            .as_object()
+            .cloned()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        self.store
+            .append(&self.tickets_journal_path(), "ticket.created", data)?;
+        self.broadcast_update("ticket.created", json!({ "ticket": rec }));
+        Ok(rec)
+    }
+
     pub fn create_structured_ticket(
         self: &Arc<Self>,
         target_proj: &str,
@@ -89,6 +212,9 @@ impl KernelRuntime {
         from_agent_key: &str,
         from_task_id: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
+        let inherited_parent_ticket = from_task_id
+            .and_then(|tid| self.get_task(tid))
+            .and_then(|t| t.snapshot.ticket_id);
         if !self.project_exists(target_proj) {
             return Err(KernelError::Invalid(format!(
                 "目标项目不存在：{target_proj}，无法创建 Ticket"
@@ -125,9 +251,13 @@ impl KernelRuntime {
         }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let ticket_id = format!("tkt-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let ticket_id = match inherited_parent_ticket.as_deref() {
+            Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
+            _ => self.next_root_ticket_id(from_agent_key),
+        };
         let mut rec = TicketRecord {
             ticket_id: ticket_id.clone(),
+            parent_ticket_id: inherited_parent_ticket,
             project_id: target_proj.to_string(),
             kind: kind.to_string(),
             title: title.to_string(),
@@ -142,6 +272,7 @@ impl KernelRuntime {
             },
             from_task_id: from_task_id.map(ToString::to_string),
             linked_task_id: None,
+            summary: None,
             resolution: None,
             created_at: now.clone(),
             updated_at: now,
@@ -162,6 +293,7 @@ impl KernelRuntime {
                     // Do NOT bind cross-project `parent_task_id` to originator's task;
                     // cross-project tickets wake the originator strictly on ticket.resolve / ticket.reject.
                     parent_task_id: None,
+                    ticket_id: Some(ticket_id.clone()),
                     creator_id: Some(from_agent_key.to_string()),
                     initial_owner: Some(target_explicit.clone()),
                     agent_key: Some(target_explicit),
@@ -239,6 +371,12 @@ impl KernelRuntime {
         rejected: bool,
         resolution: &str,
     ) -> Result<TicketRecord, KernelError> {
+        let trimmed_res = resolution.trim();
+        if trimmed_res.is_empty() {
+            return Err(KernelError::Invalid(
+                "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。".to_string(),
+            ));
+        }
         let existing = self
             .list_structured_tickets(None)
             .into_iter()
@@ -252,9 +390,10 @@ impl KernelRuntime {
         let mut data = BTreeMap::new();
         data.insert("ticketId".into(), Value::String(ticket_id.to_string()));
         data.insert("actor".into(), Value::String(actor.to_string()));
+        data.insert("summary".into(), Value::String(trimmed_res.to_string()));
         data.insert(
             if rejected { "reason" } else { "resolution" }.into(),
-            Value::String(resolution.to_string()),
+            Value::String(trimmed_res.to_string()),
         );
         self.store
             .append(&self.tickets_journal_path(), kind, data)?;
@@ -264,24 +403,20 @@ impl KernelRuntime {
             .find(|t| t.ticket_id == ticket_id)
             .unwrap_or(existing);
 
-        // Notify and wake the originating project/task with structured callback
+        // Notify and wake the originating project/task with structured callback.
+        // Strict Issuer-Only Display Law: do NOT write downstream ticket returns directly as
+        // "assistant" into the user's chat; deliver to the issuer via comm + task.input so the
+        // ticket holder (Explicit/CEO) synthesizes and presents the final summary to the user.
         let verb = if rejected { "已退回" } else { "已解决" };
         let cb_msg = format!(
-            "[跨项目 Ticket 结案回执 {ticket_id} · {verb}]\n项目「{}」处理人 {} 回复：\n{}",
-            updated.project_id, actor, resolution
+            "[Ticket 结案回执 {ticket_id} · {verb}]\n项目「{}」处理人 {} 返回 summary：\n{}",
+            updated.project_id, actor, trimmed_res
         );
         let _ = self.send_agent_comm(
             actor,
             &updated.from_agent_key,
             &format!("Ticket {ticket_id} {verb}"),
             &cb_msg,
-        );
-        self.append_chat(
-            "assistant",
-            &cb_msg,
-            Some(&updated.from_agent_key),
-            updated.from_task_id.as_deref(),
-            &[],
         );
         if let Some(ref linked_tid) = updated.linked_task_id {
             let should_close_triage = self

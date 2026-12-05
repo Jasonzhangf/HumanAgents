@@ -234,6 +234,7 @@ impl JsonlStore {
         let mut failed_attempts: Vec<ha_types::FailedAttempt> = Vec::new();
         let mut project_id: Option<String> = None;
         let mut parent_task_id: Option<String> = None;
+        let mut ticket_id: Option<String> = None;
         let mut creator_id: Option<String> = None;
         let mut manager_id: Option<String> = None;
         let mut current_owner: Option<String> = None;
@@ -290,6 +291,7 @@ impl JsonlStore {
                     if let Some(v) = str_field(d, "workspaceCwd") { workspace_cwd = Some(v); }
                     if let Some(v) = str_field(d, "projectId") { project_id = Some(v); }
                     if let Some(v) = str_field(d, "parentTaskId") { parent_task_id = Some(v); }
+                    if let Some(v) = str_field(d, "ticketId") { ticket_id = Some(v); }
                     if let Some(v) = str_field(d, "creatorId") { creator_id = Some(v); }
                     if let Some(v) = str_field(d, "managerId") { manager_id = Some(v); }
                     if let Some(v) = str_field(d, "currentOwner") {
@@ -342,6 +344,9 @@ impl JsonlStore {
                     }
                     if let Some(v) = str_field(d, "directive").filter(|s| !s.trim().is_empty()) {
                         directive = v;
+                    }
+                    if let Some(v) = str_field(d, "ticketId").filter(|s| !s.trim().is_empty()) {
+                        ticket_id = Some(v);
                     }
                     if let Some(arr) = d.get("dependsOn").and_then(|v| v.as_array()) {
                         depends_on = arr
@@ -686,6 +691,7 @@ impl JsonlStore {
             directive,
             project_id,
             parent_task_id,
+            ticket_id,
             creator_id,
             manager_id,
             current_owner,

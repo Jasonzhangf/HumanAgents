@@ -142,17 +142,25 @@ function buildStaticHierarchyTreeHtml(selectedAgentKey, selectedTaskId) {
               </button>
             `;
           };
-          const tasksListHtml = aTasks.length === 0
-            ? '<div class="debug-tree-empty">(无任务)</div>'
-            : `
+          const allLedgerBtn = `
+            <button type="button" class="debug-tree-task-row${isAgentOnlySel ? ' active' : ''}" data-debug-pick-agent="${esc(a.key)}" title="浏览该 Agent 全部底层请求流水（不按单任务过滤）">
+              <span class="debug-dot queued"></span>
+              <span class="debug-tree-task-title">全部底层请求流水（全历史）</span>
+              <span class="debug-tree-task-state">全部</span>
+            </button>
+          `;
+          const tasksListHtml = `
+            ${allLedgerBtn}
+            ${aTasks.length === 0 ? '<div class="debug-tree-empty">(当前无任务)</div>' : `
               ${liveTasks.map(renderTaskBtn).join('')}
               ${doneTasks.length > 0 ? `
                 <details class="reg-node debug-tree-done-fold" data-fold-key="dbg-done:${esc(a.key)}"${doneTasks.some((t) => t.taskId === selectedTaskId) ? ' open' : ''}>
-                  <summary>已完结 (${doneTasks.length}${aTasks.length - liveTasks.length > doneTasks.length ? '+' : ''})</summary>
+                  <summary>按任务筛选 · 已完结 (${doneTasks.length}${aTasks.length - liveTasks.length > doneTasks.length ? '+' : ''})</summary>
                   <div class="reg-children">${doneTasks.map(renderTaskBtn).join('')}</div>
                 </details>
               ` : ''}
-            `;
+            `}
+          `;
           return `
             <details class="reg-node" data-fold-key="dbg-ag:${esc(a.key)}"${agentHasSel ? ' open' : ''}>
               <summary class="debug-tree-agent-sum">

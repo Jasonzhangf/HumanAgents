@@ -551,6 +551,8 @@ pub enum TicketStatus {
 #[serde(rename_all = "camelCase")]
 pub struct TicketRecord {
     pub ticket_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_ticket_id: Option<String>,
     pub project_id: String,
     pub kind: String,
     pub title: String,
@@ -564,6 +566,8 @@ pub struct TicketRecord {
     pub from_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
     pub created_at: String,
@@ -635,6 +639,8 @@ pub struct TaskSnapshot {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

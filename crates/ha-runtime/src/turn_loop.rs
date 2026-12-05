@@ -486,9 +486,9 @@ impl KernelRuntime {
 
                 match res {
                     Ok((text, tool_calls, usage)) => {
-                        let req_id = format!(
-                            "req-{}",
-                            &uuid::Uuid::new_v4().simple().to_string()[..8]
+                        let req_id = self.next_hierarchical_request_id(
+                            &holder,
+                            snap.ticket_id.as_deref().or(Some(task_id)),
                         );
                         let cache_hit = usage.as_ref().and_then(|u| {
                             match (u.input_tokens, u.cached_input_tokens) {
@@ -704,12 +704,16 @@ impl KernelRuntime {
                                 "succeeded",
                                 &summary,
                             );
-                            self.append_chat("assistant", &final_text, Some(&holder), Some(task_id), &[]);
-                            if let Some(creator) = snap.creator_id.as_deref().filter(|c| !c.trim().is_empty() && *c != holder) {
-                                self.append_chat("assistant", &final_text, Some(creator), Some(task_id), &[]);
-                            } else if ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit {
-                                let exp = ha_types::sibling_agent_key(&holder, ConsoleAgentRole::Explicit);
-                                self.append_chat("assistant", &final_text, Some(&exp), Some(task_id), &[]);
+                            // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
+                            // present final text directly as "assistant" to the user. Non-explicit
+                            // agents (Implicit / Sub-agents) return `summary` to their issuer via
+                            // `return_ownership_to_creator` and NEVER impersonate "assistant" in
+                            // the Explicit/CEO user chat.
+                            if matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                            ) {
+                                self.append_chat("assistant", &final_text, Some(&holder), Some(task_id), &[]);
                             }
                             break;
                         }
@@ -1017,6 +1021,34 @@ impl KernelRuntime {
             st.abort_txs.remove(task_id);
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+    }
+
+    /// Generates a strictly sequential, hierarchical, monotonically increasing request ID
+    /// for the immutable bottom-layer debug ledger:
+    /// `<projectId>.<role>.<sessionOrTicket>.req-<0001..>`
+    pub fn next_hierarchical_request_id(
+        &self,
+        agent_key: &str,
+        ticket_or_session: Option<&str>,
+    ) -> String {
+        let proj = ha_types::project_id_from_agent_key(agent_key);
+        let proj_seg = if proj.is_empty() {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            proj
+        };
+        let role_seg = match ConsoleAgentRole::from_agent_key(agent_key) {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+        };
+        let session_seg = ticket_or_session
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("s0");
+        let existing_count = self.store.replay(&self.agent_debug_trace_path(agent_key)).len();
+        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", existing_count + 1)
     }
 
     pub fn agent_debug_trace_path(&self, agent_key: &str) -> PathBuf {

@@ -10,8 +10,65 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 impl KernelRuntime {
-    /// Walk up `parent_task_id` chain to find the original initiating agent (e.g. `gp-mvp:ceo` or `<proj>:explicit`).
+    /// Walk up the Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
+    /// and `parent_task_id` chain to find the true root user-facing Explicit/CEO Agent:
+    /// - If the ticket originated from CEO (`gp-mvp:ceo`), ALL user interaction & approval routes to CEO.
+    /// - If the ticket originated from a project's Explicit Agent, ALL user interaction routes to that Explicit Agent.
+    /// - Non-explicit agents (`:implicit` / `:memory`) NEVER interact directly with the user.
     pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
+        let normalize_to_explicit = |agent: &str| -> String {
+            let trimmed = agent.trim();
+            if trimmed.is_empty() || trimmed == "user" {
+                return DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            if ha_types::is_ceo_agent(trimmed) {
+                return DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            match ha_types::ConsoleAgentRole::from_agent_key(trimmed) {
+                ha_types::ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
+                ha_types::ConsoleAgentRole::Explicit => trimmed.to_string(),
+                ha_types::ConsoleAgentRole::Implicit | ha_types::ConsoleAgentRole::Memory => {
+                    let pid = ha_types::project_id_from_agent_key(trimmed);
+                    if pid.is_empty() || is_global_project(pid) {
+                        DEFAULT_CEO_AGENT_KEY.to_string()
+                    } else {
+                        default_explicit_agent_for_project(pid)
+                    }
+                }
+            }
+        };
+
+        // 1) First check hierarchical Ticket lineage (works seamlessly across cross-project boundaries!)
+        if let Some(start_tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let tickets = self.list_structured_tickets(None);
+            let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> = tickets
+                .iter()
+                .map(|t| (t.ticket_id.as_str(), t))
+                .collect();
+            let mut cur_id = start_tkt_id;
+            let mut root_from: Option<&str> = None;
+            let mut seen = HashSet::new();
+            while seen.insert(cur_id.to_string()) {
+                if let Some(rec) = by_id.get(cur_id) {
+                    root_from = Some(rec.from_agent_key.as_str());
+                    if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
+                        cur_id = parent_tkt;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if let Some(from_k) = root_from {
+                if !from_k.trim().is_empty() && from_k != "user" {
+                    return normalize_to_explicit(from_k);
+                }
+            }
+            if start_tkt_id.starts_with("tkt-ceo-") {
+                return DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+        }
+
+        // 2) Fallback: walk `parent_task_id` chain
         let st = self.state.read().unwrap();
         let mut cur = snap;
         let mut visited = HashSet::new();
@@ -35,10 +92,7 @@ impl KernelRuntime {
             if let Some(c) = candidate {
                 let c = c.trim();
                 if !c.is_empty() && c != "user" {
-                    if ha_types::ConsoleAgentRole::from_agent_key(c) == ha_types::ConsoleAgentRole::Implicit {
-                        return ha_types::sibling_agent_key(c, ha_types::ConsoleAgentRole::Explicit);
-                    }
-                    return c.to_string();
+                    return normalize_to_explicit(c);
                 }
             }
         }

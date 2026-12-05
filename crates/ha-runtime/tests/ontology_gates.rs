@@ -2529,3 +2529,211 @@ async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_display() {
+    let dir = std::env::temp_dir().join(format!("ha-gate-ticket-chain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1) Explicit agent receives user task and dispatches to Implicit via task.create -> auto-mints root `tkt-0001`
+    let exp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit root task".into(),
+                directive: "Audit and report".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut tc_args = std::collections::BTreeMap::new();
+    tc_args.insert("title".into(), serde_json::json!("Implicit orchestration ticket"));
+    tc_args.insert("directive".into(), serde_json::json!("Run workers and return summary"));
+    let imp_res = rt
+        .handle_kernel_tool(
+            &exp_task.snapshot.task_id,
+            &exp_task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-root-tkt".into(),
+                name: "task.create".into(),
+                arguments: tc_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(imp_res.ok, "Explicit task.create must succeed: {}", imp_res.output);
+    let imp_proj: serde_json::Value = serde_json::from_str(&imp_res.output).unwrap();
+    let imp_tid = imp_proj["taskId"].as_str().unwrap().to_string();
+    let root_tkt_id = imp_proj["ticketId"].as_str().unwrap().to_string();
+    let expected_root_tkt = format!("tkt-{proj_id}-0001");
+    assert_eq!(root_tkt_id, expected_root_tkt, "first root dispatch ticket must include project origin");
+
+    // 2) Implicit dispatches 2 sub-agents -> auto-mints hierarchical `tkt-0001.1` and `tkt-0001.2`
+    let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+    let mut sub1_args = std::collections::BTreeMap::new();
+    sub1_args.insert("title".into(), serde_json::json!("Sub-worker A"));
+    sub1_args.insert("directive".into(), serde_json::json!("Work A"));
+    sub1_args.insert("subagentRole".into(), serde_json::json!("worker"));
+    let sub1_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-sub1".into(),
+                name: "task.create".into(),
+                arguments: sub1_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sub1_res.ok);
+    let sub1_v: serde_json::Value = serde_json::from_str(&sub1_res.output).unwrap();
+    assert_eq!(
+        sub1_v["ticketId"].as_str(),
+        Some(format!("{expected_root_tkt}.1").as_str()),
+        "first subagent dispatch must mint <root>.1"
+    );
+
+    let mut sub2_args = std::collections::BTreeMap::new();
+    sub2_args.insert("title".into(), serde_json::json!("Sub-worker B"));
+    sub2_args.insert("directive".into(), serde_json::json!("Work B"));
+    sub2_args.insert("subagentRole".into(), serde_json::json!("reviewer"));
+    let sub2_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-sub2".into(),
+                name: "task.create".into(),
+                arguments: sub2_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sub2_res.ok);
+    let sub2_v: serde_json::Value = serde_json::from_str(&sub2_res.output).unwrap();
+    assert_eq!(
+        sub2_v["ticketId"].as_str(),
+        Some(format!("{expected_root_tkt}.2").as_str()),
+        "second subagent dispatch must mint <root>.2"
+    );
+
+    // 3) Hierarchical monotonic request IDs on immutable bottom-layer ledger
+    let sub1_tkt = format!("{expected_root_tkt}.1");
+    let req1 = rt.next_hierarchical_request_id(&implicit_key, Some(&sub1_tkt));
+    assert_eq!(req1, format!("{proj_id}.implicit.{sub1_tkt}.req-0001"));
+
+    // 4) Empty summary on turn.end MUST be rejected
+    let mut empty_end = std::collections::BTreeMap::new();
+    empty_end.insert("outcome".into(), serde_json::json!("succeeded"));
+    empty_end.insert("summary".into(), serde_json::json!("   "));
+    let empty_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-empty-end".into(),
+                name: "turn.end".into(),
+                arguments: empty_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !empty_res.ok,
+        "turn.end with empty summary must be rejected"
+    );
+
+    // 5) Non-explicit turn.end(summary) records summary on root ticket and NEVER posts "assistant" into Explicit user chat
+    let before_exp_chat = rt.read_chat_history(Some(&explicit_key)).len();
+    let mut good_end = std::collections::BTreeMap::new();
+    good_end.insert("outcome".into(), serde_json::json!("succeeded"));
+    good_end.insert(
+        "summary".into(),
+        serde_json::json!("Implicit internal summary for issuer only"),
+    );
+    let good_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-good-end".into(),
+                name: "turn.end".into(),
+                arguments: good_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(good_res.ok, "turn.end with non-empty summary must succeed");
+    let after_exp_chat = rt.read_chat_history(Some(&explicit_key));
+    let leaked_assistant = after_exp_chat[before_exp_chat..]
+        .iter()
+        .any(|m| m.data.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+    assert!(
+        !leaked_assistant,
+        "non-explicit turn.end MUST NOT directly post assistant summary into Explicit/CEO user chat"
+    );
+    let tkt_after = rt
+        .list_structured_tickets(Some(&proj_id))
+        .into_iter()
+        .find(|t| t.ticket_id == expected_root_tkt)
+        .unwrap();
+    assert_eq!(
+        tkt_after.summary.as_deref(),
+        Some("Implicit internal summary for issuer only"),
+        "returned summary must be persisted on TicketRecord"
+    );
+
+    // 6) CEO-originated cross-project ticket (`tkt-ceo-0001`) routes ALL approval/user interaction back to CEO
+    let ceo_tkt = rt
+        .create_structured_ticket(
+            &proj_id,
+            "task",
+            "CEO cross-project audit",
+            "Inspect and report",
+            None,
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ceo_tkt.ticket_id, "tkt-ceo-0001");
+    let ceo_linked_tid = ceo_tkt.linked_task_id.clone().unwrap();
+    let ceo_linked_snap = rt.get_task(&ceo_linked_tid).unwrap().snapshot;
+    assert_eq!(
+        rt.resolve_origin_initiator(&ceo_linked_snap),
+        ha_types::DEFAULT_CEO_AGENT_KEY,
+        "CEO-originated ticket must route user interaction & approval strictly back to CEO"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

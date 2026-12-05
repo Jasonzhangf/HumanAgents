@@ -293,12 +293,35 @@ impl KernelRuntime {
                         )));
                     }
                 }
+                // Mint a hierarchical Ticket / Sub-Ticket for every dispatch so the full chain
+                // (`tkt-0001` -> `tkt-0001.1` -> `tkt-0001.1.1`) is deterministically coded and
+                // every returned summary flows strictly back to its issuer.
+                let dispatch_proj = target_proj_id
+                    .as_deref()
+                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                let assignee_str = to_agent
+                    .as_deref()
+                    .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                let minted_ticket_id = self
+                    .mint_dispatch_ticket(
+                        dispatch_proj,
+                        snap.ticket_id.as_deref(),
+                        &title,
+                        &directive,
+                        &creator_key,
+                        Some(task_id),
+                        assignee_str,
+                        None,
+                    )
+                    .ok()
+                    .map(|t| t.ticket_id);
                 match self.create_task(
                     TaskCreateInput {
                         title,
                         directive,
                         project_id: target_proj_id,
                         parent_task_id: Some(task_id.to_string()),
+                        ticket_id: minted_ticket_id.clone(),
                         creator_id: Some(creator_key),
                         initial_owner: to_agent.clone(),
                         agent_key: to_agent,
@@ -310,7 +333,18 @@ impl KernelRuntime {
                     },
                     true,
                 ) {
-                    Ok(c) => Some(ok(json!(c).to_string())),
+                    Ok(c) => {
+                        if let Some(ref tid_str) = minted_ticket_id {
+                            let _ = self.update_structured_ticket(
+                                tid_str,
+                                holder,
+                                Some(ha_types::TicketStatus::InProgress),
+                                Some(&c.snapshot.task_id),
+                                None,
+                            );
+                        }
+                        Some(ok(json!(c).to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -783,11 +817,22 @@ impl KernelRuntime {
                     .unwrap_or("");
                 let res_text = call
                     .arguments
-                    .get(if rejected { "reason" } else { "resolution" })
+                    .get("summary")
+                    .or_else(|| {
+                        call.arguments
+                            .get(if rejected { "reason" } else { "resolution" })
+                    })
                     .or_else(|| call.arguments.get("resolution"))
                     .or_else(|| call.arguments.get("reason"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or(if rejected { "已退回" } else { "已解决" });
+                    .unwrap_or("")
+                    .trim();
+                if res_text.is_empty() {
+                    return Some(err(
+                        "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。"
+                            .to_string(),
+                    ));
+                }
                 match self.resolve_or_reject_ticket(tid, holder, rejected, res_text) {
                     Ok(rec) => Some(ok(json!({ "ok": true, "ticket": rec }).to_string())),
                     Err(e) => Some(err(e.to_string())),
@@ -1064,12 +1109,19 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or("succeeded")
                     .to_string();
-                let summary = call
+                let raw_summary = call
                     .arguments
                     .get("summary")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("已完成")
-                    .to_string();
+                    .unwrap_or("")
+                    .trim();
+                if raw_summary.is_empty() {
+                    return Some(err(
+                        "交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。"
+                            .to_string(),
+                    ));
+                }
+                let summary = raw_summary.to_string();
                 let user_summary = call
                     .arguments
                     .get("userSummary")
@@ -1212,6 +1264,23 @@ impl KernelRuntime {
                             json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
                         );
                     } else {
+                        // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket
+                        if let Some(ref bound_tkt) = snap.ticket_id {
+                            let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
+                            let mut tdata = std::collections::BTreeMap::new();
+                            tdata.insert("ticketId".into(), serde_json::Value::String(bound_tkt.clone()));
+                            tdata.insert("actor".into(), serde_json::Value::String(holder.to_string()));
+                            tdata.insert("summary".into(), serde_json::Value::String(user_summary.clone()));
+                            tdata.insert(
+                                if is_rej { "reason" } else { "resolution" }.into(),
+                                serde_json::Value::String(user_summary.clone()),
+                            );
+                            let _ = self.store.append(
+                                &self.tickets_journal_path(),
+                                if is_rej { "ticket.rejected" } else { "ticket.resolved" },
+                                tdata,
+                            );
+                        }
                         // Return ownership back to creator on succeeded / failed / stopped so no task stalls orphaned
                         let _ = self.return_ownership_to_creator(
                             task_id,
@@ -1222,18 +1291,17 @@ impl KernelRuntime {
                         );
                     }
                 }
-                if !user_summary.trim().is_empty() {
+                // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents (the user-facing
+                // ticket holder) may emit "assistant" summary bubbles to user chat. Non-explicit
+                // agents (Implicit / Sub-agents / Memory) return their summary to their issuer
+                // and NEVER directly display as "assistant" in the Explicit/CEO user chat.
+                if !user_summary.trim().is_empty()
+                    && matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                    )
+                {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
-                    if let Some(creator) = snap
-                        .creator_id
-                        .as_deref()
-                        .filter(|c| !c.trim().is_empty() && *c != holder && *c != "framework-memory-auditor")
-                    {
-                        self.append_chat("assistant", &user_summary, Some(creator), Some(task_id), &[]);
-                    } else if ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::Implicit {
-                        let exp = ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Explicit);
-                        self.append_chat("assistant", &user_summary, Some(&exp), Some(task_id), &[]);
-                    }
                 }
                 let returned_to = if !should_rollback {
                     snap.creator_id.as_deref().filter(|c| *c != holder)

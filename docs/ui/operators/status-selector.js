@@ -105,9 +105,29 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
       projectLive.set(projectId, (projectLive.get(projectId) || 0) + 1);
       agentLive.set(agentKey, (agentLive.get(agentKey) || 0) + 1);
     } else if (wait) {
+      // Strict User-Interaction Boundary: non-explicit agents (Implicit / Memory) NEVER
+      // flash or interact directly with the user. Route all waiting/approval attention to
+      // the root user-facing Explicit / CEO agent (`pendingApproval.originInitiator` or project Explicit/CEO).
+      const rawOrigin = String(t?.pendingApproval?.originInitiator || t?.proxyAgent || '').trim();
+      let attnAgent = agentKey;
+      if (rawOrigin && knownAgents.has(rawOrigin)) {
+        attnAgent = rawOrigin;
+      }
+      const attnProjRaw = projectIdFromAgentKey(attnAgent) || projectId;
+      const attnProj = knownProjects.has(attnProjRaw) ? attnProjRaw : projectId;
+      if (!attnAgent.endsWith(':ceo') && !attnAgent.endsWith(':explicit')) {
+        const expCandidate = `${attnProj}:explicit`;
+        const ceoCandidate = `${attnProj}:ceo`;
+        if (knownAgents.has(expCandidate)) attnAgent = expCandidate;
+        else if (knownAgents.has(ceoCandidate)) attnAgent = ceoCandidate;
+        else attnAgent = DEFAULT_CEO_AGENT_KEY;
+      }
+      const finalAttnProj = knownProjects.has(projectIdFromAgentKey(attnAgent))
+        ? projectIdFromAgentKey(attnAgent)
+        : attnProj;
       globalWaitingCount += 1;
-      projectWaiting.set(projectId, (projectWaiting.get(projectId) || 0) + 1);
-      agentWaiting.set(agentKey, (agentWaiting.get(agentKey) || 0) + 1);
+      projectWaiting.set(finalAttnProj, (projectWaiting.get(finalAttnProj) || 0) + 1);
+      agentWaiting.set(attnAgent, (agentWaiting.get(attnAgent) || 0) + 1);
     }
     if (live || wait) {
       if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);

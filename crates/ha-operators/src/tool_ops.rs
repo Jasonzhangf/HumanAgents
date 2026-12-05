@@ -463,8 +463,8 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "task.close".into(),
-            description: "Close a task (permitted only for creator/manager/admin).".into(),
-            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string" } }, "required": ["taskId"] }),
+            description: "Close a task with a mandatory final summary (permitted only for creator/manager/admin; Explicit/CEO MUST present the final synthesized summary to the user upon closing).".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory final summary of results and evidence." } }, "required": ["taskId", "summary"] }),
         },
         ToolDefinition {
             name: "task.resume".into(),
@@ -581,26 +581,28 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "ticket.resolve".into(),
-            description: "Resolve a ticket with resolution summary and automatically notify/wake the originating project or task.".into(),
+            description: "Return and resolve a ticket/sub-ticket with a mandatory non-empty summary for the issuer, automatically waking the issuer to continue or present the final report.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string" },
-                    "resolution": { "type": "string" }
+                    "summary": { "type": "string", "description": "Mandatory structured summary returned to the ticket issuer." },
+                    "resolution": { "type": "string", "description": "Alias for summary." }
                 },
-                "required": ["ticketId", "resolution"]
+                "required": ["ticketId", "summary"]
             }),
         },
         ToolDefinition {
             name: "ticket.reject".into(),
-            description: "Reject a ticket with reason and automatically notify/wake the originating project or task.".into(),
+            description: "Return and reject/stop a ticket/sub-ticket with a mandatory non-empty summary/reason for the issuer, automatically waking the issuer.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "ticketId": { "type": "string" },
-                    "reason": { "type": "string" }
+                    "summary": { "type": "string", "description": "Mandatory reason/summary returned to the ticket issuer." },
+                    "reason": { "type": "string", "description": "Alias for summary." }
                 },
-                "required": ["ticketId", "reason"]
+                "required": ["ticketId", "summary"]
             }),
         },
         ToolDefinition {
@@ -723,8 +725,8 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "turn.end".into(),
-            description: "Commit a 3-layer checkpoint (title <=50 chars, summary, detail) and deliver a clear Markdown userSummary to chat.".into(),
-            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string" }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
+            description: "Commit a 3-layer checkpoint and return the ticket/sub-ticket with a mandatory non-empty summary back to its issuer (only Explicit/CEO presents summaries directly to the user).".into(),
+            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
         },
     ]
 }

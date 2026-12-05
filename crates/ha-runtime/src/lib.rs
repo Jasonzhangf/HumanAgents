@@ -739,6 +739,13 @@ impl KernelRuntime {
                     let _ = self
                         .store
                         .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+                    if let Some(ref incoming_tkt) = input.ticket_id {
+                        let mut upd = BTreeMap::new();
+                        upd.insert("ticketId".into(), Value::String(incoming_tkt.clone()));
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(&existing_tid), "task.updated", upd);
+                    }
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(&existing_tid) {
                         self.state
                             .write()
