@@ -1,11 +1,10 @@
 use crate::KernelRuntime;
-use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
-use ha_operators::intake_op::{parse_intake_decision, ExplicitIntakeDecision};
+use ha_operators::intake_op::ExplicitIntakeDecision;
 use ha_operators::invoke_model_codec;
-use ha_operators::task_ops::{task_close_op, TaskCreateInput};
+use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    CompressedCheckpoint, ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage,
-    ModelRequest, ModelUsage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage, ModelRequest, ModelUsage,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -72,19 +71,95 @@ impl KernelRuntime {
             .filter_map(|e| serde_json::to_string(e).ok())
             .collect::<Vec<_>>()
             .join("\n");
-        let ok = std::fs::write(
+        crate::workspace::write_file_atomic(
             &path,
-            if content.is_empty() {
+            &if content.is_empty() {
                 String::new()
             } else {
                 format!("{content}\n")
             },
         )
-        .is_ok();
-        if ok {
-            self.store.invalidate_file_cache(&path);
-        }
-        ok
+        .is_ok()
+    }
+
+    pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
+        let path = self.chat_path(Some(agent_key));
+        let kept: Vec<_> = self
+            .store
+            .replay(&path)
+            .into_iter()
+            .filter(|e| e.seq <= seq)
+            .collect();
+        let content = kept
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        crate::workspace::write_file_atomic(
+            &path,
+            &if content.is_empty() {
+                String::new()
+            } else {
+                format!("{content}\n")
+            },
+        )
+        .is_ok()
+    }
+
+    pub fn route_to_project_explicit(
+        self: &Arc<Self>,
+        eff_agent: &str,
+        project_id: &str,
+        directive: &str,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<String>,
+    ) -> Result<Value, KernelError> {
+        let target_explicit =
+            ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Explicit);
+        let proj_cwd = self.find_project_cwd(project_id);
+        let caller_label = ha_types::display_name_for_agent_key(eff_agent);
+        self.append_chat(
+            "user",
+            &format!("[来自 {caller_label} 路由] {directive}"),
+            Some(&target_explicit),
+            None,
+            &images,
+        );
+        // Strictly obey the cross-project encapsulation boundary: land on `<project>:explicit`,
+        // keeping `eff_agent` as `creator_id` so `<project>:explicit` dispatches internally and reports back.
+        let created = self.create_task(
+            TaskCreateInput {
+                title: directive.chars().take(60).collect(),
+                directive: directive.to_string(),
+                project_id: Some(project_id.to_string()),
+                creator_id: Some(eff_agent.to_string()),
+                initial_owner: Some(target_explicit.clone()),
+                agent_key: Some(target_explicit.clone()),
+                workspace_cwd: proj_cwd,
+                provider_id,
+                images,
+                ..Default::default()
+            },
+            true,
+        )?;
+        self.append_chat(
+            "system",
+            &format!(
+                "已路由至项目「{project_id}」的显式 Agent（{target_explicit}），任务 {} 由对方显式 Agent 自行拆解派发",
+                created.snapshot.task_id
+            ),
+            Some(eff_agent),
+            Some(&created.snapshot.task_id),
+            &[],
+        );
+        Ok(json!({
+            "decision": {
+                "kind": "route_project",
+                "projectId": project_id,
+                "targetExplicitAgent": target_explicit,
+            },
+            "task": created
+        }))
     }
 
     pub async fn receive_chat(
@@ -94,67 +169,99 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
     ) -> Result<Value, KernelError> {
+        self.receive_chat_with_provider(text, agent_key, task_id, images, None)
+            .await
+    }
+
+    pub async fn receive_chat_with_provider(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        let chosen_provider = provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        // Strict User-Entry Boundary: non-explicit agents (Implicit / Memory) MUST NEVER accept
+        // direct user chat or commands; all user input enters solely through CEO / Project Explicit.
+        let eff_role_guard = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
+        if !matches!(
+            eff_role_guard,
+            ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+        ) {
+            let pid = ha_types::project_id_from_agent_key(eff_agent);
+            let explicit_role = if ha_types::is_global_project(pid) {
+                ha_types::ConsoleAgentRole::Ceo
+            } else {
+                ha_types::ConsoleAgentRole::Explicit
+            };
+            let explicit_key = ha_types::sibling_agent_key(eff_agent, explicit_role);
+            return Err(KernelError::Invalid(format!(
+                "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
+            )));
+        }
+        // Scope implicit Waiting/Blocked-task matching strictly to the current agent/project so a
+        // new chat in Project B never hijacks an unrelated Waiting task in Project A.
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks_for_agent(Some(eff_agent))
                 .into_iter()
-                .find(|t| t.snapshot.status == TaskStatus::Waiting)
+                .find(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
                 .map(|t| t.snapshot.task_id)
         });
         if let Some(wtid) = waiting_tid {
             if self
                 .get_task(&wtid)
-                .map(|t| t.snapshot.status == TaskStatus::Waiting)
+                .map(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
                 .unwrap_or(false)
             {
                 self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);
-                if self.config.provider_mode == "fake" {
-                    let summary = format!("已根据补充信息完成任务：{text}");
-                    let mut inp = BTreeMap::new();
-                    inp.insert("text".into(), Value::String(text.to_string()));
-                    let _ = self.store.append(&self.store.journal_path(&wtid), "task.input", inp);
-                    let _ = commit_checkpoint(
-                        &self.store,
-                        &wtid,
-                        CommitCheckpointInput {
-                            outcome: "succeeded".into(),
-                            summary: summary.clone(),
-                            turn_count: 2,
-                            compressed: Some(CompressedCheckpoint {
-                                summary: summary.clone(),
-                                purpose: Some("补充确认".into()),
-                                process: Some("收到用户补充后继续执行".into()),
-                                result: Some(summary.clone()),
-                                key_facts: Vec::new(),
-                                artifacts: Vec::new(),
-                                file_changes: Vec::new(),
-                            }),
-                            recovery_state: None,
-                        },
+                let trimmed = text.trim();
+                let is_close_choice = matches!(
+                    trimmed,
+                    "暂停或关闭该任务"
+                        | "终止并关闭该任务"
+                        | "拒绝并关闭"
+                        | "取消并关闭"
+                        | "关闭该任务"
+                        | "暂停该任务"
+                );
+                if is_close_choice {
+                    let t = self
+                        .resolve_task_approval(&wtid, "reject", "human", Some(trimmed))
+                        .await?;
+                    return Ok(
+                        json!({ "decision": { "kind": "closed", "taskId": wtid }, "task": t }),
                     );
-                    let _ = task_close_op(&self.store, &wtid, "admin", &[], "succeeded", Some(&summary));
-                    if let Some(r) = self.store.rebuild_task_snapshot(&wtid) {
-                        self.write_state().tasks.insert(wtid.clone(), r);
-                    }
-                    self.broadcast_update("task.updated", json!({ "taskId": wtid }));
-                    let t = self.get_task(&wtid).unwrap();
-                    return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
                 }
-                let t = self.steer_task(&wtid, text, images).await?;
+                let t = self
+                    .resolve_task_approval_with_images(&wtid, "approve", "human", Some(text), images)
+                    .await?;
                 return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
             }
         }
 
         self.append_chat("user", text, Some(eff_agent), task_id, &images);
 
+        let eff_project_id = Some(ha_types::project_id_from_agent_key(eff_agent))
+            .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
+            .map(ToString::to_string);
+
         if self.config.provider_mode == "fake" {
+            let auto_name = ha_operators::intake_op::derive_auto_project_name(None, None, text);
+            if let (Some(pid), Some(name)) = (eff_project_id.as_deref(), auto_name.as_deref()) {
+                self.auto_rename_project_if_unlocked(pid, name);
+            }
             let is_simple_qa = (text.contains('?') || text.contains('？'))
                 && !text.contains("[retry]")
                 && !text.contains("[ask]");
             if is_simple_qa {
                 let ans = format!("已直接回答：{text}");
                 self.append_chat("assistant", &ans, Some(eff_agent), None, &[]);
-                return Ok(json!({ "decision": { "kind": "answer", "answer": ans } }));
+                return Ok(json!({ "decision": { "kind": "answer", "answer": ans }, "autoProjectName": auto_name }));
             }
         }
 
@@ -169,46 +276,32 @@ impl KernelRuntime {
         if self.config.provider_mode != "fake" {
             // Evict already-memorized completed checkpoints unrelated to this new request
             let _ = self.evict_memorized_checkpoints_if_unrelated(eff_agent, text);
-            let decision = self.run_real_intake(eff_agent, text, &images).await;
+            let parsed = self.run_real_intake(eff_agent, text, &images).await;
+            let auto_name = ha_operators::intake_op::derive_auto_project_name(
+                parsed.session_title.as_deref(),
+                None,
+                text,
+            );
+            if let (Some(pid), Some(name)) = (eff_project_id.as_deref(), auto_name.as_deref()) {
+                self.auto_rename_project_if_unlocked(pid, name);
+            }
+            let decision = parsed.decision;
             match decision {
                 ExplicitIntakeDecision::Answer { answer } => {
                     self.append_chat("assistant", &answer, Some(eff_agent), None, &[]);
-                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer } }));
+                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer }, "autoProjectName": auto_name }));
                 }
                 ExplicitIntakeDecision::RouteProject {
                     project_id,
                     directive,
                     ..
                 } => {
-                    let target_explicit = format!("{project_id}:explicit");
-                    let target_implicit = format!("{project_id}:implicit");
-                    let proj_cwd = self.find_project_cwd(&project_id);
-                    let created = self.create_task(
-                        TaskCreateInput {
-                            title: directive.chars().take(60).collect(),
-                            directive: directive.clone(),
-                            project_id: Some(project_id.clone()),
-                            creator_id: Some(target_explicit.clone()),
-                            initial_owner: Some(target_implicit.clone()),
-                            agent_key: Some(target_implicit),
-                            workspace_cwd: proj_cwd,
-                            images,
-                            ..Default::default()
-                        },
-                        true,
-                    )?;
-                    self.append_chat(
-                        "system",
-                        &format!(
-                            "已按项目/CWD 路由转交项目「{project_id}」执行 → 任务 {}",
-                            created.snapshot.task_id
-                        ),
-                        Some(eff_agent),
-                        Some(&created.snapshot.task_id),
-                        &[],
-                    );
-                    return Ok(
-                        json!({ "decision": { "kind": "route_project", "projectId": project_id }, "task": created }),
+                    return self.route_to_project_explicit(
+                        eff_agent,
+                        &project_id,
+                        &directive,
+                        images,
+                        chosen_provider,
                     );
                 }
                 ExplicitIntakeDecision::RouteTask {
@@ -264,15 +357,14 @@ impl KernelRuntime {
                 ExplicitIntakeDecision::Dispatch {
                     title,
                     directive,
-                    target_agent_key,
+                    target_agent_key: _,
                 } => {
-                    let eff_target = target_agent_key.unwrap_or_else(|| {
-                        if ha_types::ConsoleAgentRole::from_agent_key(eff_agent) == ha_types::ConsoleAgentRole::Explicit {
-                            ha_types::sibling_agent_key(eff_agent, ha_types::ConsoleAgentRole::Implicit)
-                        } else {
-                            eff_agent.to_string()
-                        }
-                    });
+                    // Strict Human -> Explicit/CEO -> Implicit Hierarchy:
+                    // User chat sent to CEO or a project's Explicit Agent ALWAYS lands on that
+                    // Explicit/CEO agent first so it can inspect state, answer questions directly,
+                    // route to a project Explicit via ticket.create, or explicitly delegate to
+                    // `:implicit` via task.create. Never bypass Explicit/CEO straight into `:implicit`.
+                    let eff_target = eff_agent.to_string();
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
                     let created = self.create_task(
@@ -280,10 +372,11 @@ impl KernelRuntime {
                             title,
                             directive,
                             project_id: proj_id,
-                            creator_id: Some(eff_agent.to_string()),
+                            creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),
                             agent_key: Some(eff_target),
                             workspace_cwd: proj_cwd,
+                            provider_id: chosen_provider,
                             images,
                             ..Default::default()
                         },
@@ -294,11 +387,19 @@ impl KernelRuntime {
             }
         }
 
+        let fallback_target = eff_agent.to_string();
+        let fallback_proj = fallback_target.split(':').next().map(ToString::to_string);
+        let fallback_cwd = fallback_proj.as_deref().and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(
             TaskCreateInput {
                 title: text.chars().take(60).collect(),
                 directive: text.to_string(),
-                agent_key: Some(eff_agent.to_string()),
+                project_id: fallback_proj,
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(fallback_target.clone()),
+                agent_key: Some(fallback_target),
+                workspace_cwd: fallback_cwd,
+                provider_id: chosen_provider,
                 images,
                 ..Default::default()
             },
@@ -307,55 +408,140 @@ impl KernelRuntime {
         Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
     }
 
-    async fn run_real_intake(
-        &self,
-        agent_key: &str,
-        text: &str,
-        images: &[ImageAttachment],
-    ) -> ExplicitIntakeDecision {
+    pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
         let reg = self.list_workspaces();
         let proj_lines: Vec<String> = reg
             .workspaces
             .iter()
-            .flat_map(|w| w.projects.iter())
-            .map(|p| format!("- projectId={} name={} cwd={}", p.id, p.name, p.cwd))
+            .flat_map(|w| {
+                let machine_tag = w
+                    .machine_id
+                    .as_deref()
+                    .filter(|m| !m.trim().is_empty())
+                    .map(|m| format!(" machine={m}"))
+                    .unwrap_or_default();
+                w.projects.iter().map(move |p| {
+                    format!(
+                        "- workspace={} projectId={} name={} cwd={}{}",
+                        w.name, p.id, p.name, p.cwd, machine_tag
+                    )
+                })
+            })
+            .collect();
+        let recent_chat_lines: Vec<String> = self
+            .read_chat_history(Some(agent_key))
+            .into_iter()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .filter_map(|e| {
+                let role = e.data.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+                let text = e
+                    .data
+                    .get("content")
+                    .or_else(|| e.data.get("text"))
+                    .and_then(|v| v.as_str())?
+                    .trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let clipped: String = text.chars().take(240).collect();
+                let tid = e
+                    .data
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .map(|id| format!(" taskId={id}"))
+                    .unwrap_or_default();
+                Some(format!("> - [{role}{tid}] {clipped}"))
+            })
             .collect();
         let task_lines: Vec<String> = self
             .list_tasks(None)
             .into_iter()
             .take(12)
-            .map(|t| {
+            .enumerate()
+            .map(|(idx, t)| {
+                let ts = if t.snapshot.updated_at.len() >= 16 {
+                    t.snapshot.updated_at[..16].replace('T', " ")
+                } else {
+                    t.snapshot.updated_at.clone()
+                };
+                let weight = if idx == 0 {
+                    "最近·高权重"
+                } else if idx <= 2 {
+                    "较近·中权重"
+                } else {
+                    "更早·低权重"
+                };
+                let t_proj = t
+                    .snapshot
+                    .project_id
+                    .as_deref()
+                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
                 format!(
-                    "- {} [{:?}] {}",
-                    t.snapshot.task_id, t.snapshot.status, t.snapshot.title
+                    "> - [{} | {} | projectId={} | {} | {:?}] {}",
+                    weight, ts, t_proj, t.snapshot.task_id, t.snapshot.status, t.snapshot.title
                 )
             })
             .collect();
-        let sys = format!(
-            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>):\n\
-             - If request belongs to a registered project -> {{\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\"}}\n\
-             - If request corrects/steers an existing task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\"}}\n\
-             - If request needs workspace/code/audit/tool execution -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\"}}\n\
-             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\"}}\n\
-             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\"}}\n\n\
-             Available Projects:\n{}\n\nRecent Tasks:\n{}",
+        format!(
+            "<intake-context-reference>\nAvailable Projects:\n{}\n\nRecent Conversation (for resolving references like \"刚才的任务\" / \"继续\"):\n{}\n\nHistorical Tasks (Reference Only, sorted newest first):\n{}\n</intake-context-reference>",
             if proj_lines.is_empty() {
                 "(none)".into()
             } else {
                 proj_lines.join("\n")
+            },
+            if recent_chat_lines.is_empty() {
+                "(none)".into()
+            } else {
+                recent_chat_lines.join("\n")
             },
             if task_lines.is_empty() {
                 "(none)".into()
             } else {
                 task_lines.join("\n")
             },
+        )
+    }
+
+    async fn run_real_intake(
+        &self,
+        agent_key: &str,
+        text: &str,
+        images: &[ImageAttachment],
+    ) -> ha_operators::intake_op::IntakeParseResult {
+        let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(agent_key)
+            == ha_types::ConsoleAgentRole::Ceo;
+        let role_routing_rule = if is_ceo {
+            "- CEO ROUTING DISCIPLINE: You are the Global CEO Router (`gp-mvp:ceo`). Your job is to route project-scoped work to that project's Explicit Agent via `route_project`, NOT to execute project work on `gp-mvp:implicit`. Check Available Projects, Recent Conversation, and Historical Tasks (especially their `projectId`). If the user's request targets, continues, reviews, commits, or follows up on work belonging to ANY registered project -> return {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}. Only use `dispatch` (which runs on `gp-mvp:implicit`) for genuinely global or multi-project coordination that does not belong to a single registered project."
+        } else {
+            "- If request semantically refers to another registered workspace/project below -> {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}"
+        };
+        let static_sys = format!(
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
+             PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Use Recent Conversation and Historical Tasks to resolve pronoun/follow-up references (such as \"刚才的任务\" or \"继续\").\n\
+             {role_routing_rule}\n\
+             - If request corrects/steers an existing live task -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If request needs execution within this agent's own scope -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
         );
+        let dynamic_ref = self.build_intake_context_reference(agent_key);
         let req = ModelRequest {
             endpoint: self.config.default_endpoint.clone(),
             messages: vec![
                 ModelMessage {
                     role: MessageRole::System,
-                    content: sys,
+                    content: static_sys,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: dynamic_ref,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
@@ -372,47 +558,68 @@ impl KernelRuntime {
             stream: false,
             cache_key: Some(format!("ha-intake-{agent_key}")),
         };
-        let mut raw_text = String::new();
-        let mut usage: Option<ModelUsage> = None;
-        let mut model_err: Option<String> = None;
-        invoke_model_codec(&self.client, &req, |evt| match evt {
-            ModelEvent::Completed { text: t, usage: u, .. } => {
-                raw_text = t;
-                usage = u;
-            }
-            ModelEvent::Error { code, message, .. } => {
-                model_err = Some(format!("{code}: {message}"));
-            }
-            _ => {}
-        })
+        let client = self.client.clone();
+        let intake_res = ha_operators::retry_op::run_with_retry(
+            3,
+            400,
+            |_| {
+                let c = client.clone();
+                let r = req.clone();
+                async move {
+                    let mut raw_text = String::new();
+                    let mut usage: Option<ModelUsage> = None;
+                    let mut err_opt: Option<ha_operators::retry_op::RetryError> = None;
+                    invoke_model_codec(&c, &r, |evt| match evt {
+                        ModelEvent::Completed { text: t, usage: u, .. } => {
+                            raw_text = t;
+                            usage = u;
+                        }
+                        ModelEvent::Error { code, message, retryable } => {
+                            err_opt = Some(ha_operators::retry_op::RetryError {
+                                code,
+                                message,
+                                retryable,
+                            });
+                        }
+                        _ => {}
+                    })
+                    .await;
+                    if let Some(e) = err_opt {
+                        Err(e)
+                    } else {
+                        Ok((raw_text, usage))
+                    }
+                }
+            },
+            |_, _, _| {},
+        )
         .await;
-        let decision = if let Some(err_msg) = model_err {
-            ExplicitIntakeDecision::Answer {
-                answer: format!("当前模型入口调用失败，请检查模型服务或重试：{err_msg}"),
+        let (raw_text, usage) = match intake_res {
+            Ok(pair) => pair,
+            Err(e) => {
+                let msg = format!("上游模型路由暂时失败（{}）：{}", e.code, e.message);
+                return ha_operators::intake_op::IntakeParseResult {
+                    decision: ExplicitIntakeDecision::Answer { answer: msg },
+                    session_title: None,
+                };
             }
-        } else {
-            parse_intake_decision(&raw_text, text)
         };
-        if std::env::var("HA_DEBUG_TRACE").ok().as_deref() == Some("1") {
-            let mut dbg = BTreeMap::new();
-            dbg.insert(
-                "requestId".into(),
-                Value::String(format!(
-                    "req-{}",
-                    &uuid::Uuid::new_v4().simple().to_string()[..8]
-                )),
-            );
-            dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
-            dbg.insert("phase".into(), Value::String("intake".into()));
-            dbg.insert(
-                "model".into(),
-                Value::String(self.config.default_endpoint.model.clone()),
-            );
-            dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
-            let _ = self
-                .store
-                .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
-        }
-        decision
+        let parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
+        let mut dbg = BTreeMap::new();
+        dbg.insert(
+            "requestId".into(),
+            Value::String(self.next_hierarchical_request_id(agent_key, Some("s0"))),
+        );
+        dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
+        dbg.insert("phase".into(), Value::String("intake".into()));
+        dbg.insert(
+            "model".into(),
+            Value::String(self.config.default_endpoint.model.clone()),
+        );
+        dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
+        let _ = self
+            .store
+            .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+        parsed
     }
 }

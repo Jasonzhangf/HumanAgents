@@ -1,4 +1,7 @@
-use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolDefinition, ToolResult, ToolSemantic};
+use ha_types::{
+    FileChangeRecord, ParsedShellTool, SandboxConfig, SandboxMode, ToolCall, ToolDefinition,
+    ToolResult, ToolSemantic,
+};
 use regex::Regex;
 use serde_json::json;
 use std::fs;
@@ -48,13 +51,17 @@ pub fn detect_dangerous_shell_command(cmd: &str) -> Option<&'static str> {
             (Regex::new(r"\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b[^\n;|&]*(?:\s+(?:/(?:\s|$|\*)|~(?:/|\s|$|\*)|\$HOME\b|\.\.(?:/|\s|$)|\*|\.(?:\s|$)))").unwrap(), "批量/根目录递归删除 (rm -rf)"),
             (Regex::new(r"\bsudo\s+rm\b").unwrap(), "特权删除命令 (sudo rm)"),
             (Regex::new(r"\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)").unwrap(), "批量查找删除 (find -delete / -exec rm)"),
+            (Regex::new(r"\bxargs\b[^\n;|&]*\brm\b").unwrap(), "管道批量删除 (xargs rm)"),
             (Regex::new(r"\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d").unwrap(), "批量清理未跟踪文件 (git clean -fd)"),
             (Regex::new(r"\bgit\s+reset\s+--hard\b").unwrap(), "破坏性重置工作区 (git reset --hard)"),
             (Regex::new(r"\bgit\s+push\b[^\n;|&]*(?:--force\b|-f\b)[^\n;|&]*(?:\bmain\b|\bmaster\b)").unwrap(), "强制推送主分支 (git push --force)"),
             (Regex::new(r"\btmux\s+(?:kill-server\b|kill-session\s+-a\b)").unwrap(), "终止全部 tmux 会话 (tmux kill-server / kill-session -a)"),
             (Regex::new(r"\b(?:killall|pkill)\b").unwrap(), "批量终止进程 (killall / pkill)"),
-            (Regex::new(r"\b(?:mkfs(?:\.[a-z0-9]+)?|shutdown|reboot|halt|poweroff)\b").unwrap(), "高危系统/磁盘命令"),
+            (Regex::new(r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)\b").unwrap(), "高危系统/磁盘格式化命令"),
+            (Regex::new(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|apfs\s+deleteContainer)\b").unwrap(), "macOS 磁盘格式化/擦除命令 (diskutil erase)"),
             (Regex::new(r"\bdd\b[^\n;|&]*\bof=/dev/").unwrap(), "直接写设备文件 (dd of=/dev/...)"),
+            (Regex::new(r"\b(?:chmod\s+-R\s+777\s+/|chown\s+-R\s+[^\n;|&]+\s+/(?:\s|$))").unwrap(), "破坏性根目录权限修改 (chmod/chown -R /)"),
+            (Regex::new(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:").unwrap(), "系统 Fork 炸弹"),
             (Regex::new(r"\btccutil\s+reset\b").unwrap(), "系统隐私权限重置 (tccutil reset)"),
         ]
     });
@@ -164,21 +171,21 @@ pub async fn run_tool_operator_with_cancel(
     let name = call.name.as_str();
     let mut file_change: Option<FileChangeRecord> = None;
     let result: Result<String, String> = match name {
-        "file.read" => {
+        "read_file" | "file.read" => {
             let Some(path_arg) = arg_str(call, "path") else {
-                return fail_result(call, "path is required for file.read");
+                return fail_result(call, "path is required for read_file");
             };
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
                 Ok(p) => fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display())),
                 Err(e) => Err(e),
             }
         }
-        "file.write" => {
+        "write_file" | "file.write" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids file.write");
+                return fail_result(call, "sandbox: read-only mode forbids write_file");
             }
             let Some(path_arg) = arg_str(call, "path") else {
-                return fail_result(call, "path is required for file.write");
+                return fail_result(call, "path is required for write_file");
             };
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
@@ -199,15 +206,25 @@ pub async fn run_tool_operator_with_cancel(
                 Err(e) => Err(e),
             }
         }
-        "file.edit" => {
+        "edit_file" | "file.edit" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids file.edit");
+                return fail_result(call, "sandbox: read-only mode forbids edit_file");
             }
             let Some(path_arg) = arg_str(call, "path") else {
-                return fail_result(call, "path is required for file.edit");
+                return fail_result(call, "path is required for edit_file");
             };
-            let old_text = call.arguments.get("oldText").and_then(|v| v.as_str()).unwrap_or("");
-            let new_text = call.arguments.get("newText").and_then(|v| v.as_str()).unwrap_or("");
+            let old_text = call
+                .arguments
+                .get("oldText")
+                .or_else(|| call.arguments.get("old_text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let new_text = call
+                .arguments
+                .get("newText")
+                .or_else(|| call.arguments.get("new_text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
                 Ok(p) => match fs::read_to_string(&p) {
                     Ok(orig) => {
@@ -230,22 +247,29 @@ pub async fn run_tool_operator_with_cancel(
                 Err(e) => Err(e),
             }
         }
-        "shell" => {
+        "exec_command" | "shell" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids shell");
+                return fail_result(call, "sandbox: read-only mode forbids exec_command");
             }
-            let Some(cmd) = arg_str(call, "command") else {
-                return fail_result(call, "command is required for shell");
+            let Some(cmd) = arg_str(call, "command").or_else(|| arg_str(call, "cmd")) else {
+                return fail_result(call, "command is required for exec_command");
             };
-            if ctx.sandbox.mode == SandboxMode::Turbo {
-                if let Some(reason) = detect_dangerous_shell_command(cmd) {
-                    return fail_result(call, &format!("turbo safety guard blocked command: {reason}"));
-                }
+            if let Some(reason) = detect_dangerous_shell_command(cmd) {
+                return fail_result(
+                    call,
+                    &format!("safety guard blocked dangerous command (requires explicit refusal or authorization): {reason}"),
+                );
             }
             let explicit_timeout_ms = call
                 .arguments
                 .get("timeoutMs")
                 .and_then(|v| v.as_u64())
+                .or_else(|| {
+                    call.arguments
+                        .get("timeoutSecs")
+                        .and_then(|v| v.as_u64())
+                        .map(|s| s.saturating_mul(1000))
+                })
                 .or(shell_timeout_ms);
             let mut cmd_builder = Command::new("/bin/bash");
             cmd_builder
@@ -376,22 +400,42 @@ pub async fn run_tool_operator_with_cancel(
         other => Err(format!("unknown tool: {other}")),
     };
 
+    let model_purpose = arg_str(call, "purpose")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let parsed_shell = parse_shell_tool_call(call);
+
     match result {
         Ok(output) => {
             let diff = file_change.as_ref().and_then(|fc| fc.diff.clone());
+            let (category, title, action) = if let Some(ref sh) = parsed_shell {
+                (
+                    classify_shell_tool_category(sh).to_string(),
+                    model_purpose.unwrap_or(&sh.display_name).to_string(),
+                    Some(sh.display_command.clone()),
+                )
+            } else {
+                (
+                    classify_tool_category(name).to_string(),
+                    model_purpose.unwrap_or(name).to_string(),
+                    if model_purpose.is_some() { Some(name.into()) } else { None },
+                )
+            };
             ToolResult {
                 call_id: call.call_id.clone(),
                 name: call.name.clone(),
                 ok: true,
                 output,
                 semantic: Some(ToolSemantic {
-                    category: classify_tool_category(name).into(),
-                    title: name.into(),
-                    action: None,
+                    category,
+                    title,
+                    action,
                     status: "succeeded".into(),
                     summary: None,
                     diff,
                     file_change,
+                    permission_blocked: false,
+                    shell_tool: parsed_shell,
                 }),
             }
         }
@@ -401,26 +445,30 @@ pub async fn run_tool_operator_with_cancel(
 
 /// Canonical tool schema table shared across all HumanAgent organ roles.
 pub fn core_tool_definitions() -> Vec<ToolDefinition> {
+    core_tool_definitions_for_role(ha_types::ConsoleAgentRole::Implicit)
+}
+
+pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
-            name: "file.read".into(),
-            description: "Read a text file in the workspace.".into(),
-            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }),
+            name: "read_file".into(),
+            description: "Read a text file in the workspace (alias: file.read).".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["path"] }),
         },
         ToolDefinition {
-            name: "file.write".into(),
-            description: "Create or overwrite a file in the workspace.".into(),
-            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"] }),
+            name: "write_file".into(),
+            description: "Create or overwrite a file in the workspace (alias: file.write).".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["path", "content"] }),
         },
         ToolDefinition {
-            name: "file.edit".into(),
-            description: "Replace an exact substring in a file.".into(),
-            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "oldText": { "type": "string" }, "newText": { "type": "string" } }, "required": ["path", "oldText", "newText"] }),
+            name: "edit_file".into(),
+            description: "Replace an exact substring in a file (alias: file.edit).".into(),
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" }, "oldText": { "type": "string" }, "newText": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["path", "oldText", "newText"] }),
         },
         ToolDefinition {
-            name: "shell".into(),
-            description: "Run a shell command in the workspace (git, build, test, runtime). Prefer code.* and file.read for code/text search.".into(),
-            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] }),
+            name: "exec_command".into(),
+            description: "Run a shell command in the workspace (alias: shell). Prefer code.* and read_file for code/text search.".into(),
+            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["command"] }),
         },
         ToolDefinition {
             name: "code.search".into(),
@@ -469,8 +517,22 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "task.create".into(),
-            description: "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into(),
-            parameters: json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } } }, "required": ["title", "directive"] }),
+            description: if matches!(
+                role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            ) {
+                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Explicit/CEO has NO subagent-spawning capability; only the Implicit Agent can fan out parallel subagents, reviewers, planners, or DAG waves.".into()
+            } else {
+                "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into()
+            },
+            parameters: if matches!(
+                role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            ) {
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" } }, "required": ["title", "directive"] })
+            } else {
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } }, "providerId": { "type": "string", "description": "Optional alternative providerId when recovering from a failed subagent provider." } }, "required": ["title", "directive"] })
+            },
         },
         ToolDefinition {
             name: "task.inspect".into(),
@@ -484,13 +546,50 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "task.close".into(),
-            description: "Close a task (permitted only for creator/manager/admin).".into(),
-            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string" } }, "required": ["taskId"] }),
+            description: "Close a task with a mandatory final summary (permitted only for creator/manager/admin; Explicit/CEO MUST present the final synthesized summary to the user upon closing).".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory final summary of results and evidence." } }, "required": ["taskId", "summary"] }),
+        },
+        ToolDefinition {
+            name: "task.resume".into(),
+            description: "Resume a stopped, blocked, or interrupted task (optionally supplying updated guidance in directive).".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "directive": { "type": "string" } }, "required": ["taskId"] }),
+        },
+        ToolDefinition {
+            name: "task.update".into(),
+            description: "Update a task's progressNote, directive, or non-terminal stage.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "progressNote": { "type": "string" }, "directive": { "type": "string" }, "stage": { "type": "string" } }, "required": ["taskId"] }),
         },
         ToolDefinition {
             name: "ask.user".into(),
-            description: "Ask the user a clarifying question (Explicit/CEO only).".into(),
-            parameters: json!({ "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"] }),
+            description: "Ask the user a clarifying, confirmation, or acceptance question with 2-4 concrete clickable options (Explicit/CEO only; the runtime automatically appends a trailing custom-input option so the user can click first and only type if needed).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string" },
+                    "options": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "2-4 concrete, context-specific clickable option labels (e.g. ['仅只读审计', '授权同步修改并提交']). A trailing custom option is appended automatically."
+                    }
+                },
+                "required": ["question", "options"]
+            }),
+        },
+        ToolDefinition {
+            name: "ask.agent".into(),
+            description: "Ask the upstream agent that issued your ticket/task for approval, clarification, or a decision (Implicit Agent only; the runtime strictly routes ONLY to your ticket/task issuer and relays user choices through the Explicit/CEO agent — never directly to the human user).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "Clear question or approval request for the ticket issuer." },
+                    "options": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional 2-4 concrete candidate options for the issuer / user to choose from."
+                    }
+                },
+                "required": ["question"]
+            }),
         },
         ToolDefinition {
             name: "permission.request".into(),
@@ -557,7 +656,7 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ticket.list".into(),
-            description: "List existing tickets for a project to avoid duplicate filings and inspect active issues/discussions.".into(),
+            description: "List existing structured tickets for a project to avoid duplicate filings and inspect active issues/discussions.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -566,17 +665,109 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "ticket.update".into(),
+            description: "Update a ticket's status (triaged/in_progress), linkedTaskId, or note.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "triaged", "in_progress"] },
+                    "linkedTaskId": { "type": "string" },
+                    "note": { "type": "string" }
+                },
+                "required": ["ticketId"]
+            }),
+        },
+        ToolDefinition {
+            name: "ticket.resolve".into(),
+            description: "Return and resolve a ticket/sub-ticket with a mandatory non-empty summary for the issuer, automatically waking the issuer to continue or present the final report.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "summary": { "type": "string", "description": "Mandatory structured summary returned to the ticket issuer." },
+                    "resolution": { "type": "string", "description": "Alias for summary." }
+                },
+                "required": ["ticketId", "summary"]
+            }),
+        },
+        ToolDefinition {
+            name: "ticket.reject".into(),
+            description: "Return and reject/stop a ticket/sub-ticket with a mandatory non-empty summary/reason for the issuer, automatically waking the issuer.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticketId": { "type": "string" },
+                    "summary": { "type": "string", "description": "Mandatory reason/summary returned to the ticket issuer." },
+                    "reason": { "type": "string", "description": "Alias for summary." }
+                },
+                "required": ["ticketId", "summary"]
+            }),
+        },
+        ToolDefinition {
             name: "comm.send".into(),
-            description: "Deliver a structured message to another agent (e.g. notify project explicit/implicit agent of semantic drift with autoFix=true).".into(),
+            description: "Deliver a structured message to another agent's inbox (cross-project targets MUST be <project>:explicit). Set wake=true to wake the recipient or autoFix=true to create a fix task.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "toAgentKey": { "type": "string" },
                     "subject": { "type": "string" },
                     "body": { "type": "string" },
+                    "wake": { "type": "boolean" },
                     "autoFix": { "type": "boolean" }
                 },
                 "required": ["toAgentKey", "body"]
+            }),
+        },
+        ToolDefinition {
+            name: "comm.inbox".into(),
+            description: "Read unread inbox messages for the current agent and advance the read cursor.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "includeRead": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "timer.schedule".into(),
+            description: "Schedule a built-in one-shot timer to wake this agent/task after delaySecs. MANDATORY for any wait longer than 2 minutes (120s) instead of shell `sleep` (automatically defers if agent is busy).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "delaySecs": { "type": "integer", "description": "Seconds until timer wakeup (5..86400). Use for any wait > 120s instead of shell sleep." },
+                    "reason": { "type": "string", "description": "What anchor/condition to check when woken." },
+                    "taskId": { "type": "string", "description": "Optional taskId to wake when the timer fires." }
+                },
+                "required": ["delaySecs", "reason"]
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.status".into(),
+            description: "Inspect active patrol subscriptions and run a framework state-anomaly check.".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDefinition {
+            name: "patrol.subscribe".into(),
+            description: "Actively subscribe to periodic task-state patrol reports for dispatched tasks (remember to call patrol.unsubscribe when done).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "intervalSecs": { "type": "integer", "description": "Check interval in seconds (15..3600, default 120)." },
+                    "taskIds": { "type": "array", "items": { "type": "string" } },
+                    "reason": { "type": "string", "description": "Why this patrol subscription is needed." }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.unsubscribe".into(),
+            description: "Cancel an active periodic patrol subscription once monitored tasks are closed.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "subscriptionId": { "type": "string" }
+                },
+                "required": ["subscriptionId"]
             }),
         },
         ToolDefinition {
@@ -646,36 +837,586 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "turn.end".into(),
-            description: "Commit a 3-layer checkpoint (title <=50 chars, summary, detail) and deliver a clear Markdown userSummary to chat.".into(),
-            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string" }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
+            description: "Commit a 3-layer checkpoint and return the ticket/sub-ticket with a mandatory non-empty summary back to its issuer (only Explicit/CEO presents summaries directly to the user).".into(),
+            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
         },
     ]
 }
 
+pub fn is_shell_wrapper_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "exec_command" | "shell" | "run_command" | "bash" | "sh" | "zsh" | "exec"
+    )
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((k, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !k.is_empty()
+        && k.chars()
+            .enumerate()
+            .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut chars = cmd.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            cur.push(ch);
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                cur.push(ch);
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_double = false;
+            }
+            cur.push(ch);
+            continue;
+        }
+        match ch {
+            '\\' => {
+                cur.push(ch);
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            '\'' => {
+                in_single = true;
+                cur.push(ch);
+            }
+            '"' => {
+                in_double = true;
+                cur.push(ch);
+            }
+            ';' | '\n' => {
+                let s = cur.trim();
+                if !s.is_empty() {
+                    segments.push(s.to_string());
+                }
+                cur.clear();
+            }
+            '&' => {
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                    let s = cur.trim();
+                    if !s.is_empty() {
+                        segments.push(s.to_string());
+                    }
+                    cur.clear();
+                } else {
+                    cur.push(ch);
+                }
+            }
+            '|' => {
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                }
+                let s = cur.trim();
+                if !s.is_empty() {
+                    segments.push(s.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let s = cur.trim();
+    if !s.is_empty() {
+        segments.push(s.to_string());
+    }
+    segments
+}
+
+fn tokenize_shell_segment(seg: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut has_token = false;
+    let mut chars = seg.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            } else if ch == '"' {
+                in_double = false;
+            } else {
+                cur.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                    has_token = true;
+                }
+            }
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            '#' if !has_token => {
+                break;
+            }
+            _ => {
+                cur.push(ch);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        tokens.push(cur);
+    }
+
+    // Strip shell redirections like `2>&1`, `>/dev/null`, `> out.txt`, `< in.txt`.
+    let mut cleaned = Vec::with_capacity(tokens.len());
+    let mut skip_next = false;
+    for tok in tokens {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(tok.as_str(), ">" | ">>" | "<" | "1>" | "2>" | "2>>" | "&>" | "&>>") {
+            skip_next = true;
+            continue;
+        }
+        if tok.starts_with('>')
+            || tok.starts_with('<')
+            || tok.starts_with("2>")
+            || tok.starts_with("1>")
+            || tok.starts_with("&>")
+        {
+            continue;
+        }
+        cleaned.push(tok);
+    }
+    cleaned
+}
+
+fn tool_basename(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('/');
+    Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
+    if depth > 4 {
+        return tokens;
+    }
+    loop {
+        let mut idx = 0;
+        while idx < tokens.len() && is_env_assignment(&tokens[idx]) {
+            idx += 1;
+        }
+        if idx > 0 {
+            tokens.drain(0..idx);
+        }
+        let Some(first) = tokens.first() else {
+            return tokens;
+        };
+        let base = tool_basename(first);
+        match base.as_str() {
+            "env" => {
+                let mut i = 1;
+                while i < tokens.len() {
+                    let t = &tokens[i];
+                    if t == "-u" || t == "-C" || t == "-S" {
+                        i += 2;
+                    } else if t.starts_with('-') || is_env_assignment(t) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if i < tokens.len() {
+                    tokens.drain(0..i);
+                    continue;
+                }
+                return tokens;
+            }
+            "sudo" => {
+                let mut i = 1;
+                while i < tokens.len() {
+                    let t = &tokens[i];
+                    if t == "-u" || t == "-g" || t == "-p" || t == "-C" {
+                        i += 2;
+                    } else if t.starts_with('-') || is_env_assignment(t) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if i < tokens.len() {
+                    tokens.drain(0..i);
+                    continue;
+                }
+                return tokens;
+            }
+            "time" | "nohup" | "command" | "exec" => {
+                if tokens.len() > 1 {
+                    tokens.remove(0);
+                    continue;
+                }
+                return tokens;
+            }
+            "nice" => {
+                let mut i = 1;
+                if i < tokens.len() && tokens[i] == "-n" {
+                    i += 2;
+                } else if i < tokens.len() && tokens[i].starts_with('-') {
+                    i += 1;
+                }
+                if i < tokens.len() {
+                    tokens.drain(0..i);
+                    continue;
+                }
+                return tokens;
+            }
+            "timeout" => {
+                let mut i = 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    if matches!(tokens[i].as_str(), "-k" | "-s" | "--signal" | "--kill-after") {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if i + 1 < tokens.len() {
+                    // skip duration token
+                    tokens.drain(0..=i);
+                    continue;
+                }
+                return tokens;
+            }
+            "bash" | "sh" | "zsh" => {
+                let mut i = 1;
+                let mut has_c = false;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    let f = &tokens[i];
+                    if f == "-c"
+                        || f == "-lc"
+                        || f == "-cl"
+                        || (f.starts_with('-') && !f.starts_with("--") && f.contains('c'))
+                    {
+                        has_c = true;
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                if has_c && i < tokens.len() {
+                    let inner = tokens[i].clone();
+                    let inner_segs = split_shell_segments(&strip_heredoc_bodies(&inner));
+                    if let Some(inner_toks) = pick_primary_segment_tokens(&inner_segs, depth + 1) {
+                        return inner_toks;
+                    }
+                }
+                return tokens;
+            }
+            _ => return tokens,
+        }
+    }
+}
+
+fn is_setup_builtin(tool: &str) -> bool {
+    matches!(
+        tool,
+        "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "source" | "." | "true" | ":" | "umask"
+    )
+}
+
+fn pick_primary_segment_tokens(segments: &[String], depth: usize) -> Option<Vec<String>> {
+    let mut fallback: Option<Vec<String>> = None;
+    for seg in segments {
+        let toks = unwrap_shell_tokens(tokenize_shell_segment(seg), depth);
+        let Some(first) = toks.first() else {
+            continue;
+        };
+        let base = tool_basename(first);
+        if fallback.is_none() {
+            fallback = Some(toks.clone());
+        }
+        if !is_setup_builtin(&base) {
+            return Some(toks);
+        }
+    }
+    fallback
+}
+
+fn is_subcommand_cli(tool: &str) -> bool {
+    matches!(
+        tool,
+        "git"
+            | "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "npx"
+            | "uv"
+            | "pip"
+            | "pip3"
+            | "docker"
+            | "kubectl"
+            | "gh"
+            | "brew"
+            | "tmux"
+            | "collab"
+            | "zterm"
+            | "rustup"
+            | "go"
+            | "dotnet"
+            | "aws"
+            | "gcloud"
+            | "systemctl"
+            | "launchctl"
+    )
+}
+
+fn pre_subcommand_flag_takes_value(tool: &str, flag: &str) -> bool {
+    match tool {
+        "git" => matches!(flag, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"),
+        "cargo" => matches!(flag, "--manifest-path" | "-C" | "--config" | "-Z"),
+        "pnpm" | "npm" | "yarn" => matches!(flag, "--dir" | "-C" | "--prefix" | "--filter" | "-F"),
+        "docker" | "kubectl" => matches!(flag, "-H" | "--context" | "-n" | "--namespace" | "-f" | "--kubeconfig"),
+        "tmux" => matches!(flag, "-S" | "-L" | "-f"),
+        _ => false,
+    }
+}
+
+fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedShellTool> {
+    let first = tokens.first()?;
+    let tool = tool_basename(first);
+    if tool.is_empty() {
+        return None;
+    }
+
+    let rest = &tokens[1..];
+    let mut subcommand: Option<String> = None;
+    let mut flags: Vec<String> = Vec::new();
+    let mut args: Vec<String> = Vec::new();
+    let mut preview_parts: Vec<String> = Vec::new();
+
+    if is_subcommand_cli(&tool) {
+        let mut i = 0;
+        while i < rest.len() {
+            let tok = &rest[i];
+            if subcommand.is_none() {
+                if tool == "cargo" && tok.starts_with('+') {
+                    flags.push(tok.clone());
+                    preview_parts.push(tok.clone());
+                    i += 1;
+                    continue;
+                }
+                if tok.starts_with('-') {
+                    flags.push(tok.clone());
+                    preview_parts.push(tok.clone());
+                    if pre_subcommand_flag_takes_value(&tool, tok) && i + 1 < rest.len() {
+                        i += 1;
+                        args.push(rest[i].clone());
+                        preview_parts.push(rest[i].clone());
+                    }
+                    i += 1;
+                    continue;
+                }
+                subcommand = Some(tok.clone());
+                i += 1;
+                continue;
+            }
+            if tok.starts_with('-') {
+                flags.push(tok.clone());
+            } else {
+                args.push(tok.clone());
+            }
+            preview_parts.push(tok.clone());
+            i += 1;
+        }
+    } else {
+        for tok in rest {
+            if tok.starts_with('-') {
+                flags.push(tok.clone());
+            } else {
+                args.push(tok.clone());
+            }
+            preview_parts.push(tok.clone());
+        }
+    }
+
+    let display_name = match &subcommand {
+        Some(sub) => format!("{tool} {sub}"),
+        None => tool.clone(),
+    };
+    let args_preview = if preview_parts.is_empty() {
+        None
+    } else {
+        let joined = preview_parts.join(" ");
+        let truncated: String = if joined.chars().count() > 120 {
+            format!("{}…", joined.chars().take(120).collect::<String>())
+        } else {
+            joined
+        };
+        Some(truncated)
+    };
+    let display_command = match &args_preview {
+        Some(prev) => format!("{display_name} {prev}"),
+        None => display_name.clone(),
+    };
+
+    Some(ParsedShellTool {
+        tool,
+        subcommand,
+        flags,
+        args,
+        display_name,
+        args_preview,
+        display_command,
+        chain: Vec::new(),
+    })
+}
+
+/// Parse a raw shell command string into the actual underlying shell tool and its next-level parameters.
+pub fn parse_shell_command(raw_cmd: &str) -> Option<ParsedShellTool> {
+    let cleaned = strip_heredoc_bodies(raw_cmd);
+    let segments = split_shell_segments(&cleaned);
+    let primary_tokens = pick_primary_segment_tokens(&segments, 0)?;
+    let mut parsed = parse_segment_into_shell_tool(&primary_tokens)?;
+
+    let mut chain = Vec::new();
+    for seg in &segments {
+        let toks = unwrap_shell_tokens(tokenize_shell_segment(seg), 0);
+        if let Some(first) = toks.first() {
+            let base = tool_basename(first);
+            if !is_setup_builtin(&base) {
+                if let Some(seg_parsed) = parse_segment_into_shell_tool(&toks) {
+                    chain.push(seg_parsed.display_name);
+                }
+            }
+        }
+    }
+    if chain.len() > 1 {
+        parsed.chain = chain;
+    }
+    Some(parsed)
+}
+
+/// Parse a `ToolCall` if it invokes a shell wrapper (`exec_command` / `shell`).
+pub fn parse_shell_tool_call(call: &ToolCall) -> Option<ParsedShellTool> {
+    if !is_shell_wrapper_tool(&call.name) {
+        return None;
+    }
+    let cmd = arg_str(call, "command").or_else(|| arg_str(call, "cmd"))?;
+    parse_shell_command(cmd)
+}
+
+pub fn classify_shell_tool_category(parsed: &ParsedShellTool) -> &'static str {
+    match parsed.tool.as_str() {
+        "rg" | "grep" | "egrep" | "fgrep" | "ag" | "ack" | "fd" | "find" | "locate" => "search",
+        "cat" | "head" | "tail" | "less" | "more" | "ls" | "ll" | "tree" | "stat" | "file"
+        | "wc" | "pwd" | "which" | "ps" | "env" | "printenv" | "uname" | "whoami" | "date"
+        | "du" | "df" => "read",
+        "mkdir" | "touch" | "cp" | "mv" | "rm" | "chmod" | "chown" | "ln" | "tee" => "write",
+        "git" => match parsed.subcommand.as_deref() {
+            Some(
+                "status" | "log" | "diff" | "show" | "branch" | "rev-parse" | "ls-files"
+                | "ls-tree" | "grep" | "worktree" | "describe" | "tag" | "remote",
+            ) => "read",
+            Some(
+                "add" | "commit" | "checkout" | "switch" | "merge" | "rebase" | "push" | "pull"
+                | "reset" | "revert" | "cherry-pick" | "stash" | "fetch",
+            ) => "write",
+            _ => "command",
+        },
+        _ => "command",
+    }
+}
+
 fn classify_tool_category(name: &str) -> &'static str {
     match name {
-        "file.read" => "read",
-        "file.write" | "file.edit" => "write",
+        "read_file" | "file.read" => "read",
+        "write_file" | "edit_file" | "file.write" | "file.edit" => "write",
         "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => "search",
-        "shell" => "command",
+        "exec_command" | "shell" => "command",
         _ => "control",
     }
 }
 
 fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
+    let lower = msg.to_ascii_lowercase();
+    let permission_blocked = lower.starts_with("sandbox:")
+        || lower.starts_with("safety guard")
+        || lower.starts_with("turbo safety guard")
+        || lower.contains("outside workspace")
+        || lower.contains("escapes workspace")
+        || lower.contains("permission denied (os error 13)")
+        || lower.contains("eacces");
+    let parsed_shell = parse_shell_tool_call(call);
+    let (category, title, action) = if let Some(ref sh) = parsed_shell {
+        (
+            classify_shell_tool_category(sh).to_string(),
+            sh.display_name.clone(),
+            Some(sh.display_command.clone()),
+        )
+    } else if is_shell_wrapper_tool(&call.name) {
+        ("command".to_string(), "shell-command".to_string(), None)
+    } else {
+        (classify_tool_category(&call.name).to_string(), call.name.clone(), None)
+    };
     ToolResult {
         call_id: call.call_id.clone(),
         name: call.name.clone(),
         ok: false,
         output: msg.to_string(),
         semantic: Some(ToolSemantic {
-            category: classify_tool_category(&call.name).into(),
-            title: call.name.clone(),
-            action: None,
+            category,
+            title,
+            action,
             status: "failed".into(),
             summary: Some(msg.chars().take(160).collect()),
             diff: None,
             file_change: None,
+            permission_blocked,
+            shell_tool: parsed_shell,
         }),
     }
 }
@@ -765,6 +1506,102 @@ mod tests {
         assert!(!res.ok);
         assert!(res.output.contains("cancelled"));
         assert!(started.elapsed() < Duration::from_secs(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_underlying_shell_tool_and_next_level_args() {
+        let p1 = parse_shell_command("cd /tmp/repo && RUST_LOG=debug cargo test --workspace -- --nocapture").unwrap();
+        assert_eq!(p1.tool, "cargo");
+        assert_eq!(p1.subcommand.as_deref(), Some("test"));
+        assert_eq!(p1.display_name, "cargo test");
+        assert!(p1.flags.contains(&"--workspace".to_string()));
+        assert_eq!(classify_shell_tool_category(&p1), "command");
+
+        let p2 = parse_shell_command("git -C /Volumes/extension/code/humanagent status -sb").unwrap();
+        assert_eq!(p2.tool, "git");
+        assert_eq!(p2.subcommand.as_deref(), Some("status"));
+        assert_eq!(p2.display_name, "git status");
+        assert!(p2.flags.contains(&"-C".to_string()));
+        assert!(p2.flags.contains(&"-sb".to_string()));
+        assert_eq!(classify_shell_tool_category(&p2), "read");
+
+        let p3 = parse_shell_command(r#"/opt/homebrew/bin/rg -n "exec_command" crates/ | head -n 20"#).unwrap();
+        assert_eq!(p3.tool, "rg");
+        assert_eq!(p3.subcommand, None);
+        assert_eq!(p3.display_name, "rg");
+        assert_eq!(p3.flags, vec!["-n"]);
+        assert_eq!(p3.args, vec!["exec_command", "crates/"]);
+        assert_eq!(p3.chain, vec!["rg", "head"]);
+        assert_eq!(classify_shell_tool_category(&p3), "search");
+
+        let p4 = parse_shell_command(r#"bash -lc "pnpm run test:rust""#).unwrap();
+        assert_eq!(p4.tool, "pnpm");
+        assert_eq!(p4.subcommand.as_deref(), Some("run"));
+        assert_eq!(p4.args, vec!["test:rust"]);
+        assert_eq!(p4.display_name, "pnpm run");
+    }
+
+    #[tokio::test]
+    async fn exec_command_semantic_never_displays_exec_command() {
+        let dir = std::env::temp_dir().join(format!("ha-shell-sem-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let sb = SandboxConfig::default();
+        let ctx = ToolContext {
+            task_id: "t-sh",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+        let mut args = BTreeMap::new();
+        args.insert("command".into(), Value::String("echo hello-world".into()));
+        let res = run_tool_operator(
+            &ctx,
+            &ToolCall {
+                call_id: "c-sh-1".into(),
+                name: "exec_command".into(),
+                arguments: args,
+            },
+        )
+        .await;
+        assert!(res.ok);
+        let sem = res.semantic.expect("semantic present");
+        assert_eq!(sem.title, "echo");
+        assert_eq!(sem.action.as_deref(), Some("echo hello-world"));
+        assert!(!sem.title.contains("exec_command"));
+        assert_eq!(sem.shell_tool.as_ref().unwrap().tool, "echo");
+        assert_eq!(sem.shell_tool.as_ref().unwrap().args, vec!["hello-world"]);
+
+        // Failure case (read-only sandbox) must also surface the underlying tool, not exec_command
+        let ro_sb = SandboxConfig {
+            mode: SandboxMode::ReadOnly,
+            ..SandboxConfig::default()
+        };
+        let ro_ctx = ToolContext {
+            task_id: "t-sh",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &ro_sb,
+        };
+        let mut args2 = BTreeMap::new();
+        args2.insert("command".into(), Value::String("git status -sb".into()));
+        let fail = run_tool_operator(
+            &ro_ctx,
+            &ToolCall {
+                call_id: "c-sh-2".into(),
+                name: "exec_command".into(),
+                arguments: args2,
+            },
+        )
+        .await;
+        assert!(!fail.ok);
+        let fsem = fail.semantic.expect("fail semantic");
+        assert_eq!(fsem.title, "git status");
+        assert_eq!(fsem.action.as_deref(), Some("git status -sb"));
+        assert!(!fsem.title.contains("exec_command"));
+        assert_eq!(fsem.shell_tool.as_ref().unwrap().tool, "git");
         let _ = fs::remove_dir_all(&dir);
     }
 }

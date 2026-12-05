@@ -1,0 +1,959 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const LAUNCHD_LABEL: &str = "ai.humanagent.daemon";
+pub const SYSTEMD_SERVICE: &str = "humanagent-rs.service";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeIdentity {
+    pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    pub os: String,
+    pub arch: String,
+    pub role: String, // "active_ceo" | "local_president"
+    pub lease_epoch: u64,
+    pub port: u16,
+    pub installed_at: String,
+    pub updated_at: String,
+}
+
+pub fn node_identity_path(data_root: &Path) -> PathBuf {
+    data_root.join("node.json")
+}
+
+pub fn permissions_setup_path(data_root: &Path) -> PathBuf {
+    data_root.join("permissions-setup.json")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionsSetupState {
+    pub setup_completed: bool,
+    #[serde(default)]
+    pub activated_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionCheckItem {
+    pub id: String,
+    pub name: String,
+    pub category: String, // "system_permission" | "runtime_service"
+    pub required: bool,
+    pub status: String, // "granted" | "needs_approval" | "unavailable"
+    #[serde(default)]
+    pub needs_restart: bool,
+    pub reason: String,
+    pub action_hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_url: Option<String>,
+    pub can_activate: bool,
+}
+
+pub fn read_permissions_setup(data_root: &Path) -> PermissionsSetupState {
+    std::fs::read_to_string(permissions_setup_path(data_root))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PermissionsSetupState>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn write_permissions_setup(
+    data_root: &Path,
+    state: &PermissionsSetupState,
+) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(data_root);
+    let body = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("failed to serialize permissions-setup.json: {e}"))?;
+    std::fs::write(permissions_setup_path(data_root), body)
+        .map_err(|e| format!("failed to write permissions-setup.json: {e}"))
+}
+
+fn unix_now_string() -> String {
+    format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    )
+}
+
+fn probe_macos_full_disk_access() -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    let home = home_dir();
+    let tcc_db = home
+        .join("Library")
+        .join("Application Support")
+        .join("com.apple.TCC")
+        .join("TCC.db");
+    match std::fs::File::open(&tcc_db) {
+        Ok(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return false,
+        Err(_) => {}
+    }
+    for rel in ["Library/Safari", "Library/Messages", "Library/Mail"] {
+        let p = home.join(rel);
+        match std::fs::read_dir(&p) {
+            Ok(_) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return false,
+            Err(_) => continue,
+        }
+    }
+    false
+}
+
+fn probe_files_and_folders() -> bool {
+    let home = home_dir();
+    for rel in ["Desktop", "Documents"] {
+        let p = home.join(rel);
+        if let Err(e) = std::fs::read_dir(&p) {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn probe_zterm_ready() -> bool {
+    let home = home_dir();
+    home.join(".zterm").join("daemon-runtime.json").exists()
+}
+
+fn probe_rcc_ready() -> bool {
+    let home = home_dir();
+    let rcc = home.join(".rcc");
+    rcc.exists() && std::fs::read_dir(&rcc).map(|mut it| it.next().is_some()).unwrap_or(false)
+}
+
+pub fn macos_app_bundle_path() -> PathBuf {
+    home_dir().join("Applications").join("HumanAgent.app")
+}
+
+pub fn macos_app_binary_path() -> PathBuf {
+    macos_app_bundle_path()
+        .join("Contents")
+        .join("MacOS")
+        .join("humanagent-rs")
+}
+
+pub fn render_macos_info_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>HumanAgent</string>
+  <key>CFBundleExecutable</key>
+  <string>humanagent-rs</string>
+  <key>CFBundleIdentifier</key>
+  <string>{LAUNCHD_LABEL}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>HumanAgent</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>HumanAgent 需要应用自动化权限以协同终端和桌面应用完成任务。</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>HumanAgent 需要访问桌面目录以读写项目文件。</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>HumanAgent 需要访问文稿目录以读写项目文件。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>HumanAgent 需要访问下载目录以读取任务附件。</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
+    let app_dir = macos_app_bundle_path();
+    let contents_dir = app_dir.join("Contents");
+    let macos_dir = contents_dir.join("MacOS");
+    std::fs::create_dir_all(&macos_dir)
+        .map_err(|e| format!("failed to create {}: {e}", macos_dir.display()))?;
+    std::fs::write(contents_dir.join("Info.plist"), render_macos_info_plist())
+        .map_err(|e| format!("failed to write Info.plist: {e}"))?;
+    let dest_bin = macos_dir.join("humanagent-rs");
+    if src_bin.canonicalize().ok() != dest_bin.canonicalize().ok() {
+        let tmp_bin = macos_dir.join("humanagent-rs.new");
+        std::fs::copy(src_bin, &tmp_bin)
+            .map_err(|e| format!("failed to copy binary to app bundle: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::rename(&tmp_bin, &dest_bin)
+            .map_err(|e| format!("failed to place bundled binary: {e}"))?;
+    }
+    let req = format!("-r=designated => identifier \"{LAUNCHD_LABEL}\"");
+    let _ = Command::new("codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            LAUNCHD_LABEL,
+            &req,
+            &app_dir.display().to_string(),
+        ])
+        .output();
+    Ok(dest_bin)
+}
+
+pub fn probe_tcc_in_current_process() -> Value {
+    json!({
+        "fullDiskAccess": probe_macos_full_disk_access(),
+        "filesAndFolders": probe_files_and_folders(),
+        "accessibility": crate::macos_tcc::probe_accessibility(),
+        "automation": crate::macos_tcc::probe_automation(),
+        "screenRecording": crate::macos_tcc::probe_screen_recording(),
+    })
+}
+
+fn probe_tcc_fresh_subprocess() -> Option<Value> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    if exe.file_name().and_then(|s| s.to_str()) != Some("humanagent-rs") {
+        return None;
+    }
+    let out = Command::new(&exe).arg("probe-tcc").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&out.stdout).ok()
+}
+
+pub fn probe_daemon_permissions(data_root: &Path) -> Value {
+    let setup = read_permissions_setup(data_root);
+    let is_macos = cfg!(target_os = "macos");
+    let app_bundle = macos_app_bundle_path();
+    let display_target = if is_macos && app_bundle.exists() {
+        app_bundle.display().to_string()
+    } else {
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string())
+    };
+
+    let mut items: Vec<PermissionCheckItem> = Vec::new();
+
+    if is_macos {
+        let in_proc_fda = probe_macos_full_disk_access();
+        let in_proc_folders = probe_files_and_folders();
+        let in_proc_acc = crate::macos_tcc::probe_accessibility();
+        let in_proc_auto = crate::macos_tcc::probe_automation();
+        let in_proc_screen = crate::macos_tcc::probe_screen_recording();
+
+        // Spawn a fresh same-signed subprocess (`humanagent-rs probe-tcc`) so macOS TCC
+        // returns uncached real-time grant states even before the long-lived daemon restarts.
+        let fresh = probe_tcc_fresh_subprocess();
+        let fda_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("fullDiskAccess").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_fda);
+        let folders_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("filesAndFolders").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_folders);
+        let acc_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("accessibility").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_acc);
+        let auto_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("automation").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_auto);
+        let screen_ok = fresh
+            .as_ref()
+            .and_then(|v| v.get("screenRecording").and_then(|x| x.as_bool()))
+            .unwrap_or(in_proc_screen);
+
+        items.push(PermissionCheckItem {
+            id: "full_disk_access".into(),
+            name: "完全磁盘访问权限".into(),
+            category: "system_permission".into(),
+            required: true,
+            status: if fda_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: fda_ok && !in_proc_fda,
+            reason: "后台守护进程读写项目目录、外接磁盘和配置文件时不再触发权限拦截。".into(),
+            action_hint: "点击「去激活」将同时打开「完全磁盘访问权限」与访达中的 HumanAgent 应用，将其拖入列表并开启开关后点击重启生效。".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into()),
+            can_activate: true,
+        });
+
+        items.push(PermissionCheckItem {
+            id: "files_and_folders".into(),
+            name: "桌面与文稿目录访问".into(),
+            category: "system_permission".into(),
+            required: true,
+            status: if folders_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: folders_ok && !in_proc_folders,
+            reason: "允许任务读写桌面、文稿与工作区中的项目源码和文档。".into(),
+            action_hint: "点击「去激活」将直接触发系统目录授权弹窗并自动注册到「文件和文件夹」列表。".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into()),
+            can_activate: true,
+        });
+
+        items.push(PermissionCheckItem {
+            id: "accessibility".into(),
+            name: "辅助功能权限".into(),
+            category: "system_permission".into(),
+            required: false,
+            status: if acc_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: acc_ok && !in_proc_acc,
+            reason: "用于桌面窗口控制、终端自动化与界面交互操作，提前开启避免执行中途中断。".into(),
+            action_hint: "点击「去激活」将自动把 HumanAgent 注册进「辅助功能」列表并弹出系统授权提示，勾选开关后自动变为已授权。".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()),
+            can_activate: true,
+        });
+
+        items.push(PermissionCheckItem {
+            id: "automation".into(),
+            name: "应用自动化控制".into(),
+            category: "system_permission".into(),
+            required: false,
+            status: if auto_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: auto_ok && !in_proc_auto,
+            reason: "允许守护进程通过系统事件协同终端、访达或浏览器完成本地任务。".into(),
+            action_hint: "点击「去激活」将直接弹出系统自动化授权框并自动写入「自动化」列表，点击「允许」后自动变为已授权。".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation".into()),
+            can_activate: true,
+        });
+
+        items.push(PermissionCheckItem {
+            id: "screen_recording".into(),
+            name: "屏幕录制与截图权限".into(),
+            category: "system_permission".into(),
+            required: false,
+            status: if screen_ok { "granted".into() } else { "needs_approval".into() },
+            needs_restart: screen_ok && !in_proc_screen,
+            reason: "用于前端验收、界面截图取证与视觉排障。".into(),
+            action_hint: "点击「去激活」将自动把 HumanAgent 注册进「录屏与系统录音」列表并弹出系统提示，勾选后点击重启生效。".into(),
+            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into()),
+            can_activate: true,
+        });
+    } else {
+        items.push(PermissionCheckItem {
+            id: "files_and_folders".into(),
+            name: "本地工作区读写权限".into(),
+            category: "system_permission".into(),
+            required: true,
+            status: if probe_files_and_folders() { "granted".into() } else { "needs_approval".into() },
+            needs_restart: false,
+            reason: "允许守护进程读写当前用户主目录与项目工作区。".into(),
+            action_hint: "请确认运行守护进程的系统用户对工作区目录具备读写权限。".into(),
+            settings_url: None,
+            can_activate: false,
+        });
+    }
+
+    let zterm_ok = probe_zterm_ready();
+    items.push(PermissionCheckItem {
+        id: "zterm_daemon".into(),
+        name: "跨机器通信通道（ZTerm）".into(),
+        category: "runtime_service".into(),
+        required: false,
+        status: if zterm_ok { "granted".into() } else { "unavailable".into() },
+        needs_restart: false,
+        reason: "用于多机心跳、底层状态同步与跨机器任务派发。".into(),
+        action_hint: "请确保本机已安装并登录 ZTerm Daemon（~/.zterm/daemon-runtime.json）。".into(),
+        settings_url: None,
+        can_activate: false,
+    });
+
+    let rcc_ok = probe_rcc_ready();
+    items.push(PermissionCheckItem {
+        id: "rcc_provider".into(),
+        name: "模型服务配置（~/.rcc）".into(),
+        category: "runtime_service".into(),
+        required: true,
+        status: if rcc_ok { "granted".into() } else { "unavailable".into() },
+        needs_restart: false,
+        reason: "为后台 Agent 推理提供可用的模型路由配置。".into(),
+        action_hint: "请确认 ~/.rcc 已完成初始化配置。".into(),
+        settings_url: None,
+        can_activate: false,
+    });
+
+    let pending_system_count = items
+        .iter()
+        .filter(|it| it.category == "system_permission" && it.status != "granted")
+        .count();
+    let any_needs_restart = items.iter().any(|it| it.needs_restart);
+
+    json!({
+        "ok": true,
+        "os": std::env::consts::OS,
+        "binaryPath": display_target,
+        "bundledApp": is_macos && app_bundle.exists(),
+        "setupCompleted": setup.setup_completed,
+        "pendingSystemCount": pending_system_count,
+        "anyNeedsRestart": any_needs_restart,
+        "items": items,
+    })
+}
+
+pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, String> {
+    let app_bundle = macos_app_bundle_path();
+    let reveal_target = if cfg!(target_os = "macos") && app_bundle.exists() {
+        app_bundle.display().to_string()
+    } else {
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string())
+    };
+
+    if id == "reveal_binary" {
+        if cfg!(target_os = "macos") {
+            let _ = Command::new("open").args(["-R", &reveal_target]).output();
+        }
+        return Ok(json!({
+            "ok": true,
+            "id": id,
+            "message": format!("已在访达中定位：{reveal_target}"),
+            "permissions": probe_daemon_permissions(data_root),
+        }));
+    }
+
+    let message = match id {
+        "accessibility" => {
+            if cfg!(target_os = "macos") {
+                let already = crate::macos_tcc::request_accessibility();
+                if !already {
+                    let _ = Command::new("open")
+                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                        .output();
+                }
+            }
+            "已向 macOS 注册 HumanAgent 到「辅助功能」列表并触发系统授权提示，请开启开关（本面板将自动实时检测生效）。".to_string()
+        }
+        "screen_recording" => {
+            if cfg!(target_os = "macos") {
+                let already = crate::macos_tcc::request_screen_recording();
+                if !already {
+                    let _ = Command::new("open")
+                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                        .output();
+                }
+            }
+            "已向 macOS 注册 HumanAgent 到「录屏与系统录音」列表并弹出系统提示；开启开关后点击「重启守护进程生效」。".to_string()
+        }
+        "automation" => {
+            if cfg!(target_os = "macos") {
+                std::thread::spawn(|| {
+                    let _ = crate::macos_tcc::request_automation();
+                });
+                let _ = Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+                    .output();
+            }
+            "已触发 macOS「自动化」系统授权弹窗并打开设置页，请在弹窗中点击「允许」（本面板将自动实时检测生效）。".to_string()
+        }
+        "files_and_folders" => {
+            if cfg!(target_os = "macos") {
+                let _ = std::fs::read_dir(home_dir().join("Desktop"));
+                let _ = std::fs::read_dir(home_dir().join("Documents"));
+                let _ = std::fs::read_dir(home_dir().join("Downloads"));
+                let _ = Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+                    .output();
+            }
+            "已触发桌面/文稿/下载目录权限探测并打开「文件和文件夹」设置，请在弹窗或列表中允许 HumanAgent。".to_string()
+        }
+        "full_disk_access" => {
+            if cfg!(target_os = "macos") {
+                let _ = Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+                    .output();
+                let _ = Command::new("open").args(["-R", &reveal_target]).output();
+            }
+            format!("已打开「完全磁盘访问权限」并定位 {reveal_target}（苹果限制应用无法自动加入该项，请直接将 HumanAgent 拖入列表并开启开关，随后点击「重启守护进程生效」）。")
+        }
+        _ => return Err(format!("unknown permission id: {id}")),
+    };
+
+    Ok(json!({
+        "ok": true,
+        "id": id,
+        "opened": cfg!(target_os = "macos"),
+        "message": message,
+        "permissions": probe_daemon_permissions(data_root),
+    }))
+}
+
+pub fn trigger_daemon_self_restart() -> Value {
+    if cfg!(target_os = "macos") {
+        let uid = current_uid();
+        let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = Command::new("launchctl")
+                .args(["kickstart", "-k", &target])
+                .output();
+        });
+        return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
+    }
+    if cfg!(target_os = "linux") {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = Command::new("systemctl")
+                .args(["--user", "restart", SYSTEMD_SERVICE])
+                .output();
+        });
+        return json!({ "ok": true, "restarting": true, "platform": "linux-systemd-user" });
+    }
+    json!({ "ok": false, "error": "unsupported OS" })
+}
+
+pub fn complete_daemon_permissions_setup(data_root: &Path) -> Result<Value, String> {
+    let mut setup = read_permissions_setup(data_root);
+    setup.setup_completed = true;
+    setup.updated_at = Some(unix_now_string());
+    write_permissions_setup(data_root, &setup)?;
+    Ok(json!({
+        "ok": true,
+        "permissions": probe_daemon_permissions(data_root),
+    }))
+}
+
+pub fn read_node_identity(data_root: &Path) -> Option<NodeIdentity> {
+    let raw = std::fs::read_to_string(node_identity_path(data_root)).ok()?;
+    serde_json::from_str::<NodeIdentity>(&raw).ok()
+}
+
+fn detect_hostname() -> String {
+    Command::new("hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "local-node".to_string())
+}
+
+fn detect_zterm_identity() -> (Option<String>, Option<String>) {
+    let out = Command::new("curl")
+        .args(["-sS", "--max-time", "2", "http://127.0.0.1:3333/api/v1/status"])
+        .output()
+        .ok();
+    let Some(o) = out else {
+        return (None, None);
+    };
+    if !o.status.success() {
+        return (None, None);
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else {
+        return (None, None);
+    };
+    let dev = v
+        .get("deviceId")
+        .or_else(|| v.get("device_id"))
+        .or_else(|| v.get("name"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let acct = v
+        .get("username")
+        .or_else(|| v.get("account"))
+        .or_else(|| v.get("user").and_then(|u| u.get("username")))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    (dev, acct)
+}
+
+pub fn ensure_node_identity(
+    data_root: &Path,
+    node_id_override: Option<&str>,
+    role_override: Option<&str>,
+    port: u16,
+) -> Result<NodeIdentity, String> {
+    let _ = std::fs::create_dir_all(data_root);
+    let existing = read_node_identity(data_root);
+    let (z_dev, z_acct) = detect_zterm_identity();
+    let now = format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+
+    let node_id = node_id_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| existing.as_ref().map(|e| e.node_id.clone()))
+        .or(z_dev)
+        .unwrap_or_else(detect_hostname);
+
+    let account_id = z_acct.or_else(|| existing.as_ref().and_then(|e| e.account_id.clone()));
+    let role = role_override
+        .map(str::trim)
+        .filter(|s| matches!(*s, "active_ceo" | "local_president"))
+        .map(ToString::to_string)
+        .or_else(|| existing.as_ref().map(|e| e.role.clone()))
+        .unwrap_or_else(|| "active_ceo".to_string());
+    let lease_epoch = existing
+        .as_ref()
+        .map(|e| e.lease_epoch.max(1))
+        .unwrap_or(1);
+    let installed_at = existing
+        .as_ref()
+        .map(|e| e.installed_at.clone())
+        .unwrap_or_else(|| now.clone());
+
+    let ident = NodeIdentity {
+        node_id,
+        account_id,
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        role,
+        lease_epoch,
+        port,
+        installed_at,
+        updated_at: now,
+    };
+    let body = serde_json::to_string_pretty(&ident)
+        .map_err(|e| format!("failed to serialize node.json: {e}"))?;
+    std::fs::write(node_identity_path(data_root), body)
+        .map_err(|e| format!("failed to write node.json: {e}"))?;
+    Ok(ident)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub fn macos_plist_path() -> PathBuf {
+    home_dir()
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{LAUNCHD_LABEL}.plist"))
+}
+
+pub fn linux_service_path() -> PathBuf {
+    home_dir()
+        .join(".config")
+        .join("systemd")
+        .join("user")
+        .join(SYSTEMD_SERVICE)
+}
+
+pub fn render_macos_plist(bin_path: &Path, data_root: &Path, ui_root: &Path, port: u16) -> String {
+    let log_path = data_root.join("humanagent-rs.log");
+    let err_path = data_root.join("daemon.err.log");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{}</string>
+    <string>serve</string>
+    <string>--port</string>
+    <string>{port}</string>
+    <string>--data-root</string>
+    <string>{}</string>
+    <string>--ui-root</string>
+    <string>{}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{}</string>
+  <key>StandardErrorPath</key>
+  <string>{}</string>
+</dict>
+</plist>
+"#,
+        bin_path.display(),
+        data_root.display(),
+        ui_root.display(),
+        log_path.display(),
+        err_path.display()
+    )
+}
+
+pub fn render_linux_systemd_unit(bin_path: &Path, data_root: &Path, ui_root: &Path, port: u16) -> String {
+    format!(
+        "[Unit]\nDescription=HumanAgent Rust Kernel Daemon\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={} serve --port {port} --data-root {} --ui-root {}\nRestart=always\nRestartSec=2\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\n\n[Install]\nWantedBy=default.target\n",
+        bin_path.display(),
+        data_root.display(),
+        ui_root.display()
+    )
+}
+
+fn current_uid() -> String {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "501".to_string())
+}
+
+fn probe_health(port: u16) -> Option<Value> {
+    let url = format!("http://127.0.0.1:{port}/api/health");
+    let out = Command::new("curl")
+        .args(["-sS", "--max-time", "2", &url])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&out.stdout).ok()
+}
+
+pub fn run_daemon_subcommand(
+    sub: &str,
+    data_root: &Path,
+    ui_root: &Path,
+    port: u16,
+    node_id_ov: Option<&str>,
+    role_ov: Option<&str>,
+) -> Result<Value, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
+    match sub {
+        "install" => {
+            let ident = ensure_node_identity(data_root, node_id_ov, role_ov, port)?;
+            // Reset setup_completed = false on install so the post-install permission checklist pops up automatically.
+            let mut perm_setup = read_permissions_setup(data_root);
+            perm_setup.setup_completed = false;
+            perm_setup.updated_at = Some(unix_now_string());
+            let _ = write_permissions_setup(data_root, &perm_setup);
+            if cfg!(target_os = "macos") {
+                let plist = macos_plist_path();
+                if let Some(parent) = plist.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let bundled_exe = ensure_macos_app_bundle(&exe)?;
+                let content = render_macos_plist(&bundled_exe, data_root, ui_root, port);
+                std::fs::write(&plist, content)
+                    .map_err(|e| format!("failed to write {}: {e}", plist.display()))?;
+                let uid = current_uid();
+                let domain = format!("gui/{uid}");
+                let target = format!("{domain}/{LAUNCHD_LABEL}");
+                let _ = Command::new("launchctl")
+                    .args(["bootout", &target])
+                    .output();
+                // launchctl bootout tears down asynchronously; wait briefly before bootstrap
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let mut boot = Command::new("launchctl")
+                    .args(["bootstrap", &domain, &plist.display().to_string()])
+                    .output()
+                    .map_err(|e| format!("launchctl bootstrap failed: {e}"))?;
+                if !boot.status.success() {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    boot = Command::new("launchctl")
+                        .args(["bootstrap", &domain, &plist.display().to_string()])
+                        .output()
+                        .map_err(|e| format!("launchctl bootstrap retry failed: {e}"))?;
+                }
+                if !boot.status.success() {
+                    let _ = Command::new("launchctl")
+                        .args(["load", "-w", &plist.display().to_string()])
+                        .output();
+                }
+                let _ = Command::new("launchctl")
+                    .args(["kickstart", "-k", &target])
+                    .output();
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let health = probe_health(port);
+                let perms = probe_daemon_permissions(data_root);
+                let setup_url = format!("http://127.0.0.1:{port}/?setup=permissions");
+                if std::env::var("SSH_CONNECTION").is_err()
+                    && std::env::var("HA_NO_OPEN_UI").is_err()
+                {
+                    let _ = Command::new("open").arg(&setup_url).output();
+                }
+                Ok(json!({
+                    "ok": true,
+                    "platform": "macos-launchd",
+                    "plist": plist.display().to_string(),
+                    "appBundle": macos_app_bundle_path().display().to_string(),
+                    "binary": bundled_exe.display().to_string(),
+                    "node": ident,
+                    "health": health,
+                    "permissions": perms,
+                    "permissionsSetupUrl": setup_url,
+                }))
+            } else if cfg!(target_os = "linux") {
+                let unit = linux_service_path();
+                if let Some(parent) = unit.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let content = render_linux_systemd_unit(&exe, data_root, ui_root, port);
+                std::fs::write(&unit, content)
+                    .map_err(|e| format!("failed to write {}: {e}", unit.display()))?;
+                let _ = Command::new("systemctl")
+                    .args(["--user", "daemon-reload"])
+                    .output();
+                let _ = Command::new("systemctl")
+                    .args(["--user", "enable", "--now", SYSTEMD_SERVICE])
+                    .output();
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let health = probe_health(port);
+                Ok(json!({
+                    "ok": true,
+                    "platform": "linux-systemd-user",
+                    "unit": unit.display().to_string(),
+                    "binary": exe.display().to_string(),
+                    "node": ident,
+                    "health": health,
+                }))
+            } else {
+                Err(format!("unsupported OS for daemon install: {}", std::env::consts::OS))
+            }
+        }
+        "restart" => {
+            if cfg!(target_os = "macos") {
+                let uid = current_uid();
+                let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+                let out = Command::new("launchctl")
+                    .args(["kickstart", "-k", &target])
+                    .output()
+                    .map_err(|e| format!("launchctl kickstart failed: {e}"))?;
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                Ok(json!({
+                    "ok": out.status.success(),
+                    "platform": "macos-launchd",
+                    "health": probe_health(port),
+                }))
+            } else if cfg!(target_os = "linux") {
+                let out = Command::new("systemctl")
+                    .args(["--user", "restart", SYSTEMD_SERVICE])
+                    .output()
+                    .map_err(|e| format!("systemctl restart failed: {e}"))?;
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                Ok(json!({
+                    "ok": out.status.success(),
+                    "platform": "linux-systemd-user",
+                    "health": probe_health(port),
+                }))
+            } else {
+                Err("unsupported OS".into())
+            }
+        }
+        "uninstall" => {
+            if cfg!(target_os = "macos") {
+                let plist = macos_plist_path();
+                let uid = current_uid();
+                let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+                let _ = Command::new("launchctl")
+                    .args(["bootout", &target])
+                    .output();
+                let _ = std::fs::remove_file(&plist);
+                Ok(json!({ "ok": true, "removed": plist.display().to_string() }))
+            } else if cfg!(target_os = "linux") {
+                let unit = linux_service_path();
+                let _ = Command::new("systemctl")
+                    .args(["--user", "disable", "--now", SYSTEMD_SERVICE])
+                    .output();
+                let _ = std::fs::remove_file(&unit);
+                let _ = Command::new("systemctl")
+                    .args(["--user", "daemon-reload"])
+                    .output();
+                Ok(json!({ "ok": true, "removed": unit.display().to_string() }))
+            } else {
+                Err("unsupported OS".into())
+            }
+        }
+        "status" => {
+            let ident = read_node_identity(data_root);
+            let installed = if cfg!(target_os = "macos") {
+                macos_plist_path().exists()
+            } else if cfg!(target_os = "linux") {
+                linux_service_path().exists()
+            } else {
+                false
+            };
+            let health = probe_health(port);
+            Ok(json!({
+                "ok": health.is_some(),
+                "installed": installed,
+                "servicePath": if cfg!(target_os = "macos") {
+                    macos_plist_path().display().to_string()
+                } else {
+                    linux_service_path().display().to_string()
+                },
+                "node": ident,
+                "health": health,
+            }))
+        }
+        other => Err(format!(
+            "unknown daemon subcommand: {other} (expected install|status|restart|uninstall)"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_launchd_and_systemd_units_and_persists_node_identity() {
+        let dir = std::env::temp_dir().join(format!("ha-daemon-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ident = ensure_node_identity(&dir, Some("macbookair"), Some("local_president"), 10086).unwrap();
+        assert_eq!(ident.node_id, "macbookair");
+        assert_eq!(ident.role, "local_president");
+        assert_eq!(ident.port, 10086);
+        let reloaded = read_node_identity(&dir).unwrap();
+        assert_eq!(reloaded.node_id, "macbookair");
+        assert_eq!(reloaded.role, "local_president");
+
+        let plist = render_macos_plist(Path::new("/opt/homebrew/bin/humanagent-rs"), &dir, &dir.join("ui"), 10086);
+        assert!(plist.contains("<string>ai.humanagent.daemon</string>"));
+        assert!(plist.contains("<key>KeepAlive</key>"));
+        let unit = render_linux_systemd_unit(Path::new("/usr/local/bin/humanagent-rs"), &dir, &dir.join("ui"), 10086);
+        assert!(unit.contains("Restart=always"));
+
+        let perms = probe_daemon_permissions(&dir);
+        assert_eq!(perms["setupCompleted"], serde_json::json!(false));
+        assert!(perms["items"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+        let done = complete_daemon_permissions_setup(&dir).unwrap();
+        assert_eq!(done["permissions"]["setupCompleted"], serde_json::json!(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

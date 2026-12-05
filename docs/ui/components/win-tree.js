@@ -26,28 +26,47 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', headHtml = ''
   `;
 }
 
-export function renderPlanChecklistHtml(planSteps) {
+export function renderPlanChecklistHtml(planSteps, isTaskLive = true, taskStatus = '') {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
-  return `<div class="task-plan-checklist">${planSteps.map((s) => {
-    const st = s.status || 'pending';
+  const isTerminalTask = !isTaskLive || ['succeeded', 'completed', 'failed', 'stopped'].includes(taskStatus);
+  const renderStepRow = (s) => {
+    const rawSt = s.status || 'pending';
+    // When a task has already terminated, any historical open step (pending/in_progress/edited)
+    // is reconciled visually as closed/skipped rather than appearing stuck open.
+    const st = (isTerminalTask && ['pending', 'in_progress', 'edited'].includes(rawSt))
+      ? 'skipped'
+      : rawSt;
     const icon = st === 'done'
       ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
       : (st === 'in_progress'
         ? '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>'
         : (st === 'removed'
           ? '<span class="plan-icon removed" aria-label="已移除">×</span>'
-          : (st === 'failed'
-            ? '<span class="plan-icon failed" aria-label="失败">!</span>'
-            : '<span class="plan-icon pending" aria-label="待执行">○</span>')));
+          : (st === 'skipped'
+            ? '<span class="plan-icon removed" aria-label="任务已结束">–</span>'
+            : (st === 'failed'
+              ? '<span class="plan-icon failed" aria-label="失败">!</span>'
+              : '<span class="plan-icon pending" aria-label="待执行">○</span>'))));
     const badge = st === 'removed'
       ? '<span class="plan-tag removed">已移除</span>'
-      : ((st === 'edited' || s.previousTitle) ? `<span class="plan-tag edited" title="原步骤：${esc(s.previousTitle || '')}">已编辑</span>` : '');
+      : (st === 'skipped'
+        ? '<span class="plan-tag removed">已结束</span>'
+        : ((rawSt === 'edited' || s.previousTitle) ? `<span class="plan-tag edited" title="原步骤：${esc(s.previousTitle || '')}">已编辑</span>` : ''));
     return `<div class="plan-step-row status-${esc(st)}">
       ${icon}
       <span class="plan-step-title">${esc(s.title)}</span>
       ${badge}
     </div>`;
-  }).join('')}</div>`;
+  };
+  const removedSteps = planSteps.filter((s) => (s.status || 'pending') === 'removed');
+  const activeSteps = planSteps.filter((s) => (s.status || 'pending') !== 'removed');
+  const removedTopHtml = removedSteps.length > 0
+    ? `<details class="plan-removed-fold" data-fold-key="plan-removed">
+        <summary>历史变更 · 已移除 ${removedSteps.length} 项旧步骤</summary>
+        <div class="plan-removed-list">${removedSteps.map(renderStepRow).join('')}</div>
+      </details>`
+    : '';
+  return `<div class="task-plan-checklist">${removedTopHtml}${activeSteps.map(renderStepRow).join('')}</div>`;
 }
 
 export function renderEditedFilesCard(checkpoints) {
@@ -102,7 +121,7 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
   const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
   return `
     <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(taskId)}">
-      <details class="ckpt-3layer"${openLevel2 ? ' open' : ''}>
+      <details class="ckpt-3layer" data-fold-key="ckpt:${esc(c.checkpointId)}"${openLevel2 ? ' open' : ''}>
         <summary class="ckpt-node-head">
           <span class="ckpt-title-50" title="${esc(titleRaw)}">${esc(title50)}</span>
           <span class="ckpt-head-right">
@@ -116,14 +135,14 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
           ${processBrief ? `<div class="ckpt-field"><span class="ckpt-field-label">过程</span><span>${esc(processBrief)}</span></div>` : ''}
           <div class="ckpt-field"><span class="ckpt-field-label">总结</span><div class="md-body" style="flex:1;min-width:0;">${renderMarkdown(summaryText || '已完成')}</div></div>
           ${(detailFullMd || editedFilesHtml) ? `
-            <details class="debug-ckpt-detail" style="margin-top:4px;">
+            <details class="debug-ckpt-detail" data-fold-key="ckpt-detail:${esc(c.checkpointId)}" style="margin-top:4px;">
               <summary>查看详情（第 3 层）</summary>
               ${detailFullMd ? `<div class="md-body debug-ckpt-md">${renderMarkdown(detailFullMd)}</div>` : ''}
               ${editedFilesHtml}
             </details>
           ` : ''}
         </div>
-        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden>
           <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
           <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(summaryText)}</textarea>
           <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailBase)}</textarea>

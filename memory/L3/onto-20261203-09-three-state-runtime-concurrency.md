@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-09-three-state-runtime-concurrency","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Serialize exact three states idle/busy/offline and default max_concurrent=32"],"axis":"state","axis_id":"onto-20261203-09-three-state-runtime-concurrency","clause_id":"clause-onto-20261203-09-three-state-runtime-concurrency","effects":["Serialize exact three states idle/busy/offline and default max_concurrent=32"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never emit ambiguous active state"],"governance":"appsdk-gate","owner":"crates/ha-types/src/lib.rs","scenario":"Ontology: Three-state agent runtime (IDLE/BUSY/OFFLINE) and 32 default concurrency","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Agent runtime status projection and scheduler initialization"}},"source_refs":[],"tags":["concurrency","mvp","ontology","runtime","status"],"updated_at":""} -->
+
+# Ontology: Three-state agent runtime (IDLE/BUSY/OFFLINE) and 32 default concurrency
+
+所有 Agent 运行态严格收口为 IDLE（空闲）、BUSY（忙碌）、OFFLINE（离线）三态，废除“活跃”；全局默认并发配置为 32 且可配置。
+<!-- project-memory:end -->

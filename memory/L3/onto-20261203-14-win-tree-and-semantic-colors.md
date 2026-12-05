@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-14-win-tree-and-semantic-colors","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Render right-angle +/- tree connectors and strictly semantic colors"],"axis":"structure","axis_id":"onto-20261203-14-win-tree-and-semantic-colors","clause_id":"clause-onto-20261203-14-win-tree-and-semantic-colors","effects":["Render right-angle +/- tree connectors and strictly semantic colors"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never introduce decorative blue tokens (#38bdf8/#7dd3fc/#4da3ff/#93c5fd)"],"governance":"appsdk-gate","owner":"docs/ui/components/win-tree.js","scenario":"Ontology: Windows-registry +/- tree lines and strict semantic color discipline","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Tree components and CSS styling"}},"source_refs":[],"tags":["color","mvp","ontology","tree","ui"],"updated_at":""} -->
+
+# Ontology: Windows-registry +/- tree lines and strict semantic color discipline
+
+所有任务与层级树采用 Windows 注册表风格直角折线与 +/- 折叠连接；色彩严格语义化（绿完成、红失败、黄警告），禁止无意义装饰蓝。
+<!-- project-memory:end -->

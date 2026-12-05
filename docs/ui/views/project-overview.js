@@ -1,7 +1,63 @@
 import { apiClient } from '../api/client.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
-import { renderWinTreeNode } from '../components/win-tree.js';
+
+function cleanOneLine(raw, maxLen = 110) {
+  const firstLine = String(raw || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean) || '';
+  const compact = firstLine.replace(/\s+/g, ' ');
+  return compact.length > maxLen ? `${compact.slice(0, maxLen)}…` : compact;
+}
+
+function classifyBugSeverity(text, status = '') {
+  const s = String(text || '');
+  if (/\bP0\b|严重|致命|阻断|crash|panic|死锁|阻塞/i.test(s) || status === 'blocked') return 'P0';
+  if (/\bP1\b|失败|异常|error|bug|回归/i.test(s) || status === 'failed') return 'P1';
+  return 'P2';
+}
+
+export function extractProjectBugs(proj, tasks = []) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of (Array.isArray(proj?.bugs) ? proj.bugs : [])) {
+    const text = cleanOneLine(raw, 140);
+    if (!text || text === '暂无' || seen.has(text)) continue;
+    seen.add(text);
+    out.push({
+      severity: classifyBugSeverity(text),
+      title: text,
+      source: 'project',
+      taskId: null,
+      status: null,
+    });
+  }
+  for (const tk of (Array.isArray(tasks) ? tasks : [])) {
+    if (!tk || tk.archived) continue;
+    const title = String(tk.title || '');
+    const isFailed = tk.status === 'failed';
+    const isBugLike = /\bP0\b|\bP1\b|\bbug\b|修复|故障|崩溃|异常/i.test(title);
+    if (!isFailed && !isBugLike) continue;
+    const label = cleanOneLine(title, 120);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    const sev = classifyBugSeverity(`${title} ${tk.error?.message || ''}`, tk.status);
+    out.push({
+      severity: sev,
+      title: label,
+      source: 'task',
+      taskId: tk.taskId,
+      agentKey: tk.agentKey,
+      status: tk.status,
+      detail: cleanOneLine(tk.error?.message || tk.pendingApproval?.reason || '', 120),
+    });
+  }
+  const rank = { P0: 0, P1: 1, P2: 2 };
+  out.sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9));
+  return out;
+}
 
 export async function renderProjectOverview(containerEl, proj) {
   containerEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
@@ -10,57 +66,250 @@ export async function renderProjectOverview(containerEl, proj) {
   const s = computeProjectStats(tasks, ov.stats || {});
   const { roots: rootTrackingTasks, childrenByParent } = buildTaskHierarchy(tasks);
 
-  const renderTrackingNode = (tk, depth = 0, seen = new Set()) => {
+  const defaultExplicitKey = proj.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key
+    || proj.agents?.[0]?.key
+    || '';
+
+  const resolveTaskEntryAgent = (tk) => {
+    if (tk.status === 'waiting' || tk.status === 'blocked') {
+      return tk.pendingApproval?.originInitiator || tk.proxyAgent || defaultExplicitKey || tk.agentKey || '';
+    }
+    return tk.agentKey || defaultExplicitKey || '';
+  };
+
+  // Waiting / Blocked tasks that need immediate user approval or input
+  const attentionTasks = tasks
+    .filter((t) => !t.archived && (t.status === 'waiting' || t.status === 'blocked'))
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const firstAttention = attentionTasks[0] || null;
+  const firstRunning = tasks.find((t) => !t.archived && (t.status === 'running' || t.status === 'queued')) || null;
+
+  const attentionBannerHtml = attentionTasks.length > 0
+    ? `
+      <section class="dash-attention-strip">
+        <div class="dash-strip-head">
+          <div class="dash-strip-title">
+            <span class="dash-dot warn"></span>
+            <strong>待审批 / 等待输入（${attentionTasks.length}）</strong>
+            <span class="muted">点击任意条目直接进入审批</span>
+          </div>
+        </div>
+        <div class="dash-attention-list">
+          ${attentionTasks.slice(0, 6).map((tk) => {
+            const targetAgent = resolveTaskEntryAgent(tk);
+            const reason = cleanOneLine(
+              tk.pendingApproval?.reason || tk.waitingQuestion || tk.blockerDiagnosis?.diagnosis || tk.semanticStage || '等待你的确认或输入',
+              110,
+            );
+            return `
+              <div class="dash-attention-row" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}" title="点击立即进入审批">
+                <div class="dash-attention-main">
+                  <span class="dash-row-title">${esc(cleanOneLine(tk.title, 96))}</span>
+                  <span class="dash-row-sub">${esc(reason)}</span>
+                </div>
+                <div class="dash-attention-actions">
+                  ${formatTaskTrackingBadge(tk)}
+                  <button type="button" class="dash-cta-btn" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}">去审批 →</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  const renderTrackingItem = (tk, depth = 0, seen = new Set()) => {
     if (seen.has(tk.taskId)) return '';
     const nextSeen = new Set(seen);
     nextSeen.add(tk.taskId);
     const kids = childrenByParent.get(tk.taskId) || [];
-    const blockerText = (tk.status === 'blocked' || tk.status === 'failed' || tk.status === 'waiting')
-      ? String(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '').trim()
+    const targetAgent = resolveTaskEntryAgent(tk);
+    const isWait = tk.status === 'waiting' || tk.status === 'blocked';
+    const blockerText = isWait || tk.status === 'failed'
+      ? cleanOneLine(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '', 120)
       : '';
-    const headHtml = `
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;cursor:pointer;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(tk.agentKey || `${proj.id}:explicit`)}" data-proj-id="${esc(proj.id)}" title="点击进入该任务">
-        <strong>${esc(tk.title)}</strong>
-        ${kids.length > 0 ? `<span class="board-count-pill">含 ${kids.length} 个子任务</span>` : ''}
-      </span>
-      ${formatTaskTrackingBadge(tk)}
-    `;
-    const bodyHtml = `
-      <div class="track-row-meta" style="padding-left:22px;">
-        <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey, tk.ownerDisplayName))}</span>
-        <span>· 阶段：${esc(tk.semanticStage || tk.status)}</span>
-        ${tk.status === 'blocked' ? '<span class="track-blocked-flag">· 阻塞中</span>' : ''}
+    const indentPx = Math.min(depth, 3) * 18;
+    const rowHtml = `
+      <div class="dash-task-row${isWait ? ' is-attention' : ''}" style="margin-left:${indentPx}px;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}" title="${isWait ? '点击直接进入审批' : '点击进入任务会话'}">
+        <div class="dash-task-main">
+          <div class="dash-task-title-line">
+            ${depth > 0 ? '<span class="dash-child-arrow">↳</span>' : ''}
+            <span class="dash-task-title">${esc(cleanOneLine(tk.title, 100))}</span>
+            ${kids.length > 0 ? `<span class="board-count-pill">${kids.length} 子任务</span>` : ''}
+          </div>
+          <div class="dash-task-meta">
+            <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey, tk.ownerDisplayName))}</span>
+            <span>·</span>
+            <span>${esc(tk.semanticStage || tk.status)}</span>
+            ${blockerText ? `<span>·</span><span class="dash-task-blocker">${esc(blockerText)}</span>` : ''}
+          </div>
+        </div>
+        <div class="dash-task-right">
+          ${formatTaskTrackingBadge(tk)}
+          <span class="dash-row-go">${isWait ? '审批 →' : '进入 →'}</span>
+        </div>
       </div>
-      ${blockerText ? `<div class="track-row-blocker" style="margin-left:22px;">${esc(blockerText.slice(0, 140))}${blockerText.length > 140 ? '…' : ''}</div>` : ''}
     `;
-    const childrenHtml = kids.map((c) => renderTrackingNode(c, depth + 1, nextSeen)).join('');
-    return renderWinTreeNode({
-      cardClass: 'list-row track-task-row',
-      headHtml,
-      bodyHtml,
-      childrenHtml,
-      open: true,
-    });
+    const childrenHtml = kids.slice(0, 6).map((c) => renderTrackingItem(c, depth + 1, nextSeen)).join('');
+    return rowHtml + childrenHtml;
   };
 
   const trackingHtml = rootTrackingTasks.length === 0
-    ? '<div class="list-row">暂无任务</div>'
-    : `<ul class="win-tree">${rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingNode(tk, 0)).join('')}</ul>`;
+    ? '<div class="dash-empty">暂无任务记录</div>'
+    : `<div class="dash-task-list">${rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingItem(tk, 0)).join('')}</div>`;
+
+  // P0 Bugs section (primary P0 focus + entry into Bug tool)
+  const allBugs = extractProjectBugs(proj, tasks);
+  const p0Bugs = allBugs.filter((b) => b.severity === 'P0');
+  const displayBugs = p0Bugs.length > 0 ? p0Bugs.slice(0, 6) : allBugs.slice(0, 5);
+  const bugsHtml = displayBugs.length === 0
+    ? '<div class="dash-empty">当前无 P0 Bug（点击右上角进入 Bug 工具查看全部）</div>'
+    : `<div class="dash-compact-list">${displayBugs.map((b) => {
+        const clickAttrs = b.taskId
+          ? `data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(b.agentKey || defaultExplicitKey)}" data-proj-id="${esc(proj.id)}"`
+          : `data-open-panel="bugs"`;
+        return `
+          <div class="dash-bug-row" ${clickAttrs} title="点击查看 Bug 详情">
+            <span class="dash-sev-pill sev-${esc(b.severity.toLowerCase())}">${esc(b.severity)}</span>
+            <span class="dash-bug-title">${esc(b.title)}</span>
+            <span class="dash-row-go">查看 →</span>
+          </div>
+        `;
+      }).join('')}</div>`;
+
+  // Compact Tickets preview (single-line summaries, clickable to Tickets tool)
+  const rawTickets = (Array.isArray(proj.tickets) ? proj.tickets : [])
+    .map((t) => cleanOneLine(t, 110))
+    .filter((t) => t && t !== '已从历史会话目录恢复');
+  const ticketsHtml = rawTickets.length === 0
+    ? '<div class="dash-empty">暂无 Ticket，点击右上角进入 Ticket 工具</div>'
+    : `<div class="dash-compact-list">${rawTickets.slice(0, 6).map((t) => `
+        <div class="dash-ticket-row" data-open-panel="tickets" title="点击打开 Tickets 面板">
+          <span class="dash-ticket-text">${esc(t)}</span>
+          <span class="dash-row-go">打开 →</span>
+        </div>
+      `).join('')}</div>`;
+
+  // Concurrency & DAG
+  const res = ov.resources || {};
+  const dag = ov.dagSummary || {};
+  const highConcurrency = res.highConcurrency !== false;
+  const maxConcurrency = Number(res.projectMaxConcurrency || proj.maxConcurrency || 8);
+  const globalMax = Number(res.globalMaxConcurrency || 32);
+  const availableSlots = Number(res.availableSlots ?? 0);
+  const bottlenecks = Array.isArray(dag.bottlenecks) ? dag.bottlenecks : [];
+  const blockedByFailure = Array.isArray(dag.blockedByFailure) ? dag.blockedByFailure : [];
+  const dagStatusHtml = `
+    <form id="proj-concurrency-form" class="dash-concurrency-bar">
+      <label class="dash-inline-label">
+        <input type="checkbox" id="proj-high-concurrency" ${highConcurrency ? 'checked' : ''} />
+        <span>高并发 DAG</span>
+      </label>
+      <label class="dash-inline-label">
+        <span>上限</span>
+        <input type="number" id="proj-max-concurrency" min="1" max="${globalMax}" value="${maxConcurrency}" class="dash-num-input" />
+      </label>
+      <button type="submit" class="subtle-btn">保存</button>
+      <span class="dash-slot-pill">可用槽位 ${availableSlots} / ${globalMax}</span>
+    </form>
+    ${bottlenecks.length > 0
+      ? `<div class="dash-compact-list">${bottlenecks.slice(0, 3).map((b) => `
+          <div class="dash-info-row"${b.taskId ? ` data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(defaultExplicitKey)}" data-proj-id="${esc(proj.id)}"` : ''}>
+            <span class="dash-info-text">瓶颈：${esc(cleanOneLine(b.title, 80))}（阻塞 ${b.downstreamCount} 个下游）</span>
+            ${b.taskId ? '<span class="dash-row-go">定位 →</span>' : ''}
+          </div>
+        `).join('')}</div>`
+      : '<div class="dash-empty">当前无 DAG 瓶颈</div>'}
+    ${blockedByFailure.length > 0 ? `<div class="dash-info-row is-danger">上游失败阻塞：${blockedByFailure.map((b) => esc(cleanOneLine(b.title, 50))).join('、')}</div>` : ''}
+  `;
+
+  const todos = (Array.isArray(proj.todos) ? proj.todos : []).map((d) => cleanOneLine(d, 100)).filter(Boolean);
+  const worktrees = Array.isArray(ov.worktrees) ? ov.worktrees : [];
 
   containerEl.innerHTML = `
-    <div class="stats-grid">
-      <div class="stat-box"><span class="stat-num">${s.total}</span><span class="stat-label">总任务数</span></div>
-      <div class="stat-box"><span class="stat-num">${s.succeeded}</span><span class="stat-label">已完成</span></div>
-      <div class="stat-box${s.blocked > 0 ? ' stat-warn' : ''}"><span class="stat-num">${s.blocked}</span><span class="stat-label">受阻 / 待反馈</span></div>
-      <div class="stat-box${s.failed > 0 ? ' stat-fail' : ''}"><span class="stat-num">${s.failed}</span><span class="stat-label">执行失败</span></div>
-      <div class="stat-box"><span class="stat-num">${s.activeAgents}</span><span class="stat-label">在线执行</span></div>
-    </div>
-    <div class="overview-grid">
-      <div class="overview-card"><h3>项目路径与 Worktree</h3><div class="list-row">cwd: ${esc(proj.cwd)}</div>${(ov.worktrees || []).map((w) => `<div class="list-row">${esc(w)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>Bug 列表</h3>${(proj.bugs || []).map((b) => `<div class="list-row">${esc(b)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>Tickets</h3>${(proj.tickets || []).map((t) => `<div class="list-row">${esc(t)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>待办事项</h3>${(proj.todos || []).map((d) => `<div class="list-row">${esc(d)}</div>`).join('')}</div>
-      <div class="overview-card"><h3>任务跟踪（状态与负责人）</h3>${trackingHtml}</div>
+    <div class="dash-shell">
+      <div class="dash-kpi-grid">
+        <div class="dash-kpi-card${s.blocked > 0 ? ' is-warn' : ''}" ${firstAttention ? `data-enter-task="${esc(firstAttention.taskId)}" data-agent-key="${esc(resolveTaskEntryAgent(firstAttention))}" data-proj-id="${esc(proj.id)}"` : 'data-open-panel="board"'} title="${firstAttention ? '点击立即进入审批' : '查看任务看板'}">
+          <div class="dash-kpi-top"><span class="dash-kpi-label">受阻 / 待反馈</span><span class="dash-kpi-link">${firstAttention ? '去审批 →' : '看板 →'}</span></div>
+          <span class="dash-kpi-num">${s.blocked}</span>
+        </div>
+        <div class="dash-kpi-card" ${firstRunning ? `data-enter-task="${esc(firstRunning.taskId)}" data-agent-key="${esc(resolveTaskEntryAgent(firstRunning))}" data-proj-id="${esc(proj.id)}"` : 'data-open-panel="board"'} title="查看运行中任务">
+          <div class="dash-kpi-top"><span class="dash-kpi-label">在线执行</span><span class="dash-kpi-link">${firstRunning ? '查看 →' : '看板 →'}</span></div>
+          <span class="dash-kpi-num">${s.activeAgents}</span>
+        </div>
+        <div class="dash-kpi-card${s.failed > 0 ? ' is-fail' : ''}" data-open-panel="bugs" title="打开 Bug 与失败工具">
+          <div class="dash-kpi-top"><span class="dash-kpi-label">P0 / 执行失败</span><span class="dash-kpi-link">Bug 工具 →</span></div>
+          <span class="dash-kpi-num">${p0Bugs.length > 0 ? `${p0Bugs.length} P0 · ${s.failed}` : s.failed}</span>
+        </div>
+        <div class="dash-kpi-card" data-open-panel="board" title="打开项目看板">
+          <div class="dash-kpi-top"><span class="dash-kpi-label">总任务数</span><span class="dash-kpi-link">Board →</span></div>
+          <span class="dash-kpi-num">${s.total}</span>
+        </div>
+        <div class="dash-kpi-card" data-open-panel="tickets" title="打开 Tickets 面板">
+          <div class="dash-kpi-top"><span class="dash-kpi-label">已完成</span><span class="dash-kpi-link">Tickets →</span></div>
+          <span class="dash-kpi-num">${s.succeeded}</span>
+        </div>
+      </div>
+
+      ${attentionBannerHtml}
+
+      <div class="dash-main-grid">
+        <div class="dash-col-primary">
+          <section class="dash-card">
+            <div class="dash-card-head">
+              <h3>任务跟踪</h3>
+              <div class="dash-card-actions">
+                <button type="button" class="subtle-btn" data-open-panel="board">任务看板 →</button>
+                <button type="button" class="subtle-btn" data-open-panel="tickets">Tickets →</button>
+              </div>
+            </div>
+            ${trackingHtml}
+          </section>
+
+          <section class="dash-card">
+            <div class="dash-card-head">
+              <h3>Tickets 入口</h3>
+              <button type="button" class="subtle-btn" data-open-panel="tickets">全部 Tickets →</button>
+            </div>
+            ${ticketsHtml}
+          </section>
+        </div>
+
+        <div class="dash-col-secondary">
+          <section class="dash-card">
+            <div class="dash-card-head">
+              <h3>Bug 列表（优先 P0）</h3>
+              <button type="button" class="subtle-btn" data-open-panel="bugs">进入 Bug 工具 (${allBugs.length}) →</button>
+            </div>
+            ${bugsHtml}
+          </section>
+
+          <section class="dash-card">
+            <div class="dash-card-head">
+              <h3>并发调度与 DAG 瓶颈</h3>
+            </div>
+            ${dagStatusHtml}
+          </section>
+
+          <section class="dash-card">
+            <div class="dash-card-head">
+              <h3>项目路径与待办</h3>
+            </div>
+            <div class="dash-path-box" title="${esc(proj.cwd)}">${esc(proj.cwd || '未设置路径')}</div>
+            ${worktrees.length > 0 ? `<div class="dash-compact-list">${worktrees.slice(0, 4).map((w) => `<div class="dash-path-box">${esc(w)}</div>`).join('')}</div>` : ''}
+            ${todos.length > 0 ? `<div class="dash-compact-list">${todos.slice(0, 4).map((d) => `<div class="dash-info-row"><span class="dash-info-text">${esc(d)}</span></div>`).join('')}</div>` : ''}
+          </section>
+        </div>
+      </div>
     </div>
   `;
+
+  document.getElementById('proj-concurrency-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const hc = Boolean(document.getElementById('proj-high-concurrency')?.checked);
+    const mc = Number(document.getElementById('proj-max-concurrency')?.value || maxConcurrency);
+    await apiClient.setProjectConcurrency(proj.id, { highConcurrency: hc, maxConcurrency: mc });
+    await renderProjectOverview(containerEl, proj);
+  });
 }

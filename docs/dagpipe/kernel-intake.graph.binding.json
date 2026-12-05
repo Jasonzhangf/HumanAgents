@@ -2,8 +2,8 @@
   "graph": "kernel-intake",
   "operator": { "operator": "humanagent-kernel-intake", "operator_version": "1" },
   "nodes": {
-    "http_chat": { "ownerPath": "packages/kernel/src/http-router.ts", "ownerRel": "packages/kernel/src/http-router.ts" },
-    "intake_classify": { "ownerPath": "packages/kernel/src/operators/intake-op.ts", "ownerRel": "packages/kernel/src/operators/intake-op.ts" },
-    "dispatch_or_answer": { "ownerPath": "packages/kernel/src/runner.ts", "ownerRel": "packages/kernel/src/runner.ts" }
+    "http_chat": { "ownerPath": "crates/ha-server/src/routes/api.rs", "ownerRel": "crates/ha-server/src/routes/api.rs" },
+    "intake_classify": { "ownerPath": "crates/ha-operators/src/intake_op.rs", "ownerRel": "crates/ha-operators/src/intake_op.rs" },
+    "dispatch_or_answer": { "ownerPath": "crates/ha-runtime/src/intake.rs", "ownerRel": "crates/ha-runtime/src/intake.rs" }
   }
 }

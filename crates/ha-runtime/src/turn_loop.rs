@@ -2,9 +2,11 @@ use crate::KernelRuntime;
 use ha_config::{default_allowed_tools, role_system_prompt};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
-use ha_operators::retry_op::{run_with_retry_cancelable, RetryError};
+use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
-use ha_operators::tool_ops::{core_tool_definitions, run_tool_operator_with_cancel, ToolContext};
+use ha_operators::tool_ops::{
+    core_tool_definitions_for_role, parse_shell_tool_call, run_tool_operator, ToolContext,
+};
 use ha_types::{
     CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, MessageRole, ModelEvent,
     ModelMessage, ModelRequest, ModelUsage, ToolCall, ToolDefinition, DEFAULT_CEO_AGENT_KEY,
@@ -15,61 +17,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
 
-struct RunGuard {
-    rt: Arc<KernelRuntime>,
-    task_id: String,
-    run_id: String,
-    done_tx: watch::Sender<bool>,
-}
-
-impl Drop for RunGuard {
-    fn drop(&mut self) {
-        {
-            let mut st = self.rt.write_state();
-            if st
-                .active_runs
-                .get(&self.task_id)
-                .map(|r| r.run_id == self.run_id)
-                .unwrap_or(false)
-            {
-                st.active_runs.remove(&self.task_id);
-            }
-        }
-        let _ = self.done_tx.send(true);
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let rt = Arc::clone(&self.rt);
-            tokio::spawn(async move {
-                rt.drain_queue();
-            });
-        }
-    }
-}
-
 impl KernelRuntime {
-    pub(crate) async fn run_task_guarded(
-        self: &Arc<Self>,
-        task_id: &str,
-        run_id: &str,
-        abort_rx: watch::Receiver<bool>,
-        done_tx: watch::Sender<bool>,
-    ) {
-        let _guard = RunGuard {
-            rt: Arc::clone(self),
-            task_id: task_id.to_string(),
-            run_id: run_id.to_string(),
-            done_tx,
-        };
-        self.run_task(task_id, abort_rx).await;
-    }
-
-    pub(crate) async fn run_task(
-        self: &Arc<Self>,
-        task_id: &str,
-        abort_rx: watch::Receiver<bool>,
-    ) {
-        let snap = match self.read_state().tasks.get(task_id).cloned() {
-            Some(s) => s,
-            None => return,
+    pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
+        let (abort_tx, mut abort_rx) = watch::channel(false);
+        let snap = {
+            let mut st = self.write_state();
+            st.abort_txs.insert(task_id.to_string(), abort_tx);
+            match st.tasks.get(task_id).cloned() {
+                Some(s) => s,
+                None => return,
+            }
         };
 
         let holder = snap
@@ -78,21 +35,19 @@ impl KernelRuntime {
             .filter(|o| o != "user")
             .or_else(|| snap.agent_key.clone())
             .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.into());
-        match task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false) {
-            Ok(leased) => {
-                self.write_state().tasks.insert(task_id.to_string(), leased);
-            }
-            Err(ha_types::KernelError::CasConflict { .. }) => {
-                // Another owner already advanced owner_epoch; abort this stale run.
-                return;
-            }
-            Err(_) => {}
+        if let Ok(leased) =
+            task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
+        {
+            self.write_state().tasks.insert(task_id.to_string(), leased);
         }
-        let _ = self.append_and_apply(task_id, "task.started", {
+        let _ = self.store.append(&self.store.journal_path(task_id), "task.started", {
             let mut m = BTreeMap::new();
             m.insert("holder".into(), Value::String(holder.clone()));
             m
         });
+        if let Some(r) = self.store.rebuild_task_snapshot(task_id) {
+            self.write_state().tasks.insert(task_id.to_string(), r);
+        }
         self.broadcast_update("task.started", json!({ "taskId": task_id }));
 
         let _ = self.store.ensure_hierarchical_checkpoint_index(
@@ -161,75 +116,344 @@ impl KernelRuntime {
         } else {
             let role = ConsoleAgentRole::from_agent_key(&holder);
             let allowed = default_allowed_tools(role);
-            let tools: Vec<ToolDefinition> = core_tool_definitions()
+            let tools: Vec<ToolDefinition> = core_tool_definitions_for_role(role)
                 .into_iter()
                 .filter(|t| allowed.contains(&t.name.as_str()))
                 .collect();
 
             let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
-            let sys_prompt =
-                ha_operators::context_op::assemble_turn_system_prompt(&role_system_prompt(role), &mem_ctx, &snap);
-            let mut messages = vec![
-                ModelMessage {
-                    role: MessageRole::System,
-                    content: sys_prompt,
+            let static_sys = ha_operators::context_op::assemble_static_system_prompt(
+                &role_system_prompt(role),
+                snap.workspace_cwd.as_deref(),
+            );
+            let now_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let clock_anchor = ha_operators::context_op::build_step_clock_anchor(
+                snap.turn_count + 1,
+                1,
+                &now_iso,
+                None,
+            );
+            let mut messages = vec![ModelMessage {
+                role: MessageRole::System,
+                content: static_sys,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }];
+            if let Some(hist_ref) =
+                ha_operators::context_op::build_historical_reference_message(&mem_ctx, &snap.checkpoints)
+            {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: hist_ref,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
-                },
-                ModelMessage {
+                });
+            }
+            let unread_inbox = self.read_agent_inbox_unread(&holder, false);
+            if !unread_inbox.is_empty() {
+                let inbox_lines: Vec<String> = unread_inbox
+                    .iter()
+                    .take(12)
+                    .map(|e| {
+                        let d = e.get("data").unwrap_or(e);
+                        let from = d.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
+                        let subj = d.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+                        let body = d.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                        format!("- [来自 {from} · {subj}] {}", body.chars().take(300).collect::<String>())
+                    })
+                    .collect();
+                messages.push(ModelMessage {
                     role: MessageRole::User,
-                    content: snap.directive.clone(),
-                    images: snap.images.clone(),
+                    content: format!(
+                        "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
+                        unread_inbox.len(),
+                        inbox_lines.join("\n")
+                    ),
+                    images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
-                },
-            ];
+                });
+            }
+            if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+                let diag = self.diagnose_project_scope(snap.project_id.as_deref());
+                if !diag.anomalies.is_empty()
+                    || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
+                {
+                    let anom_lines: Vec<String> = diag
+                        .anomalies
+                        .iter()
+                        .take(10)
+                        .map(|a| {
+                            format!(
+                                "- [{}] {} ({:?}): {} -> {}",
+                                a.kind, a.task_id, a.status, a.reason, a.recommended_action
+                            )
+                        })
+                        .collect();
+                    let run_lines: Vec<String> = diag
+                        .prioritized_runnable
+                        .iter()
+                        .take(8)
+                        .enumerate()
+                        .map(|(i, r)| {
+                            format!(
+                                "{}. {} ({:?}, bottleneck={}): {}",
+                                i + 1,
+                                r.task_id,
+                                r.status,
+                                r.bottleneck_score,
+                                r.title
+                            )
+                        })
+                        .collect();
+                    messages.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: format!(
+                            "<manager-scope-diagnosis anomalies=\"{}\" runnable=\"{}\" availableSlots=\"{}\">\n\
+                            启动/恢复推理四步自检快照（请先定位状态、修复异常、再按优先级并发推进）：\n\
+                            [状态统计] total={} running={} queued={} ready_for_review={} waiting={} blocked={} stopped={} failed={}\n\
+                            [异常任务]\n{}\n\
+                            [待执行任务排序]\n{}\n\
+                            [建议并发批次] {}\n\
+                            </manager-scope-diagnosis>",
+                            diag.anomalies.len(),
+                            diag.prioritized_runnable.len(),
+                            diag.available_slots,
+                            diag.state_counts.total,
+                            diag.state_counts.running,
+                            diag.state_counts.queued,
+                            diag.state_counts.ready_for_review,
+                            diag.state_counts.waiting,
+                            diag.state_counts.blocked,
+                            diag.state_counts.stopped,
+                            diag.state_counts.failed,
+                            if anom_lines.is_empty() { "无".to_string() } else { anom_lines.join("\n") },
+                            if run_lines.is_empty() { "无".to_string() } else { run_lines.join("\n") },
+                            if diag.concurrent_batch_ids.is_empty() {
+                                "无".to_string()
+                            } else {
+                                diag.concurrent_batch_ids.join(", ")
+                            },
+                        ),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                }
+            }
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!("{clock_anchor}\n\n{}", snap.directive),
+                images: snap.images.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
+            // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
+            // ALWAYS see the user's latest decision and never re-ask an already-answered question.
+            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+            let mut followup_inputs: Vec<String> = Vec::new();
+            let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
+            for entry in &journal_entries {
+                if entry.kind == "task.input" {
+                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                        let t = txt.trim();
+                        if !t.is_empty() && t != snap.directive.trim() {
+                            followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                        }
+                    }
+                    if let Some(imgs_val) = entry.data.get("images") {
+                        if let Ok(imgs) = serde_json::from_value::<Vec<ha_types::ImageAttachment>>(
+                            imgs_val.clone(),
+                        ) {
+                            followup_images.extend(imgs);
+                        }
+                    }
+                }
+            }
+            if !followup_inputs.is_empty() {
+                let tail_start = followup_inputs.len().saturating_sub(8);
+                let recent_inputs = followup_inputs[tail_start..].join("\n\n");
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
+                        followup_inputs.len() - tail_start,
+                        recent_inputs
+                    ),
+                    images: followup_images,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
 
-            let endpoint = snap
-                .provider_id
-                .as_deref()
-                .and_then(|pid| self.config.providers.get(pid))
-                .cloned()
-                .unwrap_or_else(|| self.config.default_endpoint.clone());
+            let endpoint_opt = match self.resolve_live_endpoint_for_task(&snap).await {
+                Ok(ep) => Some(ep),
+                Err(err_msg) => {
+                    let mut fm = BTreeMap::new();
+                    fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
+                    fm.insert("error".into(), Value::String(err_msg.clone()));
+                    fm.insert("message".into(), Value::String(err_msg));
+                    let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
+                    None
+                }
+            };
+            let Some(endpoint) = endpoint_opt else {
+                // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                }
+                {
+                    let mut st = self.write_state();
+                    st.active.remove(task_id);
+                    st.abort_txs.remove(task_id);
+                }
+                self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+                return;
+            };
 
             let cache_key = Some(format!("ha-task-{task_id}"));
-            let debug_trace_enabled =
-                std::env::var("HA_DEBUG_TRACE").ok().as_deref() == Some("1");
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
-            let mut turn_step = 0usize;
+            let mut turn_tool_trace: Vec<String> = Vec::new();
+            let mut step_index: usize = 0;
+            let mut last_clock_at = std::time::Instant::now();
+            let mut empty_nudge_count: u8 = 0;
+            let mut authority_nudge_count: u8 = 0;
+            let mut live_compactions: u8 = 0;
+            let mut last_failed_tool: Option<String> = None;
+            let mut consecutive_tool_failures: u8 = 0;
+            let mut pending_failed_call_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut pending_nudge_texts: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
 
             loop {
                 if *abort_rx.borrow() {
                     break;
                 }
-                turn_step += 1;
-
-                let est_tokens: usize = messages.iter().map(|m| m.content.len() / 4).sum();
-                if est_tokens * 10 >= self.config.context_window_tokens * 8 {
-                    let _ = self.store.ensure_hierarchical_checkpoint_index(
-                        task_id,
-                        est_tokens,
-                        self.config.context_window_tokens,
+                step_index += 1;
+                if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
+                    let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                    let anchor = ha_operators::context_op::build_step_clock_anchor(
+                        snap.turn_count + 1,
+                        step_index,
+                        &step_iso,
+                        Some(last_clock_at.elapsed().as_secs()),
                     );
+                    messages.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: anchor,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                    last_clock_at = std::time::Instant::now();
                 }
 
-                let req = Arc::new(ModelRequest {
+                // Live-Turn Mid-Execution Compaction (>75% window): preserve frozen system prefix,
+                // latest user directive, completed task summaries, and last 2 recent messages.
+                let est_tokens: usize = messages.iter().map(|m| m.content.chars().count() / 3 + 16).sum();
+                if est_tokens > (self.config.context_window_tokens * 3) / 4
+                    && messages.len() > 6
+                    && live_compactions < 3
+                {
+                    let compact_instr = ha_operators::context_op::build_live_turn_compaction_instruction(
+                        &snap.directive,
+                        &snap.checkpoints,
+                    );
+                    let mut compact_msgs = messages.clone();
+                    compact_msgs.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: compact_instr,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                    let compact_req = ModelRequest {
+                        endpoint: endpoint.clone(),
+                        messages: compact_msgs,
+                        tools: tools.clone(),
+                        stream: false,
+                        cache_key: cache_key.clone(),
+                    };
+                    let c_client = self.client.clone();
+                    let compacted_text = run_with_retry(
+                        2,
+                        400,
+                        |_| {
+                            let c = c_client.clone();
+                            let r = compact_req.clone();
+                            async move {
+                                let mut txt = String::new();
+                                let mut err_opt: Option<RetryError> = None;
+                                invoke_model_codec(&c, &r, |evt| match evt {
+                                    ModelEvent::Completed { text: t, .. } => txt = t,
+                                    ModelEvent::Error { code, message, retryable } => {
+                                        err_opt = Some(RetryError { code, message, retryable });
+                                    }
+                                    _ => {}
+                                })
+                                .await;
+                                if let Some(e) = err_opt {
+                                    Err(e)
+                                } else {
+                                    Ok(txt)
+                                }
+                            }
+                        },
+                        |_, _, _| {},
+                    )
+                    .await
+                    .unwrap_or_default();
+                    if !compacted_text.trim().is_empty() {
+                        live_compactions += 1;
+                        let sys_msg = messages[0].clone();
+                        let tail_keep: Vec<ModelMessage> = messages
+                            .iter()
+                            .rev()
+                            .take(2)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        messages = vec![
+                            sys_msg,
+                            ModelMessage {
+                                role: MessageRole::User,
+                                content: format!(
+                                    "<live-turn-compaction>\n{}\n</live-turn-compaction>\n\n请直接基于以上轮内压缩交接与用户最新指令继续执行，不要重复已完成步骤。",
+                                    compacted_text.trim()
+                                ),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            },
+                        ];
+                        messages.extend(tail_keep);
+                        let mut cm = BTreeMap::new();
+                        cm.insert("estimatedTokensBefore".into(), Value::from(est_tokens as u64));
+                        cm.insert("compactionCount".into(), Value::from(live_compactions as u64));
+                        let _ = self.store.append(&self.store.journal_path(task_id), "turn.compacted", cm);
+                    }
+                }
+                let req = ModelRequest {
                     endpoint: endpoint.clone(),
                     messages: messages.clone(),
                     tools: tools.clone(),
                     stream: true,
                     cache_key: cache_key.clone(),
-                });
+                };
                 let client = self.client.clone();
-                let res = run_with_retry_cancelable(
+                let retry_fut = run_with_retry(
                     10,
                     500,
-                    Some(abort_rx.clone()),
                     |_| {
                         let c = client.clone();
-                        let r = Arc::clone(&req);
+                        let r = req.clone();
                         async move {
                             let mut text = String::new();
                             let mut calls: Vec<ToolCall> = Vec::new();
@@ -271,42 +495,48 @@ impl KernelRuntime {
                         rm.insert("attempt".into(), Value::from(attempt as u64));
                         rm.insert("delayMs".into(), Value::from(delay_ms));
                         rm.insert("error".into(), Value::String(err.message.clone()));
-                        let _ = self.append_and_apply(task_id, "task.retry", rm);
+                        let _ = self.store.append(&self.store.journal_path(task_id), "task.retry", rm);
                     },
-                )
-                .await;
+                );
+                let res = tokio::select! {
+                    _ = abort_rx.changed() => {
+                        if *abort_rx.borrow() {
+                            break;
+                        }
+                        continue;
+                    }
+                    r = retry_fut => r,
+                };
 
                 match res {
                     Ok((text, tool_calls, usage)) => {
-                        if debug_trace_enabled {
-                            let req_id = format!(
-                                "req-{}",
-                                &uuid::Uuid::new_v4().simple().to_string()[..8]
-                            );
-                            let cache_hit = usage.as_ref().and_then(|u| {
-                                match (u.input_tokens, u.cached_input_tokens) {
-                                    (Some(i), Some(c)) if i > 0 => {
-                                        Some(((c as f64 / i as f64) * 1000.0).round() / 10.0)
-                                    }
-                                    _ => None,
+                        let req_id = self.next_hierarchical_request_id(
+                            &holder,
+                            snap.ticket_id.as_deref().or(Some(task_id)),
+                        );
+                        let cache_hit = usage.as_ref().and_then(|u| {
+                            match (u.input_tokens, u.cached_input_tokens) {
+                                (Some(i), Some(c)) if i > 0 => {
+                                    Some(((c as f64 / i as f64) * 1000.0).round() / 10.0)
                                 }
-                            });
-                            let mut dbg_data = BTreeMap::new();
-                            dbg_data.insert("requestId".into(), Value::String(req_id));
-                            dbg_data.insert("taskId".into(), Value::String(task_id.to_string()));
-                            dbg_data.insert("agentKey".into(), Value::String(holder.clone()));
-                            dbg_data.insert("phase".into(), Value::String("execution".into()));
-                            dbg_data.insert("model".into(), Value::String(endpoint.model.clone()));
-                            dbg_data.insert(
-                                "request".into(),
-                                json!({ "messageCount": messages.len(), "toolCount": tools.len() }),
-                            );
-                            dbg_data.insert(
-                                "response".into(),
-                                json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
-                            );
-                            let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
-                        }
+                                _ => None,
+                            }
+                        });
+                        let mut dbg_data = BTreeMap::new();
+                        dbg_data.insert("requestId".into(), Value::String(req_id));
+                        dbg_data.insert("taskId".into(), Value::String(task_id.to_string()));
+                        dbg_data.insert("agentKey".into(), Value::String(holder.clone()));
+                        dbg_data.insert("phase".into(), Value::String("execution".into()));
+                        dbg_data.insert("model".into(), Value::String(endpoint.model.clone()));
+                        dbg_data.insert(
+                            "request".into(),
+                            json!({ "messages": messages, "tools": tools }),
+                        );
+                        dbg_data.insert(
+                            "response".into(),
+                            json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
+                        );
+                        let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
 
                         if !text.is_empty() {
                             let mut tm = BTreeMap::new();
@@ -316,6 +546,115 @@ impl KernelRuntime {
                                 .append(&self.store.journal_path(task_id), "model.text", tm);
                         }
 
+                        if tool_calls.is_empty() && text.trim().is_empty() {
+                            const MAX_EMPTY_RETRIES: u8 = 5;
+                            if empty_nudge_count < MAX_EMPTY_RETRIES {
+                                empty_nudge_count += 1;
+                                let delay_secs = match empty_nudge_count {
+                                    1 => 1,
+                                    2 => 2,
+                                    3 => 4,
+                                    4 => 6,
+                                    _ => 8,
+                                };
+                                let mut rm = BTreeMap::new();
+                                rm.insert("attempt".into(), Value::from(empty_nudge_count as u64));
+                                rm.insert("delaySecs".into(), Value::from(delay_secs));
+                                rm.insert("reason".into(), Value::String("upstream_empty_response".into()));
+                                let _ = self.store.append(
+                                    &self.store.journal_path(task_id),
+                                    "task.empty_response_retry",
+                                    rm,
+                                );
+                                tokio::select! {
+                                    _ = abort_rx.changed() => {
+                                        if *abort_rx.borrow() {
+                                            break;
+                                        }
+                                    }
+                                    _ = tokio::time::sleep(std::time::Duration::from_secs(delay_secs)) => {}
+                                }
+                                // Do NOT push an empty assistant message into `messages`, as empty assistant turns
+                                // cause upstream models to keep repeating empty responses.
+                                if empty_nudge_count == 1 || empty_nudge_count == 3 {
+                                    let nudge_text = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。".to_string();
+                                    pending_nudge_texts.insert(nudge_text.clone());
+                                    messages.push(ModelMessage {
+                                        role: MessageRole::User,
+                                        content: nudge_text,
+                                        images: Vec::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_call_id: None,
+                                    });
+                                }
+                                continue;
+                            }
+                            let empty_err = format!(
+                                "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
+                                MAX_EMPTY_RETRIES,
+                                turn_tool_trace.len()
+                            );
+                            let mut em = BTreeMap::new();
+                            em.insert("code".into(), Value::String("UPSTREAM_EMPTY_RESPONSE".into()));
+                            em.insert("message".into(), Value::String(empty_err.clone()));
+                            let _ = self.store.append(&self.store.journal_path(task_id), "task.error", em);
+                            if let Ok(failed_ckpt) = commit_checkpoint(
+                                &self.store,
+                                task_id,
+                                CommitCheckpointInput {
+                                    outcome: "failed".into(),
+                                    summary: empty_err.clone(),
+                                    turn_count: snap.turn_count + 1,
+                                    compressed: Some(CompressedCheckpoint {
+                                        summary: empty_err.clone(),
+                                        purpose: Some(snap.title.clone()),
+                                        process: Some(format!("执行 {} 次工具调用后上游连续 {} 次空响应", turn_tool_trace.len(), MAX_EMPTY_RETRIES)),
+                                        result: Some(empty_err.clone()),
+                                        key_facts: Vec::new(),
+                                        artifacts: Vec::new(),
+                                        file_changes: turn_file_changes.clone(),
+                                    }),
+                                    recovery_state: None,
+                                },
+                            ) {
+                                self.record_error_checkpoint_slot(
+                                    &holder,
+                                    task_id,
+                                    &failed_ckpt.checkpoint_id,
+                                    &failed_ckpt.title,
+                                );
+                            }
+                            let has_distinct_creator = snap
+                                .creator_id
+                                .as_deref()
+                                .map(|c| !c.trim().is_empty() && c != holder)
+                                .unwrap_or(false);
+                            if has_distinct_creator {
+                                let _ = self.return_ownership_to_creator(task_id, &snap, &holder, "failed", &empty_err);
+                            } else {
+                                let _ = self.escalate_task_blocked_with_options(
+                                    task_id,
+                                    ha_types::ApprovalKind::Feedback,
+                                    &empty_err,
+                                    &[
+                                        "重试继续执行".to_string(),
+                                        "切换模型后继续执行".to_string(),
+                                        "终止并关闭该任务".to_string(),
+                                    ],
+                                    &holder,
+                                );
+                            }
+                            self.append_chat("system", &empty_err, Some(&holder), Some(task_id), &[]);
+                            break;
+                        }
+                        if !tool_calls.is_empty() && !pending_nudge_texts.is_empty() {
+                            ha_operators::context_op::prune_resolved_error_context(
+                                &mut messages,
+                                &std::collections::HashSet::new(),
+                                &pending_nudge_texts,
+                            );
+                            pending_nudge_texts.clear();
+                        }
                         messages.push(ModelMessage {
                             role: MessageRole::Assistant,
                             content: text.clone(),
@@ -324,7 +663,100 @@ impl KernelRuntime {
                             tool_call_id: None,
                         });
                         if tool_calls.is_empty() {
-                            let summary: String = text.chars().take(240).collect();
+                            let has_agent_creator = snap
+                                .creator_id
+                                .as_deref()
+                                .map(|c| !c.trim().is_empty() && c != holder && c != "user")
+                                .unwrap_or(false);
+                            let is_already_closed = self
+                                .get_task(task_id)
+                                .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
+                                .unwrap_or(false);
+                            let is_non_explicit_worker = matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Implicit
+                            );
+                            // Strict No-Wait / No-Silent-Stop Law for Non-Explicit Agents (Implicit & Sub-Agents):
+                            // They may ONLY pause inference when they have an active anchor guaranteed to wake them:
+                            // either in-flight delegated children (`has_inflight_delegations`) OR an active built-in
+                            // timer (`has_pending_timer`). Otherwise every turn MUST pass work down or report upward.
+                            if is_non_explicit_worker
+                                && !is_already_closed
+                                && !self.has_inflight_delegations(task_id)
+                                && !self.has_pending_timer(task_id)
+                            {
+                                if authority_nudge_count < 2 {
+                                    authority_nudge_count += 1;
+                                    let nudge_text = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。".to_string();
+                                    pending_nudge_texts.insert(nudge_text.clone());
+                                    messages.push(ModelMessage {
+                                        role: MessageRole::User,
+                                        content: nudge_text,
+                                        images: Vec::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_call_id: None,
+                                    });
+                                    continue;
+                                }
+                                let issue_report = if !text.trim().is_empty() {
+                                    format!(
+                                        "执行方未调用停机合同工具已强制上报派发者处理：{}",
+                                        text.trim()
+                                    )
+                                } else {
+                                    "执行方未调用停机合同工具且无输出，已强制上报派发者介入处理。".to_string()
+                                };
+                                let _ = self.escalate_task_blocked(
+                                    task_id,
+                                    ha_types::ApprovalKind::Permission,
+                                    &issue_report,
+                                    &holder,
+                                );
+                                break;
+                            }
+                            if !has_agent_creator
+                                && !is_already_closed
+                                && !self.has_inflight_delegations(task_id)
+                            {
+                                if authority_nudge_count < 2 {
+                                    authority_nudge_count += 1;
+                                    let nudge_text = "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。".to_string();
+                                    pending_nudge_texts.insert(nudge_text.clone());
+                                    messages.push(ModelMessage {
+                                        role: MessageRole::User,
+                                        content: nudge_text,
+                                        images: Vec::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_call_id: None,
+                                    });
+                                    continue;
+                                }
+                                // Escape hatch after 2 nudges: transfer authority cleanly to user with clickable options
+                                let fallback_q = if !text.trim().is_empty() {
+                                    format!("{}\n\n请确认是否验收关闭或指示下一步：", text.trim())
+                                } else {
+                                    "任务已执行完毕但尚未正式收口，请确认下一步：".to_string()
+                                };
+                                let _ = self.escalate_task_blocked_with_options(
+                                    task_id,
+                                    ha_types::ApprovalKind::Feedback,
+                                    &fallback_q,
+                                    &["确认验收并关闭".to_string(), "需要补充修改".to_string()],
+                                    &holder,
+                                );
+                                break;
+                            }
+                            let process_text = if turn_tool_trace.is_empty() {
+                                "直接模型推理并输出结论".to_string()
+                            } else {
+                                format!(
+                                    "执行 {} 次工具调用：{}",
+                                    turn_tool_trace.len(),
+                                    turn_tool_trace.iter().take(10).cloned().collect::<Vec<_>>().join(" → ")
+                                )
+                            };
+                            let final_text = text.clone();
+                            let summary: String = final_text.chars().take(240).collect();
                             let _ = commit_checkpoint(
                                 &self.store,
                                 task_id,
@@ -335,8 +767,8 @@ impl KernelRuntime {
                                     compressed: Some(CompressedCheckpoint {
                                         summary: summary.clone(),
                                         purpose: Some(snap.title.clone()),
-                                        process: Some("rust-execution".into()),
-                                        result: Some(text.clone()),
+                                        process: Some(process_text),
+                                        result: Some(final_text.clone()),
                                         key_facts: Vec::new(),
                                         artifacts: Vec::new(),
                                         file_changes: turn_file_changes.clone(),
@@ -344,147 +776,406 @@ impl KernelRuntime {
                                     recovery_state: None,
                                 },
                             );
-                            if !text.trim().is_empty() {
-                                self.append_chat("assistant", &text, Some(&holder), Some(task_id), &[]);
+                            let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
+                            let _ = self.store.ensure_hierarchical_checkpoint_index(
+                                task_id,
+                                est_tokens,
+                                self.config.context_window_tokens,
+                            );
+                            let _ = self.return_ownership_to_creator(
+                                task_id,
+                                &snap,
+                                &holder,
+                                "succeeded",
+                                &summary,
+                            );
+                            // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
+                            // present final text directly as "assistant" to the user. Non-explicit
+                            // agents (Implicit / Sub-agents) return `summary` to their issuer via
+                            // `return_ownership_to_creator` and NEVER impersonate "assistant" in
+                            // the Explicit/CEO user chat.
+                            if matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                            ) {
+                                self.append_chat("assistant", &final_text, Some(&holder), Some(task_id), &[]);
                             }
                             break;
                         }
-                        let live_sandbox = {
-                            let st = self.read_state();
-                            let mut sb = self.config.sandbox.clone();
-                            sb.mode = st.sandbox_mode;
-                            sb.extra_allowed_paths = st.extra_allowed_paths.clone();
-                            sb
-                        };
                         let tctx = ToolContext {
                             task_id,
                             agent_key: snap.agent_key.as_deref(),
                             workspace_root: &ws_root,
                             logs_root: Some(&self.config.logs_root),
-                            sandbox: &live_sandbox,
+                            sandbox: &self.config.sandbox,
                         };
                         let mut turn_ended = false;
-                        for call in &tool_calls {
-                            if *abort_rx.borrow() {
-                                break;
+                        let can_run_parallel_readonly = tool_calls.len() > 1
+                            && tool_calls.iter().all(|c| is_pure_readonly_tool(&c.name));
+
+                        let executed_batch: Vec<(ToolCall, ha_types::ToolResult, u128)> = if can_run_parallel_readonly {
+                            for call in &tool_calls {
+                                let mut cm = BTreeMap::new();
+                                cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                                cm.insert("name".into(), Value::String(call.name.clone()));
+                                cm.insert("arguments".into(), json!(call.arguments));
+                                if let Some(sh) = parse_shell_tool_call(call) {
+                                    cm.insert("shellTool".into(), json!(sh));
+                                }
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "tool.call", cm);
                             }
-                            let mut cm = BTreeMap::new();
-                            cm.insert("callId".into(), Value::String(call.call_id.clone()));
-                            cm.insert("name".into(), Value::String(call.name.clone()));
-                            cm.insert("arguments".into(), json!(call.arguments));
-                            let _ = self
-                                .store
-                                .append(&self.store.journal_path(task_id), "tool.call", cm);
-
-                            let tr = if let Some(kernel_tr) = self.handle_kernel_tool(
-                                task_id,
-                                &snap,
-                                &holder,
-                                call,
-                                &turn_file_changes,
-                            ).await {
-                                if matches!(call.name.as_str(), "turn.end" | "ask.user" | "permission.request") {
-                                    turn_ended = true;
+                            let mut set = tokio::task::JoinSet::new();
+                            for (idx, call) in tool_calls.iter().cloned().enumerate() {
+                                let tid_owned = task_id.to_string();
+                                let akey_owned = snap.agent_key.clone();
+                                let ws_owned = ws_root.clone();
+                                let logs_owned = self.config.logs_root.clone();
+                                let sb_owned = self.config.sandbox.clone();
+                                set.spawn(async move {
+                                    let t0 = std::time::Instant::now();
+                                    let ctx = ToolContext {
+                                        task_id: &tid_owned,
+                                        agent_key: akey_owned.as_deref(),
+                                        workspace_root: &ws_owned,
+                                        logs_root: Some(&logs_owned),
+                                        sandbox: &sb_owned,
+                                    };
+                                    let res = run_tool_operator(&ctx, &call).await;
+                                    (idx, call, res, t0.elapsed().as_millis())
+                                });
+                            }
+                            let mut collected = Vec::with_capacity(tool_calls.len());
+                            while let Some(joined) = set.join_next().await {
+                                if let Ok(item) = joined {
+                                    collected.push(item);
                                 }
-                                kernel_tr
-                            } else {
-                                let res = run_tool_operator_with_cancel(
-                                    &tctx,
+                            }
+                            // Guarantee 1:1 ToolResult for every tool_call_id even if a spawned task panicked
+                            let mut by_idx: std::collections::HashMap<usize, (ToolCall, ha_types::ToolResult, u128)> =
+                                collected.into_iter().map(|(i, c, r, ms)| (i, (c, r, ms))).collect();
+                            let mut ordered = Vec::with_capacity(tool_calls.len());
+                            for (idx, call) in tool_calls.iter().cloned().enumerate() {
+                                if let Some(item) = by_idx.remove(&idx) {
+                                    ordered.push(item);
+                                } else {
+                                    let fallback = ha_types::ToolResult {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        ok: false,
+                                        output: format!("readonly tool {} aborted or panicked before returning", call.name),
+                                        semantic: None,
+                                    };
+                                    ordered.push((call, fallback, 0));
+                                }
+                            }
+                            ordered
+                        } else {
+                            let mut seq_out = Vec::with_capacity(tool_calls.len());
+                            for call in &tool_calls {
+                                if *abort_rx.borrow() {
+                                    break;
+                                }
+                                let mut cm = BTreeMap::new();
+                                cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                                cm.insert("name".into(), Value::String(call.name.clone()));
+                                cm.insert("arguments".into(), json!(call.arguments));
+                                let parsed_shell_call = parse_shell_tool_call(call);
+                                if let Some(ref sh) = parsed_shell_call {
+                                    cm.insert("shellTool".into(), json!(sh));
+                                }
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "tool.call", cm);
+                                let t0 = std::time::Instant::now();
+                                let tr = if let Some(kernel_tr) = self.handle_kernel_tool(
+                                    task_id,
+                                    &snap,
+                                    &holder,
                                     call,
-                                    Some(abort_rx.clone()),
-                                    None,
-                                )
-                                .await;
-                                if let Some(fc) =
-                                    res.semantic.as_ref().and_then(|s| s.file_change.clone())
-                                {
-                                    turn_file_changes.push(fc);
+                                    &turn_file_changes,
+                                ).await {
+                                    if kernel_tr.ok
+                                        && (matches!(call.name.as_str(), "turn.end" | "ask.user" | "ask.agent" | "permission.request")
+                                            || (matches!(call.name.as_str(), "task.close" | "task.handoff")
+                                                && call.arguments.get("taskId").and_then(|v| v.as_str()).unwrap_or(task_id) == task_id))
+                                    {
+                                        turn_ended = true;
+                                    }
+                                    kernel_tr
+                                } else {
+                                    let res = tokio::select! {
+                                        _ = abort_rx.changed() => {
+                                            if *abort_rx.borrow() {
+                                                turn_ended = true;
+                                                break;
+                                            }
+                                            run_tool_operator(&tctx, call).await
+                                        }
+                                        r = run_tool_operator(&tctx, call) => r,
+                                    };
+                                    if let Some(fc) =
+                                        res.semantic.as_ref().and_then(|s| s.file_change.clone())
+                                    {
+                                        turn_file_changes.push(fc);
+                                    }
+                                    if !res.ok && is_permission_block_error(&res) {
+                                        let blocked_label = parsed_shell_call
+                                            .as_ref()
+                                            .map(|sh| sh.display_name.as_str())
+                                            .unwrap_or(call.name.as_str());
+                                        let _ = self.escalate_task_blocked(
+                                            task_id,
+                                            ha_types::ApprovalKind::Permission,
+                                            &format!("工具 {} 权限受阻：{}", blocked_label, res.output.chars().take(240).collect::<String>()),
+                                            &holder,
+                                        );
+                                        turn_ended = true;
+                                    }
+                                    res
+                                };
+                                seq_out.push((call.clone(), tr, t0.elapsed().as_millis()));
+                                if turn_ended {
+                                    break;
                                 }
-                                if !res.ok && is_permission_block_error(&res.output) {
-                                    let _ = self.escalate_task_blocked(
-                                        task_id,
-                                        ha_types::ApprovalKind::Permission,
-                                        &format!("工具 {} 权限受阻：{}", call.name, res.output.chars().take(240).collect::<String>()),
-                                        &holder,
-                                    );
-                                    turn_ended = true;
-                                }
-                                res
-                            };
+                            }
+                            seq_out
+                        };
 
-                            let mut rm = BTreeMap::new();
-                            rm.insert("callId".into(), Value::String(tr.call_id.clone()));
-                            rm.insert("name".into(), Value::String(tr.name.clone()));
-                            rm.insert("ok".into(), Value::Bool(tr.ok));
-                            rm.insert("output".into(), Value::String(tr.output.clone()));
-                            let _ = self.store.append(
-                                &self.store.journal_path(task_id),
-                                "tool.result",
-                                rm.clone(),
-                            );
+                        let mut round_failed_call_ids: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        for (call, tr, duration_ms) in executed_batch {
+                            let parsed_shell = tr
+                                .semantic
+                                .as_ref()
+                                .and_then(|s| s.shell_tool.clone())
+                                .or_else(|| parse_shell_tool_call(&call));
+                            let display_tool_name = parsed_shell
+                                .as_ref()
+                                .map(|sh| sh.display_name.as_str())
+                                .unwrap_or(tr.name.as_str());
+                            if !tr.ok {
+                                round_failed_call_ids.insert(call.call_id.clone());
+                            }
+                            let purpose_hint = call
+                                .arguments
+                                .get("purpose")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| format!(":{}", s.chars().take(28).collect::<String>()))
+                                .unwrap_or_default();
+                            turn_tool_trace.push(format!(
+                                "{}{}({})",
+                                display_tool_name,
+                                purpose_hint,
+                                if tr.ok { "ok" } else { "失败" }
+                            ));
+
+                            let mut trace_rm = BTreeMap::new();
+                            trace_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
+                            trace_rm.insert("name".into(), Value::String(tr.name.clone()));
+                            trace_rm.insert("ok".into(), Value::Bool(tr.ok));
+                            trace_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+                            trace_rm.insert("output".into(), Value::String(tr.output.clone()));
+                            if let Some(ref sem) = tr.semantic {
+                                trace_rm.insert("semantic".into(), json!(sem));
+                            }
+                            if let Some(ref sh) = parsed_shell {
+                                trace_rm.insert("shellTool".into(), json!(sh));
+                            }
                             let _ = self.store.append(
                                 &self.store.trace_path(task_id),
                                 "tool.completed",
-                                rm,
+                                trace_rm,
                             );
+                            // Keep journal.jsonl compact: store bounded preview in journal, full output lives in trace.jsonl
+                            const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
+                            let mut journal_rm = BTreeMap::new();
+                            journal_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
+                            journal_rm.insert("name".into(), Value::String(tr.name.clone()));
+                            journal_rm.insert("ok".into(), Value::Bool(tr.ok));
+                            journal_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+                            if let Some(ref sem) = tr.semantic {
+                                journal_rm.insert("semantic".into(), json!(sem));
+                            }
+                            if let Some(ref sh) = parsed_shell {
+                                journal_rm.insert("shellTool".into(), json!(sh));
+                            }
+                            if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
+                                let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
+                                journal_rm.insert("output".into(), Value::String(preview));
+                                journal_rm.insert("truncated".into(), Value::Bool(true));
+                                journal_rm.insert(
+                                    "tracePath".into(),
+                                    Value::String(self.store.trace_path(task_id).display().to_string()),
+                                );
+                            } else {
+                                journal_rm.insert("output".into(), Value::String(tr.output.clone()));
+                            }
+                            let _ = self.store.append(
+                                &self.store.journal_path(task_id),
+                                "tool.result",
+                                journal_rm,
+                            );
+                            if !tr.ok {
+                                if last_failed_tool.as_deref() == Some(display_tool_name) {
+                                    consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
+                                } else {
+                                    last_failed_tool = Some(display_tool_name.to_string());
+                                    consecutive_tool_failures = 1;
+                                }
+                            } else {
+                                last_failed_tool = None;
+                                consecutive_tool_failures = 0;
+                            }
                             self.broadcast_update(
                                 "tool.completed",
-                                json!({ "taskId": task_id, "name": tr.name }),
+                                json!({ "taskId": task_id, "name": display_tool_name }),
                             );
 
+                            const MAX_TOOL_MODEL_CHARS: usize = 24_000;
+                            let spill_path = if tr.output.chars().count() > MAX_TOOL_MODEL_CHARS {
+                                let spill_dir = self.config.data_root.join("artifacts").join("spills");
+                                let _ = std::fs::create_dir_all(&spill_dir);
+                                let safe_call: String = call
+                                    .call_id
+                                    .chars()
+                                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                                    .collect();
+                                let p = spill_dir.join(format!("{task_id}-{safe_call}.txt"));
+                                if std::fs::write(&p, &tr.output).is_ok() {
+                                    Some(p.display().to_string())
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            let model_tool_content = ha_operators::context_op::prune_tool_result_head_tail(
+                                &tr.name,
+                                tr.ok,
+                                duration_ms,
+                                &tr.output,
+                                MAX_TOOL_MODEL_CHARS,
+                                spill_path.as_deref(),
+                            );
                             messages.push(ModelMessage {
                                 role: MessageRole::Tool,
-                                content: tr.output,
+                                content: model_tool_content,
                                 images: Vec::new(),
                                 tool_calls: Vec::new(),
                                 tool_call_id: Some(call.call_id.clone()),
                             });
-                            if turn_ended {
-                                break;
-                            }
+                        }
+                        if !pending_failed_call_ids.is_empty() {
+                            ha_operators::context_op::prune_resolved_error_context(
+                                &mut messages,
+                                &pending_failed_call_ids,
+                                &pending_nudge_texts,
+                            );
+                            pending_nudge_texts.clear();
+                        }
+                        pending_failed_call_ids = round_failed_call_ids;
+                        if !turn_ended && consecutive_tool_failures >= 3 {
+                            consecutive_tool_failures = 0;
+                            let fail_nudge = format!(
+                                "工具 {} 已连续失败 3 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。",
+                                last_failed_tool.as_deref().unwrap_or("tool")
+                            );
+                            pending_nudge_texts.insert(fail_nudge.clone());
+                            messages.push(ModelMessage {
+                                role: MessageRole::User,
+                                content: fail_nudge,
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
                         }
                         if turn_ended {
                             break;
                         }
                     }
                     Err(err) => {
-                        if err.code == "task.aborted" {
-                            break;
-                        }
+                        let provider_label = snap
+                            .provider_id
+                            .as_deref()
+                            .unwrap_or(&endpoint.base_url);
+                        let err_summary = format!(
+                            "Provider 执行失败（provider={} model={} code={}）：{}",
+                            provider_label, endpoint.model, err.code, err.message
+                        );
                         let mut m = BTreeMap::new();
                         m.insert("code".into(), Value::String(err.code.clone()));
                         m.insert("message".into(), Value::String(err.message.clone()));
+                        m.insert("providerId".into(), Value::String(provider_label.to_string()));
+                        m.insert("model".into(), Value::String(endpoint.model.clone()));
                         m.insert("retryable".into(), Value::Bool(err.retryable));
-                        let _ = self.append_and_apply(task_id, "task.error", m);
-
-                        let fail_summary = format!("执行失败 ({}): {}", err.code, err.message);
-                        let _ = commit_checkpoint(
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(task_id), "task.error", m);
+                        if let Ok(failed_ckpt) = commit_checkpoint(
                             &self.store,
                             task_id,
                             CommitCheckpointInput {
                                 outcome: "failed".into(),
-                                summary: fail_summary.clone(),
-                                turn_count: snap.turn_count + turn_step as u64,
+                                summary: err_summary.clone(),
+                                turn_count: snap.turn_count + 1,
                                 compressed: Some(CompressedCheckpoint {
-                                    summary: fail_summary.clone(),
+                                    summary: err_summary.clone(),
                                     purpose: Some(snap.title.clone()),
-                                    process: Some("模型调用重试耗尽或不可恢复错误".into()),
-                                    result: Some(fail_summary.clone()),
+                                    process: Some("模型调用遇到不可恢复错误或退避重试已耗尽".into()),
+                                    result: Some(err_summary.clone()),
                                     key_facts: Vec::new(),
                                     artifacts: Vec::new(),
                                     file_changes: turn_file_changes.clone(),
                                 }),
                                 recovery_state: None,
                             },
+                        ) {
+                            self.record_error_checkpoint_slot(
+                                &holder,
+                                task_id,
+                                &failed_ckpt.checkpoint_id,
+                                &failed_ckpt.title,
+                            );
+                        }
+                        // Automatic Provider Failure Escalation to Issuer:
+                        // Once backoff retries are exhausted, notify & wake the parent/issuer so it
+                        // can verify provider reachability, close the dead subagent, and re-dispatch
+                        // on an alternative healthy providerId.
+                        if let Some(ref parent_tid) = snap.parent_task_id {
+                            let escalate_msg = format!(
+                                "[Provider 失败自动上报 · 子任务 {task_id}]\n{err_summary}\n\n退避重试已耗尽。请先检查当前 provider（{}）是否可通信；若确认不可用，请关闭该失败子任务（task.close）并改派其他可用 provider（task.create 指定 providerId）继续推进。",
+                                provider_label
+                            );
+                            let mut pinp = BTreeMap::new();
+                            pinp.insert("text".into(), Value::String(escalate_msg));
+                            let _ = self
+                                .store
+                                .append(&self.store.journal_path(parent_tid), "task.input", pinp);
+                            if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
+                                self.state
+                                    .write()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .tasks
+                                    .insert(parent_tid.clone(), rebuilt_p);
+                            }
+                            let _ = self.enqueue(parent_tid);
+                        }
+                        let _ = self.return_ownership_to_creator(
+                            task_id,
+                            &snap,
+                            &holder,
+                            "failed",
+                            &err_summary,
                         );
-                        let origin = self.resolve_origin_initiator(&snap);
-                        self.append_chat(
-                            "system",
-                            &format!("任务「{}」({task_id}) 执行失败，已收拢并等待处理：{fail_summary}", snap.title),
-                            Some(&origin),
-                            Some(task_id),
-                            &[],
-                        );
+                        self.append_chat("system", &err_summary, Some(&holder), Some(task_id), &[]);
+                        if let Some(creator) = snap.creator_id.as_deref() {
+                            if creator != holder {
+                                self.append_chat("system", &err_summary, Some(creator), Some(task_id), &[]);
+                            }
+                        }
                         break;
                     }
                 }
@@ -496,7 +1187,40 @@ impl KernelRuntime {
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
         let _ = self.scan_completed_task_for_memory(task_id);
+        {
+            let mut st = self.write_state();
+            st.active.remove(task_id);
+            st.abort_txs.remove(task_id);
+        }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+    }
+
+    /// Generates a strictly sequential, hierarchical, monotonically increasing request ID
+    /// for the immutable bottom-layer debug ledger:
+    /// `<projectId>.<role>.<sessionOrTicket>.req-<0001..>`
+    pub fn next_hierarchical_request_id(
+        &self,
+        agent_key: &str,
+        ticket_or_session: Option<&str>,
+    ) -> String {
+        let proj = ha_types::project_id_from_agent_key(agent_key);
+        let proj_seg = if proj.is_empty() {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            proj
+        };
+        let role_seg = match ConsoleAgentRole::from_agent_key(agent_key) {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+        };
+        let session_seg = ticket_or_session
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("s0");
+        let existing_count = self.store.replay(&self.agent_debug_trace_path(agent_key)).len();
+        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", existing_count + 1)
     }
 
     pub fn agent_debug_trace_path(&self, agent_key: &str) -> PathBuf {
@@ -518,13 +1242,30 @@ impl KernelRuntime {
 
 }
 
-fn is_permission_block_error(output: &str) -> bool {
-    let lower = output.to_ascii_lowercase();
-    lower.contains("permission denied")
-        || lower.contains("outside workspace")
-        || lower.contains("not allowed")
-        || lower.contains("requires approval")
-        || output.contains("权限")
-        || output.contains("需要授权")
-        || output.contains("拒绝访问")
+fn is_pure_readonly_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "file.read"
+            | "code.query"
+            | "code.symbols"
+            | "code.calls"
+            | "code.value_flow"
+            | "code.search"
+            | "list_dir"
+            | "find_by_name"
+            | "grep_search"
+    )
+}
+
+fn is_permission_block_error(res: &ha_types::ToolResult) -> bool {
+    if res.semantic.as_ref().map(|s| s.permission_blocked).unwrap_or(false) {
+        return true;
+    }
+    let lower = res.output.to_ascii_lowercase();
+    lower.starts_with("sandbox:")
+        || lower.starts_with("safety guard")
+        || lower.starts_with("turbo safety guard")
+        || lower.contains("permission denied (os error 13)")
+        || lower.contains("eacces")
 }

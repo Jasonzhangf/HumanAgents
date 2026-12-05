@@ -11,18 +11,100 @@ async function requestJson(url, options = {}) {
 }
 
 export const apiClient = {
-  getWorkspaces: () => requestJson('/api/workspaces'),
-  createWorkspace: (name, cwd) => requestJson('/api/workspaces', {
+  getRuntimeStatus: () => requestJson('/api/runtime/status'),
+  getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
+  resolveStartupGate: (allowInference) => requestJson('/api/runtime/startup-gate/resolve', {
+    method: 'POST',
+    body: JSON.stringify({ allowInference: Boolean(allowInference) }),
+  }),
+  getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
+  getDaemonPermissions: () => requestJson('/api/daemon/permissions').catch(() => null),
+  activateDaemonPermission: (id) => requestJson('/api/daemon/permissions/activate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, cwd }),
+    body: JSON.stringify({ id }),
+  }),
+  completeDaemonPermissionsSetup: () => requestJson('/api/daemon/permissions/complete', {
+    method: 'POST',
+  }),
+  restartDaemon: () => requestJson('/api/daemon/restart', {
+    method: 'POST',
+  }),
+  getProviders: () => requestJson('/api/providers').catch(() => ({ pool: [], subagentDefaults: {} })),
+  upsertProvider: (entry) => requestJson('/api/providers', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(entry),
+  }),
+  deleteProvider: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }),
+  updateProviderDefaults: (payload) => requestJson('/api/providers/defaults', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  startProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth/start`, {
+    method: 'POST',
+  }),
+  importLocalCodexOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth/import-local`, {
+    method: 'POST',
+  }),
+  disconnectProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth`, {
+    method: 'DELETE',
+  }),
+  promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
+  dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  listDirs: (dirPath) => requestJson(dirPath ? `/api/fs/dirs?path=${encodeURIComponent(dirPath)}` : '/api/fs/dirs'),
+  getWorkspaces: () => requestJson('/api/workspaces'),
+  createWorkspace: (name, cwd, machineId = null, machineName = null) => requestJson('/api/workspaces', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      cwd,
+      ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
+    }),
+  }),
+  getZTermStatus: () => requestJson('/api/zterm/status'),
+  getZTermMachines: () => requestJson('/api/zterm/machines'),
+  ztermLogin: (payload) => requestJson('/api/zterm/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  ztermLogout: () => requestJson('/api/zterm/logout', { method: 'POST' }),
+  updateWorkspace: (wsId, payload) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  deleteWorkspace: (wsId) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
+    method: 'DELETE',
   }),
   createProject: (wsId, name) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name }),
   }),
+  updateProject: (projId, payload) => requestJson(`/api/projects/${encodeURIComponent(projId)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  deleteProject: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}`, {
+    method: 'DELETE',
+  }),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
+  setProjectConcurrency: (projId, payload) => requestJson(`/api/projects/${encodeURIComponent(projId)}/concurrency`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
   getChatHistory: (agentKey) => requestJson(
     agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(agentKey)}` : '/api/chat/history',
   ),
@@ -31,17 +113,30 @@ export const apiClient = {
   getApprovals: (agentKey) => requestJson(
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
+  getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
+  resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items, actor }),
+  }),
   getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),
-  getAgentDebugContext: (agentKey, taskId) => {
-    const qs = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
+  getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
+    const params = new URLSearchParams();
+    if (taskId) params.set('taskId', taskId);
+    if (reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex))) {
+      params.set('reqIndex', String(reqIndex));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/debug-context${qs}`);
   },
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
+  getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   getMemoryPending: (projectId) => requestJson(
     projectId ? `/api/memory/pending?projectId=${encodeURIComponent(projectId)}` : '/api/memory/pending',
   ).catch(() => ({ items: [], grouped: [] })),
   approveMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
   removeMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/remove`, { method: 'POST' }),
+  flushMemoryRejectionReflection: () => requestJson('/api/memory/rejection-reflection/flush', { method: 'POST' }).catch(() => null),
   searchCheckpoints: (params) => {
     const qs = new URLSearchParams(params);
     return requestJson(`/api/checkpoints/search?${qs.toString()}`).catch(() => ({ checkpoints: [] }));
@@ -57,25 +152,38 @@ export const apiClient = {
   archiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' }),
   unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
   removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
-  searchArchivedTasks: (q, agentKey) => {
-    const qs = new URLSearchParams({ q: q || '' });
-    if (agentKey) qs.set('agentKey', agentKey);
-    return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
-  },
+  closeTask: (taskId, actor, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ actor, note }),
+  }),
   stopTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
+  stopAllReasoning: (reason = 'global-emergency-brake') => requestJson('/api/runtime/stop-all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  }),
+  stopAgent: (agentKey, reason = 'agent-cascade-stop') => requestJson('/api/runtime/stop-agent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agentKey, reason }),
+  }),
   resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: '{}',
   }),
   startTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' }),
-  getTaskDetail: (taskId, detailId) => requestJson(
-    `/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`,
-  ).catch(() => null),
-  setAgentRuntime: (agentKey, action) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, {
+  getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
+  searchArchivedTasks: (q, agentKey) => {
+    const qs = new URLSearchParams({ q: q || '' });
+    if (agentKey) qs.set('agentKey', agentKey);
+    return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
+  },
+  setAgentRuntime: (agentKey, live) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ live }),
   }),
   rerunSession: (agentKey, seq, input) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, {
     method: 'POST',
@@ -92,10 +200,10 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ seq }),
   }),
-  approveTask: (taskId, decision, note, actor) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval`, {
+  approveTask: (taskId, decision, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ decision, note, ...(actor ? { actor } : {}) }),
+    body: JSON.stringify({ decision, note }),
   }),
   addBoardTodo: (agentKey, item) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/board`, {
     method: 'POST',

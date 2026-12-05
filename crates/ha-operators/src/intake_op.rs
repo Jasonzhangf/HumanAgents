@@ -42,6 +42,82 @@ fn looks_like_pseudo_tool_call(text: &str) -> bool {
         || lower.contains("shell(")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntakeParseResult {
+    pub decision: ExplicitIntakeDecision,
+    pub session_title: Option<String>,
+}
+
+/// Derives a clean default workspace display name from its local directory path (`cwd`).
+pub fn default_workspace_name_from_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim().trim_end_matches(['/', '\\']);
+    std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "workspace".to_string())
+}
+
+/// Pure operator that normalizes a concise auto-generated project title from
+/// an explicit model `sessionTitle`, a checkpoint title/summary, or the user request.
+pub fn derive_auto_project_name(
+    preferred_title: Option<&str>,
+    checkpoint_title: Option<&str>,
+    fallback_input: &str,
+) -> Option<String> {
+    let pick = |raw: &str| -> Option<String> {
+        let cleaned: String = raw
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '`' | ' '))
+            .trim_end_matches(|c: char| matches!(c, '`' | ' ' | '。' | '.' | '!' | '！' | '?' | '？'))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() || cleaned == "新项目" || cleaned == "已完成" {
+            return None;
+        }
+        let max_chars = 18usize;
+        let truncated: String = cleaned.chars().take(max_chars).collect();
+        if cleaned.chars().count() > max_chars {
+            Some(format!("{truncated}…"))
+        } else {
+            Some(truncated)
+        }
+    };
+    preferred_title
+        .and_then(pick)
+        .or_else(|| checkpoint_title.and_then(pick))
+        .or_else(|| pick(fallback_input))
+}
+
+/// Parses structured JSON intake output AND extracts optional `sessionTitle` / `projectTitle`.
+pub fn parse_intake_result(raw: &str, fallback_text: &str) -> IntakeParseResult {
+    let trimmed = raw.trim();
+    let candidate = if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        &trimmed[start..=end]
+    } else {
+        trimmed
+    };
+    let session_title = serde_json::from_str::<Value>(candidate)
+        .ok()
+        .and_then(|v| {
+            v.get("sessionTitle")
+                .or_else(|| v.get("projectTitle"))
+                .and_then(|s| s.as_str())
+                .map(ToString::to_string)
+        });
+    let decision = parse_intake_decision(raw, fallback_text);
+    IntakeParseResult {
+        decision,
+        session_title,
+    }
+}
+
 /// Parses structured JSON intake output from the Explicit/CEO model, tolerating fenced code blocks
 /// and falling back safely to `dispatch` if malformed or containing hallucinated pseudo tool calls.
 pub fn parse_intake_decision(raw: &str, fallback_text: &str) -> ExplicitIntakeDecision {
@@ -92,6 +168,23 @@ mod tests {
                 action: "steer".into(),
                 directive: "审计算子化进度".into(),
             }
+        );
+    }
+
+    #[test]
+    fn extracts_session_title_and_derives_cwd_workspace_name() {
+        assert_eq!(
+            default_workspace_name_from_cwd("/Users/fanzhang/code/humanagent/"),
+            "humanagent"
+        );
+        let parsed = parse_intake_result(
+            r#"{"kind":"answer","answer":"ok","sessionTitle":"修复工作区弹窗与自动命名"}"#,
+            "fallback",
+        );
+        assert_eq!(parsed.session_title.as_deref(), Some("修复工作区弹窗与自动命名"));
+        assert_eq!(
+            derive_auto_project_name(parsed.session_title.as_deref(), None, "fallback").as_deref(),
+            Some("修复工作区弹窗与自动命名")
         );
     }
 }

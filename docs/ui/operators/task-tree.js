@@ -11,14 +11,22 @@ export function normalizeText(raw) {
   return text;
 }
 
+const ROLE_SUFFIX_LABELS = {
+  explicit: '显式 Agent',
+  implicit: '隐式编排 Agent',
+  memory: '记忆 Agent',
+  ceo: 'CEO',
+};
+
 export function formatOwnerLabel(owner, explicitDisplayName = null) {
   if (explicitDisplayName) return explicitDisplayName;
   if (!owner) return '默认执行器';
   if (owner === 'user') return '用户（待回复）';
-  if (owner.endsWith(':explicit')) return '显式 Agent';
-  if (owner.endsWith(':implicit')) return '隐式编排 Agent';
-  if (owner.endsWith(':memory')) return '记忆 Agent';
-  if (owner.endsWith(':ceo')) return 'CEO';
+  const colonIdx = owner.lastIndexOf(':');
+  if (colonIdx > 0) {
+    const suffix = owner.slice(colonIdx + 1);
+    if (ROLE_SUFFIX_LABELS[suffix]) return ROLE_SUFFIX_LABELS[suffix];
+  }
   return owner;
 }
 

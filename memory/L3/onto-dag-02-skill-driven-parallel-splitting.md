@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-dag-02-skill-driven-parallel-splitting","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Follow concurrent-dag-scheduling skill with scope.status slot budget"],"axis":"behavior","axis_id":"onto-dag-02-skill-driven-parallel-splitting","clause_id":"clause-onto-dag-02-skill-driven-parallel-splitting","effects":["Follow concurrent-dag-scheduling skill with scope.status slot budget"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T17:17:10-08:00)"],"forbidden_actions":["Never hardcode domain decomposition heuristics in Rust or force fake parallelism"],"governance":"appsdk-gate","owner":".agents/skills/concurrent-dag-scheduling/SKILL.md","scenario":"Ontology: Skill-driven scenario-based parallel task splitting","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Orchestrator decomposing complex goals"}},"source_refs":[],"tags":["concurrency","dag","mvp","ontology","skill"],"updated_at":""} -->
+
+# Ontology: Skill-driven scenario-based parallel task splitting
+
+并发拆解语义归属 Skill 推动：只读审计默认拆并发、不相交写域并发推进、共享契约/瓶颈前置突破后再扇出、单文件紧耦合不强拆伪并发。
+<!-- project-memory:end -->

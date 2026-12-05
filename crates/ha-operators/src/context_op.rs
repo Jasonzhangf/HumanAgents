@@ -1,52 +1,440 @@
-use ha_types::{CheckpointData, TaskSnapshot};
+use ha_types::{CheckpointData, MessageRole, ModelMessage, TaskSnapshot};
 
-/// Pure context assembly operator: format active (non-removed) task checkpoints into a compact
-/// 2-tier prompt section (concise <=50-char title for older items, title + summary for the last 2).
+/// Pure context assembly operator: format active (non-removed) task checkpoints into a clearly
+/// quoted historical reference block with recency weights (title-only for older items,
+/// title + summary for the last 2) so models treat them as on-demand citations rather than commands.
+///
+/// Failed checkpoints (`outcome == "failed"`) are isolated into a dedicated title-only
+/// Error Checkpoint Branch section — their error summaries/details are NEVER injected into
+/// the main clean context, keeping the session context unpolluted while remaining searchable by ref.
 pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> String {
     if checkpoints.is_empty() {
         return String::new();
     }
-    let total = checkpoints.len();
-    let lines: Vec<String> = checkpoints
+    let clean: Vec<&CheckpointData> = checkpoints
         .iter()
-        .enumerate()
-        .map(|(idx, c)| {
-            let title = if c.title.trim().is_empty() {
-                c.summary.chars().take(48).collect::<String>()
-            } else {
-                c.title.clone()
-            };
-            let ts = if c.created_at.len() >= 10 {
-                &c.created_at[..10]
-            } else {
-                ""
-            };
-            if idx + 2 >= total {
-                format!("- [{} | {}] {} — {}", c.checkpoint_id, ts, title, c.summary)
-            } else {
-                format!("- [{} | {}] {}", c.checkpoint_id, ts, title)
-            }
-        })
+        .filter(|c| c.outcome != "failed")
         .collect();
-    format!(
-        "## Task Checkpoints (Active History)\n{}",
-        lines.join("\n")
+    let failed: Vec<&CheckpointData> = checkpoints
+        .iter()
+        .filter(|c| c.outcome == "failed")
+        .collect();
+
+    let format_ts = |c: &CheckpointData| -> String {
+        if c.created_at.len() >= 16 {
+            c.created_at[..16].replace('T', " ")
+        } else if c.created_at.len() >= 10 {
+            c.created_at[..10].to_string()
+        } else {
+            "unknown-time".to_string()
+        }
+    };
+    let format_title = |c: &CheckpointData| -> String {
+        if c.title.trim().is_empty() {
+            c.summary.chars().take(48).collect::<String>()
+        } else {
+            c.title.clone()
+        }
+    };
+
+    let mut sections: Vec<String> = Vec::new();
+    if !clean.is_empty() {
+        let total = clean.len();
+        let lines: Vec<String> = clean
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| {
+                let title = format_title(c);
+                let ts = format_ts(c);
+                let dist_from_latest = total.saturating_sub(1 + idx);
+                let weight_label = match dist_from_latest {
+                    0 => "最近 · 高权重",
+                    1 => "较近 · 中权重",
+                    _ => "更早 · 低权重",
+                };
+                if idx + 2 >= total {
+                    format!(
+                        "> - [{} | {} | ref:{}] {} — {}",
+                        weight_label, ts, c.checkpoint_id, title, c.summary
+                    )
+                } else {
+                    format!(
+                        "> - [{} | {} | ref:{}] {}",
+                        weight_label, ts, c.checkpoint_id, title
+                    )
+                }
+            })
+            .collect();
+        sections.push(format!(
+            "## 历史对话引用（Historical Checkpoints · 仅作按需参考，非当前指令）\n\
+             > 说明：以下引用是用户此前与你对话及任务执行的压缩历史；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）；时间越近的历史参考权重越高。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
+             {}",
+            lines.join("\n")
+        ));
+    }
+
+    if !failed.is_empty() {
+        let err_lines: Vec<String> = failed
+            .iter()
+            .map(|c| {
+                format!(
+                    "> - [error-slot | {} | ref:{}] {}",
+                    format_ts(c),
+                    c.checkpoint_id,
+                    format_title(c)
+                )
+            })
+            .collect();
+        sections.push(format!(
+            "## 错误分区索引（Error Checkpoint Branch · 仅标题索引，不带入错误详情；需排查时用 `checkpoint.search` / `checkpoint.read` 按 ref 查询）\n{}",
+            err_lines.join("\n")
+        ));
+    }
+
+    sections.join("\n\n")
+}
+
+/// Pure live-round error pruning operator:
+/// Once the next round executes cleanly (or supersedes a previous failed round), remove
+/// transient failed tool calls, their paired error Tool results, and transient correction nudges
+/// from the in-memory `messages` history while preserving strict 1:1 `tool_call_id` pairing
+/// for all remaining successful tool calls.
+pub fn prune_resolved_error_context(
+    messages: &mut Vec<ModelMessage>,
+    failed_call_ids: &std::collections::HashSet<String>,
+    nudge_markers: &std::collections::HashSet<String>,
+) -> usize {
+    if failed_call_ids.is_empty() && nudge_markers.is_empty() {
+        return 0;
+    }
+    let before_len = messages.len();
+    let mut kept: Vec<ModelMessage> = Vec::with_capacity(messages.len());
+    for mut msg in messages.drain(..) {
+        match msg.role {
+            MessageRole::Tool => {
+                if let Some(cid) = msg.tool_call_id.as_deref() {
+                    if failed_call_ids.contains(cid) {
+                        continue;
+                    }
+                }
+                kept.push(msg);
+            }
+            MessageRole::Assistant => {
+                if !msg.tool_calls.is_empty() && !failed_call_ids.is_empty() {
+                    let had_calls = msg.tool_calls.len();
+                    msg.tool_calls
+                        .retain(|tc| !failed_call_ids.contains(tc.call_id.as_str()));
+                    if had_calls > 0 && msg.tool_calls.is_empty() && msg.content.trim().is_empty() {
+                        continue;
+                    }
+                }
+                kept.push(msg);
+            }
+            MessageRole::User => {
+                if !nudge_markers.is_empty() && nudge_markers.contains(msg.content.as_str()) {
+                    continue;
+                }
+                kept.push(msg);
+            }
+            MessageRole::System => {
+                kept.push(msg);
+            }
+        }
+    }
+    *messages = kept;
+    before_len.saturating_sub(messages.len())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsMdItem {
+    pub scope: String,
+    pub path: String,
+    pub content: String,
+    pub tokens: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSummaryItem {
+    pub name: String,
+    pub scope: String,
+    pub description: String,
+    pub path: String,
+    pub tokens: usize,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInstructionsBreakdown {
+    pub agents_md: Vec<AgentsMdItem>,
+    pub skills: Vec<SkillSummaryItem>,
+    pub agents_md_tokens: usize,
+    pub skills_tokens: usize,
+}
+
+/// External host orchestration skills (Codex/DSH/Collab/AGY/Swarm) that are ignored when
+/// HumanAgent's native internal subagent orchestration (`task.create` with `subagentRole`)
+/// is available, so Implicit never shells out to external orchestrators.
+pub fn is_external_orchestration_skill(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "codex-orchestrator"
+            | "dsh-create"
+            | "collab"
+            | "codex-communication-interface"
+            | "agy"
+            | "swarm_pane"
+            | "swarm_monitor"
+            | "run-workflow"
     )
 }
 
-/// Pure system prompt composer combining base role prompt, memory context, and checkpoint context.
-pub fn assemble_turn_system_prompt(
-    role_prompt: &str,
-    memory_context: &str,
-    snap: &TaskSnapshot,
-) -> String {
-    let ckpt_ctx = build_checkpoints_context_prompt(&snap.checkpoints);
+/// Single-source-of-truth scanner for global/project `AGENTS.md` and `skills/*/SKILL.md`
+/// used by both model prompt assembly (`load_workspace_instructions`) and `/api/debug/context`.
+pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
+    let mut out = WorkspaceInstructionsBreakdown::default();
+    let home = std::env::var("HOME").ok().map(std::path::PathBuf::from);
+
+    let read_capped = |p: &std::path::Path, max_chars: usize| -> Option<String> {
+        let raw = std::fs::read_to_string(p).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        Some(if trimmed.chars().count() > max_chars {
+            format!("{clipped}\n...(truncated)")
+        } else {
+            clipped
+        })
+    };
+
+    if let Some(ref h) = home {
+        let global_agents = h.join(".agents").join("AGENTS.md");
+        if let Some(txt) = read_capped(&global_agents, 3000) {
+            let tokens = (txt.chars().count() / 4).max(1);
+            out.agents_md_tokens += tokens;
+            out.agents_md.push(AgentsMdItem {
+                scope: "Global AGENTS.md".into(),
+                path: global_agents.display().to_string(),
+                content: txt,
+                tokens,
+            });
+        }
+    }
+
+    if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let local_agents = std::path::Path::new(cwd).join("AGENTS.md");
+        if let Some(txt) = read_capped(&local_agents, 3000) {
+            let tokens = (txt.chars().count() / 4).max(1);
+            out.agents_md_tokens += tokens;
+            out.agents_md.push(AgentsMdItem {
+                scope: "Project AGENTS.md".into(),
+                path: local_agents.display().to_string(),
+                content: txt,
+                tokens,
+            });
+        }
+    }
+
+    let mut seen_skills = std::collections::HashSet::new();
+    let mut scan_skills = |dir: std::path::PathBuf, scope_label: &str| {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for ent in entries {
+                if out.skills.len() >= 24 {
+                    break;
+                }
+                let skill_md = ent.path().join("SKILL.md");
+                if !skill_md.is_file() {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(&skill_md) {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if scope_label == "global" && is_external_orchestration_skill(&name) {
+                        continue;
+                    }
+                    if !seen_skills.insert(name.clone()) {
+                        continue;
+                    }
+                    let desc = raw
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("description:"))
+                        .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+                        .unwrap_or("");
+                    if !desc.is_empty() {
+                        let line_len = name.chars().count() + desc.chars().count() + 4;
+                        let tokens = (line_len / 4).max(1);
+                        out.skills_tokens += tokens;
+                        out.skills.push(SkillSummaryItem {
+                            name,
+                            scope: scope_label.to_string(),
+                            description: desc.to_string(),
+                            path: skill_md.display().to_string(),
+                            tokens,
+                        });
+                    }
+                }
+            }
+        }
+    };
+    if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        scan_skills(std::path::Path::new(cwd).join(".agents").join("skills"), "workspace");
+        scan_skills(std::path::Path::new(cwd).join("skills"), "workspace");
+    }
+    if let Some(ref h) = home {
+        scan_skills(h.join(".humanagent").join("skills"), "humanagent");
+        scan_skills(h.join(".agents").join("skills"), "global");
+    }
+    out
+}
+
+/// Pure context loader operator: reads bounded global/local `AGENTS.md` and standard `skills/*/SKILL.md`
+/// frontmatter descriptions so every turn inherits project conventions and available skills.
+pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
+    let bd = inspect_workspace_instructions(workspace_cwd);
+    let mut sections: Vec<String> = Vec::new();
+    for a in &bd.agents_md {
+        sections.push(format!("## {}\n{}", a.scope, a.content));
+    }
+    if !bd.skills.is_empty() {
+        let lines: Vec<String> = bd
+            .skills
+            .iter()
+            .map(|s| format!("- {}: {}", s.name, s.description))
+            .collect();
+        sections.push(format!("## Available Skills\n{}", lines.join("\n")));
+    }
+    sections.join("\n\n")
+}
+
+/// Pure frozen static system prompt composer (base/role + workspace AGENTS.md + skills).
+/// Keeping this prefix free of per-turn dynamic checkpoints/timestamps preserves provider KV cache.
+pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
+    let ws_ctx = load_workspace_instructions(workspace_cwd);
     let mut parts = vec![role_prompt.trim().to_string()];
+    if !ws_ctx.is_empty() {
+        parts.push(ws_ctx);
+    }
+    parts.join("\n\n")
+}
+
+/// Pure historical reference message builder (Memory + Checkpoints) placed AFTER the frozen
+/// system prefix and BEFORE the latest user directive so models clearly distinguish reference
+/// history from the active command.
+pub fn build_historical_reference_message(
+    memory_context: &str,
+    checkpoints: &[CheckpointData],
+) -> Option<String> {
+    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
+    let mut parts = Vec::new();
     if !memory_context.trim().is_empty() {
         parts.push(memory_context.trim().to_string());
     }
     if !ckpt_ctx.is_empty() {
         parts.push(ckpt_ctx);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<historical-context-reference>\n{}\n</historical-context-reference>",
+            parts.join("\n\n")
+        ))
+    }
+}
+
+/// Lightweight step/clock anchor injected at turn start or when elapsed >= 10 minutes.
+pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_secs: Option<u64>) -> String {
+    let ts = if now_iso.len() >= 16 {
+        now_iso[..16].replace('T', " ")
+    } else {
+        now_iso.to_string()
+    };
+    match elapsed_secs {
+        Some(s) if s >= 60 => format!("[Turn {turn} / Step {step} | {ts} UTC | 距上次交互 {}m{}s]", s / 60, s % 60),
+        Some(s) => format!("[Turn {turn} / Step {step} | {ts} UTC | 距上次交互 {s}s]"),
+        None => format!("[Turn {turn} / Step {step} | {ts} UTC]"),
+    }
+}
+
+/// Deterministic Unicode-safe head (40%) + tail (60%) tool-result pruner with structured header
+/// and optional spill file reference, preserving tail errors/panics/test summaries.
+pub fn prune_tool_result_head_tail(
+    tool_name: &str,
+    ok: bool,
+    duration_ms: u128,
+    output: &str,
+    max_chars: usize,
+    spill_path: Option<&str>,
+) -> String {
+    let header = format!("[tool={tool_name} ok={ok} duration={duration_ms}ms]");
+    let chars: Vec<char> = output.chars().collect();
+    if chars.len() <= max_chars || max_chars < 64 {
+        return format!("{header}\n{output}");
+    }
+    let head_len = (max_chars * 4) / 10;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let omitted = chars.len().saturating_sub(head_len + tail_len);
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    let spill_note = spill_path
+        .map(|p| format!("; 完整输出已落盘: {p}（可用 read_file 分段读取）"))
+        .unwrap_or_default();
+    format!(
+        "{header}\n{head}\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill_note}] ...\n\n{tail}"
+    )
+}
+
+/// Mid-turn Live-Turn compaction instruction (used ONLY when a single active Live Turn exceeds
+/// context budget). Combines DSH's structured sections + Codex continuity rules + HumanAgent's
+/// strict separation between Latest User Directive and Completed Historical Tasks.
+pub fn build_live_turn_compaction_instruction(
+    latest_user_directive: &str,
+    completed_checkpoints: &[CheckpointData],
+) -> String {
+    let completed_brief = if completed_checkpoints.is_empty() {
+        "(无历史已完成任务)".to_string()
+    } else {
+        completed_checkpoints
+            .iter()
+            .rev()
+            .take(5)
+            .map(|c| format!("- [ref:{}] {} — {}", c.checkpoint_id, c.title, c.summary))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
+         ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
+         - 原文参考：{latest_user_directive}\n\n\
+         ## 历史已完成任务摘要（已收口背景，不重复执行）\n\
+         {completed_brief}\n\n\
+         ## 当前 Live Turn 进展、文件与工具证据\n\
+         - [精确文件路径:行号、已读/已改内容、已执行命令与关键输出]\n\n\
+         ## 错误、修复与用户纠偏\n\
+         - [遇到的报错、失败分支及已采取或需规避的方案]\n\n\
+         ## 未完成事项与下一步（Pending & Next Step）\n\
+         - [严格对齐用户最新指令的剩余缺口与紧接着要执行的单步动作]\n\n\
+         ## 关键约束与决策（Critical Context）\n\
+         - [重要架构约束、已确认决策、待澄清问题]\n\n\
+         规则：只输出上述结构化摘要，不要提及压缩本身，保留精确路径、符号名、命令、数值与错误原文。"
+    )
+}
+
+/// Pure system prompt composer combining base role prompt, workspace AGENTS.md/skills,
+/// memory context, and checkpoint context (kept for compatibility with callers expecting single-string output).
+pub fn assemble_turn_system_prompt(
+    role_prompt: &str,
+    memory_context: &str,
+    snap: &TaskSnapshot,
+) -> String {
+    let base = assemble_static_system_prompt(role_prompt, snap.workspace_cwd.as_deref());
+    let mut parts = vec![base];
+    if let Some(hist) = build_historical_reference_message(memory_context, &snap.checkpoints) {
+        parts.push(hist);
     }
     parts.join("\n\n")
 }
@@ -73,9 +461,176 @@ mod tests {
             mk("c2", "Recent title 2", "Recent summary 2"),
             mk("c3", "Latest title 3", "Latest summary 3"),
         ]);
+        assert!(out.contains("历史对话引用"));
+        assert!(out.contains("checkpoint.read"));
+        assert!(out.contains("更早 · 低权重"));
+        assert!(out.contains("较近 · 中权重"));
+        assert!(out.contains("最近 · 高权重"));
         assert!(out.contains("Old title 1"));
         assert!(!out.contains("Old summary 1"));
         assert!(out.contains("Recent summary 2"));
         assert!(out.contains("Latest summary 3"));
+    }
+
+    #[test]
+    fn head_tail_pruner_preserves_tail_errors_and_spill_path() {
+        let head = "HEADER_START ".repeat(20);
+        let middle = "MIDDLE_NOISE ".repeat(200);
+        let tail = "FATAL_TAIL_PANIC: assertion failed at line 42";
+        let raw = format!("{head}{middle}{tail}");
+        let pruned = prune_tool_result_head_tail(
+            "exec_command",
+            false,
+            312,
+            &raw,
+            200,
+            Some("/tmp/spill-1.txt"),
+        );
+        assert!(pruned.starts_with("[tool=exec_command ok=false duration=312ms]"));
+        assert!(pruned.contains("HEADER_START"));
+        assert!(pruned.contains("FATAL_TAIL_PANIC: assertion failed at line 42"));
+        assert!(pruned.contains("/tmp/spill-1.txt"));
+        assert!(pruned.contains("保头保尾"));
+    }
+
+    #[test]
+    fn live_turn_compaction_separates_latest_directive_and_completed_tasks() {
+        let ckpt = CheckpointData {
+            checkpoint_id: "ckpt-prev".into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: "旧审计任务".into(),
+            summary: "已完成旧审计".into(),
+            detail: String::new(),
+            created_at: "2026-12-03T10:00:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let prompt = build_live_turn_compaction_instruction("请立即修复最新请求的压缩问题", &[ckpt]);
+        assert!(prompt.contains("用户最新指令与目标"));
+        assert!(prompt.contains("请立即修复最新请求的压缩问题"));
+        assert!(prompt.contains("历史已完成任务摘要"));
+        assert!(prompt.contains("ref:ckpt-prev"));
+        assert!(prompt.contains("未完成事项与下一步"));
+    }
+
+    #[test]
+    fn prune_resolved_error_context_cleans_failed_round_and_preserves_valid_pairing() {
+        use ha_types::ToolCall;
+        use std::collections::{BTreeMap, HashSet};
+
+        let mut msgs = vec![
+            ModelMessage {
+                role: MessageRole::User,
+                content: "run check".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            // Round 1: 1 failed call only -> entire Assistant + Tool pair must be removed
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                images: vec![],
+                tool_calls: vec![ToolCall {
+                    call_id: "c-fail-1".into(),
+                    name: "shell".into(),
+                    arguments: BTreeMap::new(),
+                }],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[tool=shell ok=false] bad flag".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("c-fail-1".into()),
+            },
+            // Round 2: mixed 1 ok + 1 failed -> only failed call & its Tool result removed
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                images: vec![],
+                tool_calls: vec![
+                    ToolCall {
+                        call_id: "c-ok-2".into(),
+                        name: "file.read".into(),
+                        arguments: BTreeMap::new(),
+                    },
+                    ToolCall {
+                        call_id: "c-fail-2".into(),
+                        name: "shell".into(),
+                        arguments: BTreeMap::new(),
+                    },
+                ],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[tool=file.read ok=true] file body".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("c-ok-2".into()),
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[tool=shell ok=false] syntax error".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("c-fail-2".into()),
+            },
+            // Transient nudge
+            ModelMessage {
+                role: MessageRole::User,
+                content: "nudge-retry".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+
+        let failed: HashSet<String> = ["c-fail-1".into(), "c-fail-2".into()].into_iter().collect();
+        let nudges: HashSet<String> = ["nudge-retry".into()].into_iter().collect();
+        let removed = prune_resolved_error_context(&mut msgs, &failed, &nudges);
+        assert_eq!(removed, 4); // Assistant(c-fail-1), Tool(c-fail-1), Tool(c-fail-2), User(nudge)
+        assert_eq!(msgs.len(), 3); // User, Assistant(c-ok-2), Tool(c-ok-2)
+        assert_eq!(msgs[1].tool_calls.len(), 1);
+        assert_eq!(msgs[1].tool_calls[0].call_id, "c-ok-2");
+        assert_eq!(msgs[2].tool_call_id.as_deref(), Some("c-ok-2"));
+    }
+
+    #[test]
+    fn failed_checkpoints_isolated_to_error_branch_title_only() {
+        let ok_ckpt = CheckpointData {
+            checkpoint_id: "ckpt-ok".into(),
+            turn_count: 1,
+            outcome: "succeeded".into(),
+            title: "完成接口实现".into(),
+            summary: "接口单测通过".into(),
+            detail: String::new(),
+            created_at: "2026-12-04T10:00:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let err_ckpt = CheckpointData {
+            checkpoint_id: "ckpt-err".into(),
+            turn_count: 2,
+            outcome: "failed".into(),
+            title: "误用旧参数导致编译失败".into(),
+            summary: "HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK".into(),
+            detail: String::new(),
+            created_at: "2026-12-04T10:05:00Z".into(),
+            compressed: None,
+            recovery_state: None,
+        };
+        let prompt = build_checkpoints_context_prompt(&[ok_ckpt, err_ckpt]);
+        assert!(prompt.contains("完成接口实现"));
+        assert!(prompt.contains("接口单测通过"));
+        assert!(prompt.contains("错误分区索引"));
+        assert!(prompt.contains("[error-slot | 2026-12-04 10:05 | ref:ckpt-err] 误用旧参数导致编译失败"));
+        assert!(
+            !prompt.contains("HUGE_ERROR_STACK_TRACE_MUST_NOT_LEAK"),
+            "failed checkpoint summary must never pollute clean main context"
+        );
     }
 }

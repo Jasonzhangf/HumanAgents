@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-10-turbo-mode-default","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Allow normal dev commands, block dangerous/bulk-delete patterns, support permission.request"],"axis":"behavior","axis_id":"onto-20261203-10-turbo-mode-default","clause_id":"clause-onto-20261203-10-turbo-mode-default","effects":["Allow normal dev commands, block dangerous/bulk-delete patterns, support permission.request"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never block normal heredoc or routine read/build commands in Turbo mode"],"governance":"appsdk-gate","owner":"crates/ha-operators/src/tool_ops.rs","scenario":"Ontology: MVP defaults to Turbo mode blocking only bulk delete and dangerous commands","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"Command execution guard in Turbo mode"}},"source_refs":[],"tags":["mvp","ontology","permissions","sandbox","turbo"],"updated_at":""} -->
+
+# Ontology: MVP defaults to Turbo mode blocking only bulk delete and dangerous commands
+
+MVP 默认启用 Turbo 模式，除批量删除与危险命令外默认放行，同时保留 permission.request 工具供 Agent 申请授权与用户审批。
+<!-- project-memory:end -->

@@ -1,0 +1,354 @@
+import { state } from '../state/store.js';
+import {
+  esc,
+  normalizeText,
+  formatOwnerLabel,
+  resolveRootTaskId,
+} from '../operators/task-tree.js';
+import {
+  formatElapsed,
+  renderMarkdown,
+  renderExpandableMd,
+} from '../operators/checkpoint-view.js';
+import { formatTaskTrackingBadge } from './status-badge.js';
+import {
+  renderPlanChecklistHtml,
+  renderEditedFilesCard,
+  renderCheckpoint3LayerItem,
+} from './win-tree.js';
+import { renderDiffLines } from './changes-modal.js';
+
+export function renderStepItem(s) {
+  if (s.action === 'model.text') {
+    return `<div class="step-narrative md-body">${renderMarkdown(s.title || '')}</div>`;
+  }
+  const dot = s.status === 'running'
+    ? '<span class="pulse-dot"></span>'
+    : (s.status === 'failed' ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>');
+  const catIcon = s.category === 'write'
+    ? '✎'
+    : s.category === 'search'
+      ? '⌕'
+      : s.category === 'read'
+        ? '📄'
+        : '›';
+  const stepCls = s.status === 'failed'
+    ? 'failed'
+    : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
+  const timeHtml = s.status === 'running'
+    ? `<span class="live-timer" data-started-at="${esc(s.ts)}">${formatElapsed(s.ts)}</span>`
+    : (typeof s.durationMs === 'number' ? `<span>${s.durationMs}ms</span>` : '');
+  const labelText = s.action && s.action !== s.title ? `${s.title} · ${s.action}` : s.title;
+  const pathHtml = s.targetPath ? `<span class="task-step-path">${esc(s.targetPath)}</span>` : '';
+  const sumHtml = s.summary
+    ? `<div class="task-step-summary">${pathHtml ? `${pathHtml} · ` : ''}${esc(s.summary)}</div>`
+    : (pathHtml ? `<div class="task-step-summary">${pathHtml}</div>` : '');
+  const diffHtml = s.diff
+    ? `<details><summary>查看变更 DIFF</summary><div class="diff-block">${renderDiffLines(s.diff)}</div></details>`
+    : '';
+  const previewText = s.preview || s.output;
+  const outHtml = !s.diff && previewText
+    ? `<details><summary>${s.category === 'read' ? '查看读取内容' : '查看输出'}</summary><pre>${esc(previewText)}</pre></details>`
+    : '';
+  return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${dot}<span class="step-cat-icon">${catIcon}</span><span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
+}
+
+export function renderFailedBranch(taskId, f) {
+  const detailBtn = f.detailRef?.detailId
+    ? `<button type="button" class="subtle-btn" data-detail-task="${esc(taskId)}" data-detail-id="${esc(f.detailRef.detailId)}">查看详情</button>`
+    : '';
+  return `
+    <div class="failed-branch" data-failed-ckpt="${esc(f.checkpointId)}">
+      <div class="ckpt-node-head"><span>↳ 失败分支 · ${esc(f.reason || '探索回退')}</span>${detailBtn}</div>
+      ${f.purpose ? `<div class="ckpt-field"><span class="ckpt-field-label">目的</span>${esc(f.purpose)}</div>` : ''}
+      ${f.summary ? `<div class="ckpt-field"><span class="ckpt-field-label">结果</span>${esc(f.summary)}</div>` : ''}
+      ${f.detailRef?.detailId ? `<div class="ckpt-detail-box" data-detail-box="${esc(f.detailRef.detailId)}" hidden></div>` : ''}
+    </div>
+  `;
+}
+
+export function renderCheckpointTree(t, expandLatestSummary = false) {
+  const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
+    ? t.checkpoints
+    : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
+  const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
+  if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
+  const renderedFailIds = new Set();
+  const nodesHtml = checkpoints.map((c, idx) => {
+    const isLast = idx === checkpoints.length - 1;
+    const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
+    for (const b of branches) renderedFailIds.add(b.checkpointId);
+    const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
+    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: false })}${branchesHtml}`;
+  }).join('');
+  const orphanBranches = failedAttempts
+    .filter((f) => !renderedFailIds.has(f.checkpointId))
+    .map((f) => renderFailedBranch(t.taskId, f))
+    .join('');
+  const elapsedMs = Math.max(0, Date.parse(t.updatedAt || t.createdAt) - Date.parse(t.createdAt));
+  const elapsedText = `${(elapsedMs / 1000).toFixed(1)}s`;
+  return `
+    <div class="checkpoint-tree-wrap">
+      <div class="ckpt-tree-meta">已用时 ${esc(elapsedText)} · ${checkpoints.length} 个检查点${failedAttempts.length > 0 ? ` · ${failedAttempts.length} 个失败分支` : ''}</div>
+      <div class="checkpoint-tree">${nodesHtml}${orphanBranches}</div>
+    </div>
+  `;
+}
+
+export function renderTaskConclusion(t, checkpoints, steps) {
+  const understoodPurpose = [
+    t.checkpoint?.compressed?.purpose,
+    t.checkpoint?.title,
+    t.title,
+  ].find((v) => typeof v === 'string' && v.trim());
+  const goal = understoodPurpose || '完成当前任务';
+  const processes = checkpoints
+    .map((c) => c.compressed?.process)
+    .filter((p) => p && p !== 'rust-execution' && p !== 'rust-fake-provider');
+  const stepNames = (Array.isArray(steps) ? steps : [])
+    .filter((s) => s.title && s.title !== '发出请求等待响应')
+    .map((s) => (s.status === 'failed' ? `${s.title}(失败)` : s.title));
+  const doneText = processes.length > 0
+    ? processes.join(' → ')
+    : (stepNames.length > 0
+      ? `共 ${stepNames.length} 步：${stepNames.slice(0, 6).join(' → ')}${stepNames.length > 6 ? ' …' : ''}`
+      : '已完成模型推理与状态核验');
+  const rawResult = [
+    t.checkpoint?.compressed?.result,
+    t.checkpoint?.compressed?.summary,
+    t.checkpoint?.summary,
+    t.output,
+    t.progressNote,
+    t.error?.message,
+  ].find((v) => typeof v === 'string' && v.trim() && v.trim() !== '已完成')
+    || (stepNames.length > 0 ? `已执行 ${stepNames.length} 个步骤，但模型未返回文字总结（可展开上方执行过程查看详情）` : (t.semanticStage || '已完成'));
+  return `
+    <div class="task-conclusion">
+      <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><span>${esc(goal)}</span></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">过程</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(doneText)}</div></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;">${renderExpandableMd(rawResult, 220)}</div></div>
+    </div>
+  `;
+}
+
+export function getSubtasksForRoot(rootTaskId, pool = null) {
+  const merged = new Map();
+  for (const item of (Array.isArray(pool) ? pool : [])) merged.set(item.taskId, item);
+  for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
+  for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
+  const all = Array.from(merged.values());
+  return all.filter((item) => item.taskId !== rootTaskId && (item.parentTaskId === rootTaskId || resolveRootTaskId(item, merged) === rootTaskId));
+}
+
+export function renderSubtasksHtml(subtasks) {
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
+  const subIds = new Set(subtasks.map((s) => s.taskId));
+  const byParent = new Map();
+  for (const s of subtasks) {
+    const pid = (s.parentTaskId && subIds.has(s.parentTaskId)) ? s.parentTaskId : '__root__';
+    const arr = byParent.get(pid) || [];
+    arr.push(s);
+    byParent.set(pid, arr);
+  }
+  const renderNode = (sub, seen = new Set()) => {
+    if (seen.has(sub.taskId)) return '';
+    const nextSeen = new Set(seen);
+    nextSeen.add(sub.taskId);
+    const owner = formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
+    const roleTag = sub.subagentRole || owner;
+    const ckptTitleRaw = String(sub.checkpoint?.title || sub.checkpoint?.summary || '').replace(/\s+/g, ' ').trim();
+    const ckptTitle50 = ckptTitleRaw.length > 50 ? `${ckptTitleRaw.slice(0, 49)}…` : ckptTitleRaw;
+    const kids = byParent.get(sub.taskId) || [];
+    const headContent = `
+      <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+        <span class="board-role-pill">${esc(roleTag)}</span>
+        <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(sub.title)}</strong>
+      </span>
+      <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+        ${formatTaskTrackingBadge(sub)}
+        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(sub.taskId)}">调用链</button>
+        <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
+        <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
+      </span>
+    `;
+    const bodyMeta = ckptTitle50 ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(ckptTitle50)}</div>` : '';
+    if (kids.length > 0) {
+      return `
+        <li class="win-tree-item" data-subtask-id="${esc(sub.taskId)}">
+          <div class="board-tree-child">
+            <details class="win-tree-fold" open>
+              <summary class="win-tree-summary">${headContent}</summary>
+              ${bodyMeta}
+              <ul class="win-tree-children">${kids.map((k) => renderNode(k, nextSeen)).join('')}</ul>
+            </details>
+          </div>
+        </li>
+      `;
+    }
+    return `
+      <li class="win-tree-item" data-subtask-id="${esc(sub.taskId)}">
+        <div class="board-tree-child">
+          <div class="win-tree-leaf-row"><span class="win-tree-leaf-dot">·</span>${headContent}</div>
+          ${bodyMeta}
+        </div>
+      </li>
+    `;
+  };
+  const topSubs = byParent.get('__root__') || subtasks;
+  return `
+    <div class="task-subtasks">
+      <details class="win-tree-fold" open>
+        <summary class="win-tree-summary task-subtasks-head">派发子任务树（${subtasks.length}）</summary>
+        <ul class="win-tree-children">${topSubs.map((s) => renderNode(s)).join('')}</ul>
+      </details>
+    </div>
+  `;
+}
+
+export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
+  const expandLatestSummary = Boolean(opts.expandLatestSummary);
+  const isRunning = ['created', 'queued', 'running'].includes(t.status);
+  const isActivelyRunning = t.status === 'running';
+  const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isActivelyRunning ? 'active-run' : '');
+  const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
+  const rawReason = t.error?.message
+    || t.blockerDiagnosis?.diagnosis
+    || t.checkpoint?.recoveryState?.lastError
+    || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
+  const normalizedReason = normalizeText(rawReason);
+  const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
+  const isErrorState = t.status === 'blocked' || t.status === 'failed';
+  const errHtml = isErrorState
+    ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「只读观测」查看详情')}${esc(guidance)}</div>`
+    : '';
+  const steps = Array.isArray(t.steps) ? t.steps : [];
+  const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
+    ? t.checkpoints
+    : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
+  const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting');
+  const stepsHtml = showLiveSteps
+    ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
+    : (steps.length > 0
+      ? `<details class="stable-steps-fold" data-fold-key="steps:${esc(t.taskId)}">
+          <summary>查看执行过程与工具调用（${steps.length} 步）</summary>
+          <div class="task-steps" style="margin-top:6px;">${steps.map((s) => renderStepItem(s)).join('')}</div>
+        </details>`
+      : '');
+  const hasCkpts = checkpoints.length > 0;
+  const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
+  const editedFilesHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderEditedFilesCard(checkpoints) : '';
+  const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t, expandLatestSummary) : '';
+  const ownerMetaHtml = t.progressNote
+    ? `<div class="task-meta">${esc(t.progressNote.slice(0, 80))}</div>`
+    : '';
+  const askOpts = Array.isArray(t.pendingAsk?.options) ? t.pendingAsk.options : [];
+  const hasAskMenu = askOpts.length > 0;
+  const customInputVisible = !hasAskMenu || Boolean(state.customAskOpenTaskIds?.has?.(t.taskId));
+  const askOptsHtml = hasAskMenu
+    ? `<div class="ask-choice-menu" role="menu" aria-label="请选择操作">${askOpts.map((o, idx) => {
+        const label = String(o.label || '');
+        const isCustom = label.includes('自定义') || label.startsWith('其他');
+        return `<button type="button" class="ask-choice-item${isCustom ? ' ask-choice-custom' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>
+          <span class="ask-choice-idx">${idx + 1}</span>
+          <span class="ask-choice-label">${esc(label)}</span>
+          <span class="ask-choice-arrow">${isCustom ? '✎' : '›'}</span>
+        </button>`;
+      }).join('')}</div>`
+    : '';
+  const allowUserAction = opts.allowUserAction !== false;
+  const approval = t.pendingApproval || null;
+  const showApprovalCard = t.status === 'blocked' || (approval && approval.kind === 'permission');
+  const approvalChainText = approval && Array.isArray(approval.escalationChain) && approval.escalationChain.length > 0
+    ? approval.escalationChain.map((layer) => (layer === 'human' ? '人类审批' : formatOwnerLabel(layer))).join(' → ')
+    : '';
+  const initiatorLabel = approval?.originInitiator
+    ? formatOwnerLabel(approval.originInitiator)
+    : (t.creatorDisplayName || formatOwnerLabel(t.creatorId || '系统'));
+  const relayOwnerLabel = approval?.originInitiator
+    ? formatOwnerLabel(approval.originInitiator)
+    : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent');
+  const approvalCardHtml = showApprovalCard
+    ? (allowUserAction
+      ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
+          <div class="approval-head">
+            <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
+          </div>
+          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要你的确认后继续执行')}</div>
+          <div class="approval-actions">
+            <input type="text" class="approval-note-input" placeholder="补充说明（可选）..." />
+            <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
+            <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
+          </div>
+        </div>`
+      : `<div class="task-approval-card readonly-relay" data-approval-task="${esc(t.taskId)}">
+          <div class="approval-head"><strong>已回传至 ${esc(relayOwnerLabel)} 等待审批</strong></div>
+          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '已通过 ask.agent 回传上游派发者')}</div>
+        </div>`)
+    : '';
+  const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
+  const waitingHtml = t.status === 'waiting'
+    ? (allowUserAction
+      ? `<div class="task-waiting">
+          <div class="ask-question-label">请确认</div>
+          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+          ${askOptsHtml}
+          <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
+            <input type="text" placeholder="请输入补充说明..." required />
+            <button type="submit" class="send-btn">提交</button>
+            <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
+          </form>
+        </div>`
+      : `<div class="task-waiting readonly-relay">
+          <div class="ask-question-label">已通过 ask.agent 回传至 ${esc(relayOwnerLabel)} 等待确认</div>
+          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+        </div>`)
+    : '';
+  const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
+  const canResume = ['stopped', 'blocked', 'failed'].includes(t.status);
+  const stageDot = isRunning
+    ? '<span class="pulse-dot"></span>'
+    : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
+  const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+  const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(t.status);
+  const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
+  const hasLiveSubtasks = subtasks.some((s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s.status));
+  const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
+  // Issuer-Closes Law: tickets/tasks issued by an Agent are accepted & closed by that issuer Agent
+  // (never by asking the user to click "验收关闭"), and no parent with live children can be closed.
+  const canUserClose = t.status === 'ready_for_review' && !isAgentIssued && !hasLiveSubtasks;
+  const subtasksHtml = renderSubtasksHtml(subtasks);
+  const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
+  const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
+  const canEnterDirect = state.selectedTaskId !== t.taskId;
+  return `
+    <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
+      <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
+        <span class="task-title">${esc(t.title)}</span>
+        <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${stageTimer}${canEnterDirect && isRunning ? '<span class="enter-hint">进入 ›</span>' : ''}</span>
+      </div>
+      ${ownerMetaHtml}
+      ${retryHtml}
+      ${planChecklistHtml}
+      ${subtasksHtml}
+      ${conclusionHtml}
+      ${editedFilesHtml}
+      ${stepsHtml}
+      ${ckptTreeHtml}
+      ${t.output && !isRunning && t.status !== 'waiting' && !hasSpokenConclusion && !conclusionHtml && !hasCkpts ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
+      ${!showApprovalCard ? errHtml : ''}
+      ${approvalCardHtml}
+      ${waitingHtml}
+      <div class="task-actions">
+        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : (isLiveTask ? '查看隐式执行 →' : '进入任务会话 →')}</button>` : ''}
+        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+        <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+        <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+        ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
+        ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
+        ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button><button type="button" class="subtle-btn" data-start-task="${esc(t.taskId)}">重新开始</button>` : ''}
+        ${!isLiveTask ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
+        <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
+      </div>
+    </article>
+  `;
+}

@@ -1,0 +1,409 @@
+use crate::{write_file_atomic, KernelError, KernelRuntime};
+use ha_operators::codex_oauth_op::{
+    create_codex_pkce_flow, exchange_codex_oauth_code, parse_local_codex_auth_json,
+    refresh_codex_oauth_token, CodexOAuthStatusView, CodexOAuthToken, CODEX_DEFAULT_BASE_URL,
+    CODEX_OAUTH_CALLBACK_PORT, CODEX_OAUTH_REDIRECT_URI,
+};
+use ha_types::{ModelEndpointConfig, ProviderProtocol, SubagentRole, TaskSnapshot};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn set_owner_only_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+fn parse_query_params(request_target: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some((_, query)) = request_target.split_once('?') else {
+        return out;
+    };
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            out.insert(percent_decode(k), percent_decode(v));
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn oauth_html_page(title: &str, body: &str, ok: bool) -> String {
+    let color = if ok { "#22c55e" } else { "#ef4444" };
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+         <body style=\"font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;\">\
+         <div style=\"max-width:460px;padding:28px;border-radius:12px;border:1px solid #334155;background:#1e293b;\">\
+         <h2 style=\"margin:0 0 10px 0;color:{color};\">{title}</h2>\
+         <p style=\"margin:0;line-height:1.6;color:#cbd5e1;\">{body}</p>\
+         </div></body></html>"
+    )
+}
+
+impl KernelRuntime {
+    pub fn codex_oauth_token_path(&self, provider_id: &str) -> PathBuf {
+        let safe = provider_id
+            .trim()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+            .collect::<String>();
+        self.config
+            .data_root
+            .join("oauth")
+            .join(format!("codex-{safe}.json"))
+    }
+
+    pub fn load_codex_oauth_token(&self, provider_id: &str) -> Option<CodexOAuthToken> {
+        let path = self.codex_oauth_token_path(provider_id);
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<CodexOAuthToken>(&raw).ok()
+    }
+
+    pub fn save_codex_oauth_token(
+        &self,
+        provider_id: &str,
+        token: &CodexOAuthToken,
+    ) -> Result<(), String> {
+        let path = self.codex_oauth_token_path(provider_id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let body = serde_json::to_string_pretty(token)
+            .map_err(|e| format!("failed to serialize oauth token: {e}"))?;
+        write_file_atomic(&path, &body).map_err(|e| format!("failed to write oauth token: {e}"))?;
+        set_owner_only_permissions(&path);
+        Ok(())
+    }
+
+    pub fn codex_oauth_status(&self, provider_id: &str) -> CodexOAuthStatusView {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self.load_codex_oauth_token(provider_id) {
+            Some(tok) => tok.status_view(now_ms),
+            None => CodexOAuthStatusView {
+                authorized: false,
+                expired: false,
+                account_id: None,
+                email: None,
+                expires_at_ms: None,
+                source: None,
+            },
+        }
+    }
+
+    /// Imports existing local `~/.codex/auth.json` tokens into `~/.humanagent/oauth/codex-<id>.json`.
+    pub fn import_local_codex_oauth(&self, provider_id: &str) -> Result<Value, KernelError> {
+        let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let local_auth = home.join(".codex").join("auth.json");
+        let raw = std::fs::read_to_string(&local_auth).map_err(|e| {
+            KernelError::Invalid(format!(
+                "无法读取本机 Codex 登录态 ({}): {e}",
+                local_auth.display()
+            ))
+        })?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let token = parse_local_codex_auth_json(&raw, now_ms).map_err(KernelError::Invalid)?;
+        self.save_codex_oauth_token(&clean_id, &token)
+            .map_err(KernelError::Invalid)?;
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    /// Deletes stored OAuth credentials for a `codex-oauth` provider entry.
+    pub fn disconnect_codex_oauth(&self, provider_id: &str) -> Result<Value, KernelError> {
+        let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
+        let path = self.codex_oauth_token_path(&clean_id);
+        if path.exists() {
+            let _ = std::fs::remove_file(&path);
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    /// Starts a browser PKCE OAuth login flow for a `codex-oauth` provider entry.
+    /// Listens on `127.0.0.1:1455/auth/callback` (matching OpenAI Codex OAuth redirect URI) for up to 5 minutes.
+    pub async fn start_codex_oauth_browser_login(self: &Arc<Self>, provider_id: &str) -> Result<Value, KernelError> {
+        let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
+        let flow = create_codex_pkce_flow();
+        let listener = TcpListener::bind(("127.0.0.1", CODEX_OAUTH_CALLBACK_PORT))
+            .await
+            .map_err(|e| {
+                KernelError::Invalid(format!(
+                    "无法监听 OAuth 回调端口 127.0.0.1:{CODEX_OAUTH_CALLBACK_PORT} ({e})，请先关闭占用该端口的登录窗口，或直接使用「导入本机 ~/.codex 登录态」"
+                ))
+            })?;
+
+        let runtime = Arc::clone(self);
+        let expected_state = flow.state.clone();
+        let verifier = flow.verifier.clone();
+        let pid_clone = clean_id.clone();
+
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+            while tokio::time::Instant::now() < deadline {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let Ok(Ok((mut sock, _))) = tokio::time::timeout(remaining, listener.accept()).await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req_text = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req_text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                if !target.starts_with("/auth/callback") {
+                    let html = oauth_html_page("无效路径", "仅支持 /auth/callback 回调。", false);
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    continue;
+                }
+                let params = parse_query_params(target);
+                let got_state = params.get("state").map(String::as_str).unwrap_or("");
+                let got_code = params.get("code").map(String::as_str).unwrap_or("");
+                if got_state != expected_state || got_code.is_empty() {
+                    let html = oauth_html_page(
+                        "Codex OAuth 校验失败",
+                        "state 不匹配或缺少 authorization code，请返回 HumanAgent 重试。",
+                        false,
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    continue;
+                }
+
+                match exchange_codex_oauth_code(&runtime.client, got_code, &verifier, CODEX_OAUTH_REDIRECT_URI).await {
+                    Ok(token) => {
+                        let _ = runtime.save_codex_oauth_token(&pid_clone, &token);
+                        let view = runtime.get_provider_pool_config();
+                        runtime.broadcast_update("providers.updated", view);
+                        let html = oauth_html_page(
+                            "Codex OAuth 授权成功",
+                            "已安全保存 OAuth 令牌到 ~/.humanagent/oauth/，现在可以关闭此标签页并返回 HumanAgent。",
+                            true,
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                    Err(err) => {
+                        let html = oauth_html_page("Codex OAuth 换取令牌失败", &err, false);
+                        let resp = format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(json!({
+            "ok": true,
+            "providerId": clean_id,
+            "authorizeUrl": flow.authorize_url,
+            "callbackPort": CODEX_OAUTH_CALLBACK_PORT,
+        }))
+    }
+
+    /// Returns a fresh Codex OAuth access token for `provider_id`, auto-refreshing if within 60s of expiry.
+    pub async fn get_fresh_codex_oauth_token(&self, provider_id: &str) -> Result<CodexOAuthToken, String> {
+        let Some(token) = self.load_codex_oauth_token(provider_id) else {
+            return Err(format!(
+                "Codex OAuth provider '{provider_id}' 尚未授权。请在「系统设置 -> Provider 配置池」完成浏览器 OAuth 登录，或导入本机 ~/.codex/auth.json。"
+            ));
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if !token.is_expired_at(now_ms, 60_000) {
+            return Ok(token);
+        }
+        if token.refresh_token.trim().is_empty() {
+            return Err(format!(
+                "Codex OAuth provider '{provider_id}' 令牌已过期且无 refresh_token，请重新登录授权。"
+            ));
+        }
+        let mut refreshed = refresh_codex_oauth_token(&self.client, &token.refresh_token).await?;
+        if refreshed.account_id.is_none() {
+            refreshed.account_id = token.account_id.clone();
+        }
+        if refreshed.email.is_none() {
+            refreshed.email = token.email.clone();
+        }
+        let _ = self.save_codex_oauth_token(provider_id, &refreshed);
+        Ok(refreshed)
+    }
+
+    /// Single authoritative live endpoint resolver for any task turn.
+    /// Reads live `provider_pool` + `subagent_defaults` + `default_provider_id`, and resolves Codex OAuth tokens on demand.
+    pub async fn resolve_live_endpoint_for_task(
+        &self,
+        snap: &TaskSnapshot,
+    ) -> Result<ModelEndpointConfig, String> {
+        let role_key = snap.subagent_role.map(|r| match r {
+            SubagentRole::Planner => "planner",
+            SubagentRole::Reviewer => "reviewer",
+            SubagentRole::Worker => "worker",
+        });
+
+        let (entry_opt, role_model_override) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let role_cfg = role_key.and_then(|rk| st.subagent_defaults.get(rk));
+            let role_model = role_cfg
+                .and_then(|c| c.model.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+
+            let effective_pid = snap
+                .provider_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    role_cfg
+                        .and_then(|c| c.provider.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    st.default_provider_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+
+            let found = effective_pid.and_then(|pid| {
+                st.provider_pool
+                    .get(pid)
+                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
+                    .cloned()
+            });
+            (found, role_model)
+        };
+
+        let Some(entry) = entry_opt else {
+            return Ok(snap
+                .provider_id
+                .as_deref()
+                .and_then(|pid| {
+                    self.config
+                        .providers
+                        .get(pid)
+                        .or_else(|| self.config.providers.get(ha_config::canonical_provider_id(pid)))
+                })
+                .cloned()
+                .unwrap_or_else(|| self.config.default_endpoint.clone()));
+        };
+
+        if !entry.enabled {
+            return Err(format!("Provider '{}' 已被停用，请在系统设置中启用或切换默认 Provider。", entry.id));
+        }
+
+        if entry.kind == "codex-oauth" {
+            let token = self.get_fresh_codex_oauth_token(&entry.id).await?;
+            let account_id = token.account_id.clone().ok_or_else(|| {
+                format!(
+                    "Codex OAuth provider '{}' 的令牌缺少 chatgpt_account_id，请重新授权。",
+                    entry.id
+                )
+            })?;
+            let mut extra_headers = BTreeMap::new();
+            extra_headers.insert("chatgpt-account-id".to_string(), account_id);
+            let model = role_model_override
+                .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                .unwrap_or_else(|| "gpt-5.4".to_string());
+            let base_url = entry
+                .base_url
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
+            return Ok(ModelEndpointConfig {
+                protocol: ProviderProtocol::CodexResponses,
+                base_url,
+                api_key: Some(token.access_token),
+                model,
+                timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                extra_headers,
+            });
+        }
+
+        if entry.kind == "agy" {
+            return Err(format!(
+                "AGY provider '{}' 后端接入属于第二期计划，当前请先选用 HTTP 或 Codex OAuth Provider。",
+                entry.id
+            ));
+        }
+
+        let protocol = match entry.protocol.as_deref() {
+            Some("anthropic") => ProviderProtocol::Anthropic,
+            Some("codex-responses") => ProviderProtocol::CodexResponses,
+            Some("responses") => ProviderProtocol::Responses,
+            _ => self.config.default_endpoint.protocol,
+        };
+        let base_url = entry
+            .base_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
+        let model = role_model_override
+            .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| self.config.default_endpoint.model.clone());
+        Ok(ModelEndpointConfig {
+            protocol,
+            base_url,
+            api_key: entry.api_key.clone(),
+            model,
+            timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+            extra_headers: BTreeMap::new(),
+        })
+    }
+}

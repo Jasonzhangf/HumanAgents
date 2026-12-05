@@ -110,3 +110,3929 @@ fn gate_ontology_control_plane_never_leaks_into_model_prompt() {
     assert!(!prompt.contains("activeLease"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_ontology_steer_produces_convergence_checkpoint() {
+    let dir = std::env::temp_dir().join(format!("ha-steer-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Steer test".into(),
+                directive: "Run long work".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+    let stopped = rt.stop_task(&tid, "user_steer").await.unwrap();
+    assert_eq!(stopped.snapshot.status, ha_types::TaskStatus::Stopped);
+    assert!(
+        stopped.snapshot.checkpoint.is_some(),
+        "steer/stop must commit a convergence checkpoint, not merely cancel"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_project_auto_naming_respects_manual_lock() {
+    let dir = std::env::temp_dir().join(format!("ha-autoname-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("", "/Volumes/extension/code/my-demo-repo");
+    assert_eq!(ws.name, "my-demo-repo");
+    assert_eq!(ws.projects.len(), 1);
+    let pid = ws.projects[0].id.clone();
+    assert_eq!(ws.projects[0].name, "新项目");
+    assert!(!ws.projects[0].name_locked);
+
+    assert!(rt.auto_rename_project_if_unlocked(&pid, "审计算子化与弹窗修复"));
+    let after_auto = rt
+        .list_workspaces()
+        .workspaces
+        .into_iter()
+        .flat_map(|w| w.projects)
+        .find(|p| p.id == pid)
+        .unwrap();
+    assert_eq!(after_auto.name, "审计算子化与弹窗修复");
+    assert!(!after_auto.name_locked);
+
+    // Manual edit locks the project name
+    let manual = rt.update_project(&pid, Some("用户手动名称"), None).unwrap();
+    assert_eq!(manual.name, "用户手动名称");
+    assert!(manual.name_locked);
+
+    // Subsequent auto-rename must NOT overwrite manual name
+    assert!(!rt.auto_rename_project_if_unlocked(&pid, "后续新对话主题"));
+    let final_proj = rt
+        .list_workspaces()
+        .workspaces
+        .into_iter()
+        .flat_map(|w| w.projects)
+        .find(|p| p.id == pid)
+        .unwrap();
+    assert_eq!(final_proj.name, "用户手动名称");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_ontology_workspace_agents_md_and_skills_loaded() {
+    let dir = std::env::temp_dir().join(format!("ha-ws-inst-{}", uuid::Uuid::new_v4().simple()));
+    let skill_dir = dir.join(".agents").join("skills").join("demo-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(dir.join("AGENTS.md"), "# Demo Project Rule\nAlways use operator pattern.").unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Demo skill description\n---\n",
+    )
+    .unwrap();
+    let loaded = ha_operators::context_op::load_workspace_instructions(Some(&dir.display().to_string()));
+    assert!(loaded.contains("Always use operator pattern."));
+    assert!(loaded.contains("demo-skill: Demo skill description"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_ontology_rollback_populates_failed_attempts() {
+    let dir = std::env::temp_dir().join(format!("ha-rb-gate-{}", uuid::Uuid::new_v4().simple()));
+    let store = JsonlStore::new(&dir);
+    let snap = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Rollback gate".into(),
+            directive: "Explore".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut rb = std::collections::BTreeMap::new();
+    rb.insert("checkpointId".into(), serde_json::Value::String("rb-001".into()));
+    rb.insert("reason".into(), serde_json::Value::String("branch failed".into()));
+    rb.insert("summary".into(), serde_json::Value::String("reverted attempt".into()));
+    store
+        .append(&store.journal_path(&snap.task_id), "checkpoint.rollback", rb)
+        .unwrap();
+    let rebuilt = store.rebuild_task_snapshot(&snap.task_id).unwrap();
+    assert_eq!(rebuilt.failed_attempts.len(), 1);
+    assert_eq!(rebuilt.failed_attempts[0].checkpoint_id, "rb-001");
+    assert_eq!(rebuilt.failed_attempts[0].reason, "branch failed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ontology_tool_purpose_and_codex_names() {
+    let dir = std::env::temp_dir().join(format!("ha-tool-gate-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), "world").unwrap();
+    let sandbox = ha_types::SandboxConfig {
+        mode: ha_types::SandboxMode::Turbo,
+        ..Default::default()
+    };
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "t-1",
+        agent_key: Some("p1:implicit"),
+        workspace_root: &dir,
+        logs_root: None,
+        sandbox: &sandbox,
+    };
+    let mut args = std::collections::BTreeMap::new();
+    args.insert("path".into(), serde_json::Value::String("hello.txt".into()));
+    args.insert("purpose".into(), serde_json::Value::String("读取示例文件确认内容".into()));
+    let call = ha_types::ToolCall {
+        call_id: "c-1".into(),
+        name: "read_file".into(),
+        arguments: args,
+    };
+    let res = ha_operators::tool_ops::run_tool_operator(&ctx, &call).await;
+    assert!(res.ok);
+    assert_eq!(res.output, "world");
+    assert_eq!(res.semantic.as_ref().unwrap().title, "读取示例文件确认内容");
+    assert_eq!(res.semantic.as_ref().unwrap().category, "read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_ontology_implicit_allowlist_excludes_task_close() {
+    let tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    assert!(!tools.contains(&"task.close"), "Implicit allowlist must not expose task.close");
+    assert!(tools.contains(&"read_file"));
+    assert!(tools.contains(&"exec_command"));
+}
+
+#[test]
+fn gate_dag_rejects_missing_dep_and_cycle() {
+    let dir = std::env::temp_dir().join(format!("ha-dag-cycle-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let err = rt.create_task(
+        TaskCreateInput {
+            title: "Bad dep".into(),
+            directive: "Run".into(),
+            depends_on: vec!["nonexistent-task".into()],
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(err.is_err(), "missing dependsOn must be rejected");
+
+    let mut tasks = std::collections::HashMap::new();
+    let t1 = rt
+        .create_task(
+            TaskCreateInput { title: "A".into(), directive: "A".into(), ..Default::default() },
+            false,
+        )
+        .unwrap();
+    let t2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "B".into(),
+                directive: "B".into(),
+                depends_on: vec![t1.snapshot.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    tasks.insert(t1.snapshot.task_id.clone(), t1.snapshot.clone());
+    tasks.insert(t2.snapshot.task_id.clone(), t2.snapshot.clone());
+    let cycle = ha_operators::dag_sched_op::validate_dag_dependencies(
+        Some(&t1.snapshot.task_id),
+        &[t2.snapshot.task_id.clone()],
+        &tasks,
+    );
+    assert!(cycle.is_err(), "cycle A -> B -> A must be rejected");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_dag_write_scope_mutex_bottleneck_and_failure_prop() {
+    let dir = std::env::temp_dir().join(format!("ha-dag-sched-{}", uuid::Uuid::new_v4().simple()));
+    let store = JsonlStore::new(&dir);
+    let mut active = std::collections::HashSet::new();
+    let mut map = std::collections::HashMap::new();
+
+    let t_run = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Running writer".into(),
+            directive: "Edit runtime".into(),
+            write_scope: vec!["crates/ha-runtime".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut t_run = t_run;
+    t_run.status = ha_types::TaskStatus::Running;
+    active.insert(t_run.task_id.clone());
+
+    let mut t_conflict = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Conflicting writer".into(),
+            directive: "Edit lib.rs".into(),
+            write_scope: vec!["crates/ha-runtime/src/lib.rs".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_conflict.status = ha_types::TaskStatus::Queued;
+
+    let mut t_bottleneck = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Bottleneck node".into(),
+            directive: "Edit server".into(),
+            write_scope: vec!["crates/ha-server".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_bottleneck.status = ha_types::TaskStatus::Queued;
+
+    let mut t_down = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Downstream".into(),
+            directive: "Wait for bottleneck".into(),
+            depends_on: vec![t_bottleneck.task_id.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_down.status = ha_types::TaskStatus::Queued;
+
+    let mut t_failed_up = task_create_op(
+        &store,
+        TaskCreateInput { title: "Failed upstream".into(), directive: "Fail".into(), ..Default::default() },
+    )
+    .unwrap();
+    t_failed_up.status = ha_types::TaskStatus::Failed;
+
+    let mut t_blocked_down = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Blocked by failure".into(),
+            directive: "Wait".into(),
+            depends_on: vec![t_failed_up.task_id.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    t_blocked_down.status = ha_types::TaskStatus::Queued;
+
+    for s in [t_run, t_conflict.clone(), t_bottleneck.clone(), t_down, t_failed_up, t_blocked_down.clone()] {
+        map.insert(s.task_id.clone(), s);
+    }
+
+    let summary = ha_operators::dag_sched_op::summarize_dag_state(&map, &active);
+    assert!(summary.write_conflict_deferred_ids.contains(&t_conflict.task_id));
+    assert!(summary.ready_ids.contains(&t_bottleneck.task_id));
+    assert_eq!(summary.bottlenecks[0].task_id, t_bottleneck.task_id);
+    assert_eq!(summary.blocked_by_failure.len(), 1);
+    assert_eq!(summary.blocked_by_failure[0].task_id, t_blocked_down.task_id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ceo_dispatch_defaults_to_implicit_and_keeps_analysis_tools() {
+    // CEO & Explicit keep their inspection/analysis tools (behavior guided by ceo-explicit-routing skill)
+    for role in [ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Explicit] {
+        let allowed = ha_config::default_allowed_tools(role);
+        assert!(allowed.contains(&"read_file"));
+        assert!(allowed.contains(&"scope.status"));
+        assert!(allowed.contains(&"board.read"));
+    }
+
+    let dir = std::env::temp_dir().join(format!("ha-ceo-routing-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // User chat sent to CEO or Explicit MUST land on that CEO/Explicit agent first
+    // (never silently bypassing CEO/Explicit straight into `:implicit`).
+    let global_res = rt
+        .receive_chat(
+            "告诉我你当前的派发逻辑和进度",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(global_res["decision"]["kind"], "dispatch");
+    assert_eq!(
+        global_res["task"]["agentKey"],
+        ha_types::DEFAULT_CEO_AGENT_KEY
+    );
+    assert_ne!(
+        global_res["task"]["agentKey"],
+        ha_types::sibling_agent_key(
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            ha_types::ConsoleAgentRole::Implicit
+        )
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_startup_self_check_notifies_dispatcher_and_patrol_sub_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("ha-selfcheck-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+
+    // Persist an in-flight Running task dispatched by p1:explicit to p1:implicit
+    let store = JsonlStore::new(&dir);
+    let created = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Interrupted worker".into(),
+            directive: "Audit code".into(),
+            project_id: Some("p1".into()),
+            creator_id: Some("p1:explicit".into()),
+            initial_owner: Some("p1:implicit".into()),
+            agent_key: Some("p1:implicit".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let _ = store.append(
+        &store.journal_path(&created.task_id),
+        "task.started",
+        std::collections::BTreeMap::new(),
+    );
+
+    // Boot a fresh runtime with startup self-check enabled (skip_recovery = false)
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    // Journal should record `task.startup_self_check`
+    let entries = store.replay(&store.journal_path(&created.task_id));
+    assert!(
+        entries.iter().any(|e| e.kind == "task.startup_self_check"),
+        "Startup self-check must record task.startup_self_check for interrupted task"
+    );
+    // Both owner and dispatcher must receive state-anomaly notification
+    let disp_chat = rt.read_chat_history(Some("p1:explicit"));
+    assert!(
+        disp_chat.iter().any(|m| m
+            .data
+            .get("content")
+            .and_then(|v| v.as_str())
+            .map(|s| s.contains("启动自检") && s.contains(&created.task_id))
+            .unwrap_or(false)),
+        "Dispatcher p1:explicit must be notified on startup self-check"
+    );
+
+    // Agent-owned patrol subscription lifecycle (subscribe -> list -> unsubscribe)
+    let sub = rt.subscribe_patrol("p1:explicit", 60, vec![created.task_id.clone()], "monitor worker");
+    assert_eq!(rt.list_patrol_subscriptions().len(), 1);
+    assert!(rt.unsubscribe_patrol(&sub.subscription_id));
+    assert!(rt.list_patrol_subscriptions().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_parent_task_auto_wakes_and_enqueues_continuation_when_children_finish() {
+    let dir = std::env::temp_dir().join(format!("ha-parent-wake-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // Create a parent task that already finished turn 1 after spawning a child
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent orchestrator".into(),
+                directive: "Audit and dispatch workers".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::checkpoint_op::commit_checkpoint(
+        &rt.store,
+        &parent.snapshot.task_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "Dispatched child worker".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    );
+    // Ensure child finishes strictly after parent's updated_at
+    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Child worker 1".into(),
+                directive: "Verify request graph".into(),
+                project_id: Some("p1".into()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some("p1:implicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::checkpoint_op::commit_checkpoint(
+        &rt.store,
+        &child.snapshot.task_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "Request chain 9/9 verified".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    );
+    // Reload both snapshots into runtime state
+    let p_snap = rt.store.rebuild_task_snapshot(&parent.snapshot.task_id).unwrap();
+    let c_snap = rt.store.rebuild_task_snapshot(&child.snapshot.task_id).unwrap();
+    // Directly test inspect_task_anomalies via a fresh runtime boot (simulating completion/restart recovery)
+    drop(p_snap);
+    drop(c_snap);
+    let cfg2 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = ha_runtime::KernelRuntime::new(cfg2, true);
+    let report = rt2.inspect_task_anomalies();
+    let woken = report["wokenParents"].as_array().unwrap();
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0], parent.snapshot.task_id);
+
+    // Parent directive must now contain child receipt & continuation instruction, and second call must be idempotent
+    let updated_parent = rt2.get_task(&parent.snapshot.task_id).unwrap();
+    assert!(updated_parent.snapshot.directive.contains("子任务回执回收"));
+    assert!(updated_parent.snapshot.directive.contains("Request chain 9/9 verified"));
+    let report2 = rt2.inspect_task_anomalies();
+    assert!(report2["wokenParents"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_turn_end_returns_ownership_to_creator_as_ready_for_review() {
+    let dir = std::env::temp_dir().join(format!("ha-handoff-return-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker subtask".into(),
+                directive: "Verify response chain".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(created.snapshot.current_owner.as_deref(), Some("p1:implicit"));
+
+    let mut args = std::collections::BTreeMap::new();
+    args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    args.insert("title".into(), serde_json::Value::String("Response chain verified".into()));
+    args.insert("summary".into(), serde_json::Value::String("All 5 JSON nodes verified".into()));
+    args.insert("userSummary".into(), serde_json::Value::String("All 5 JSON nodes verified".into()));
+    let call = ha_types::ToolCall {
+        call_id: "call-end-1".into(),
+        name: "turn.end".into(),
+        arguments: args,
+    };
+    let res = rt
+        .handle_kernel_tool(
+            &created.snapshot.task_id,
+            &created.snapshot,
+            "p1:implicit",
+            &call,
+            &[],
+        )
+        .await
+        .expect("turn.end must be handled");
+    assert!(res.ok);
+    let after = rt.get_task(&created.snapshot.task_id).unwrap();
+    assert_eq!(
+        after.snapshot.current_owner.as_deref(),
+        Some("p1:explicit"),
+        "turn.end(succeeded) must hand ownership back to creator"
+    );
+    assert_eq!(after.snapshot.stage, Some(TaskStage::ReadyForReview));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("ha-ticket-encap-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
+    let ws_b = rt.create_workspace("ws-b", dir.to_str().unwrap());
+    let proj_b = ws_b.projects[0].id.clone();
+    let proj_b_explicit = format!("{proj_b}:explicit");
+    let proj_b_implicit = format!("{proj_b}:implicit");
+
+    // 1. Cross-project ticket to :implicit is rejected; ticket to :explicit succeeds and creates linked triage task
+    let err = rt.create_structured_ticket(
+        &proj_b,
+        "bug",
+        "forbidden implicit target",
+        "must fail",
+        Some(&proj_b_implicit),
+        "gp-mvp:implicit",
+        None,
+    );
+    assert!(err.is_err());
+
+    let origin_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Origin task".into(),
+                directive: "wait for ticket".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let ticket = rt
+        .create_structured_ticket(
+            &proj_b,
+            "bug",
+            "Fix cross-project API",
+            "Endpoint returns 500",
+            None,
+            "gp-mvp:implicit",
+            Some(&origin_task.snapshot.task_id),
+        )
+        .unwrap();
+    assert_eq!(ticket.assignee_agent_key, proj_b_explicit);
+    assert!(ticket.linked_task_id.is_some());
+    assert_eq!(ticket.status, ha_types::TicketStatus::Open);
+
+    // 2. Update & resolve ticket delivers callback to originator inbox (unread cursor advances)
+    let updated = rt
+        .update_structured_ticket(
+            &ticket.ticket_id,
+            &proj_b_explicit,
+            Some(ha_types::TicketStatus::InProgress),
+            None,
+            Some("triaged"),
+        )
+        .unwrap();
+    assert_eq!(updated.status, ha_types::TicketStatus::InProgress);
+
+    let resolved = rt
+        .resolve_or_reject_ticket(&ticket.ticket_id, &proj_b_explicit, false, "Fixed in commit abc")
+        .unwrap();
+    assert_eq!(resolved.status, ha_types::TicketStatus::Resolved);
+    let unread = rt.read_agent_inbox_unread("gp-mvp:implicit", false);
+    assert!(unread.iter().any(|m| m.to_string().contains(&ticket.ticket_id)));
+    let unread_again = rt.read_agent_inbox_unread("gp-mvp:implicit", false);
+    assert!(unread_again.is_empty(), "inbox read cursor must advance");
+
+    // 3. Workspace-scoped writeScope normalization
+    assert!(!ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
+        Some("/repo/a"),
+        &["src/main.rs".into()],
+        Some("/repo/b"),
+        &["src/main.rs".into()],
+    ));
+    assert!(ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
+        Some("/repo/a"),
+        &["src/main.rs".into()],
+        Some("/repo/a"),
+        &["/repo/a/src/./main.rs".into()],
+    ));
+
+    // 4. Delete workspace/project guard when live task exists
+    let live_in_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Live in B".into(),
+                directive: "running".into(),
+                project_id: Some(proj_b.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    assert!(rt.delete_project(&proj_b).is_err());
+    assert!(rt.delete_workspace(&ws_b.id).is_err());
+    let _ = rt.stop_task(&live_in_b.snapshot.task_id, "cleanup").await;
+
+    // 5. Patrol subscription persistence + runtime settings persistence across restart
+    rt.set_project_concurrency(&proj_b, Some(false), Some(2));
+    let sub = rt.subscribe_patrol("gp-mvp:ceo", 60, vec![], "watch");
+    let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
+    assert_eq!(rt2.get_project_concurrency(Some(&proj_b)).max_concurrency, 2);
+    assert!(rt2
+        .list_patrol_subscriptions()
+        .iter()
+        .any(|s| s.subscription_id == sub.subscription_id));
+    assert!(rt2.unsubscribe_patrol(&sub.subscription_id));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
+    let dir = std::env::temp_dir().join(format!("ha-review-ask-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // 1. Top-level task returns to gp-mvp:ceo (ReadyForReview) -> inspect_task_anomalies wakes CEO once
+    let top = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Top CEO goal".into(),
+                directive: "Audit and deliver".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("All subtasks finished".into()));
+    end_args.insert("userSummary".into(), serde_json::Value::String("All subtasks finished".into()));
+    let end_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &top.snapshot,
+            "gp-mvp:implicit",
+            &ha_types::ToolCall {
+                call_id: "c-end".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(end_res.ok);
+    assert_eq!(rt.get_task(&top.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::ReadyForReview);
+
+    let report = rt.inspect_task_anomalies();
+    let woken_rev = report["wokenReviewers"].as_array().unwrap();
+    assert!(woken_rev.iter().any(|v| v.as_str() == Some(top.snapshot.task_id.as_str())));
+    let report2 = rt.inspect_task_anomalies();
+    assert!(report2["wokenReviewers"].as_array().unwrap().is_empty(), "review wakeup must be idempotent");
+
+    // 2. ask.user with structured options populates pendingAsk.options for clickable UI chips
+    let mut ask_args = std::collections::BTreeMap::new();
+    ask_args.insert("question".into(), serde_json::Value::String("请确认是否验收通过？".into()));
+    ask_args.insert(
+        "options".into(),
+        serde_json::json!(["确认验收并关闭", "需要补充修改"]),
+    );
+    let ask_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-ask".into(),
+                name: "ask.user".into(),
+                arguments: ask_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(ask_res.ok);
+    let waiting_snap = rt.get_task(&top.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
+    let pa = waiting_snap.pending_ask.as_ref().expect("pending_ask must be populated");
+    assert_eq!(pa.options.len(), 3);
+    assert_eq!(pa.options[0].label, "确认验收并关闭");
+    assert_eq!(pa.options[2].label, "其他（自定义补充说明）");
+
+    // 3. task.update & task.resume are wired and succeed
+    let mut upd_args = std::collections::BTreeMap::new();
+    upd_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    upd_args.insert("progressNote".into(), serde_json::Value::String("note updated".into()));
+    let upd_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &waiting_snap,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-upd".into(),
+                name: "task.update".into(),
+                arguments: upd_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(upd_res.ok);
+
+    let mut res_args = std::collections::BTreeMap::new();
+    res_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    let res_out = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &waiting_snap,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-res".into(),
+                name: "task.resume".into(),
+                arguments: res_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res_out.ok);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
+    let dir = std::env::temp_dir().join(format!("ha-storm-dag-wait-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
+
+    // 1. Periodic restart-storm arbitration (every 3rd restart: 3, 6, 9, ...):
+    //    - 2 prior startup_self_check entries -> 3rd restart blocks (Waiting)
+    let storm_t = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Storm task 3rd".into(),
+                directive: "keep crashing".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.store.append(&rt.store.journal_path(&storm_t.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
+    for _ in 0..2 {
+        let _ = rt.store.append(
+            &rt.store.journal_path(&storm_t.snapshot.task_id),
+            "task.startup_self_check",
+            std::collections::BTreeMap::new(),
+        );
+    }
+    //    - 3 prior startup_self_check entries -> 4th restart must NOT block (auto-wakes!)
+    let storm_t4 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Storm task 4th".into(),
+                directive: "continue after approval".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.store.append(&rt.store.journal_path(&storm_t4.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
+    for _ in 0..3 {
+        let _ = rt.store.append(
+            &rt.store.journal_path(&storm_t4.snapshot.task_id),
+            "task.startup_self_check",
+            std::collections::BTreeMap::new(),
+        );
+    }
+    //    - 5 prior startup_self_check entries -> 6th restart blocks again (Waiting)
+    let storm_t6 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Storm task 6th".into(),
+                directive: "hit 6th restart".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.store.append(&rt.store.journal_path(&storm_t6.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
+    for _ in 0..5 {
+        let _ = rt.store.append(
+            &rt.store.journal_path(&storm_t6.snapshot.task_id),
+            "task.startup_self_check",
+            std::collections::BTreeMap::new(),
+        );
+    }
+    let rt2 = ha_runtime::KernelRuntime::new(cfg.clone(), false);
+    let after_storm = rt2.get_task(&storm_t.snapshot.task_id).unwrap();
+    assert_eq!(after_storm.snapshot.status, ha_types::TaskStatus::Waiting, "3rd restart must escalate to Waiting/Blocked");
+    let after_storm4 = rt2.get_task(&storm_t4.snapshot.task_id).unwrap();
+    assert_ne!(after_storm4.snapshot.status, ha_types::TaskStatus::Waiting, "4th restart must NOT block; only every 3rd restart arbitrates");
+    let after_storm6 = rt2.get_task(&storm_t6.snapshot.task_id).unwrap();
+    assert_eq!(after_storm6.snapshot.status, ha_types::TaskStatus::Waiting, "6th restart must escalate to Waiting/Blocked");
+
+    // 2. Scoped Waiting reply: Waiting task in proj-a is NOT hijacked by chat in proj-b
+    let ws_a = rt2.create_workspace("ws-a", dir.to_str().unwrap());
+    let ws_b = rt2.create_workspace("ws-b", dir.to_str().unwrap());
+    let proj_a = ws_a.projects[0].id.clone();
+    let proj_b = ws_b.projects[0].id.clone();
+    let wait_a = rt2
+        .create_task(
+            TaskCreateInput {
+                title: "Wait in A".into(),
+                directive: "need input".into(),
+                project_id: Some(proj_a.clone()),
+                agent_key: Some(format!("{proj_a}:explicit")),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt2.escalate_task_blocked(
+        &wait_a.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "confirm A?",
+        &format!("{proj_a}:explicit"),
+    );
+    let chat_b = rt2
+        .receive_chat("hello B?", Some(&format!("{proj_b}:explicit")), None, vec![])
+        .await
+        .unwrap();
+    assert_eq!(chat_b["decision"]["kind"].as_str(), Some("answer"));
+    assert_eq!(
+        rt2.get_task(&wait_a.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting,
+        "Project B chat must not hijack Project A Waiting task"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_ontology_readonly_intent_and_destructive_safety_guard() {
+    let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+    assert!(
+        base_prompt.contains("Read-Only vs Write/Edit Boundary")
+            && base_prompt.contains("ask.user")
+            && base_prompt.contains("System-Endangering Actions MUST Be Refused"),
+        "role system prompt must carry read-only intent boundary and destructive-action refusal discipline"
+    );
+    let implicit_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    assert!(implicit_prompt.contains("Strict Write Discipline"));
+
+    for dangerous in [
+        "diskutil eraseDisk APFS Data disk2",
+        "mkfs.ext4 /dev/sdb1",
+        "rm -rf /",
+        "rm -rf ~",
+        "find . -name '*.rs' -delete",
+        "ls | xargs rm -f",
+        "chmod -R 777 /",
+        "dd if=/dev/zero of=/dev/disk0",
+        "tmux kill-server",
+    ] {
+        assert!(
+            ha_operators::tool_ops::detect_dangerous_shell_command(dangerous).is_some(),
+            "safety guard must block dangerous command: {dangerous}"
+        );
+    }
+    assert!(ha_operators::tool_ops::detect_dangerous_shell_command("cargo test --workspace").is_none());
+    assert!(ha_operators::tool_ops::detect_dangerous_shell_command("git status -sb").is_none());
+}
+
+#[tokio::test]
+async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
+    let dir = std::env::temp_dir().join(format!("ha-auth-conservation-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // 1. Explicit/CEO holding top-level task with NO live children and NO distinct creator CANNOT silently stop via turn.end
+    let top = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit owned task".into(),
+                directive: "Audit and report".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("Trying to stop without receiver".into()));
+    let rejected = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &top.snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-stop-bad".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rejected.ok, "turn.end with no receiver must be rejected by authority conservation");
+    assert!(rejected.output.contains("执行权守恒"));
+
+    // 2. Child task in ReadyForReview is automatically cascade-closed when parent closes via task.close
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Child ready for review".into(),
+                directive: "Sub-audit".into(),
+                project_id: Some("gp-mvp".into()),
+                parent_task_id: Some(top.snapshot.task_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut c_end = std::collections::BTreeMap::new();
+    c_end.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    c_end.insert("summary".into(), serde_json::Value::String("Child done".into()));
+    let c_res = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            "gp-mvp:implicit",
+            &ha_types::ToolCall {
+                call_id: "c-child-end".into(),
+                name: "turn.end".into(),
+                arguments: c_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(c_res.ok, "child with distinct creator_id must legally return via turn.end");
+    assert_eq!(rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::ReadyForReview);
+
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("All delivered".into()));
+    let closed = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(closed.ok);
+    assert_eq!(rt.get_task(&child.snapshot.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+
+    // 3. Implicit calling permission.request transfers current_owner back to its dispatcher (creator_id)
+    let imp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit needs confirm".into(),
+                directive: "Need confirmation".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut perm_args = std::collections::BTreeMap::new();
+    perm_args.insert("reason".into(), serde_json::Value::String("需要确认是否允许修改文件".into()));
+    let perm_res = rt
+        .handle_kernel_tool(
+            &imp_task.snapshot.task_id,
+            &imp_task.snapshot,
+            "gp-mvp:implicit",
+            &ha_types::ToolCall {
+                call_id: "c-perm".into(),
+                name: "permission.request".into(),
+                arguments: perm_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(perm_res.ok);
+    let blocked_snap = rt.get_task(&imp_task.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(blocked_snap.status, ha_types::TaskStatus::Blocked);
+    assert_eq!(
+        blocked_snap.current_owner.as_deref(),
+        Some("gp-mvp:ceo"),
+        "permission.request from implicit must transfer current_owner back to dispatcher"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
+    let dir = std::env::temp_dir().join(format!("ha-pingpong-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    let t = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ping-pong test".into(),
+                directive: "Check bounce breaker".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Bounce #1: ceo -> implicit
+    let mut h1 = std::collections::BTreeMap::new();
+    h1.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+    h1.insert("toOwner".into(), serde_json::Value::String("gp-mvp:implicit".into()));
+    h1.insert("stage".into(), serde_json::Value::String("executing".into()));
+    let r1 = rt
+        .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "h1".into(), name: "task.handoff".into(), arguments: h1 }, &[])
+        .await
+        .unwrap();
+    assert!(r1.ok);
+
+    // 2. Bounce #2: implicit -> ceo
+    let mut h2 = std::collections::BTreeMap::new();
+    h2.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+    h2.insert("toOwner".into(), serde_json::Value::String("gp-mvp:ceo".into()));
+    h2.insert("stage".into(), serde_json::Value::String("ready_for_review".into()));
+    let r2 = rt
+        .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, "gp-mvp:implicit", &ha_types::ToolCall { call_id: "h2".into(), name: "task.handoff".into(), arguments: h2 }, &[])
+        .await
+        .unwrap();
+    assert!(r2.ok);
+
+    // 3. Bounce #3: normal multi-round collaboration (ceo <-> implicit) MUST succeed cleanly without brutal circuit breaking
+    let mut h3 = std::collections::BTreeMap::new();
+    h3.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+    h3.insert("toOwner".into(), serde_json::Value::String("gp-mvp:implicit".into()));
+    h3.insert("stage".into(), serde_json::Value::String("executing".into()));
+    let r3 = rt
+        .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "h3".into(), name: "task.handoff".into(), arguments: h3 }, &[])
+        .await
+        .unwrap();
+    assert!(r3.ok);
+    assert!(!r3.output.contains("pingPongBroken"), "normal 3rd handoff must NOT be brutally circuit-broken");
+    let after_h3 = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
+    assert_ne!(after_h3.status, ha_types::TaskStatus::Waiting, "handoff must not hijack into human approval");
+    assert_eq!(after_h3.current_owner.as_deref(), Some("gp-mvp:implicit"));
+
+    // 4. After >= 6 consecutive zero-progress bounces, handoff STILL succeeds and emits a non-blocking Manager Advisory
+    for idx in 4..=7 {
+        let (from, to, stg) = if idx % 2 == 0 {
+            ("gp-mvp:implicit", "gp-mvp:ceo", "ready_for_review")
+        } else {
+            ("gp-mvp:ceo", "gp-mvp:implicit", "executing")
+        };
+        let mut h = std::collections::BTreeMap::new();
+        h.insert("taskId".into(), serde_json::Value::String(t.snapshot.task_id.clone()));
+        h.insert("toOwner".into(), serde_json::Value::String(to.into()));
+        h.insert("stage".into(), serde_json::Value::String(stg.into()));
+        let r = rt
+            .handle_kernel_tool(&t.snapshot.task_id, &rt.get_task(&t.snapshot.task_id).unwrap().snapshot, from, &ha_types::ToolCall { call_id: format!("h{idx}"), name: "task.handoff".into(), arguments: h }, &[])
+            .await
+            .unwrap();
+        assert!(r.ok);
+        if idx == 7 {
+            assert!(r.output.contains("managerAdvisory"), "repeated zero-progress bounces should emit non-blocking managerAdvisory, got: {}", r.output);
+        }
+    }
+    let after_h7 = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
+    assert_ne!(after_h7.status, ha_types::TaskStatus::Waiting, "managerAdvisory must never hijack handoff into human approval");
+
+    // 4. ask.user with empty options still auto-populates concrete clickable options + trailing custom option
+    let t2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ask default options".into(),
+                directive: "Need choice".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut ask_empty = std::collections::BTreeMap::new();
+    ask_empty.insert("question".into(), serde_json::Value::String("请选择下一步".into()));
+    let _ = rt
+        .handle_kernel_tool(&t2.snapshot.task_id, &t2.snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "a1".into(), name: "ask.user".into(), arguments: ask_empty }, &[])
+        .await
+        .unwrap();
+    let pa2 = rt.get_task(&t2.snapshot.task_id).unwrap().snapshot.pending_ask.unwrap();
+    assert!(pa2.options.len() >= 4);
+    assert_eq!(pa2.options.last().unwrap().label, "其他（自定义补充说明）");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_manager_startup_diagnostics_and_repair_authority() {
+    let dir = std::env::temp_dir().join(format!("ha-mgr-diag-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("proj-ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
+    let ws = rt.create_workspace("TestWS", ws_dir.to_str().unwrap());
+    let proj = rt.create_project(&ws.id, "TestProj").unwrap();
+    let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1. Create a completed parent task + an orphaned ReadyForReview child originally created by implicit
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Finished parent".into(),
+                directive: "done".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::task_ops::task_close_op(
+        &rt.store,
+        &parent.snapshot.task_id,
+        &explicit_key,
+        &[ha_types::TaskAuthorityRole::Admin],
+        "succeeded",
+        Some("done"),
+    )
+    .unwrap();
+    let orphan = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Orphan child RFR".into(),
+                directive: "subtask".into(),
+                project_id: Some(proj.id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = ha_operators::task_ops::task_handoff_op(
+        &rt.store,
+        &orphan.snapshot.task_id,
+        &implicit_key,
+        &implicit_key,
+        orphan.snapshot.owner_epoch,
+        ha_types::TaskStage::ReadyForReview,
+        Some("done"),
+        Some("orphan ready_for_review"),
+    )
+    .unwrap();
+
+    // 2. Simulate full server restart (`skip_recovery = false`):
+    //    Explicit manager MUST receive an automatic `[启动诊断]` task and see the anomaly in `scope.status`.
+    let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
+    let scope = rt2.scope_status(&explicit_key, Some(&proj.id));
+    let anomalies = scope["diagnosis"]["anomalies"].as_array().unwrap();
+    assert!(
+        anomalies.iter().any(|a| a["taskId"] == orphan.snapshot.task_id && a["kind"] == "orphan_ready_for_review"),
+        "scope.status diagnosis must expose orphan_ready_for_review anomaly: {scope}"
+    );
+    let has_startup_diag_task = rt2
+        .list_tasks(Some(&proj.id))
+        .iter()
+        .any(|t| t.snapshot.title.starts_with("[启动诊断]") && t.snapshot.agent_key.as_deref() == Some(explicit_key.as_str()));
+    assert!(has_startup_diag_task, "restart must wake project explicit manager with a [启动诊断] task");
+
+    // 3. Explicit manager MUST have full repair authority to close an implicit-created orphan task in its project
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(orphan.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("Manager startup diagnosis closed orphan".into()));
+    let close_res = rt2
+        .handle_kernel_tool(
+            &orphan.snapshot.task_id,
+            &rt2.get_task(&orphan.snapshot.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-mgr-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_res.ok, "project explicit manager must be authorized to repair/close tasks in its scope: {}", close_res.output);
+    assert_eq!(
+        rt2.get_task(&orphan.snapshot.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
+    // 1. Explicit & CEO tool allowlists must NEVER include write/edit tools, and their
+    //    `task.create` tool schema must NEVER expose subagentRole/dependsOn/writeScope.
+    for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
+        let tools = ha_config::default_allowed_tools(role);
+        for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
+            assert!(
+                !tools.contains(&forbidden),
+                "{role:?} must not have direct file write tool {forbidden}"
+            );
+        }
+        let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
+        let tc = defs.iter().find(|d| d.name == "task.create").expect("task.create def");
+        let props = tc.parameters["properties"].as_object().unwrap();
+        for forbidden_prop in ["subagentRole", "dependsOn", "writeScope", "toAgentKey", "parentTaskId"] {
+            assert!(
+                !props.contains_key(forbidden_prop),
+                "{role:?} task.create schema must NOT expose {forbidden_prop}"
+            );
+        }
+        let prompt = ha_config::role_system_prompt(role);
+        assert!(
+            prompt.contains("HARD ROLE BOUNDARY") && !prompt.contains("rank runnable tasks by DAG bottleneck priority"),
+            "{role:?} prompt must enforce HARD ROLE BOUNDARY and must NOT instruct DAG worker fan-out"
+        );
+    }
+    let imp_defs = ha_operators::tool_ops::core_tool_definitions_for_role(ha_types::ConsoleAgentRole::Implicit);
+    let imp_tc = imp_defs.iter().find(|d| d.name == "task.create").expect("implicit task.create def");
+    let imp_props = imp_tc.parameters["properties"].as_object().unwrap();
+    assert!(imp_props.contains_key("subagentRole") && imp_props.contains_key("dependsOn") && imp_props.contains_key("writeScope"));
+
+    // 2. Explicit calling task.create with subagentRole is rejected; Implicit succeeds
+    let dir = std::env::temp_dir().join(format!("ha-exp-sub-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("WS", ws_dir.to_str().unwrap());
+    let proj = rt.create_project(&ws.id, "Proj").unwrap();
+    let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent".into(),
+                directive: "Do work".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut sub_args = std::collections::BTreeMap::new();
+    sub_args.insert("title".into(), serde_json::Value::String("Sub worker".into()));
+    sub_args.insert("directive".into(), serde_json::Value::String("Edit files".into()));
+    sub_args.insert("subagentRole".into(), serde_json::Value::String("implementer".into()));
+    let exp_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-exp-sub".into(),
+                name: "task.create".into(),
+                arguments: sub_args.clone(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!exp_res.ok, "Explicit agent must be blocked from spawning subagentRole directly");
+    assert!(exp_res.output.contains("隐式编排 Agent"));
+
+    let imp_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-imp-sub".into(),
+                name: "task.create".into(),
+                arguments: sub_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(imp_res.ok, "Implicit agent must be allowed to spawn subagentRole workers: {}", imp_res.output);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_review() {
+    let dir = std::env::temp_dir().join(format!("ha-close-review-gap-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("WS", ws_dir.to_str().unwrap());
+    let proj = rt.create_project(&ws.id, "Proj").unwrap();
+    let explicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1. User-created task (creator_id = "user") CANNOT silently stop via turn.end without ask.user or task.close
+    let user_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "User request".into(),
+                directive: "Need explicit answer".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut bad_end = std::collections::BTreeMap::new();
+    bad_end.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    bad_end.insert("summary".into(), serde_json::Value::String("Trying silent exit to user".into()));
+    let rejected_user_end = rt
+        .handle_kernel_tool(
+            &user_task.snapshot.task_id,
+            &user_task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-user-end-bad".into(),
+                name: "turn.end".into(),
+                arguments: bad_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rejected_user_end.ok, "creator_id == user must NOT allow silent turn.end bypass");
+    assert!(rejected_user_end.output.contains("执行权守恒"));
+
+    // 2. Parent task with a live (Created/Running) independent review child CANNOT close as succeeded
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent awaiting review".into(),
+                directive: "Wait for review".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Independent review".into(),
+                directive: "Verify diff".into(),
+                project_id: Some(proj.id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("Premature close while review runs".into()));
+    let premature = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &rt.get_task(&parent.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-premature-close".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!premature.ok, "task.close(succeeded) must be blocked while review child is still live");
+    assert!(premature.output.contains(&child.snapshot.task_id));
+
+    // 3. If parent is closed via stopped and child later hands off ReadyForReview to Explicit,
+    //    inspect_task_anomalies() Phase 3 MUST wake Explicit instead of dropping it in Phase 2/3 gap.
+    let mut stop_close = std::collections::BTreeMap::new();
+    stop_close.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
+    stop_close.insert("outcome".into(), serde_json::Value::String("stopped".into()));
+    stop_close.insert("summary".into(), serde_json::Value::String("Parent stopped early".into()));
+    let stopped_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &rt.get_task(&parent.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-stop-parent".into(),
+                name: "task.close".into(),
+                arguments: stop_close,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(stopped_res.ok);
+
+    let mut handoff_args = std::collections::BTreeMap::new();
+    handoff_args.insert("taskId".into(), serde_json::Value::String(child.snapshot.task_id.clone()));
+    handoff_args.insert("toOwner".into(), serde_json::Value::String(explicit_key.clone()));
+    handoff_args.insert("stage".into(), serde_json::Value::String("ready_for_review".into()));
+    handoff_args.insert("reason".into(), serde_json::Value::String("review_passed".into()));
+    handoff_args.insert("note".into(), serde_json::Value::String("Independent review passed".into()));
+    let handoff_res = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &rt.get_task(&child.snapshot.task_id).unwrap().snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-child-rfr".into(),
+                name: "task.handoff".into(),
+                arguments: handoff_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(handoff_res.ok, "child handoff to ReadyForReview must succeed: {}", handoff_res.output);
+
+    let report = rt.inspect_task_anomalies();
+    let woken = report["wokenReviewers"].as_array().unwrap();
+    let woken_now = woken.iter().any(|v| v.as_str() == Some(child.snapshot.task_id.as_str()));
+    let refreshed_child = rt.get_task(&child.snapshot.task_id).unwrap().snapshot;
+    let already_woken_on_handoff = refreshed_child
+        .directive
+        .contains("待验收回执 · 自动唤醒发起人汇报与收口");
+    assert!(
+        woken_now || already_woken_on_handoff,
+        "Phase 3 must wake Explicit owner for ReadyForReview child whose parent is closed, got report={report}, directive={}",
+        refreshed_child.directive
+    );
+
+    // 4. Parent task with an open outgoing cross-project Ticket CANNOT close as succeeded until resolved
+    let ceo_t = rt
+        .create_task(
+            TaskCreateInput {
+                title: "CEO delegating via ticket".into(),
+                directive: "Delegate to project".into(),
+                project_id: Some("gp-mvp".into()),
+                creator_id: Some("user".into()),
+                initial_owner: Some("gp-mvp:ceo".into()),
+                agent_key: Some("gp-mvp:ceo".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tkt = rt
+        .create_structured_ticket(
+            &proj.id,
+            "task",
+            "Cross-project work",
+            "Execute and resolve",
+            None,
+            "gp-mvp:ceo",
+            Some(&ceo_t.snapshot.task_id),
+        )
+        .unwrap();
+    let mut ceo_close = std::collections::BTreeMap::new();
+    ceo_close.insert("taskId".into(), serde_json::Value::String(ceo_t.snapshot.task_id.clone()));
+    ceo_close.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    ceo_close.insert("summary".into(), serde_json::Value::String("Trying to close before ticket resolves".into()));
+    let premature_tkt = rt
+        .handle_kernel_tool(
+            &ceo_t.snapshot.task_id,
+            &rt.get_task(&ceo_t.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-ceo-close-tkt".into(),
+                name: "task.close".into(),
+                arguments: ceo_close,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!premature_tkt.ok, "task.close(succeeded) must be blocked while outgoing ticket is open");
+    assert!(premature_tkt.output.contains(&tkt.ticket_id));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_implicit() {
+    let dir = std::env::temp_dir().join(format!("ha-ceo-route-gate-{}", uuid::Uuid::new_v4().simple()));
+    let rc_dir = dir.join("routecodex");
+    let _ = std::fs::create_dir_all(&rc_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("routecodex", rc_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let expected_explicit = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+
+    // 1. Seed a recent project task + CEO conversation turn so intake context carries full grounding
+    let _prev = rt
+        .create_task(
+            TaskCreateInput {
+                title: "B1 SSE 帧投影算子化".into(),
+                directive: "Implement B1".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(expected_explicit.clone()),
+                agent_key: Some(expected_explicit.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    rt.append_chat(
+        "assistant",
+        "B1 三协议 SSE 帧投影算子化在 routecodex 已落地，等待复核。",
+        Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+        None,
+        &[],
+    );
+
+    // 2. Intake context reference MUST include registered projectId, recent CEO conversation, and historical task projectId
+    let ctx_ref = rt.build_intake_context_reference(ha_types::DEFAULT_CEO_AGENT_KEY);
+    assert!(
+        ctx_ref.contains(&format!("projectId={proj_id}")),
+        "intake context must expose projectId for both Available Projects and Historical Tasks: {ctx_ref}"
+    );
+    assert!(
+        ctx_ref.contains("Recent Conversation") && ctx_ref.contains("B1 三协议 SSE 帧投影算子化"),
+        "intake context must include recent CEO chat turns to resolve follow-up references: {ctx_ref}"
+    );
+
+    // 3. When intake model returns route_project, routing lands strictly on `<projectId>:explicit`
+    let parsed = ha_operators::intake_op::parse_intake_result(
+        &format!(
+            "{{\"kind\":\"route_project\",\"projectId\":\"{proj_id}\",\"directive\":\"独立完成刚才的 B1 任务并 review 后提交\",\"sessionTitle\":\"B1 review 提交\"}}"
+        ),
+        "独立完成刚才的任务，之后进行 review 后提交",
+    );
+    match parsed.decision {
+        ha_operators::intake_op::ExplicitIntakeDecision::RouteProject { project_id, directive, .. } => {
+            let res = rt
+                .route_to_project_explicit(
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
+                    &project_id,
+                    &directive,
+                    vec![],
+                    None,
+                )
+                .unwrap();
+            assert_eq!(res["decision"]["kind"].as_str(), Some("route_project"));
+            assert_eq!(
+                res["decision"]["targetExplicitAgent"].as_str(),
+                Some(expected_explicit.as_str())
+            );
+            let routed_agent = res["task"]["agentKey"]
+                .as_str()
+                .or_else(|| res["task"]["snapshot"]["agentKey"].as_str());
+            assert_eq!(
+                routed_agent,
+                Some(expected_explicit.as_str()),
+                "routed project task must land on project Explicit Agent, NEVER gp-mvp:implicit: {res}"
+            );
+        }
+        other => panic!("expected RouteProject decision, got: {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recursion() {
+    let dir = std::env::temp_dir().join(format!("ha-mem-activate-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+    let top = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implement new flow".into(),
+                directive: "Deliver feature".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Closing top-level task automatically activates independent Memory Agent audit task
+    let mut close_args = std::collections::BTreeMap::new();
+    close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
+    close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("summary".into(), serde_json::Value::String("Feature delivered cleanly".into()));
+    let close_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-close-top".into(),
+                name: "task.close".into(),
+                arguments: close_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_res.ok);
+
+    let marker = format!("[记忆审计:{}]", top.snapshot.task_id);
+    let mem_tasks: Vec<_> = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| t.snapshot.title.starts_with(&marker))
+        .collect();
+    assert_eq!(mem_tasks.len(), 1, "closing top-level task must activate exactly 1 Memory Agent audit task");
+    let mem_task = &mem_tasks[0].snapshot;
+    assert_eq!(mem_task.agent_key.as_deref(), Some(memory_key.as_str()));
+    assert!(mem_task.parent_task_id.is_none(), "Memory Agent audit must stay independent of closed parent");
+    assert!(mem_task.directive.contains("语义与架构审计") && mem_task.directive.contains("项目 Skill 补充检查"));
+
+    // 2. Memory Agent finishing via turn.end cleanly self-closes and does NOT spawn recursive memory audits
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("Audit completed: no drift, 1 skill update proposed".into()));
+    let mem_end = rt
+        .handle_kernel_tool(
+            &mem_task.task_id,
+            &rt.get_task(&mem_task.task_id).unwrap().snapshot,
+            &memory_key,
+            &ha_types::ToolCall {
+                call_id: "c-mem-end".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(mem_end.ok);
+    let closed_mem = rt.get_task(&mem_task.task_id).unwrap().snapshot;
+    assert_eq!(closed_mem.stage, Some(ha_types::TaskStage::Closed));
+    let total_mem_audits = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| t.snapshot.title.starts_with("[记忆审计:"))
+        .count();
+    assert_eq!(total_mem_audits, 1, "Memory Agent closing must NOT trigger recursive memory audits");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_single_status_projection_conservation() {
+    let dir = std::env::temp_dir().join(format!("ha-status-truth-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ProjA", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+
+    // Create a running task with an unregistered/deleted projectId (the exact bug that previously
+    // caused globalLiveCount=1 while EVERY project & agent displayed IDLE!).
+    let ghost_proj_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Orphan project live task".into(),
+                directive: "Run".into(),
+                project_id: Some("proj-unregistered-deleted".into()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    // Create a normal project queued task
+    let proj_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Normal project queued task".into(),
+                directive: "Run".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit)),
+                initial_owner: Some(ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit)),
+                agent_key: Some(ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit)),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // Mark both as live via direct operator projection test (Running + Queued)
+    let mut s1 = ghost_proj_task.snapshot.clone();
+    s1.status = ha_types::TaskStatus::Running;
+    let mut s2 = proj_task.snapshot.clone();
+    s2.status = ha_types::TaskStatus::Queued;
+
+    let reg = rt.list_workspaces();
+    let mut known_projects = std::collections::HashSet::new();
+    let mut known_agents = std::collections::HashSet::new();
+    for p in &reg.global_projects {
+        known_projects.insert(p.id.clone());
+        for a in &p.agents {
+            known_agents.insert(a.key.clone());
+        }
+    }
+    for w in &reg.workspaces {
+        for p in &w.projects {
+            known_projects.insert(p.id.clone());
+            for a in &p.agents {
+                known_agents.insert(a.key.clone());
+            }
+        }
+    }
+
+    let summary = ha_operators::status_projection_op::project_registry_status(
+        &[s1, s2],
+        &known_projects,
+        &known_agents,
+    );
+    let sum_proj_live: usize = summary.project_live_counts.values().sum();
+    let sum_agent_live: usize = summary.agent_live_counts.values().sum();
+
+    // Strict Conservation Law: global_live == sum(projects) == sum(agents)
+    assert_eq!(summary.global_live_count, 2);
+    assert_eq!(
+        sum_proj_live, summary.global_live_count,
+        "global live count must equal sum of project live counts (zero phantom live tasks)"
+    );
+    assert_eq!(
+        sum_agent_live, summary.global_live_count,
+        "global live count must equal sum of agent live counts (never busy globally while all agents idle)"
+    );
+    assert_eq!(summary.project_live_counts.get("gp-mvp").copied(), Some(1));
+    assert_eq!(summary.agent_live_counts.get("gp-mvp:implicit").copied(), Some(1));
+    assert_eq!(summary.project_live_counts.get(&proj_id).copied(), Some(1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_implicit_encourages_plan_execute_review_parallel_and_ignores_external_orchestrators() {
+    let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    for required in [
+        "Plan -> Parallel Execute -> Independent Review",
+        "subagentRole=\"planner\"",
+        "subagentRole=\"worker\"",
+        "subagentRole=\"reviewer\"",
+        "SAME worktree",
+        "disjoint `writeScope`",
+        "availableSlots",
+        "IGNORE external host orchestration skills",
+        "Git Commit & PR Discipline",
+        "NEVER `git push`",
+        "gh pr create",
+    ] {
+        assert!(
+            imp_prompt.contains(required),
+            "Implicit role prompt must include `{required}`"
+        );
+    }
+
+    for ext in [
+        "codex-orchestrator",
+        "dsh-create",
+        "collab",
+        "codex-communication-interface",
+        "agy",
+        "swarm_pane",
+        "swarm_monitor",
+    ] {
+        assert!(
+            ha_operators::context_op::is_external_orchestration_skill(ext),
+            "external host orchestration skill `{ext}` must be filtered when native subagents are available"
+        );
+    }
+    for keep in ["concurrent-dag-scheduling", "ceo-explicit-routing", "coding-principals", "ux-audit"] {
+        assert!(
+            !ha_operators::context_op::is_external_orchestration_skill(keep),
+            "non-conflicting skill `{keep}` must NOT be filtered"
+        );
+    }
+}
+
+#[test]
+fn gate_concurrent_subagent_wait_subscription_deadlock_free() {
+    use ha_operators::dag_sched_op::{
+        validate_and_evaluate_wait_subscription, WaitEvaluation, WaitJoinMode, WaitSignalKind,
+        WaitSubscription,
+    };
+    use std::collections::HashMap;
+
+    let make = |id: &str, status: ha_types::TaskStatus, deps: Vec<&str>| -> ha_types::TaskSnapshot {
+        let mut s: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": id,
+            "title": id,
+            "directive": id,
+            "ownerEpoch": 1,
+            "status": status,
+            "turnCount": 1,
+            "createdAt": "2026-12-04T00:00:00Z",
+            "updatedAt": "2026-12-04T00:01:00Z",
+        }))
+        .unwrap();
+        s.status = status;
+        s.depends_on = deps.into_iter().map(String::from).collect();
+        s
+    };
+
+    let mut tasks: HashMap<String, ha_types::TaskSnapshot> = HashMap::new();
+    tasks.insert("A".into(), make("A", ha_types::TaskStatus::Running, vec![]));
+    tasks.insert("B".into(), make("B", ha_types::TaskStatus::Running, vec!["C"]));
+    tasks.insert("C".into(), make("C", ha_types::TaskStatus::Queued, vec![]));
+    tasks.insert("D".into(), make("D", ha_types::TaskStatus::Succeeded, vec![]));
+    tasks.insert("E".into(), make("E", ha_types::TaskStatus::Failed, vec![]));
+
+    // 1. Valid subscription A -> B (completed, All) enters zero-slot Standby
+    let sub_ab = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::All,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_ab, &tasks, &[]),
+        WaitEvaluation::Standby {
+            pending_targets: vec!["B".into()]
+        }
+    );
+
+    // 2. Mixed static dependsOn + dynamic subscription cycle (C -> A while A -> B -> C) MUST be rejected
+    let sub_ca_cycle = WaitSubscription {
+        subscriber_task_id: "C".into(),
+        target_task_ids: vec!["A".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::All,
+    };
+    assert!(
+        matches!(
+            validate_and_evaluate_wait_subscription(&sub_ca_cycle, &tasks, &[sub_ab.clone()]),
+            WaitEvaluation::CycleRejected { .. }
+        ),
+        "mixed static+dynamic wait cycle C -> A -> B -> C must be rejected"
+    );
+
+    // 3. Self-loop A -> A MUST be rejected
+    let sub_self = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["A".into()],
+        signal: WaitSignalKind::Started,
+        join_mode: WaitJoinMode::Any,
+    };
+    assert!(matches!(
+        validate_and_evaluate_wait_subscription(&sub_self, &tasks, &[]),
+        WaitEvaluation::CycleRejected { .. }
+    ));
+
+    // 4. Atomic check-before-sleep: already-started (B) and already-completed (D) NEVER sleep (no lost wakeup)
+    let sub_started = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into()],
+        signal: WaitSignalKind::Started,
+        join_mode: WaitJoinMode::All,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_started, &tasks, &[]),
+        WaitEvaluation::AlreadySatisfied {
+            triggered_by: vec!["B".into()]
+        }
+    );
+    let sub_any = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into(), "D".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::Any,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_any, &tasks, &[]),
+        WaitEvaluation::AlreadySatisfied {
+            triggered_by: vec!["D".into()]
+        }
+    );
+
+    // 5. Dead producer propagation: waiting on failed target E immediately wakes with UpstreamFailed
+    let sub_dead = WaitSubscription {
+        subscriber_task_id: "A".into(),
+        target_task_ids: vec!["B".into(), "E".into()],
+        signal: WaitSignalKind::Completed,
+        join_mode: WaitJoinMode::All,
+    };
+    assert_eq!(
+        validate_and_evaluate_wait_subscription(&sub_dead, &tasks, &[]),
+        WaitEvaluation::UpstreamFailed {
+            failed_targets: vec!["E".into()]
+        }
+    );
+}
+
+#[tokio::test]
+async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
+    let dir = std::env::temp_dir().join(format!("ha-single-rt-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // Enqueue 3 tasks for the same Explicit agent at once: MUST execute strictly 1 at a time,
+    // never running 2+ Explicit runtimes concurrently.
+    let e1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit #1".into(),
+                directive: "Task 1".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let e2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit #2".into(),
+                directive: "Task 2".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.enqueue(&e1.snapshot.task_id);
+    let _ = rt.enqueue(&e2.snapshot.task_id);
+    // Immediately after enqueuing both, at most 1 Explicit task can be Running (the other stays Queued)
+    let exp_running_now = [e1.snapshot.task_id.as_str(), e2.snapshot.task_id.as_str()]
+        .iter()
+        .filter(|id| rt.get_task(id).map(|t| t.snapshot.status == ha_types::TaskStatus::Running).unwrap_or(false))
+        .count();
+    assert!(
+        exp_running_now <= 1,
+        "Explicit agent must NEVER run more than 1 concurrent runtime, got {exp_running_now}"
+    );
+
+    // Wait for both to drain sequentially to completion
+    for _ in 0..40 {
+        let done1 = rt.get_task(&e1.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        let done2 = rt.get_task(&e2.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        if done1 && done2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(rt.get_task(&e1.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+    assert_eq!(rt.get_task(&e2.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+
+    // Meanwhile Implicit agent STILL supports concurrent runtimes
+    let i1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit #1".into(),
+                directive: "Sub 1".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let i2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit #2".into(),
+                directive: "Sub 2".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let done1 = rt.get_task(&i1.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        let done2 = rt.get_task(&i2.snapshot.task_id).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded;
+        if done1 && done2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(rt.get_task(&i1.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+    assert_eq!(rt.get_task(&i2.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
+
+    // 3. Hard Single-Runtime Coalescing at create_task(..., true):
+    //    If an Explicit agent already has a live (Created/Waiting) runtime, any new auto-dispatched
+    //    task for that Explicit agent MUST coalesce into that same single task ID (never > 1 live Explicit runtime).
+    let live_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Live #1".into(),
+                directive: "Primary explicit runtime".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let second_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Incoming #2".into(),
+                directive: "Second ticket arriving while Explicit is live".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        second_exp.snapshot.task_id, live_exp.snapshot.task_id,
+        "Explicit agent must NEVER open > 1 live runtime; incoming task must coalesce into existing runtime"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatch() {
+    let dir = std::env::temp_dir().join(format!("ha-no-dup-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+    let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+    // 1. Non-explicit agents (Implicit & Memory) MUST reject direct user chat/command entry
+    let imp_chat = rt.receive_chat("直接执行命令", Some(&implicit_key), None, vec![]).await;
+    assert!(imp_chat.is_err(), "Implicit agent must reject direct user chat");
+    assert!(imp_chat.unwrap_err().to_string().contains("角色入口红线"));
+
+    let mem_chat = rt.receive_chat("直接扫描记忆", Some(&memory_key), None, vec![]).await;
+    assert!(mem_chat.is_err(), "Memory agent must reject direct user chat");
+    assert!(mem_chat.unwrap_err().to_string().contains("角色入口红线"));
+
+    // 2. Duplicate live task dispatch with the same title in the same project MUST be rejected
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent".into(),
+                directive: "Orchestrate".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _existing_live = rt
+        .create_task(
+            TaskCreateInput {
+                title: "B1 三协议算子化落地".into(),
+                directive: "First copy".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut dup_args = std::collections::BTreeMap::new();
+    dup_args.insert("title".into(), serde_json::Value::String("B1 三协议算子化落地".into()));
+    dup_args.insert("directive".into(), serde_json::Value::String("Second duplicate copy".into()));
+    let dup_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-dup-task".into(),
+                name: "task.create".into(),
+                arguments: dup_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!dup_res.ok, "Duplicate live task dispatch must be blocked");
+    assert!(dup_res.output.contains("防重复派发拦截"));
+
+    // 3. Duplicate open ticket with the same title in the same project MUST be rejected
+    let _t1 = rt
+        .create_structured_ticket(&proj_id, "task", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
+        .unwrap();
+    let t2 = rt.create_structured_ticket(&proj_id, "task", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None);
+    assert!(t2.is_err(), "Duplicate open ticket in same project must be blocked");
+    assert!(t2.unwrap_err().to_string().contains("防重复派发拦截"));
+
+    // 4. Base prompt must carry Single-Dispatch Forward-Completion Law
+    let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+    assert!(base_prompt.contains("Single-Dispatch Forward-Completion Law"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
+    let dir = std::env::temp_dir().join(format!("ha-comm-coalesce-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+
+    // Seed 1 live (Created) runtime on Explicit
+    let live_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit main runtime".into(),
+                directive: "Handling ticket".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // Another agent sends comm.send with wakeTarget=true to that Explicit agent:
+    // MUST coalesce into `live_exp.snapshot.task_id` instead of spawning a second Explicit runtime!
+    let mut comm_args = std::collections::BTreeMap::new();
+    comm_args.insert("toAgentKey".into(), serde_json::Value::String(explicit_key.clone()));
+    comm_args.insert("subject".into(), serde_json::Value::String("补充通知".into()));
+    comm_args.insert("body".into(), serde_json::Value::String("子任务新回执".into()));
+    comm_args.insert("wake".into(), serde_json::Value::Bool(true));
+    let comm_res = rt
+        .handle_kernel_tool(
+            &live_exp.snapshot.task_id,
+            &live_exp.snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-comm-coalesce".into(),
+                name: "comm.send".into(),
+                arguments: comm_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(comm_res.ok, "comm.send must succeed: {}", comm_res.output);
+    let parsed: serde_json::Value = serde_json::from_str(&comm_res.output).unwrap();
+    assert_eq!(
+        parsed["wokenTaskId"].as_str(),
+        Some(live_exp.snapshot.task_id.as_str()),
+        "comm.send to busy Explicit must coalesce into existing single runtime, not spawn a new task: {parsed}"
+    );
+    let explicit_task_count = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| t.snapshot.agent_key.as_deref() == Some(explicit_key.as_str()))
+        .count();
+    assert_eq!(
+        explicit_task_count, 1,
+        "Explicit agent must still have exactly 1 runtime task after comm.send coalescing"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
+    let dir = std::env::temp_dir().join(format!("ha-gate-waiting-opts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // 1) Create an upstream task and stop it so downstream `depends_on` hits `failed_dep_blocks`.
+    let up = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Upstream stopped task".into(),
+                directive: "upstream work".into(),
+                agent_key: Some("gp-mvp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.stop_task(&up.snapshot.task_id, "stopped_for_test").await.unwrap();
+    assert_eq!(
+        rt.get_task(&up.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Stopped
+    );
+
+    // 2) Create two downstream tasks depending on `up`; enqueueing them triggers `failed_dep_blocks` -> Waiting.
+    let down_close = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Downstream task to close".into(),
+                directive: "original review directive A".into(),
+                agent_key: Some("gp-mvp:implicit".into()),
+                depends_on: vec![up.snapshot.task_id.clone()],
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let down_continue = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Downstream task to continue".into(),
+                directive: "original review directive B".into(),
+                agent_key: Some("gp-mvp:implicit".into()),
+                depends_on: vec![up.snapshot.task_id.clone()],
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        rt.get_task(&down_close.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting,
+        "downstream task with stopped dep must enter Waiting"
+    );
+    assert_eq!(
+        rt.get_task(&down_continue.snapshot.task_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Waiting,
+        "second downstream task with stopped dep must enter Waiting"
+    );
+
+    // 3) Clicking "暂停或关闭该任务" MUST close the task cleanly instead of looping back to Waiting.
+    let close_res = rt
+        .receive_chat(
+            "暂停或关闭该任务",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            Some(&down_close.snapshot.task_id),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(close_res["decision"]["kind"].as_str(), Some("closed"));
+    let closed_snap = rt.get_task(&down_close.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(
+        closed_snap.stage,
+        Some(TaskStage::Closed),
+        "selecting 暂停或关闭该任务 must close the task"
+    );
+    assert_eq!(
+        closed_snap.status,
+        ha_types::TaskStatus::Failed,
+        "closed task must not loop back to Waiting"
+    );
+
+    // 4) Clicking "确认并继续" MUST waive the failed upstream dep, preserve original directive, and NOT re-enter Waiting.
+    let cont_res = rt
+        .receive_chat(
+            "确认并继续",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            Some(&down_continue.snapshot.task_id),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cont_res["decision"]["kind"].as_str(), Some("resumed"));
+    let cont_snap = rt.get_task(&down_continue.snapshot.task_id).unwrap().snapshot;
+    assert!(
+        cont_snap.depends_on.is_empty(),
+        "failed upstream dep must be waived after 确认并继续, got: {:?}",
+        cont_snap.depends_on
+    );
+    assert_eq!(
+        cont_snap.directive, "original review directive B",
+        "answering a Waiting task must preserve its original directive"
+    );
+    assert_ne!(
+        cont_snap.status,
+        ha_types::TaskStatus::Waiting,
+        "task must not immediately loop back into Waiting after 确认并继续"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_display() {
+    let dir = std::env::temp_dir().join(format!("ha-gate-ticket-chain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1) Explicit agent receives user task and dispatches to Implicit via task.create -> auto-mints root `tkt-0001`
+    let exp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit root task".into(),
+                directive: "Audit and report".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let mut tc_args = std::collections::BTreeMap::new();
+    tc_args.insert("title".into(), serde_json::json!("Implicit orchestration ticket"));
+    tc_args.insert("directive".into(), serde_json::json!("Run workers and return summary"));
+    let imp_res = rt
+        .handle_kernel_tool(
+            &exp_task.snapshot.task_id,
+            &exp_task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-root-tkt".into(),
+                name: "task.create".into(),
+                arguments: tc_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(imp_res.ok, "Explicit task.create must succeed: {}", imp_res.output);
+    let imp_proj: serde_json::Value = serde_json::from_str(&imp_res.output).unwrap();
+    let imp_tid = imp_proj["taskId"].as_str().unwrap().to_string();
+    let root_tkt_id = imp_proj["ticketId"].as_str().unwrap().to_string();
+    let expected_root_tkt = format!("tkt-{proj_id}-0001");
+    assert_eq!(root_tkt_id, expected_root_tkt, "first root dispatch ticket must include project origin");
+
+    // 2) Implicit dispatches 2 sub-agents -> auto-mints hierarchical `tkt-0001.1` and `tkt-0001.2`
+    let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+    let mut sub1_args = std::collections::BTreeMap::new();
+    sub1_args.insert("title".into(), serde_json::json!("Sub-worker A"));
+    sub1_args.insert("directive".into(), serde_json::json!("Work A"));
+    sub1_args.insert("subagentRole".into(), serde_json::json!("worker"));
+    let sub1_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-sub1".into(),
+                name: "task.create".into(),
+                arguments: sub1_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sub1_res.ok);
+    let sub1_v: serde_json::Value = serde_json::from_str(&sub1_res.output).unwrap();
+    assert_eq!(
+        sub1_v["ticketId"].as_str(),
+        Some(format!("{expected_root_tkt}.1").as_str()),
+        "first subagent dispatch must mint <root>.1"
+    );
+
+    let mut sub2_args = std::collections::BTreeMap::new();
+    sub2_args.insert("title".into(), serde_json::json!("Sub-worker B"));
+    sub2_args.insert("directive".into(), serde_json::json!("Work B"));
+    sub2_args.insert("subagentRole".into(), serde_json::json!("reviewer"));
+    let sub2_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-sub2".into(),
+                name: "task.create".into(),
+                arguments: sub2_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sub2_res.ok);
+    let sub2_v: serde_json::Value = serde_json::from_str(&sub2_res.output).unwrap();
+    assert_eq!(
+        sub2_v["ticketId"].as_str(),
+        Some(format!("{expected_root_tkt}.2").as_str()),
+        "second subagent dispatch must mint <root>.2"
+    );
+
+    // 3) Hierarchical monotonic request IDs on immutable bottom-layer ledger
+    let sub1_tkt = format!("{expected_root_tkt}.1");
+    let req1 = rt.next_hierarchical_request_id(&implicit_key, Some(&sub1_tkt));
+    assert_eq!(req1, format!("{proj_id}.implicit.{sub1_tkt}.req-0001"));
+
+    // 4) Empty summary on turn.end MUST be rejected
+    let mut empty_end = std::collections::BTreeMap::new();
+    empty_end.insert("outcome".into(), serde_json::json!("succeeded"));
+    empty_end.insert("summary".into(), serde_json::json!("   "));
+    let empty_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-empty-end".into(),
+                name: "turn.end".into(),
+                arguments: empty_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !empty_res.ok,
+        "turn.end with empty summary must be rejected"
+    );
+
+    // 5) Non-explicit turn.end(summary) records summary on root ticket and NEVER posts "assistant" into Explicit user chat
+    let before_exp_chat = rt.read_chat_history(Some(&explicit_key)).len();
+    let mut good_end = std::collections::BTreeMap::new();
+    good_end.insert("outcome".into(), serde_json::json!("succeeded"));
+    good_end.insert(
+        "summary".into(),
+        serde_json::json!("Implicit internal summary for issuer only"),
+    );
+    let good_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-good-end".into(),
+                name: "turn.end".into(),
+                arguments: good_end,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(good_res.ok, "turn.end with non-empty summary must succeed");
+    let after_exp_chat = rt.read_chat_history(Some(&explicit_key));
+    let leaked_assistant = after_exp_chat[before_exp_chat..]
+        .iter()
+        .any(|m| m.data.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+    assert!(
+        !leaked_assistant,
+        "non-explicit turn.end MUST NOT directly post assistant summary into Explicit/CEO user chat"
+    );
+    let tkt_after = rt
+        .list_structured_tickets(Some(&proj_id))
+        .into_iter()
+        .find(|t| t.ticket_id == expected_root_tkt)
+        .unwrap();
+    assert_eq!(
+        tkt_after.summary.as_deref(),
+        Some("Implicit internal summary for issuer only"),
+        "returned summary must be persisted on TicketRecord"
+    );
+
+    // 6) CEO-originated cross-project ticket (`tkt-ceo-0001`) routes ALL approval/user interaction back to CEO
+    let ceo_tkt = rt
+        .create_structured_ticket(
+            &proj_id,
+            "task",
+            "CEO cross-project audit",
+            "Inspect and report",
+            None,
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ceo_tkt.ticket_id, "tkt-ceo-0001");
+    let ceo_linked_tid = ceo_tkt.linked_task_id.clone().unwrap();
+    let ceo_linked_snap = rt.get_task(&ceo_linked_tid).unwrap().snapshot;
+    assert_eq!(
+        rt.resolve_origin_initiator(&ceo_linked_snap),
+        ha_types::DEFAULT_CEO_AGENT_KEY,
+        "CEO-originated ticket must route user interaction & approval strictly back to CEO"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
+    let dir = std::env::temp_dir().join(format!("ha-gate-session-reuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let ws_dir = dir.join("ws");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("RC", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1) Explicit agent creates its ONE Main Session, closes it, then receives a new request ->
+    //    MUST reopen and reuse that EXACT same Main Session task_id (never spawn a 2nd session).
+    let main1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit main session".into(),
+                directive: "First user turn".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.stop_task(&main1.snapshot.task_id, "turn_complete").await.unwrap();
+    let main2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Second user request".into(),
+                directive: "Follow-up turn on main session".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        main2.snapshot.task_id, main1.snapshot.task_id,
+        "Explicit agent must reuse/reopen its single persistent Main Session instead of creating a new session"
+    );
+
+    // 2) Implicit session bound to an unresolved Ticket is closed/stopped -> routing to that
+    //    same Ticket MUST wake/reopen that EXACT Implicit session instead of opening a new one.
+    let tkt_id = format!("tkt-{proj_id}-0001");
+    let imp1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit ticket session".into(),
+                directive: "Handle ticket work".into(),
+                project_id: Some(proj_id.clone()),
+                ticket_id: Some(tkt_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.stop_task(&imp1.snapshot.task_id, "paused").await.unwrap();
+    let imp2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Update on same ticket".into(),
+                directive: "Continue resolving ticket".into(),
+                project_id: Some(proj_id.clone()),
+                ticket_id: Some(tkt_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        imp2.snapshot.task_id, imp1.snapshot.task_id,
+        "routing to an unresolved ticket must wake/reopen its existing Implicit session"
+    );
+
+    // 3) Verify max live Implicit sessions per project constant == 8
+    assert_eq!(
+        ha_runtime::KernelRuntime::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT,
+        8
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_only() {
+    // 1) Memory Agent's sole user interaction channel is `memory.propose_approval`;
+    //    it has NO `ask.user` and NO `task.create` tools.
+    let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
+    assert!(
+        mem_tools.contains(&"memory.propose_approval"),
+        "Memory Agent must have memory.propose_approval"
+    );
+    assert!(
+        !mem_tools.contains(&"ask.user"),
+        "Memory Agent must NOT have ask.user (no user chat/waiting)"
+    );
+    assert!(
+        !mem_tools.contains(&"task.create"),
+        "Memory Agent must NOT spawn tasks"
+    );
+    let mem_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Memory);
+    assert!(
+        mem_prompt.contains("Sole User Interaction Channel"),
+        "memory.md must declare Memory Approval as sole user channel"
+    );
+    let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    assert!(
+        imp_prompt.contains("NEVER wait in place or stop with plain text"),
+        "implicit.md must enforce No-Wait / No-Silent-Stop law"
+    );
+}
+
+#[tokio::test]
+async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
+    let dir_a = std::env::temp_dir().join(format!("ha-gate-cluster-a-{}", std::process::id()));
+    let dir_b = std::env::temp_dir().join(format!("ha-gate-cluster-b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::create_dir_all(&dir_a);
+    let _ = std::fs::create_dir_all(&dir_b);
+    let ws_b = dir_b.join("ws-b");
+    let _ = std::fs::create_dir_all(&ws_b);
+
+    // Seed node.json identities: mac-studio = active_ceo (epoch 1), macbookair = local_president (epoch 1)
+    std::fs::write(
+        dir_a.join("node.json"),
+        serde_json::json!({
+            "nodeId": "mac-studio",
+            "accountId": "jason",
+            "role": "active_ceo",
+            "leaseEpoch": 1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_b.join("node.json"),
+        serde_json::json!({
+            "nodeId": "macbookair",
+            "accountId": "jason",
+            "role": "local_president",
+            "leaseEpoch": 1
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let rt_studio = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_a.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let rt_air = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_b.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+
+    // 1) Local President (macbookair) registers a project and pushes InfraSyncSnapshot to Active CEO (mac-studio)
+    let _ = rt_air.create_workspace("AirWS", ws_b.to_str().unwrap());
+    let snap_env = rt_air.build_local_infra_envelope(
+        ha_operators::cluster_op::ClusterEnvelopeKind::InfraSyncSnapshot,
+        Some("mac-studio".into()),
+    );
+    let sync_res = rt_studio.receive_cluster_envelope(snap_env).unwrap();
+    assert_eq!(sync_res["accepted"].as_bool(), Some(true));
+    let studio_st = rt_studio.cluster_status();
+    let air_peer = studio_st.peers.get("macbookair").expect("macbookair peer must be synced");
+    assert_eq!(air_peer.role, ha_operators::cluster_op::ClusterNodeRole::LocalPresident);
+    assert!(
+        !air_peer.projects.is_empty(),
+        "Active CEO must receive macbookair project registry via Infrastructure sync (zero LLM turns)"
+    );
+
+    // 2) Manual handover: macbookair promotes to Active CEO (epoch 2) -> mac-studio MUST demote to LocalPresident
+    let handover_env = rt_air.promote_local_to_active_ceo();
+    assert_eq!(handover_env.lease_epoch, 2);
+    let demote_res = rt_studio.receive_cluster_envelope(handover_env).unwrap();
+    assert_eq!(demote_res["demotedToPresident"].as_bool(), Some(true));
+    let studio_after = rt_studio.cluster_status();
+    assert_eq!(
+        studio_after.role,
+        ha_operators::cluster_op::ClusterNodeRole::LocalPresident
+    );
+    assert_eq!(studio_after.lease_epoch, 2);
+    assert_eq!(studio_after.active_ceo_node_id.as_deref(), Some("macbookair"));
+
+    // 3) Stale epoch 1 heartbeat from partitioned old CEO MUST be rejected (`stale_epoch`)
+    let stale_hb = ha_operators::cluster_op::ClusterEnvelope {
+        protocol: ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION.into(),
+        message_id: "stale-1".into(),
+        idempotency_key: "stale:1".into(),
+        kind: ha_operators::cluster_op::ClusterEnvelopeKind::CeoHeartbeat,
+        from_node_id: "old-ceo".into(),
+        to_node_id: None,
+        account_id: Some("jason".into()),
+        lease_epoch: 1,
+        sync_version: 1,
+        sent_at_ms: 999,
+        role: Some(ha_operators::cluster_op::ClusterNodeRole::ActiveCeo),
+        os: Some("macos".into()),
+        arch: Some("aarch64".into()),
+        live_tasks: 0,
+        waiting_tasks: 0,
+        open_tickets: 0,
+        projects: vec![],
+    };
+    let stale_err = rt_studio.receive_cluster_envelope(stale_hb).unwrap_err();
+    assert!(
+        stale_err.to_string().contains("stale_epoch"),
+        "stale epoch heartbeat must be rejected, got: {stale_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[tokio::test]
+async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-explicit-idle-ask-agent-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ticket [tkt-demo-1] parent".into(),
+                directive: "Dispatch to implicit".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit worker execution".into(),
+                directive: "Execute ticket".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Explicit parent delegated to an open Implicit child (Running or Waiting) without active_lease
+    //    must show Idle (0 live), while Implicit MUST show Busy (1 live) even when Waiting/Blocked.
+    let mut p_snap = parent.snapshot.clone();
+    p_snap.status = ha_types::TaskStatus::Running;
+    p_snap.active_lease = None;
+    let mut c_snap = child.snapshot.clone();
+    c_snap.status = ha_types::TaskStatus::Waiting;
+    let known_projects: std::collections::HashSet<String> = [proj_id.clone()].into_iter().collect();
+    let known_agents: std::collections::HashSet<String> =
+        [explicit_key.clone(), implicit_key.clone()].into_iter().collect();
+    let summary = ha_operators::status_projection_op::project_registry_status(
+        &[p_snap.clone(), c_snap.clone()],
+        &known_projects,
+        &known_agents,
+    );
+    assert_eq!(summary.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 0, "delegated explicit parent not reasoning must be Idle");
+    assert_eq!(summary.agent_live_counts.get(&implicit_key).copied().unwrap_or(0), 1, "implicit holding open Waiting ticket must stay Busy (never Idle)");
+    assert_eq!(summary.global_live_count, 1);
+
+    // 1b. When Explicit parent IS actively reasoning (active_lease is Some), it shows Busy (1 live)
+    let mut p_reasoning = p_snap.clone();
+    p_reasoning.active_lease = Some(ha_types::TaskLease {
+        run_id: "run-1".into(),
+        holder: explicit_key.clone(),
+        pid: 1234,
+        acquired_at: "2026-12-04T00:00:00Z".into(),
+        turn_count_at_start: 1,
+    });
+    let summary_reasoning = ha_operators::status_projection_op::project_registry_status(
+        &[p_reasoning, c_snap],
+        &known_projects,
+        &known_agents,
+    );
+    assert_eq!(summary_reasoning.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 1, "actively reasoning explicit agent must be Busy");
+    assert_eq!(summary_reasoning.agent_live_counts.get(&implicit_key).copied().unwrap_or(0), 1);
+    assert_eq!(summary_reasoning.global_live_count, 2);
+
+    // 2. Implicit tools include `ask.agent` and exclude `ask.user`
+    let imp_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    assert!(imp_tools.contains(&"ask.agent"));
+    assert!(!imp_tools.contains(&"ask.user"));
+
+    // 3. Implicit calling `ask.user` is hard-rejected
+    let mut ask_user_args = std::collections::BTreeMap::new();
+    ask_user_args.insert("question".into(), serde_json::Value::String("直接问用户".into()));
+    let bad = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-bad-ask".into(),
+                name: "ask.user".into(),
+                arguments: ask_user_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!bad.ok, "Implicit agent must be rejected if calling ask.user");
+
+    // 4. Implicit calling `ask.agent` routes strictly to its ticket issuer (explicit_key) and relays to explicit chat
+    let mut ask_agent_args = std::collections::BTreeMap::new();
+    ask_agent_args.insert(
+        "question".into(),
+        serde_json::Value::String("是否允许清理旧分支并继续？".into()),
+    );
+    ask_agent_args.insert(
+        "options".into(),
+        serde_json::json!(["允许并继续", "仅保留不删除"]),
+    );
+    let good = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-ask-agent".into(),
+                name: "ask.agent".into(),
+                arguments: ask_agent_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(good.ok);
+    let parsed: serde_json::Value = serde_json::from_str(&good.output).unwrap();
+    assert_eq!(parsed["targetAgent"], explicit_key);
+    assert_eq!(parsed["relayExplicitAgent"], explicit_key);
+
+    let updated_child = rt.get_task(&child.snapshot.task_id).unwrap();
+    assert_eq!(updated_child.snapshot.status, ha_types::TaskStatus::Waiting);
+    assert_eq!(
+        updated_child
+            .snapshot
+            .pending_approval
+            .as_ref()
+            .map(|a| a.origin_initiator.as_str()),
+        Some(explicit_key.as_str())
+    );
+    let explicit_chat = rt.read_chat_history(Some(&explicit_key));
+    assert!(
+        explicit_chat.iter().any(|m| {
+            m.data
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.contains("是否允许清理旧分支并继续？"))
+                .unwrap_or(false)
+        }),
+        "ask.agent must relay notification to the explicit issuer chat"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-unified-inbox-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("InboxProj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ticket [tkt-inbox-1] 统一审批测试".into(),
+                directive: "Root ticket".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let c1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "子项 1：删旧配置".into(),
+                directive: "Item 1".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(root.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let c2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "子项 2：改端口配置".into(),
+                directive: "Item 2".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(root.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Same role (Implicit) proposing 2 items on the same ticket chain succeeds
+    rt.escalate_task_blocked_with_options(
+        &c1.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "是否允许删除旧配置？",
+        &["允许删除".into(), "保留旧配置".into()],
+        &implicit_key,
+    )
+    .unwrap();
+    rt.escalate_task_blocked_with_options(
+        &c2.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "是否允许调整端口？",
+        &["允许调整".into(), "保持默认".into()],
+        &implicit_key,
+    )
+    .unwrap();
+
+    // 2. Different role (Explicit) proposing an approval on the SAME chain MUST be rejected
+    let conflict = rt.escalate_task_blocked_with_options(
+        &root.snapshot.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "显式角色试图在同一链条再发一个审批",
+        &[],
+        &explicit_key,
+    );
+    assert!(
+        conflict.is_err() && conflict.unwrap_err().to_string().contains("单链单审批红线"),
+        "two different roles on the same chain must not hold concurrent pending approvals"
+    );
+
+    // 3. Approval inbox groups both items under ONE ticket with project & ticket metadata
+    let inbox = rt.list_approval_inbox();
+    assert_eq!(inbox["totalTickets"], 1);
+    assert_eq!(inbox["totalItems"], 2);
+    assert_eq!(inbox["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["tickets"][0]["projectId"], proj_id);
+    assert_eq!(inbox["tickets"][0]["items"].as_array().unwrap().len(), 2);
+
+    // 4. Unified non-UI state snapshot exposes board lanes, scope, tickets, and approvals from one source
+    let unified = rt.unified_state_snapshot(&explicit_key, Some(&proj_id));
+    assert!(unified.get("board").and_then(|b| b.get("waiting")).is_some());
+    assert!(unified.get("scope").is_some());
+    assert!(unified.get("tickets").is_some());
+
+    // 5. Batch resolve both items in ONE call
+    let batch_res = rt
+        .resolve_approval_inbox_batch(
+            vec![
+                (c1.snapshot.task_id.clone(), "approve".into(), Some("允许删除".into())),
+                (c2.snapshot.task_id.clone(), "reject".into(), Some("保持默认".into())),
+            ],
+            "human",
+        )
+        .await;
+    assert_eq!(batch_res["ok"], true);
+    assert_eq!(batch_res["resolvedCount"], 2);
+    assert_eq!(rt.list_approval_inbox()["totalTickets"], 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
+    let dir_ceo = std::env::temp_dir().join(format!("ha-p3-ceo-{}", uuid::Uuid::new_v4().simple()));
+    let dir_pres = std::env::temp_dir().join(format!("ha-p3-pres-{}", uuid::Uuid::new_v4().simple()));
+    let proj_dir = dir_pres.join("air-proj");
+    let _ = std::fs::create_dir_all(&dir_ceo);
+    let _ = std::fs::create_dir_all(&proj_dir);
+
+    std::fs::write(
+        dir_ceo.join("node.json"),
+        serde_json::json!({
+            "nodeId": "mac-studio",
+            "role": "active_ceo",
+            "leaseEpoch": 2,
+            "port": 10086
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir_pres.join("node.json"),
+        serde_json::json!({
+            "nodeId": "macbookair",
+            "role": "local_president",
+            "leaseEpoch": 2,
+            "port": 10086
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let rt_ceo = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_ceo.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let rt_pres = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_pres.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let ws = rt_pres.create_workspace("air-ws", proj_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+
+    // 1. Local President MUST NOT originate cross-machine Ticket dispatch
+    assert!(
+        rt_pres
+            .dispatch_cross_machine_ticket("mac-studio", &proj_id, "Illegal", "Should fail", None, None)
+            .is_err(),
+        "only active_ceo may originate cross-machine ticket dispatch"
+    );
+
+    // 2. Active CEO dispatches Ticket while peer is offline -> queued in pending_outbox
+    let res = rt_ceo
+        .dispatch_cross_machine_ticket(
+            "macbookair",
+            &proj_id,
+            "Run remote diagnostics",
+            "Verify local build on macbookair",
+            None,
+            Some("tkt-ceo-9001".into()),
+        )
+        .unwrap();
+    assert_eq!(res["queuedForReconnect"], serde_json::json!(true));
+    assert_eq!(rt_ceo.cluster_status().pending_outbox.len(), 1);
+    let dispatch: ha_operators::cluster_op::ClusterTicketDispatch =
+        serde_json::from_value(res["dispatch"].clone()).unwrap();
+
+    // 3. Local President receives dispatch -> idempotently creates local structured ticket
+    let acc1 = rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).unwrap();
+    assert_eq!(acc1["accepted"], serde_json::json!(true));
+    assert!(acc1["localTicketId"].as_str().is_some());
+    let acc2 = rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).unwrap();
+    assert_eq!(acc2["duplicate"], serde_json::json!(true));
+
+    // 4. Local President reports blocked status back -> Active CEO records Blocked & notifies CEO chat
+    let rep_res = rt_pres
+        .send_cross_machine_ticket_report(
+            "tkt-ceo-9001",
+            "blocked",
+            "Missing local SDK on macbookair",
+            Some("Need Xcode CLT installed".into()),
+        )
+        .unwrap();
+    let report: ha_operators::cluster_op::ClusterTicketReport =
+        serde_json::from_value(rep_res["report"].clone()).unwrap();
+    let applied = rt_ceo.receive_cross_machine_ticket_report(report.clone()).unwrap();
+    assert_eq!(applied["status"], serde_json::json!("blocked"));
+    let ceo_state = rt_ceo.cluster_status();
+    let rec = ceo_state.remote_tickets.get("tkt-ceo-9001").unwrap();
+    assert_eq!(rec.status, ha_operators::cluster_op::CrossMachineTicketStatus::Blocked);
+    assert_eq!(rec.block_reason.as_deref(), Some("Need Xcode CLT installed"));
+
+    let ceo_chat = rt_ceo.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        ceo_chat.iter().any(|m| {
+            m.data
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.contains("tkt-ceo-9001") && s.contains("受阻待决策"))
+                .unwrap_or(false)
+        }),
+        "Active CEO chat must receive cross-machine ticket report summary"
+    );
+
+    // 5. Stale epoch report MUST be rejected
+    let stale_rep = ha_operators::cluster_op::ClusterTicketReport {
+        lease_epoch: 1,
+        ..report
+    };
+    assert!(rt_ceo.receive_cross_machine_ticket_report(stale_rep).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir_ceo);
+    let _ = std::fs::remove_dir_all(&dir_pres);
+}
+
+#[tokio::test]
+async fn gate_delegated_standby_turn_end_and_project_rule_dispatch_injection() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-standby-rules-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ws-rules");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("AGENTS.md"),
+        "# Project Rules\n- 标准交付：merge 到 main 并 push origin/main。\n- 真实前端 E2E 黑盒回归验证必须通过。\n- 交付前必须完成独立 Review 与架构审查。\n",
+    )
+    .unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ws-rules", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ticket [tkt-rules-1] Big Ticket".into(),
+                directive: "Implement feature X".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("gp-mvp:ceo".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Explicit dispatches Big Ticket via task.create -> project AGENTS.md Git/E2E/Review rules auto-injected
+    let mut create_args = std::collections::BTreeMap::new();
+    create_args.insert("title".into(), serde_json::Value::String("Implement feature X".into()));
+    create_args.insert("directive".into(), serde_json::Value::String("Implement feature X cleanly".into()));
+    create_args.insert("toAgentKey".into(), serde_json::Value::String(implicit_key.clone()));
+    let create_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-dispatch-1".into(),
+                name: "task.create".into(),
+                arguments: create_args,
+            },
+            &[],
+        )
+        .await
+        .expect("task.create handled");
+    assert!(create_res.ok, "task.create must succeed: {}", create_res.output);
+    let created_json: serde_json::Value = serde_json::from_str(&create_res.output).unwrap();
+    let child_id = created_json["taskId"].as_str().unwrap().to_string();
+    let child_task = rt.get_task(&child_id).unwrap();
+    assert!(
+        child_task.snapshot.directive.contains("Git 交付")
+            && child_task.snapshot.directive.contains("端到端（E2E）验证")
+            && child_task.snapshot.directive.contains("任务与架构 Review"),
+        "Big Ticket dispatch must auto-append project AGENTS.md Git/E2E/Review rules: {}",
+        child_task.snapshot.directive
+    );
+
+    // 2. While child is still live/queued, parent calling turn.end MUST stay in delegated standby
+    //    (NEVER flip to ReadyForReview and NEVER prematurely return ownership to creator!)
+    let mut end_args = std::collections::BTreeMap::new();
+    end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    end_args.insert("summary".into(), serde_json::Value::String("Dispatched to implicit, waiting for child".into()));
+    let end_res = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-end-1".into(),
+                name: "turn.end".into(),
+                arguments: end_args,
+            },
+            &[],
+        )
+        .await
+        .expect("turn.end handled");
+    assert!(end_res.ok, "turn.end must succeed: {}", end_res.output);
+    let end_json: serde_json::Value = serde_json::from_str(&end_res.output).unwrap();
+    assert_eq!(end_json["standbyWaitingChildren"].as_bool(), Some(true));
+    assert!(end_json["returnedToCreator"].is_null());
+
+    let after_parent = rt.get_task(&parent.snapshot.task_id).unwrap();
+    assert_ne!(
+        after_parent.snapshot.status,
+        ha_types::TaskStatus::ReadyForReview,
+        "parent with live delegated children must NEVER flip to ReadyForReview on turn.end"
+    );
+    assert_eq!(
+        after_parent.snapshot.current_owner.as_deref(),
+        Some(explicit_key.as_str()),
+        "parent with live delegated children must keep current_owner until children finish"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approvals() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-global-startup-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+
+    // Seed 2 recent startups within the last 5 minutes so the 3rd startup hits the global storm gate
+    let now = chrono::Utc::now().timestamp();
+    std::fs::write(
+        dir.join("startup-history.json"),
+        serde_json::to_string(&vec![now - 30, now - 10]).unwrap(),
+    )
+    .unwrap();
+
+    // Create a running task on disk before restart
+    {
+        let cfg0 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt0 = ha_runtime::KernelRuntime::new(cfg0, true);
+        let t = rt0
+            .create_task(
+                TaskCreateInput {
+                    title: "Interrupted dev task".into(),
+                    directive: "Continue work".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("gp-mvp:ceo".into()),
+                    agent_key: Some("gp-mvp:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let mut lease = std::collections::BTreeMap::new();
+        lease.insert("status".into(), serde_json::Value::String("running".into()));
+        let _ = rt0
+            .store
+            .append(&rt0.store.journal_path(&t.snapshot.task_id), "task.started", lease);
+    }
+
+    // 3rd startup within 5 minutes with skip_recovery = false
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let gate = rt.get_startup_inference_gate();
+    assert!(gate.paused, "3rd rapid startup must pause inference via single global gate");
+    assert!(gate.recent_restarts >= 3);
+    assert_eq!(gate.pending_task_ids.len(), 1);
+
+    // CRITICAL: Approval Inbox must have ZERO per-task fake restart-storm approvals!
+    assert_eq!(
+        rt.list_approval_inbox()["totalTickets"],
+        0,
+        "restart storm must NOT create per-task/per-agent approval items"
+    );
+
+    // Resolving with allow_inference = false clears the global gate cleanly without starting inference
+    let cleared = rt.resolve_startup_inference_gate(false);
+    assert!(!cleared.paused);
+    assert!(cleared.pending_task_ids.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-stall-patrol-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("proj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1. Parent Implicit task dispatches a subagent and goes idle (NO patrol subscription)
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent Implicit Ticket".into(),
+                directive: "Coordinate subagents".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let sub = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker Subagent".into(),
+                directive: "Long build".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    // Simulate subagent persisted as Running (stalled in active pool for 600s > 300s threshold)
+    let store = ha_store::JsonlStore::new(dir.clone());
+    let mut started_data = std::collections::BTreeMap::new();
+    started_data.insert("note".into(), serde_json::Value::String("subagent started".into()));
+    let _ = store.append(&store.journal_path(&sub.snapshot.task_id), "task.started", started_data);
+    let rt = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let future_now = chrono::Utc::now() + chrono::Duration::seconds(600);
+    let count_escalations = || {
+        rt.list_agent_inbox(&implicit_key)
+            .into_iter()
+            .filter(|m| {
+                m.get("data")
+                    .and_then(|d| d.get("subject"))
+                    .and_then(|v| v.as_str())
+                    == Some("子任务连续卡死升级通知")
+            })
+            .count()
+    };
+    // Attempts 1 & 2: self-wake the stalled child first without escalating to parent
+    assert!(rt.detect_stalled_active_tasks_at(300, future_now).contains(&sub.snapshot.task_id));
+    assert_eq!(count_escalations(), 0, "1st stall must self-wake child first, not escalate to parent");
+    assert!(rt.detect_stalled_active_tasks_at(300, future_now).contains(&sub.snapshot.task_id));
+    assert_eq!(count_escalations(), 0, "2nd stall must still self-wake child first");
+    // Attempt 3: consecutive self-wakes failed -> escalate to parent!
+    assert!(rt.detect_stalled_active_tasks_at(300, future_now).contains(&sub.snapshot.task_id));
+    assert_eq!(count_escalations(), 1, "3rd consecutive stall must escalate to parent");
+    // Deduplicated after escalation
+    assert!(
+        !rt.detect_stalled_active_tasks_at(300, future_now)
+            .contains(&sub.snapshot.task_id)
+    );
+
+    // 2. Patrol busy-deferral: while subscriber agent is busy (subagent Running), patrol MUST defer and NOT send
+    let patrol = rt.subscribe_patrol(&implicit_key, 60, vec![], "定时外部环境检查");
+    assert!(rt.is_agent_busy(&implicit_key));
+    let count_patrol_msgs = || {
+        rt.list_agent_inbox(&implicit_key)
+            .into_iter()
+            .filter(|m| {
+                m.get("data")
+                    .and_then(|d| d.get("from"))
+                    .and_then(|v| v.as_str())
+                    == Some("patrol-subscription")
+            })
+            .count()
+    };
+    assert_eq!(count_patrol_msgs(), 0);
+    assert_eq!(
+        rt.try_dispatch_patrol_tick(&patrol.subscription_id),
+        ha_runtime::PatrolTickOutcome::DeferredBusy,
+        "patrol must defer when subscriber agent is busy"
+    );
+    assert_eq!(
+        count_patrol_msgs(),
+        0,
+        "deferred patrol tick must send zero patrol comm messages"
+    );
+
+    // 3. Once all tasks of subscriber become non-live (idle), patrol tick delivers normally
+    let _ = rt.stop_task(&sub.snapshot.task_id, "done").await;
+    let _ = rt.stop_task(&parent.snapshot.task_id, "done").await;
+    assert!(!rt.is_agent_busy(&implicit_key));
+    assert_eq!(
+        rt.try_dispatch_patrol_tick(&patrol.subscription_id),
+        ha_runtime::PatrolTickOutcome::Sent,
+        "patrol must deliver once subscriber agent becomes idle"
+    );
+    assert_eq!(count_patrol_msgs(), 1);
+    rt.unsubscribe_patrol(&patrol.subscription_id);
+
+    // 4. Built-in one-shot timer (`timer.schedule`): waiting on a timer is NOT busy and NOT stalled!
+    let timer_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Timer-waiting worker".into(),
+                directive: "Wait for external build via timer".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut ts_data = std::collections::BTreeMap::new();
+    ts_data.insert("note".into(), serde_json::Value::String("started".into()));
+    let _ = store.append(&store.journal_path(&timer_task.snapshot.task_id), "task.started", ts_data);
+    let rt_tmr = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let timer_rec = rt_tmr.schedule_timer(
+        &implicit_key,
+        Some(timer_task.snapshot.task_id.clone()),
+        180,
+        "等待外部构建完成",
+    );
+    assert!(timer_rec.timer_id.starts_with("tmr-"));
+    assert_eq!(timer_rec.delay_secs, 180);
+    assert!(rt_tmr.has_pending_timer(&timer_task.snapshot.task_id));
+    assert!(dir.join("pending-timers.json").exists(), "pending timers must persist across restarts");
+    assert!(
+        !rt_tmr.is_agent_busy(&implicit_key),
+        "agent waiting on built-in timer (not executing inference) must NOT be counted as busy"
+    );
+    let projected_tmr = rt_tmr.get_task(&timer_task.snapshot.task_id).unwrap();
+    assert!(projected_tmr.waiting_on_timer);
+    assert_eq!(projected_tmr.runtime_status, ha_types::AgentRuntimeStatus::Idle);
+    assert!(
+        !rt_tmr
+            .detect_stalled_active_tasks_at(300, future_now)
+            .contains(&timer_task.snapshot.task_id),
+        "task parked on built-in timer must NOT be flagged as stalled"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_codex_subscription_subagent_backend_lifecycle() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("ha-codex-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. Mock Codex CLI emitting authentic `codex exec --json` JSONL stream
+    let ok_bin = dir.join("mock-codex-ok.sh");
+    std::fs::write(
+        &ok_bin,
+        r#"#!/bin/sh
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"thr_mock_001"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"cargo check","status":"completed"}}'
+echo '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Codex subagent verified workspace cleanly."}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":40}}'
+exit 0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&ok_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fail_bin = dir.join("mock-codex-fail.sh");
+    std::fs::write(
+        &fail_bin,
+        r#"#!/bin/sh
+cat >/dev/null
+echo '{"type":"error","message":"insufficient_quota: codex subscription limit reached"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fail_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ws", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent Implicit".into(),
+                directive: "Delegate to Codex subagent".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // Success path
+    std::env::set_var("HA_CODEX_BIN", ok_bin.to_str().unwrap());
+    let sub_ok = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Codex Read-Only Audit".into(),
+                directive: "Audit workspace".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                provider_id: Some("codex:gcm".into()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let cur = rt.get_task(&sub_ok.snapshot.task_id).unwrap();
+        if cur.snapshot.status == ha_types::TaskStatus::ReadyForReview {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let done_ok = rt.get_task(&sub_ok.snapshot.task_id).unwrap();
+    assert_eq!(done_ok.snapshot.status, ha_types::TaskStatus::ReadyForReview);
+    assert!(
+        done_ok
+            .snapshot
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.contains("Codex subagent verified workspace cleanly."))
+            .unwrap_or(false),
+        "Codex subagent summary must be committed into Checkpoint"
+    );
+
+    // Failure path -> automatic provider failure escalation to parent
+    std::env::set_var("HA_CODEX_BIN", fail_bin.to_str().unwrap());
+    let sub_fail = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Codex Quota Exhausted".into(),
+                directive: "Run failing codex".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                provider_id: Some("codex".into()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let cur = rt.get_task(&sub_fail.snapshot.task_id).unwrap();
+        if cur.snapshot.status == ha_types::TaskStatus::Failed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    std::env::remove_var("HA_CODEX_BIN");
+    let done_fail = rt.get_task(&sub_fail.snapshot.task_id).unwrap();
+    assert_eq!(done_fail.snapshot.status, ha_types::TaskStatus::Failed);
+    let inbox = rt.list_agent_inbox(&implicit_key);
+    assert!(
+        inbox.iter().any(|m| {
+            m.get("data")
+                .and_then(|d| d.get("body"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.contains("insufficient_quota"))
+                .unwrap_or(false)
+        }),
+        "Codex failure must escalate provider error to parent Implicit Agent"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-ceo-summary-return-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    // Simulate an implicit task whose creator_id == holder (unregistered orphan implicit agent)
+    let orphan_implicit = "proj-orphan:implicit";
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "D2: Gemini SSE 帧投影最终复核".into(),
+                directive: "Run final check".into(),
+                project_id: Some("proj-orphan".into()),
+                creator_id: Some(orphan_implicit.into()),
+                initial_owner: Some(orphan_implicit.into()),
+                agent_key: Some(orphan_implicit.into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    let returned_to = rt
+        .return_ownership_to_creator(
+            &task.snapshot.task_id,
+            &task.snapshot,
+            orphan_implicit,
+            "succeeded",
+            "PR #721 test job 已通过并具备合并条件。",
+        )
+        .expect("must fall back to registered CEO rather than dropping into black hole");
+    assert_eq!(returned_to, ha_types::DEFAULT_CEO_AGENT_KEY);
+
+    let ceo_chat = rt.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        ceo_chat.iter().any(|m| {
+            m.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && m.data
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.contains("PR #721 test job 已通过并具备合并条件"))
+                    .unwrap_or(false)
+        }),
+        "final summary must be presented in CEO chat when last runtime finishes"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

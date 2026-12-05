@@ -1,5 +1,5 @@
 use futures_util::StreamExt;
-use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ToolCall};
+use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ProviderProtocol, ToolCall};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -16,15 +16,27 @@ fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
     }
 }
 
-/// Independent OpenAI Responses API (`/v1/responses`) codec with sticky cache headers and vision image input.
+/// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub async fn responses_codec_op(
     client: &Client,
     req: &ModelRequest,
     mut on_event: impl FnMut(ModelEvent),
 ) {
-    let url = format!("{}/v1/responses", req.endpoint.base_url.trim_end_matches('/'));
+    let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
+    let url = if is_codex {
+        crate::codex_oauth_op::resolve_codex_responses_url(&req.endpoint.base_url)
+    } else {
+        format!("{}/v1/responses", req.endpoint.base_url.trim_end_matches('/'))
+    };
     let mut input: Vec<Value> = Vec::new();
+    let mut system_parts: Vec<String> = Vec::new();
     for m in &req.messages {
+        if is_codex && m.role == MessageRole::System {
+            if !m.content.trim().is_empty() {
+                system_parts.push(m.content.clone());
+            }
+            continue;
+        }
         match m.role {
             MessageRole::Tool => {
                 input.push(json!({
@@ -71,11 +83,28 @@ pub async fn responses_codec_op(
         }
     }
 
-    let mut body = json!({
-        "model": req.endpoint.model,
-        "stream": req.stream,
-        "input": input,
-    });
+    let mut body = if is_codex {
+        let instructions = if system_parts.is_empty() {
+            "You are a helpful assistant.".to_string()
+        } else {
+            system_parts.join("\n\n")
+        };
+        json!({
+            "model": req.endpoint.model,
+            "store": false,
+            "stream": true,
+            "instructions": instructions,
+            "input": input,
+            "tool_choice": "auto",
+            "parallel_tool_calls": true,
+        })
+    } else {
+        json!({
+            "model": req.endpoint.model,
+            "stream": req.stream,
+            "input": input,
+        })
+    };
     if let Some(ck) = &req.cache_key {
         body["prompt_cache_key"] = Value::String(ck.clone());
     }
@@ -99,13 +128,28 @@ pub async fn responses_codec_op(
         .post(&url)
         .header("content-type", "application/json")
         .timeout(Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000)));
+    if is_codex {
+        builder = builder
+            .header("OpenAI-Beta", "responses=experimental")
+            .header("originator", "pi")
+            .header("accept", "text/event-stream");
+    }
     if let Some(key) = &req.endpoint.api_key {
         builder = builder.header("authorization", format!("Bearer {key}"));
     }
+    for (hk, hv) in &req.endpoint.extra_headers {
+        builder = builder.header(hk, hv);
+    }
     if let Some(ck) = &req.cache_key {
-        builder = builder
-            .header("x-session-id", ck)
-            .header("x-routecodex-session-id", ck);
+        if is_codex {
+            builder = builder
+                .header("session-id", ck)
+                .header("x-client-request-id", ck);
+        } else {
+            builder = builder
+                .header("x-session-id", ck)
+                .header("x-routecodex-session-id", ck);
+        }
     }
 
     let resp = match builder.json(&body).send().await {
@@ -268,10 +312,26 @@ pub async fn responses_codec_op(
                         on_event(ModelEvent::ToolCall { call });
                     }
                 }
-                Some("response.completed") => {
+                Some("response.completed") | Some("response.done") => {
                     if let Some(resp_obj) = evt.get("response") {
                         usage = parse_responses_usage(resp_obj.get("usage"));
                     }
+                }
+                Some("response.failed") | Some("error") => {
+                    let msg = evt
+                        .get("response")
+                        .and_then(|r| r.get("error"))
+                        .and_then(|e| e.get("message"))
+                        .and_then(|v| v.as_str())
+                        .or_else(|| evt.get("error").and_then(|e| e.get("message")).and_then(|v| v.as_str()))
+                        .or_else(|| evt.get("message").and_then(|v| v.as_str()))
+                        .unwrap_or("Responses stream failed");
+                    on_event(ModelEvent::Error {
+                        code: "provider.stream_error".into(),
+                        message: msg.to_string(),
+                        retryable: false,
+                    });
+                    return;
                 }
                 _ => {}
             }

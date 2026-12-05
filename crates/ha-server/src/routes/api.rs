@@ -6,7 +6,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::stream::Stream;
 use ha_operators::projection_op::{
-    compact_snapshot_for_list, enrich_task_projection_json, truncate_json_strings,
+    compact_checkpoint, compact_debug_request, compact_snapshot_for_list,
+    enrich_task_projection_json, truncate_json_strings,
 };
 use ha_types::ImageAttachment;
 use serde::Deserialize;
@@ -21,15 +22,212 @@ pub fn compact_projected_task(mut t: ha_runtime::ProjectedTask) -> Value {
 }
 
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
+    let cluster = st.runtime.cluster_status();
+    let node = crate::daemon::read_node_identity(&st.runtime.config.data_root);
     Json(json!({
         "ok": true,
         "engine": "rust",
-        "tasks": st.runtime.task_count(),
+        "tasks": st.runtime.list_tasks(None).len(),
+        "nodeId": node.as_ref().map(|n| n.node_id.clone()).unwrap_or(cluster.local_node_id),
+        "role": cluster.role,
+        "leaseEpoch": cluster.lease_epoch,
+        "activeCeoNodeId": cluster.active_ceo_node_id,
     }))
 }
 
+pub async fn get_cluster_status(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.runtime.cluster_status()))
+}
+
+pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
+    Json(crate::daemon::probe_daemon_permissions(&st.runtime.config.data_root))
+}
+
+#[derive(Deserialize)]
+pub struct ActivatePermissionReq {
+    pub id: String,
+}
+
+pub async fn post_daemon_permission_activate(
+    State(st): State<AppState>,
+    Json(req): Json<ActivatePermissionReq>,
+) -> Response {
+    match crate::daemon::activate_daemon_permission(&st.runtime.config.data_root, &req.id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Response {
+    match crate::daemon::complete_daemon_permissions_setup(&st.runtime.config.data_root) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_daemon_restart() -> Json<Value> {
+    Json(crate::daemon::trigger_daemon_self_restart())
+}
+
+pub async fn get_providers(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.get_provider_pool_config())
+}
+
+pub async fn post_provider(
+    State(st): State<AppState>,
+    Json(entry): Json<ha_config::ProviderPoolEntry>,
+) -> Response {
+    match st.runtime.upsert_provider_pool_entry(entry) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_provider(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.delete_provider_pool_entry(&id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderDefaultsReq {
+    pub default_provider: Option<String>,
+    #[serde(default)]
+    pub subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
+}
+
+pub async fn post_provider_defaults(
+    State(st): State<AppState>,
+    Json(req): Json<ProviderDefaultsReq>,
+) -> Response {
+    match st.runtime.update_provider_defaults(req.default_provider, req.subagent_defaults) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_provider_oauth_start(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.start_codex_oauth_browser_login(&id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_provider_oauth_import_local(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.import_local_codex_oauth(&id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_provider_oauth(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.disconnect_codex_oauth(&id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
+    let env = st.runtime.promote_local_to_active_ceo();
+    Json(json!({
+        "ok": true,
+        "cluster": st.runtime.cluster_status(),
+        "handover": env,
+    }))
+}
+
+pub async fn post_cluster_envelope(
+    State(st): State<AppState>,
+    Json(env): Json<ha_operators::cluster_op::ClusterEnvelope>,
+) -> Response {
+    match st.runtime.receive_cluster_envelope(env) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterTicketDispatchReq {
+    pub target_node_id: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub directive: String,
+    pub parent_ticket_id: Option<String>,
+    pub ticket_id: Option<String>,
+}
+
+pub async fn post_cluster_ticket_dispatch(
+    State(st): State<AppState>,
+    Json(req): Json<ClusterTicketDispatchReq>,
+) -> Response {
+    match st.runtime.dispatch_cross_machine_ticket(
+        &req.target_node_id,
+        &req.project_id,
+        &req.title,
+        &req.directive,
+        req.parent_ticket_id,
+        req.ticket_id,
+    ) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_ticket_receive(
+    State(st): State<AppState>,
+    Json(dispatch): Json<ha_operators::cluster_op::ClusterTicketDispatch>,
+) -> Response {
+    match st.runtime.receive_cross_machine_ticket_dispatch(dispatch) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_ticket_report(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    if body.get("outbound").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let ticket_id = body.get("ticketId").and_then(|v| v.as_str()).unwrap_or("");
+        let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
+        let summary = body.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+        let block_reason = body.get("blockReason").and_then(|v| v.as_str()).map(ToString::to_string);
+        return match st.runtime.send_cross_machine_ticket_report(ticket_id, status, summary, block_reason) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        };
+    }
+    match serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body) {
+        Ok(report) => match st.runtime.receive_cross_machine_ticket_report(report) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
-    Json(st.runtime.liveness_status())
+    let mut v = st.runtime.runtime_status();
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("tasks");
+    }
+    Json(v)
 }
 
 pub async fn auth_session() -> Json<Value> {
@@ -37,7 +235,7 @@ pub async fn auth_session() -> Json<Value> {
 }
 
 pub async fn runtime_status(State(st): State<AppState>) -> Json<Value> {
-    let mut v = st.runtime.liveness_status();
+    let mut v = st.runtime.runtime_status();
     if let Some(obj) = v.as_object_mut() {
         let compact: Vec<Value> = st
             .runtime
@@ -72,11 +270,7 @@ pub async fn sse_events(
     let rx = st.runtime.subscribe_events();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
         Ok(val) => Some(Ok(Event::default().event("update").data(val.to_string()))),
-        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
-            Some(Ok(Event::default()
-                .event("update")
-                .data(json!({ "kind": "resync", "data": { "skipped": skipped } }).to_string())))
-        }
+        Err(_) => None,
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -169,23 +363,90 @@ pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceBody {
+    #[serde(default)]
     name: String,
     cwd: String,
+    #[serde(default)]
+    machine_id: Option<String>,
+    #[serde(default)]
+    machine_name: Option<String>,
 }
 
 pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateWorkspaceBody>) -> Response {
-    let name = body.name.trim();
     let cwd = body.cwd.trim();
-    if name.is_empty() || cwd.is_empty() {
+    if cwd.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "workspace name and cwd are required" })),
+            Json(json!({ "error": "workspace cwd is required" })),
         )
             .into_response();
     }
-    let ws = st.runtime.create_workspace(name, cwd);
+    let ws = st
+        .runtime
+        .create_workspace_with_machine(&body.name, cwd, body.machine_id, body.machine_name);
     Json(json!({ "workspace": ws })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ListDirsQuery {
+    path: Option<String>,
+}
+
+pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
+    let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let requested = q
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback);
+    let expanded = if let Some(rest) = requested.strip_prefix("~/") {
+        format!("{fallback}/{rest}")
+    } else if requested == "~" {
+        fallback.clone()
+    } else {
+        requested.to_string()
+    };
+    let cur = std::path::PathBuf::from(&expanded);
+    let exists = cur.is_dir();
+    let parent = cur.parent().map(|p| p.display().to_string());
+    let basename = ha_operators::intake_op::default_workspace_name_from_cwd(&expanded);
+    let mut dirs = Vec::new();
+    if exists {
+        if let Ok(rd) = std::fs::read_dir(&cur) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                dirs.push(json!({
+                    "name": name,
+                    "path": p.display().to_string(),
+                }));
+            }
+        }
+        dirs.sort_by(|a, b| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+        });
+        dirs.truncate(200);
+    }
+    Json(json!({
+        "current": cur.display().to_string(),
+        "parent": parent,
+        "basename": basename,
+        "exists": exists,
+        "dirs": dirs,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -218,8 +479,9 @@ pub async fn delete_workspace(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct CreateProjectBody {
+    #[serde(default)]
     name: String,
 }
 
@@ -265,10 +527,14 @@ pub async fn delete_project(
 }
 
 pub async fn get_project_overview(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    Json(st.runtime.scope_status(&format!("{id}:explicit"), Some(&id)))
+    let explicit_key = ha_types::default_explicit_agent_for_project(&id);
+    Json(st.runtime.scope_status(&explicit_key, Some(&id)))
 }
 
 pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+    let proj_id = ha_types::project_id_from_agent_key(&key);
+    let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
+    let unified = st.runtime.unified_state_snapshot(&key, pid_opt);
     let tasks: Vec<Value> = st
         .runtime
         .list_tasks_for_agent(Some(&key))
@@ -283,10 +549,11 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
         .collect();
     Json(json!({
         "agentKey": key,
-        "board": [],
-        "tickets": [],
-        "inbox": [],
-        "allowedPaths": st.runtime.list_allowed_paths(),
+        "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
+        "tickets": unified.get("tickets").cloned().unwrap_or_else(|| json!([])),
+        "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
+        "inbox": st.runtime.list_agent_inbox(&key),
+        "allowedPaths": st.runtime.list_agent_allowed_paths(&key),
         "tasks": tasks,
         "approvals": approvals,
     }))
@@ -296,6 +563,8 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
 pub struct DebugContextQuery {
     #[serde(rename = "taskId")]
     task_id: Option<String>,
+    #[serde(rename = "reqIndex")]
+    req_index: Option<usize>,
 }
 
 pub async fn get_agent_debug_context(
@@ -303,10 +572,152 @@ pub async fn get_agent_debug_context(
     AxumPath(key): AxumPath<String>,
     Query(q): Query<DebugContextQuery>,
 ) -> Json<Value> {
-    Json(
-        st.runtime
-            .build_agent_debug_context(&key, q.task_id.as_deref()),
-    )
+    let tasks = st.runtime.list_tasks_for_agent(Some(&key));
+    let latest = q
+        .task_id
+        .as_deref()
+        .and_then(|tid| st.runtime.get_task(tid))
+        .or_else(|| tasks.first().cloned());
+    let role = ha_types::ConsoleAgentRole::from_agent_key(&key);
+    let role_prompt = ha_config::role_system_prompt(role);
+    let allowed = ha_config::default_allowed_tools(role);
+    let tools: Vec<Value> = ha_operators::tool_ops::core_tool_definitions()
+        .into_iter()
+        .filter(|t| allowed.contains(&t.name.as_str()))
+        .map(|t| json!({ "name": t.name, "description": t.description }))
+        .collect();
+    let ckpts = latest
+        .as_ref()
+        .map(|t| t.snapshot.checkpoints.clone())
+        .unwrap_or_default();
+    let ckpt_count = ckpts.len();
+    // Read the complete request history with ZERO artificial cap; return a lightweight
+    // index of every historical request plus full detail only for the single requested
+    // index (and its predecessor for Diff), so users can browse #1..#N freely without limits.
+    let all_reqs_raw = st
+        .runtime
+        .store
+        .replay(&st.runtime.agent_debug_trace_path(&key));
+    let filtered_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        all_reqs_raw
+            .into_iter()
+            .filter(|r| r.data.get("taskId").and_then(|v| v.as_str()) == Some(tid))
+            .collect()
+    } else {
+        all_reqs_raw
+    };
+    let total_requests = filtered_reqs_raw.len();
+    let active_idx_opt = if total_requests == 0 {
+        None
+    } else {
+        Some(
+            q.req_index
+                .map(|idx| idx.min(total_requests - 1))
+                .unwrap_or(total_requests - 1),
+        )
+    };
+    let request_index: Vec<Value> = filtered_reqs_raw
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            json!({
+                "index": i,
+                "seq": entry.seq,
+                "ts": entry.ts,
+                "requestId": entry.data.get("requestId").and_then(|v| v.as_str()),
+                "taskId": entry.data.get("taskId").and_then(|v| v.as_str()),
+                "phase": entry.data.get("phase").and_then(|v| v.as_str()),
+                "model": entry.data.get("model").and_then(|v| v.as_str()),
+            })
+        })
+        .collect();
+    let active_request = active_idx_opt
+        .and_then(|idx| filtered_reqs_raw.get(idx))
+        .map(|entry| compact_debug_request(entry, true));
+    let prev_request = active_idx_opt
+        .and_then(|idx| idx.checked_sub(1))
+        .and_then(|idx| filtered_reqs_raw.get(idx))
+        .map(|entry| compact_debug_request(entry, false));
+    let sys_tokens = 256usize;
+    let role_tokens = (role_prompt.len() / 4).max(32);
+    let tools_tokens = tools.len() * 48;
+    let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
+    let live_turn_tokens = active_idx_opt
+        .and_then(|idx| filtered_reqs_raw.get(idx))
+        .and_then(|r| r.data.get("response"))
+        .and_then(|resp| resp.get("usage"))
+        .and_then(|u| u.get("inputTokens"))
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(0);
+    let recent_reqs: Vec<Value> = [prev_request.clone(), active_request.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let compact_ckpts: Vec<_> = ckpts
+        .iter()
+        .rev()
+        .take(3)
+        .cloned()
+        .map(compact_checkpoint)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let eff_cwd = latest
+        .as_ref()
+        .and_then(|t| t.snapshot.workspace_cwd.clone())
+        .or_else(|| Some(st.runtime.config.agent_cwd.display().to_string()));
+    let ws_bd = ha_operators::context_op::inspect_workspace_instructions(eff_cwd.as_deref());
+    let window_tokens = st.runtime.config.context_window_tokens.max(1);
+    let used_tokens = if live_turn_tokens > 0 {
+        live_turn_tokens
+    } else {
+        sys_tokens + role_tokens + ws_bd.agents_md_tokens + ws_bd.skills_tokens + tools_tokens + ckpt_tokens
+    };
+    let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
+
+    let task_layers = json!([
+        { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
+        { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
+        { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
+        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": ckpt_tokens * 4, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
+        { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.as_ref().map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.as_ref().map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
+    ]);
+    Json(json!({
+        "agentKey": key,
+        "totalRequests": total_requests,
+        "activeIndex": active_idx_opt,
+        "requestIndex": request_index,
+        "activeRequest": active_request,
+        "prevRequest": prev_request,
+        "requests": recent_reqs,
+        "taskLayers": task_layers,
+        "view": {
+            "staticSections": {
+                "systemPrompt": role_prompt,
+                "rolePrompt": role_prompt,
+                "agentsMd": ws_bd.agents_md,
+                "skills": ws_bd.skills,
+                "tools": tools,
+            },
+            "contextBudget": {
+                "windowTokens": window_tokens,
+                "usedTokens": used_tokens,
+                "usedPercent": used_percent,
+                "systemPromptTokens": sys_tokens,
+                "rolePromptTokens": role_tokens,
+                "agentsMdTokens": ws_bd.agents_md_tokens,
+                "skillsTokens": ws_bd.skills_tokens,
+                "toolsTokens": tools_tokens,
+                "checkpointsTotalTokens": ckpt_tokens,
+                "liveTurnTokens": live_turn_tokens,
+            },
+            "checkpoints": compact_ckpts,
+            "failedAttempts": latest.as_ref().map(|t| t.snapshot.failed_attempts.clone()).unwrap_or_default(),
+            "liveTurn": [],
+        }
+    }))
 }
 
 #[derive(Deserialize)]
@@ -334,6 +745,31 @@ pub async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeB
     Json(json!({ "ok": true, "sandboxMode": mode }))
 }
 
+pub async fn get_startup_gate(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "gate": st.runtime.get_startup_inference_gate()
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct StartupGateResolveBody {
+    #[serde(rename = "allowInference")]
+    allow_inference: bool,
+}
+
+pub async fn post_startup_gate_resolve(
+    State(st): State<AppState>,
+    Json(body): Json<StartupGateResolveBody>,
+) -> Json<Value> {
+    let gate = st.runtime.resolve_startup_inference_gate(body.allow_inference);
+    Json(json!({
+        "ok": true,
+        "allowInference": body.allow_inference,
+        "gate": gate
+    }))
+}
+
 #[derive(Deserialize, Default)]
 pub struct MemoryPendingQuery {
     #[serde(rename = "projectId")]
@@ -354,7 +790,41 @@ pub async fn post_memory_approve(State(st): State<AppState>, AxumPath(id): AxumP
 
 pub async fn post_memory_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.resolve_pending_memory(&id, false);
+    if ok {
+        st.runtime.schedule_rejection_habit_reflection(45);
+    }
     Json(json!({ "ok": ok, "id": id, "status": "removed" }))
+}
+
+pub async fn post_memory_rejection_reflection_flush(State(st): State<AppState>) -> Json<Value> {
+    let task_id = st.runtime.trigger_rejection_habit_reflection();
+    Json(json!({
+        "ok": true,
+        "triggered": task_id.is_some(),
+        "taskId": task_id
+    }))
+}
+
+pub async fn get_daily_backups(State(st): State<AppState>) -> Json<Value> {
+    let backups = st.runtime.list_daily_backups();
+    Json(json!({ "ok": true, "backups": backups }))
+}
+
+pub async fn post_daily_backup_run(State(st): State<AppState>) -> Json<Value> {
+    match st.runtime.run_daily_backup() {
+        Ok(manifest) => Json(json!({ "ok": true, "backup": manifest })),
+        Err(err) => Json(json!({ "ok": false, "error": err })),
+    }
+}
+
+pub async fn post_daily_backup_restore(
+    State(st): State<AppState>,
+    AxumPath(date): AxumPath<String>,
+) -> Json<Value> {
+    match st.runtime.restore_memory_from_daily_backup(&date) {
+        Ok(res) => Json(res),
+        Err(err) => Json(json!({ "ok": false, "error": err })),
+    }
 }
 
 #[derive(Deserialize)]
@@ -381,45 +851,93 @@ pub async fn post_agent_ticket(
     AxumPath(key): AxumPath<String>,
     Json(body): Json<TicketBody>,
 ) -> Json<Value> {
-    let ok = st.runtime.add_project_board_item(&key, &body.ticket, true);
-    Json(json!({ "ok": ok }))
+    let proj_id = ha_types::project_id_from_agent_key(&key);
+    let target_proj = if proj_id.is_empty() {
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID
+    } else {
+        proj_id
+    };
+    match st.runtime.create_structured_ticket(
+        target_proj,
+        "feature",
+        body.ticket.trim(),
+        body.ticket.trim(),
+        None,
+        &key,
+        None,
+    ) {
+        Ok(rec) => Json(json!({ "ok": true, "ticket": rec })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+pub async fn get_approvals_inbox(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.list_approval_inbox())
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentCommBody {
+pub struct InboxDecisionItem {
+    #[serde(rename = "taskId")]
+    task_id: String,
+    decision: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct InboxResolveBody {
+    items: Vec<InboxDecisionItem>,
+    actor: Option<String>,
+}
+
+pub async fn post_approvals_inbox_resolve(
+    State(st): State<AppState>,
+    Json(body): Json<InboxResolveBody>,
+) -> Json<Value> {
+    let actor = body.actor.as_deref().unwrap_or("human");
+    let batch: Vec<(String, String, Option<String>)> = body
+        .items
+        .into_iter()
+        .map(|i| (i.task_id, i.decision, i.note))
+        .collect();
+    Json(st.runtime.resolve_approval_inbox_batch(batch, actor).await)
+}
+
+#[derive(Deserialize)]
+pub struct CommBody {
+    #[serde(rename = "toAgentKey")]
     to_agent_key: String,
-    #[serde(default)]
-    subject: String,
+    subject: Option<String>,
     body: String,
 }
 
 pub async fn post_agent_comm(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
-    Json(body): Json<AgentCommBody>,
+    Json(body): Json<CommBody>,
 ) -> Response {
-    match st
-        .runtime
-        .send_agent_comm(&key, &body.to_agent_key, &body.subject, &body.body)
-    {
-        Ok(v) => Json(v).into_response(),
+    match st.runtime.send_agent_comm(
+        &key,
+        &body.to_agent_key,
+        body.subject.as_deref().unwrap_or("消息"),
+        &body.body,
+    ) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }
 
 #[derive(Deserialize)]
-pub struct AgentPathBody {
+pub struct PathBody {
     path: String,
 }
 
-pub async fn post_agent_path(
+pub async fn post_agent_paths(
     State(st): State<AppState>,
-    AxumPath(_key): AxumPath<String>,
-    Json(body): Json<AgentPathBody>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<PathBody>,
 ) -> Response {
-    match st.runtime.add_allowed_path(&body.path) {
-        Ok(paths) => Json(json!({ "ok": true, "paths": paths })).into_response(),
+    match st.runtime.add_agent_allowed_path(&key, &body.path) {
+        Ok(paths) => Json(json!({ "ok": true, "allowedPaths": paths })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }
@@ -435,6 +953,15 @@ pub async fn post_session_remove(
     Json(body): Json<SeqBody>,
 ) -> Json<Value> {
     let ok = st.runtime.remove_chat_seq(&key, body.seq);
+    Json(json!({ "ok": ok, "seq": body.seq }))
+}
+
+pub async fn post_session_fork(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<SeqBody>,
+) -> Json<Value> {
+    let ok = st.runtime.fork_chat_from_seq(&key, body.seq);
     Json(json!({ "ok": ok, "seq": body.seq }))
 }
 
@@ -459,6 +986,35 @@ pub async fn post_session_rerun(
 pub async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.remove_task_entry(&id);
     Json(json!({ "ok": ok, "taskId": id }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct CloseTaskBody {
+    actor: Option<String>,
+    note: Option<String>,
+}
+
+pub async fn post_task_close(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<CloseTaskBody>>,
+) -> Response {
+    let b = body.map(|j| j.0).unwrap_or_default();
+    let actor = b
+        .actor
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+    match st.runtime.close_task_by_actor(&id, &actor, b.note.as_deref()) {
+        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_task_detail(
+    State(st): State<AppState>,
+    AxumPath((id, detail_id)): AxumPath<(String, String)>,
+) -> Json<Value> {
+    Json(json!({ "detail": st.runtime.get_task_detail(&id, &detail_id) }))
 }
 
 pub async fn post_task_archive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
@@ -707,6 +1263,70 @@ pub async fn stop_task(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopAgentBody {
+    agent_key: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub async fn post_runtime_stop_all(
+    State(st): State<AppState>,
+    body: Option<Json<StopBody>>,
+) -> Response {
+    let reason = body
+        .and_then(|b| b.0.reason)
+        .unwrap_or_else(|| "global-emergency-brake".into());
+    Json(st.runtime.stop_all_reasoning(&reason).await).into_response()
+}
+
+pub async fn post_runtime_stop_agent(
+    State(st): State<AppState>,
+    Json(body): Json<StopAgentBody>,
+) -> Response {
+    let reason = body.reason.unwrap_or_else(|| "agent-cascade-stop".into());
+    Json(st.runtime.stop_agent_cascade(&body.agent_key, &reason).await).into_response()
+}
+
+pub async fn get_zterm_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_status().await)
+}
+
+pub async fn get_zterm_machines(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_list_machines().await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermLoginBody {
+    #[serde(default)]
+    relay_base_url: Option<String>,
+    username: String,
+    password: String,
+}
+
+pub async fn post_zterm_login(
+    State(st): State<AppState>,
+    Json(body): Json<ZTermLoginBody>,
+) -> Response {
+    match st
+        .runtime
+        .zterm_login(body.relay_base_url.as_deref(), &body.username, &body.password)
+        .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_zterm_logout(State(st): State<AppState>) -> Response {
+    match st.runtime.zterm_logout().await {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct SteerBody {
     directive: String,
     #[serde(default)]
@@ -773,6 +1393,7 @@ pub struct ChatBody {
     text: Option<String>,
     agent_key: Option<String>,
     task_id: Option<String>,
+    provider_id: Option<String>,
     #[serde(default)]
     images: Vec<ImageAttachment>,
 }
@@ -789,7 +1410,13 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     }
     match st
         .runtime
-        .receive_chat(&text, body.agent_key.as_deref(), body.task_id.as_deref(), body.images)
+        .receive_chat_with_provider(
+            &text,
+            body.agent_key.as_deref(),
+            body.task_id.as_deref(),
+            body.images,
+            body.provider_id.as_deref(),
+        )
         .await
     {
         Ok(val) => Json(val).into_response(),

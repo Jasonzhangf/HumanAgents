@@ -8,63 +8,51 @@ use ha_types::{
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
         let mut reg = self.read_state().workspaces.clone();
-        let projected_tasks = self.list_tasks(None);
-        let agent_live_count = |agent_key: &str, proj_id: &str, is_global: bool| -> usize {
-            projected_tasks
-                .iter()
-                .filter(|t| {
-                    matches!(
-                        t.snapshot.status,
-                        ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                    ) && (t.snapshot.agent_key.as_deref() == Some(agent_key)
-                        || t.snapshot.current_owner.as_deref() == Some(agent_key))
-                        && (is_global || self.task_belongs_to_project(&t.snapshot, proj_id))
-                })
-                .count()
-        };
+        let projected_tasks: Vec<ha_types::TaskSnapshot> = self
+            .list_tasks(None)
+            .into_iter()
+            .map(|t| t.snapshot)
+            .collect();
+        let mut known_projects = std::collections::HashSet::new();
+        let mut known_agents = std::collections::HashSet::new();
+        for p in &reg.global_projects {
+            known_projects.insert(p.id.clone());
+            for a in &p.agents {
+                known_agents.insert(a.key.clone());
+            }
+        }
+        for w in &reg.workspaces {
+            for p in &w.projects {
+                known_projects.insert(p.id.clone());
+                for a in &p.agents {
+                    known_agents.insert(a.key.clone());
+                }
+            }
+        }
+        let summary = ha_operators::status_projection_op::project_registry_status(
+            &projected_tasks,
+            &known_projects,
+            &known_agents,
+        );
         for p in &mut reg.global_projects {
-            p.live_task_count = projected_tasks
-                .iter()
-                .filter(|t| {
-                    matches!(
-                        t.snapshot.status,
-                        ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                    ) && self.task_belongs_to_project(&t.snapshot, &p.id)
-                })
-                .count();
+            p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
             for a in &mut p.agents {
-                let cnt = agent_live_count(&a.key, &p.id, false);
+                let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
                 a.live_task_count = cnt;
-                a.runtime_status = Some(if !a.live {
-                    AgentRuntimeStatus::Offline
-                } else if cnt > 0 {
-                    AgentRuntimeStatus::Busy
-                } else {
-                    AgentRuntimeStatus::Idle
-                });
+                a.runtime_status = Some(
+                    ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                );
             }
         }
         for w in &mut reg.workspaces {
             for p in &mut w.projects {
-                p.live_task_count = projected_tasks
-                    .iter()
-                    .filter(|t| {
-                        matches!(
-                            t.snapshot.status,
-                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
-                        ) && self.task_belongs_to_project(&t.snapshot, &p.id)
-                    })
-                    .count();
+                p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
                 for a in &mut p.agents {
-                    let cnt = agent_live_count(&a.key, &p.id, false);
+                    let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
                     a.live_task_count = cnt;
-                    a.runtime_status = Some(if !a.live {
-                        AgentRuntimeStatus::Offline
-                    } else if cnt > 0 {
-                        AgentRuntimeStatus::Busy
-                    } else {
-                        AgentRuntimeStatus::Idle
-                    });
+                    a.runtime_status = Some(
+                        ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                    );
                 }
             }
         }
@@ -72,49 +60,82 @@ impl KernelRuntime {
     }
 
     pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
+        self.create_workspace_with_machine(name, cwd, None, None)
+    }
+
+    pub fn create_workspace_with_machine(
+        &self,
+        name: &str,
+        cwd: &str,
+        machine_id: Option<String>,
+        machine_name: Option<String>,
+    ) -> WorkspaceNode {
         let ws_id = format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let resolved_name = {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                ha_operators::intake_op::default_workspace_name_from_cwd(cwd)
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let norm_machine_id = machine_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "local");
+        let norm_machine_name = if norm_machine_id.is_some() {
+            machine_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| norm_machine_id.clone())
+        } else {
+            None
+        };
         let ws = WorkspaceNode {
             id: ws_id,
-            name: name.to_string(),
-            cwd: cwd.to_string(),
-            projects: vec![make_project(&proj_id, &format!("{name} 项目"), cwd, false)],
+            name: resolved_name,
+            cwd: cwd.trim().to_string(),
+            machine_id: norm_machine_id,
+            machine_name: norm_machine_name,
+            projects: vec![make_project(&proj_id, "新项目", cwd.trim(), false)],
         };
-        let snapshot = {
-            let mut st = self.write_state();
-            st.workspaces.workspaces.push(ws.clone());
-            st.workspaces.clone()
-        };
-        save_workspaces(&self.config.data_root, &snapshot);
+        let mut st = self.write_state();
+        st.workspaces.workspaces.push(ws.clone());
+        save_workspaces(&self.config.data_root, &st.workspaces);
         ws
     }
 
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let (p, snapshot) = {
-            let mut st = self.write_state();
-            if ws_id == "global" {
-                let p = make_project(
-                    &proj_id,
-                    name,
-                    &self.config.data_root.display().to_string(),
-                    true,
-                );
-                st.workspaces.global_projects.push(p.clone());
-                (p, st.workspaces.clone())
-            } else {
-                let ws = st
-                    .workspaces
-                    .workspaces
-                    .iter_mut()
-                    .find(|w| w.id == ws_id)
-                    .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-                let p = make_project(&proj_id, name, &ws.cwd, false);
-                ws.projects.push(p.clone());
-                (p, st.workspaces.clone())
-            }
+        let trimmed = name.trim();
+        let (final_name, locked) = if trimmed.is_empty() || trimmed == "新项目" {
+            ("新项目", false)
+        } else {
+            (trimmed, true)
         };
-        save_workspaces(&self.config.data_root, &snapshot);
+        let mut st = self.write_state();
+        if ws_id == "global" {
+            let mut p = make_project(
+                &proj_id,
+                final_name,
+                &self.config.data_root.display().to_string(),
+                true,
+            );
+            p.name_locked = true;
+            st.workspaces.global_projects.push(p.clone());
+            save_workspaces(&self.config.data_root, &st.workspaces);
+            return Ok(p);
+        }
+        let ws = st
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == ws_id)
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let mut p = make_project(&proj_id, final_name, &ws.cwd, false);
+        p.name_locked = locked;
+        ws.projects.push(p.clone());
+        save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(p)
     }
 
@@ -124,43 +145,54 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<WorkspaceNode, KernelError> {
-        let (updated, snapshot) = {
-            let mut st = self.write_state();
-            let ws = st
-                .workspaces
-                .workspaces
-                .iter_mut()
-                .find(|w| w.id == ws_id)
-                .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-            let old_cwd = ws.cwd.clone();
-            if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                ws.name = n.to_string();
-            }
-            if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-                ws.cwd = c.to_string();
-                for p in &mut ws.projects {
-                    if p.cwd == old_cwd {
-                        p.cwd = c.to_string();
-                    }
+        let mut st = self.write_state();
+        let ws = st
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == ws_id)
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let old_cwd = ws.cwd.clone();
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            ws.name = n.to_string();
+        }
+        if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            ws.cwd = c.to_string();
+            for p in &mut ws.projects {
+                if p.cwd == old_cwd {
+                    p.cwd = c.to_string();
                 }
             }
-            (ws.clone(), st.workspaces.clone())
-        };
-        save_workspaces(&self.config.data_root, &snapshot);
+        }
+        let updated = ws.clone();
+        save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(updated)
     }
 
     pub fn delete_workspace(&self, ws_id: &str) -> Result<(), KernelError> {
-        let snapshot = {
-            let mut st = self.write_state();
-            let before = st.workspaces.workspaces.len();
-            st.workspaces.workspaces.retain(|w| w.id != ws_id);
-            if st.workspaces.workspaces.len() == before {
-                return Err(KernelError::Invalid(format!("unknown workspace: {ws_id}")));
-            }
-            st.workspaces.clone()
-        };
-        save_workspaces(&self.config.data_root, &snapshot);
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let proj_ids: Vec<String> = st
+            .workspaces
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
+            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
+        let has_live = st.tasks.values().any(|t| {
+            !t.archived
+                && t.status.is_live()
+                && t.project_id
+                    .as_deref()
+                    .map(|pid| proj_ids.iter().any(|x| x == pid))
+                    .unwrap_or(false)
+        });
+        if has_live {
+            return Err(KernelError::Invalid(format!(
+                "工作区 {ws_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"
+            )));
+        }
+        st.workspaces.workspaces.retain(|w| w.id != ws_id);
+        save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(())
     }
 
@@ -170,110 +202,236 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<ProjectNode, KernelError> {
-        let (updated, snapshot) = {
-            let mut st = self.write_state();
-            let mut found: Option<ProjectNode> = None;
-            for p in &mut st.workspaces.global_projects {
-                if p.id == proj_id {
-                    if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                        p.name = n.to_string();
-                    }
-                    if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-                        p.cwd = c.to_string();
-                    }
-                    found = Some(p.clone());
-                    break;
+        let mut st = self.write_state();
+        let mut found: Option<ProjectNode> = None;
+        for p in &mut st.workspaces.global_projects {
+            if p.id == proj_id {
+                if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                    p.name = n.to_string();
                 }
+                if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                    p.cwd = c.to_string();
+                }
+                found = Some(p.clone());
+                break;
             }
-            if found.is_none() {
-                'outer: for w in &mut st.workspaces.workspaces {
-                    for p in &mut w.projects {
-                        if p.id == proj_id {
-                            if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                                p.name = n.to_string();
-                            }
-                            if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-                                p.cwd = c.to_string();
-                            }
-                            found = Some(p.clone());
-                            break 'outer;
+        }
+        if found.is_none() {
+            'outer: for w in &mut st.workspaces.workspaces {
+                for p in &mut w.projects {
+                    if p.id == proj_id {
+                        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                            p.name = n.to_string();
+                            p.name_locked = true;
                         }
+                        if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                            p.cwd = c.to_string();
+                        }
+                        found = Some(p.clone());
+                        break 'outer;
                     }
                 }
             }
-            let updated =
-                found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
-            (updated, st.workspaces.clone())
-        };
-        save_workspaces(&self.config.data_root, &snapshot);
+        }
+        let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
+        save_workspaces(&self.config.data_root, &st.workspaces);
         Ok(updated)
     }
 
-    pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
-        let snapshot = {
-            let mut st = self.write_state();
-            let before_g = st.workspaces.global_projects.len();
-            st.workspaces.global_projects.retain(|p| p.id != proj_id);
-            let mut removed = st.workspaces.global_projects.len() != before_g;
-            if !removed {
-                for w in &mut st.workspaces.workspaces {
-                    let before = w.projects.len();
-                    w.projects.retain(|p| p.id != proj_id);
-                    if w.projects.len() != before {
-                        removed = true;
-                        break;
-                    }
-                }
-            }
-            if !removed {
-                return Err(KernelError::Invalid(format!("unknown project: {proj_id}")));
-            }
-            st.workspaces.clone()
+    /// Automatically updates an unlocked non-global project's display name from
+    /// conversation / checkpoint titles. Once the user manually renames a project,
+    /// `name_locked` becomes `true` and automatic renaming will not overwrite it.
+    pub fn auto_rename_project_if_unlocked(&self, project_id: &str, candidate: &str) -> bool {
+        if project_id.trim().is_empty() || ha_types::is_global_project(project_id) {
+            return false;
+        }
+        let Some(clean) = ha_operators::intake_op::derive_auto_project_name(Some(candidate), None, "") else {
+            return false;
         };
-        save_workspaces(&self.config.data_root, &snapshot);
-        Ok(())
-    }
-
-    pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
-        let snapshot = {
+        let mut changed = false;
+        {
             let mut st = self.write_state();
-            let mut changed = false;
-            {
-                let ws = &mut st.workspaces;
-                for p in ws
-                    .global_projects
-                    .iter_mut()
-                    .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
-                {
-                    if let Some(a) = p.agents.iter_mut().find(|a| a.key == agent_key) {
-                        a.live = live;
-                        a.runtime_status = Some(if live {
-                            AgentRuntimeStatus::Idle
-                        } else {
-                            AgentRuntimeStatus::Offline
-                        });
-                        changed = true;
-                        break;
+            'outer: for w in &mut st.workspaces.workspaces {
+                for p in &mut w.projects {
+                    if p.id == project_id {
+                        if !p.name_locked && p.name != clean {
+                            p.name = clean.clone();
+                            changed = true;
+                        }
+                        break 'outer;
                     }
                 }
             }
             if changed {
-                Some(st.workspaces.clone())
-            } else {
-                None
+                save_workspaces(&self.config.data_root, &st.workspaces);
             }
-        };
-        if let Some(snap) = snapshot {
-            save_workspaces(&self.config.data_root, &snap);
-            true
-        } else {
-            false
         }
+        if changed {
+            self.broadcast_update(
+                "workspaces.updated",
+                serde_json::json!({ "projectId": project_id, "name": clean, "autoRenamed": true }),
+            );
+        }
+        changed
+    }
+
+    pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let has_live = st.tasks.values().any(|t| {
+            !t.archived && t.status.is_live() && t.project_id.as_deref() == Some(proj_id)
+        });
+        if has_live {
+            return Err(KernelError::Invalid(format!(
+                "项目 {proj_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"
+            )));
+        }
+        let before_g = st.workspaces.global_projects.len();
+        st.workspaces.global_projects.retain(|p| p.id != proj_id);
+        let mut removed = st.workspaces.global_projects.len() != before_g;
+        if !removed {
+            for w in &mut st.workspaces.workspaces {
+                let before = w.projects.len();
+                w.projects.retain(|p| p.id != proj_id);
+                if w.projects.len() != before {
+                    removed = true;
+                    break;
+                }
+            }
+        }
+        if !removed {
+            return Err(KernelError::Invalid(format!("unknown project: {proj_id}")));
+        }
+        save_workspaces(&self.config.data_root, &st.workspaces);
+        Ok(())
+    }
+
+    fn agent_safe_dir(&self, agent_key: &str) -> std::path::PathBuf {
+        let safe: String = agent_key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        self.config.data_root.join("agents").join(safe)
+    }
+
+    pub fn send_agent_comm(
+        &self,
+        from_key: &str,
+        to_key: &str,
+        subject: &str,
+        body: &str,
+    ) -> Result<(), KernelError> {
+        if to_key.trim().is_empty() || body.trim().is_empty() {
+            return Err(KernelError::Invalid("toAgentKey and body are required".into()));
+        }
+        let dir = self.agent_safe_dir(to_key);
+        let _ = std::fs::create_dir_all(&dir);
+        let inbox_path = dir.join("inbox.jsonl");
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("from".into(), serde_json::Value::String(from_key.to_string()));
+        data.insert("to".into(), serde_json::Value::String(to_key.to_string()));
+        data.insert("subject".into(), serde_json::Value::String(subject.to_string()));
+        data.insert("body".into(), serde_json::Value::String(body.to_string()));
+        let _ = self.store.append(&inbox_path, "comm.message", data)?;
+        self.broadcast_update("comm.message", serde_json::json!({ "from": from_key, "to": to_key }));
+        Ok(())
+    }
+
+    pub fn list_agent_inbox(&self, agent_key: &str) -> Vec<serde_json::Value> {
+        let inbox_path = self.agent_safe_dir(agent_key).join("inbox.jsonl");
+        self.store
+            .replay(&inbox_path)
+            .into_iter()
+            .filter_map(|e| serde_json::to_value(e).ok())
+            .collect()
+    }
+
+    /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
+    pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
+        let dir = self.agent_safe_dir(agent_key);
+        let inbox_path = dir.join("inbox.jsonl");
+        let cursor_path = dir.join("inbox-cursor.json");
+        let last_read: u64 = std::fs::read_to_string(&cursor_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("lastSeq").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let entries = self.store.replay(&inbox_path);
+        let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
+        if max_seq > last_read {
+            let _ = write_file_atomic(
+                &cursor_path,
+                &serde_json::json!({ "lastSeq": max_seq }).to_string(),
+            );
+        }
+        entries
+            .into_iter()
+            .filter(|e| include_read || e.seq > last_read)
+            .filter_map(|e| serde_json::to_value(e).ok())
+            .collect()
+    }
+
+    pub fn list_agent_allowed_paths(&self, agent_key: &str) -> Vec<String> {
+        let p = self.agent_safe_dir(agent_key).join("allowed-paths.json");
+        std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add_agent_allowed_path(
+        &self,
+        agent_key: &str,
+        path_val: &str,
+    ) -> Result<Vec<String>, KernelError> {
+        let trimmed = path_val.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::Invalid("path is required".into()));
+        }
+        let dir = self.agent_safe_dir(agent_key);
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("allowed-paths.json");
+        let mut list = self.list_agent_allowed_paths(agent_key);
+        if !list.iter().any(|x| x == trimmed) {
+            list.push(trimmed.to_string());
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(&list) {
+            let _ = write_file_atomic(&p, &raw);
+        }
+        Ok(list)
+    }
+
+    pub fn set_agent_live(&self, agent_key: &str, live: bool) -> bool {
+        let mut st = self.write_state();
+        let mut changed = false;
+        {
+            let ws = &mut st.workspaces;
+            for p in ws
+                .global_projects
+                .iter_mut()
+                .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
+            {
+                if let Some(a) = p.agents.iter_mut().find(|a| a.key == agent_key) {
+                    a.live = live;
+                    a.runtime_status = Some(if live {
+                        AgentRuntimeStatus::Idle
+                    } else {
+                        AgentRuntimeStatus::Offline
+                    });
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            save_workspaces(&self.config.data_root, &st.workspaces);
+        }
+        changed
     }
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
-        let mut st = self.write_state();
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         st.sandbox_mode = mode;
+        save_runtime_settings(&self.config.data_root, mode, &st.project_overrides);
         mode
     }
 
@@ -303,39 +461,30 @@ impl KernelRuntime {
             .split(':')
             .next()
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let snapshot = {
-            let mut st = self.write_state();
-            let mut changed = false;
+        let mut st = self.write_state();
+        let mut changed = false;
+        {
+            let ws = &mut st.workspaces;
+            for p in ws
+                .global_projects
+                .iter_mut()
+                .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
             {
-                let ws = &mut st.workspaces;
-                for p in ws
-                    .global_projects
-                    .iter_mut()
-                    .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
-                {
-                    if p.id == proj_id {
-                        if is_ticket {
-                            p.tickets.push(item.to_string());
-                        } else {
-                            p.todos.push(item.to_string());
-                        }
-                        changed = true;
-                        break;
+                if p.id == proj_id {
+                    if is_ticket {
+                        p.tickets.push(item.to_string());
+                    } else {
+                        p.todos.push(item.to_string());
                     }
+                    changed = true;
+                    break;
                 }
             }
-            if changed {
-                Some(st.workspaces.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(snap) = snapshot {
-            save_workspaces(&self.config.data_root, &snap);
-            true
-        } else {
-            false
         }
+        if changed {
+            save_workspaces(&self.config.data_root, &st.workspaces);
+        }
+        changed
     }
 
     pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {
@@ -373,30 +522,42 @@ impl KernelRuntime {
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
         }
-        self.state
-            .write()
-            .unwrap()
-            .project_overrides
-            .insert(project_id.to_string(), cur.clone());
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.project_overrides
+                .insert(project_id.to_string(), cur.clone());
+            save_runtime_settings(&self.config.data_root, st.sandbox_mode, &st.project_overrides);
+        }
         cur
     }
 }
 
 pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
     let agents = if is_global {
-        vec![AgentNode {
-            key: format!("{id}:ceo"),
-            role: "ceo".into(),
-            name: "CEO".into(),
-            live: true,
-            runtime_status: Some(AgentRuntimeStatus::Idle),
-            live_task_count: 0,
-            report_channel: "全局控制台".into(),
-        }]
+        vec![
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Ceo),
+                role: "ceo".into(),
+                name: "CEO".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "全局控制台".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
+                role: "implicit".into(),
+                name: "隐式编排 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "CEO 内部执行队列".into(),
+            },
+        ]
     } else {
         vec![
             AgentNode {
-                key: format!("{id}:explicit"),
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Explicit),
                 role: "explicit".into(),
                 name: "显式 Agent".into(),
                 live: true,
@@ -405,7 +566,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 report_channel: "工作区主会话".into(),
             },
             AgentNode {
-                key: format!("{id}:implicit"),
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
                 role: "implicit".into(),
                 name: "隐式 Agent".into(),
                 live: true,
@@ -414,7 +575,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 report_channel: "内部执行队列".into(),
             },
             AgentNode {
-                key: format!("{id}:memory"),
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Memory),
                 role: "memory".into(),
                 name: "记忆 Agent".into(),
                 live: true,
@@ -428,6 +589,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
         id: id.into(),
         name: name.into(),
         cwd: cwd.into(),
+        name_locked: is_global,
         live_task_count: 0,
         high_concurrency: true,
         max_concurrency: 8,
@@ -441,8 +603,27 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
 pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
     let path = cfg.data_root.join("workspaces.json");
     if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
+        if let Ok(mut reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
             if !reg.global_projects.is_empty() {
+                let mut migrated = false;
+                for p in &mut reg.global_projects {
+                    let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
+                    if !p.agents.iter().any(|a| a.key == imp_key || a.role == "implicit") {
+                        p.agents.push(AgentNode {
+                            key: imp_key,
+                            role: "implicit".into(),
+                            name: "隐式编排 Agent".into(),
+                            live: true,
+                            runtime_status: Some(AgentRuntimeStatus::Idle),
+                            live_task_count: 0,
+                            report_channel: "CEO 内部执行队列".into(),
+                        });
+                        migrated = true;
+                    }
+                }
+                if migrated {
+                    save_workspaces(&cfg.data_root, &reg);
+                }
                 return reg;
             }
         }
@@ -460,9 +641,56 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
     reg
 }
 
+pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(content.as_bytes())?;
+    let _ = f.sync_all();
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
-    let _ = std::fs::create_dir_all(data_root);
     if let Ok(json) = serde_json::to_string_pretty(reg) {
-        let _ = std::fs::write(data_root.join("workspaces.json"), json);
+        let _ = write_file_atomic(&data_root.join("workspaces.json"), &json);
+    }
+}
+
+pub(crate) fn load_runtime_settings(
+    data_root: &std::path::Path,
+) -> (Option<SandboxMode>, std::collections::HashMap<String, ProjectConcurrencyConfig>) {
+    let path = data_root.join("runtime-settings.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return (None, std::collections::HashMap::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, std::collections::HashMap::new());
+    };
+    let mode = val
+        .get("sandboxMode")
+        .and_then(|v| serde_json::from_value::<SandboxMode>(v.clone()).ok());
+    let overrides = val
+        .get("projectOverrides")
+        .and_then(|v| serde_json::from_value::<std::collections::HashMap<String, ProjectConcurrencyConfig>>(v.clone()).ok())
+        .unwrap_or_default();
+    (mode, overrides)
+}
+
+pub(crate) fn save_runtime_settings(
+    data_root: &std::path::Path,
+    mode: SandboxMode,
+    overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
+) {
+    let payload = serde_json::json!({
+        "sandboxMode": mode,
+        "projectOverrides": overrides,
+    });
+    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+        let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);
     }
 }

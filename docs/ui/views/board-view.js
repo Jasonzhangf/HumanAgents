@@ -1,5 +1,5 @@
 import { apiClient } from '../api/client.js';
-import { state } from '../state/store.js';
+import { state, resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, isLiveTaskStatus } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
@@ -8,7 +8,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   targetTitleEl.textContent = `Board · ${agent.name}`;
   const projId = state.projId;
   const isImplicitFocused = Boolean(
-    (agent.role === 'implicit' || agent.key.endsWith(':implicit')) && state.selectedTaskId,
+    agent.role === 'implicit' && state.selectedTaskId,
   );
   const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
   const allKnown = Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped;
@@ -53,7 +53,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     nextVisited.add(t.taskId);
     const children = childrenByParent.get(t.taskId) || [];
     const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
-    const targetImplicitKey = t.agentKey && t.agentKey.endsWith(':implicit') ? t.agentKey : (t.projectId ? `${t.projectId}:implicit` : agent.key);
+    const targetImplicitKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || agent.key;
     const isLiveNode = isLiveTaskStatus(t);
     const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('');
 
@@ -68,12 +68,13 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </span>
         <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
           ${formatTaskTrackingBadge(t)}
+          <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
         </span>
       `;
       const bodyHtml = `
         ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
-        ${renderPlanChecklistHtml(t.planSteps)}
+        ${renderPlanChecklistHtml(t.planSteps, isLiveTaskStatus(t.status), t.status)}
       `;
       return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: true });
     }
@@ -91,11 +92,11 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
       <div class="board-chain-flow" style="padding-left:22px;">
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
-        ${isLiveNode
-          ? `<button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">进入 Runtime →</button>`
-          : `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>`}
+        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+        <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
+        ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
-      ${renderPlanChecklistHtml(t.planSteps)}
+      ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
     `;
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: true });
   };

@@ -56,6 +56,7 @@ pub struct TaskCreateInput {
     pub directive: String,
     pub project_id: Option<String>,
     pub parent_task_id: Option<String>,
+    pub ticket_id: Option<String>,
     pub creator_id: Option<String>,
     pub manager_id: Option<String>,
     pub initial_owner: Option<String>,
@@ -83,7 +84,7 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         .unwrap_or_else(|| creator_id.clone());
     let manager_id = input
         .manager_id
-        .or_else(|| input.project_id.as_ref().map(|p| format!("{p}:explicit")));
+        .or_else(|| input.project_id.as_deref().map(ha_types::default_explicit_agent_for_project));
     let requires_creator_close = creator_id != current_owner;
 
     let (_, snap) = store.cas_task_transition_box(&task_id, 0, "task.created", Box::new(move |_, _| {
@@ -95,6 +96,9 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if let Some(v) = &input.parent_task_id {
             m.insert("parentTaskId".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &input.ticket_id {
+            m.insert("ticketId".into(), Value::String(v.clone()));
         }
         m.insert("creatorId".into(), Value::String(creator_id.clone()));
         if let Some(v) = &manager_id {

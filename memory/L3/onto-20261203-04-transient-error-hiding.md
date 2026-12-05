@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-04-transient-error-hiding","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Keep error in journal/trace and hide error banner on active/succeeded task card"],"axis":"behavior","axis_id":"onto-20261203-04-transient-error-hiding","clause_id":"clause-onto-20261203-04-transient-error-hiding","effects":["Keep error in journal/trace and hide error banner on active/succeeded task card"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never keep stale transient error banners on recovered or succeeded cards"],"governance":"appsdk-gate","owner":"docs/ui/components/task-card.js","scenario":"Ontology: Hide transient errors on task card after recovery while keeping journal","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"When a previously errored task transitions to running or succeeded"}},"source_refs":[],"tags":["error","mvp","ontology","recovery","ui"],"updated_at":""} -->
+
+# Ontology: Hide transient errors on task card after recovery while keeping journal
+
+任务中途错误仅在阻塞/失败时显式提醒用户；一旦恢复执行或成功，错误保留在流水日志中，界面任务卡片上作为瞬态隐藏。
+<!-- project-memory:end -->

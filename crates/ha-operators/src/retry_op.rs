@@ -79,7 +79,14 @@ where
                 }
                 attempt += 1;
                 let shift = (attempt - 1).min(5) as u32;
-                let delay_ms = (base_delay_ms.saturating_mul(1u64 << shift)).min(15_000);
+                let raw_ms = (base_delay_ms.saturating_mul(1u64 << shift)).min(15_000);
+                // +/-20% jitter using subsec nanos to avoid synchronized thundering-herd retries
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as u64)
+                    .unwrap_or(0);
+                let jitter_pct = 80 + (nanos % 41); // 80..=120
+                let delay_ms = (raw_ms.saturating_mul(jitter_pct) / 100).max(1);
                 on_retry(attempt, delay_ms, &err);
                 if let Some(ref mut rx) = abort_rx {
                     tokio::select! {

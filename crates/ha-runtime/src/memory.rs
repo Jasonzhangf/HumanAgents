@@ -1,7 +1,7 @@
 use crate::KernelRuntime;
 use ha_types::{
-    is_global_project, MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
+    MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -102,7 +102,8 @@ impl KernelRuntime {
                 matches!(
                     t.snapshot.status,
                     TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
-                )
+                ) && !t.snapshot.title.starts_with("[启动诊断")
+                    && !t.snapshot.title.starts_with("[记忆审计")
             })
             .take(15)
             .map(|t| {
@@ -164,15 +165,104 @@ impl KernelRuntime {
                     .map(|target| (target - now).num_seconds().max(60) as u64)
                     .unwrap_or(86_400);
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                let _ = rt.run_daily_backup();
                 let _ = rt.run_daily_midnight_consolidation();
             }
         });
     }
 
-    /// Memory Agent post-task scan:
-    /// 1. Writes completed checkpoint into Layer 1 stream memory.
-    /// 2. Classifies lessons/facts/preferences into user_preference / global_memory / project_memory
-    ///    and enqueues a pending approval item (read by default as [未审批] until approved or removed).
+    /// Activate the project's independent Memory Agent (`<projectId>:memory`) whenever a
+    /// top-level task closes (succeeded/failed) so it actively scans semantics, architecture,
+    /// project skills, and project memory — without blocking delivery or recursing on itself.
+    pub fn activate_memory_agent_for_closed_task(
+        self: &std::sync::Arc<Self>,
+        closed: &ha_types::TaskSnapshot,
+        outcome: &str,
+    ) -> Option<String> {
+        if !matches!(outcome, "succeeded" | "failed") {
+            return None;
+        }
+        if closed.parent_task_id.is_some() {
+            return None;
+        }
+        if let Some(akey) = closed.agent_key.as_deref() {
+            if ha_types::ConsoleAgentRole::from_agent_key(akey) == ha_types::ConsoleAgentRole::Memory {
+                return None;
+            }
+        }
+        if closed.title.starts_with("[记忆审计")
+            || closed.title.starts_with("[启动诊断")
+            || closed.title.starts_with("[记忆偏好复盘")
+        {
+            return None;
+        }
+        let marker = format!("[记忆审计:{}]", closed.task_id);
+        {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if st
+                .tasks
+                .values()
+                .any(|t| !t.archived && t.title.starts_with(&marker))
+            {
+                return None;
+            }
+        }
+        let proj_id = closed
+            .project_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
+        let memory_agent_key =
+            ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+        let cwd = closed
+            .workspace_cwd
+            .clone()
+            .or_else(|| self.find_project_cwd(&proj_id));
+        let summary = closed
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(closed.output.as_str());
+        let clipped_title: String = closed.title.chars().take(40).collect();
+        let user_signals = self.recent_user_conversation_signals(Some(&proj_id), 8);
+        let user_signal_block = if user_signals.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n[本项目近期用户会话信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
+                user_signals.join("\n")
+            )
+        };
+        let audit_directive = format!(
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            closed.title, closed.task_id, outcome, summary, user_signal_block, memory_agent_key
+        );
+        let created = self
+            .create_task(
+                crate::TaskCreateInput {
+                    title: format!("{marker} {clipped_title}"),
+                    directive: audit_directive,
+                    project_id: Some(proj_id),
+                    parent_task_id: None,
+                    creator_id: Some("framework-memory-auditor".into()),
+                    initial_owner: Some(memory_agent_key.clone()),
+                    agent_key: Some(memory_agent_key.clone()),
+                    workspace_cwd: cwd,
+                    ..Default::default()
+                },
+                true,
+            )
+            .ok()?;
+        Some(created.snapshot.task_id)
+    }
+
+    /// Post-task Layer 1 stream memory recorder:
+    /// Records completed task checkpoints into Layer 1 stream memory ONLY.
+    /// Does NOT auto-enqueue routine task execution summaries into `pending.jsonl` —
+    /// approval proposals must come exclusively from curated high-value Memory Agent
+    /// proposals (`memory.propose_approval`: Skill supplements, missing real architecture /
+    /// workflow / Ontology facts, and painful error memories).
     pub fn scan_completed_task_for_memory(&self, task_id: &str) -> Option<MemoryEntry> {
         let snap = self.read_state().tasks.get(task_id).cloned()?;
         if !matches!(
@@ -202,7 +292,7 @@ impl KernelRuntime {
             return None;
         }
 
-        // Layer 1: always enter stream memory first
+        // Layer 1: record into stream memory only (never auto-spam pending approval queue)
         self.record_checkpoint_to_stream_memory(
             &proj_id,
             task_id,
@@ -210,49 +300,7 @@ impl KernelRuntime {
             &snap.title,
             summary_trimmed,
         );
-
-        let combined = format!("{} {} {}", snap.title, snap.directive, summary_trimmed);
-        let lower = combined.to_ascii_lowercase();
-        let scope = if combined.contains("偏好")
-            || combined.contains("喜好")
-            || combined.contains("习惯")
-            || lower.contains("preference")
-            || lower.contains("user style")
-        {
-            MemoryTargetScope::UserPreference
-        } else if is_global_project(&proj_id)
-            || combined.contains("全局")
-            || combined.contains("AGENTS.md")
-        {
-            MemoryTargetScope::GlobalMemory
-        } else {
-            MemoryTargetScope::ProjectMemory
-        };
-
-        let target_path = self.memory_target_file(&scope, Some(&proj_id));
-        let entry = MemoryEntry {
-            id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            scope,
-            project_id: Some(proj_id),
-            task_id: Some(task_id.to_string()),
-            checkpoint_id: Some(ckpt_id),
-            title: snap.title.clone(),
-            content: summary_trimmed.chars().take(400).collect(),
-            target_file: target_path.display().to_string(),
-            status: MemoryApprovalStatus::Pending,
-            approved: false,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        };
-
-        let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
-        if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
-            let mut m = BTreeMap::new();
-            for (k, v) in map {
-                m.insert(k, v);
-            }
-            let _ = self.store.append(&pending_path, "memory.pending", m);
-        }
-        Some(entry)
+        None
     }
 
     /// Reconstruct all non-removed memory entries (both approved and unapproved/pending).
@@ -369,6 +417,16 @@ impl KernelRuntime {
         let kind = if approved {
             "memory.approved"
         } else {
+            let is_meta_reflection = entry_opt
+                .as_ref()
+                .map(|e| {
+                    e.title.starts_with("用户对记忆 Agent")
+                        || e.title.starts_with("用户记忆筛选偏好")
+                })
+                .unwrap_or(false);
+            if !is_meta_reflection {
+                m.insert("trackReflection".into(), Value::Bool(true));
+            }
             "memory.removed"
         };
         let ok = self.store.append(&path, kind, m).is_ok();
@@ -399,6 +457,226 @@ impl KernelRuntime {
             }
         }
         ok
+    }
+
+    /// Schedule a debounced post-rejection habit reflection so that once the user finishes
+    /// rejecting a batch of memory proposals (and stops clicking / leaves), the Memory Agent
+    /// analyzes WHY they were rejected and proposes an abstracted `user_preference` rule.
+    pub fn schedule_rejection_habit_reflection(self: &std::sync::Arc<Self>, debounce_secs: u64) {
+        use std::sync::atomic::Ordering;
+        let gen = self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(debounce_secs)).await;
+            if rt.rejection_reflection_gen.load(Ordering::SeqCst) == gen {
+                let _ = rt.trigger_rejection_habit_reflection();
+            }
+        });
+    }
+
+    /// Read recent user conversation messages from the explicit/CEO chat journal so the
+    /// Memory Agent can observe what the user focuses on, ignores, and repeatedly corrects.
+    pub fn recent_user_conversation_signals(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Vec<String> {
+        let agent_key = match project_id {
+            Some(pid) if !pid.trim().is_empty() && !ha_types::is_global_project(pid) => {
+                ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit)
+            }
+            _ => DEFAULT_CEO_AGENT_KEY.to_string(),
+        };
+        let entries = self.read_chat_history(Some(&agent_key));
+        let mut msgs: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.kind == "chat.message")
+            .filter(|e| e.data.get("role").and_then(|v| v.as_str()) == Some("user"))
+            .filter_map(|e| {
+                let text = e.data.get("content").and_then(|v| v.as_str())?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let clipped: String = text.chars().take(180).collect();
+                Some(format!("- {}", clipped.replace('\n', " ")))
+            })
+            .collect();
+        if msgs.len() > limit {
+            msgs = msgs.split_off(msgs.len() - limit);
+        }
+        msgs
+    }
+
+    /// Immediately scan all un-reflected user-rejected memory proposals, mark them reflected
+    /// (idempotent watermark), and dispatch a `[记忆偏好复盘]` task to the Memory Agent to
+    /// abstract the user's rejection/approval features and conversation focus into a
+    /// `user_preference` proposal ("memory about the Memory Agent").
+    pub fn trigger_rejection_habit_reflection(self: &std::sync::Arc<Self>) -> Option<String> {
+        use std::sync::atomic::Ordering;
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let entries = self.store.replay(&path);
+        let mut by_id: std::collections::HashMap<String, MemoryEntry> =
+            std::collections::HashMap::new();
+        let mut approved_ids: Vec<String> = Vec::new();
+        let mut seen_approved: HashSet<String> = HashSet::new();
+        let mut reflected_ids: HashSet<String> = HashSet::new();
+        let mut unreflected_removed_ids: Vec<String> = Vec::new();
+        let mut seen_removed: HashSet<String> = HashSet::new();
+
+        for e in entries {
+            match e.kind.as_str() {
+                "memory.pending" => {
+                    if let Ok(entry) = serde_json::from_value::<MemoryEntry>(Value::Object(
+                        e.data.into_iter().collect(),
+                    )) {
+                        by_id.insert(entry.id.clone(), entry);
+                    }
+                }
+                "memory.approved" => {
+                    if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                        if seen_approved.insert(id.to_string()) {
+                            approved_ids.push(id.to_string());
+                        }
+                    }
+                }
+                "memory.rejection_reflected" => {
+                    if let Some(arr) = e.data.get("ids").and_then(|v| v.as_array()) {
+                        for id in arr.iter().filter_map(|v| v.as_str()) {
+                            reflected_ids.insert(id.to_string());
+                        }
+                    }
+                }
+                "memory.removed" => {
+                    let tracked = e
+                        .data
+                        .get("trackReflection")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if tracked {
+                        if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                            if seen_removed.insert(id.to_string()) {
+                                unreflected_removed_ids.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let approved_samples: Vec<String> = approved_ids
+            .into_iter()
+            .rev()
+            .filter_map(|id| by_id.get(&id))
+            .take(8)
+            .enumerate()
+            .map(|(idx, e)| {
+                let snippet: String = e.content.chars().take(180).collect();
+                format!(
+                    "{}. [{} | {:?} | 项目:{}] 标题：{}\n   内容摘要：{}",
+                    idx + 1,
+                    e.id,
+                    e.scope,
+                    e.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+                    e.title,
+                    snippet.replace('\n', " ")
+                )
+            })
+            .collect();
+
+        let batch: Vec<MemoryEntry> = unreflected_removed_ids
+            .into_iter()
+            .filter(|id| !reflected_ids.contains(id))
+            .filter_map(|id| by_id.remove(&id))
+            .filter(|e| {
+                !e.title.starts_with("用户对记忆 Agent")
+                    && !e.title.starts_with("用户记忆筛选偏好")
+            })
+            .collect();
+
+        if batch.is_empty() {
+            return None;
+        }
+
+        // Cancel any pending debounce timer and persist watermark BEFORE dispatching
+        self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst);
+        let batch_ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
+        let mut wm = BTreeMap::new();
+        wm.insert("ids".into(), json!(batch_ids));
+        let _ = self.store.append(&path, "memory.rejection_reflected", wm);
+
+        let rejected_samples = batch
+            .iter()
+            .take(15)
+            .enumerate()
+            .map(|(idx, e)| {
+                let snippet: String = e.content.chars().take(240).collect();
+                format!(
+                    "{}. [{} | {:?} | 项目:{}] 标题：{}\n   内容摘要：{}",
+                    idx + 1,
+                    e.id,
+                    e.scope,
+                    e.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+                    e.title,
+                    snippet.replace('\n', " ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let approved_block = if approved_samples.is_empty() {
+            "（暂无近期已批准样本）".to_string()
+        } else {
+            approved_samples.join("\n")
+        };
+
+        let mut chat_signals = self.recent_user_conversation_signals(None, 6);
+        let first_proj = batch
+            .iter()
+            .filter_map(|e| e.project_id.as_deref())
+            .find(|p| !ha_types::is_global_project(p));
+        if let Some(pid) = first_proj {
+            chat_signals.extend(self.recent_user_conversation_signals(Some(pid), 6));
+        }
+        let chat_block = if chat_signals.is_empty() {
+            "（暂无近期用户会话样本）".to_string()
+        } else {
+            chat_signals.join("\n")
+        };
+
+        let memory_agent_key = ha_types::agent_key_for_project(
+            DEFAULT_GLOBAL_PROJECT_ID,
+            ha_types::ConsoleAgentRole::Memory,
+        );
+        let directive = format!(
+            "[记忆偏好复盘 · 用户批准/拒绝特征与会话习惯抽象]\n\n一、本批被用户拒绝的提案（{} 条）：\n{}\n\n二、近期被用户批准的提案对照：\n{}\n\n三、近期用户会话对话信号（观察用户关注什么、不关注什么、经常纠正什么）：\n{}\n\n请作为独立只读的记忆审计 Agent（{}），执行用户习惯复盘：\n1. 对比「被拒绝提案」「已批准提案」与「用户会话高频关注/纠偏」，归纳用户拒绝与批准内容的共同特征、用户在不同项目中重点关注与不关注的内容；\n2. 将这些规律抽象为一条简洁、可执行的「用户对记忆 Agent 的筛选习惯规则」（按“触发场景 + 应当/禁止行为 + 原因”表达），作为用户对记忆 Agent 的长期偏好记忆；\n3. 调用 `memory.propose_approval(scope=\"user_preference\", title=\"用户对记忆 Agent 的筛选习惯：...\", content=\"...\")` 提交给用户审批（若已有完全一致的已审批偏好规则则不重复提交）；\n4. 完成后调用 `turn.end` 输出简洁复盘结论。",
+            batch.len(),
+            rejected_samples,
+            approved_block,
+            chat_block,
+            memory_agent_key
+        );
+
+        let created = self
+            .create_task(
+                crate::TaskCreateInput {
+                    title: format!("[记忆偏好复盘] 复盘 {} 条被拒提案并抽象用户习惯", batch.len()),
+                    directive,
+                    project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                    parent_task_id: None,
+                    creator_id: Some("framework-memory-auditor".into()),
+                    initial_owner: Some(memory_agent_key.clone()),
+                    agent_key: Some(memory_agent_key),
+                    workspace_cwd: self.find_project_cwd(DEFAULT_GLOBAL_PROJECT_ID),
+                    ..Default::default()
+                },
+                true,
+            )
+            .ok()?;
+        Some(created.snapshot.task_id)
     }
 
     /// Returns whether a task's checkpoint has already been written to Layer 1 stream memory.
@@ -510,6 +788,122 @@ mod tests {
         assert!(rt.resolve_pending_memory(&e2.id, false));
         let prompt_after_remove = rt.build_memory_context_prompt(Some("p1"));
         assert!(!prompt_after_remove.contains("这条错误记忆应被移除"), "Removed memory must not remain in prompt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_completed_task_never_auto_enqueues_pending_approval() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-no-autospam-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        let created = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "[启动诊断] 状态自检与异常修复".into(),
+                    directive: "启动自检".into(),
+                    project_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id.clone();
+        {
+            let mut st = rt.write_state();
+            if let Some(t) = st.tasks.get_mut(&tid) {
+                t.status = TaskStatus::Succeeded;
+                t.output = "启动诊断四步完成，本轮零派发。".into();
+            }
+        }
+
+        // Routine / startup task scan writes stream memory only, zero pending approval items
+        assert!(rt.scan_completed_task_for_memory(&tid).is_none());
+        assert!(rt.is_task_memorized("p1", &tid));
+        let grouped = rt.list_pending_memories_grouped(Some("p1"));
+        assert_eq!(
+            grouped
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(99),
+            0,
+            "routine task scan must never pollute pending approval queue"
+        );
+        // Midnight consolidation also excludes startup diagnostic tasks
+        assert!(rt.run_daily_midnight_consolidation().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn post_rejection_habit_reflection_batches_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-reject-reflect-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let e1 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t1"),
+            "tkt-101 收尾状态播报",
+            "PR #101 已合并，核对了 3 个文件，未抽象为通用规则。",
+        );
+        let e2 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t2"),
+            "tkt-102 执行过程记录",
+            "本轮派发了 2 个只读 worker 并跑了 cargo check。",
+        );
+
+        assert!(rt.resolve_pending_memory(&e1.id, false));
+        assert!(rt.resolve_pending_memory(&e2.id, false));
+
+        // 1. Trigger reflection after user finishes rejecting & leaves
+        let reflect_tid = rt
+            .trigger_rejection_habit_reflection()
+            .expect("must dispatch [记忆偏好复盘] task for rejected batch");
+        let reflect_task = rt.get_task(&reflect_tid).unwrap();
+        assert!(reflect_task.snapshot.title.starts_with("[记忆偏好复盘]"));
+        assert!(reflect_task.snapshot.directive.contains("tkt-101 收尾状态播报"));
+        assert!(reflect_task.snapshot.directive.contains("tkt-102 执行过程记录"));
+        assert!(reflect_task.snapshot.directive.contains("user_preference"));
+
+        // 2. Idempotent watermark: calling again does not double-dispatch
+        assert!(
+            rt.trigger_rejection_habit_reflection().is_none(),
+            "already reflected rejections must not re-trigger"
+        );
+
+        // 3. Rejecting a meta-reflection proposal itself does not recurse
+        let meta = rt.propose_memory_for_approval(
+            MemoryTargetScope::UserPreference,
+            Some(DEFAULT_GLOBAL_PROJECT_ID),
+            Some(&reflect_tid),
+            "用户对记忆 Agent 的筛选习惯：禁止提交单次过程流水账",
+            "仅提交抽象的共有行为规则。",
+        );
+        assert!(rt.resolve_pending_memory(&meta.id, false));
+        assert!(
+            rt.trigger_rejection_habit_reflection().is_none(),
+            "rejecting a meta-reflection proposal must not recurse"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

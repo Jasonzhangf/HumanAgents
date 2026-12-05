@@ -15,6 +15,18 @@ _Empty._
 
 ## Level 2 — reviewed reusable
 
+### Ontology 总表（2026-12-04）：执行权闭环、单显式路由、隐式并发、记忆审计与唯一状态真源
+- tags: `dag`, `explicit-single-runtime`, `gate`, `implicit-concurrency`, `memory-audit`, `ontology`, `status-truth`
+- details: [L2/onto-20261204-full-runtime-governance-consolidation.md](L2/onto-20261204-full-runtime-governance-consolidation.md)
+
+### Ontology: 显式唯一交互、谁发 Ticket 谁收口与单次派发往前完成原则
+- tags: `explicit-only`, `gate`, `no-dup-dispatch`, `ontology`, `ticket-closure`
+- details: [L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md](L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md)
+
+### Ontology: 并发 Subagent 事件订阅、零槽位待机与无死锁 DAG
+- tags: `concurrency`, `dag`, `deadlock-free`, `gate`, `ontology`, `standby`, `subscription`
+- details: [L2/onto-concurrent-standby-subscription-dag-20261204.md](L2/onto-concurrent-standby-subscription-dag-20261204.md)
+
 ### Ontology: MVP delivery requires real frontend user-perspective acceptance
 - tags: `delivery`, `frontend-test`, `gate`, `mvp`, `ontology`
 - details: [L2/all-deliverables-frontend-test-20261108.md](L2/all-deliverables-frontend-test-20261108.md)
@@ -304,6 +316,98 @@ _Empty._
 ### HumanAgent WebUI V1 定稿原型
 - tags: `mvp-ui-v1`, `webui`
 - details: [L3/mvp-ui-v1-final-reference.md](L3/mvp-ui-v1-final-reference.md)
+
+### Ontology: 100-checkpoint or 80%-context hierarchical index compression
+- tags: `checkpoint`, `compression`, `context`, `mvp`, `ontology`
+- details: [L3/onto-20261203-01-ckpt-hierarchical-compression.md](L3/onto-20261203-01-ckpt-hierarchical-compression.md)
+
+### Ontology: Auto-load global/local AGENTS.md and standard skills into turn context
+- tags: `agents-md`, `context`, `mvp`, `ontology`, `skills`
+- details: [L3/onto-20261203-02-context-agents-md-skills.md](L3/onto-20261203-02-context-agents-md-skills.md)
+
+### Ontology: turn.end rollback records failedAttempts branches
+- tags: `checkpoint`, `failed-attempts`, `mvp`, `ontology`, `rollback`
+- details: [L3/onto-20261203-03-turn-end-rollback-branches.md](L3/onto-20261203-03-turn-end-rollback-branches.md)
+
+### Ontology: Hide transient errors on task card after recovery while keeping journal
+- tags: `error`, `mvp`, `ontology`, `recovery`, `ui`
+- details: [L3/onto-20261203-04-transient-error-hiding.md](L3/onto-20261203-04-transient-error-hiding.md)
+
+### Ontology: Tool call schema exposes model-supplied purpose preferred over heuristic parsing
+- tags: `mvp`, `ontology`, `semantics`, `tools`, `ui`
+- details: [L3/onto-20261203-05-tool-semantic-purpose.md](L3/onto-20261203-05-tool-semantic-purpose.md)
+
+### Ontology: Built-in shell and file tools align with Codex/Claude naming with aliases
+- tags: `mvp`, `naming`, `ontology`, `tools`
+- details: [L3/onto-20261203-06-codex-aligned-tool-names.md](L3/onto-20261203-06-codex-aligned-tool-names.md)
+
+### Ontology: Implicit executor allowlist excludes task.close
+- tags: `authority`, `implicit-agent`, `mvp`, `ontology`
+- details: [L3/onto-20261203-08-implicit-no-task-close.md](L3/onto-20261203-08-implicit-no-task-close.md)
+
+### Ontology: Three-state agent runtime (IDLE/BUSY/OFFLINE) and 32 default concurrency
+- tags: `concurrency`, `mvp`, `ontology`, `runtime`, `status`
+- details: [L3/onto-20261203-09-three-state-runtime-concurrency.md](L3/onto-20261203-09-three-state-runtime-concurrency.md)
+
+### Ontology: MVP defaults to Turbo mode blocking only bulk delete and dangerous commands
+- tags: `mvp`, `ontology`, `permissions`, `sandbox`, `turbo`
+- details: [L3/onto-20261203-10-turbo-mode-default.md](L3/onto-20261203-10-turbo-mode-default.md)
+
+### Ontology: Three-layer Checkpoint contract (Title/Summary/Detail) with search/edit/prune
+- tags: `checkpoint`, `mvp`, `ontology`, `ui`
+- details: [L3/onto-20261203-11-three-layer-checkpoint.md](L3/onto-20261203-11-three-layer-checkpoint.md)
+
+### Ontology: Two-layer memory with dedicated Memory Approval queue separate from CEO Board
+- tags: `approval`, `memory`, `mvp`, `ontology`, `ui`
+- details: [L3/onto-20261203-12-two-layer-memory-approval.md](L3/onto-20261203-12-two-layer-memory-approval.md)
+
+### Ontology: Strict separation of Task History, Session History, and Global Dashboard
+- tags: `dashboard`, `mvp`, `ontology`, `session`, `task-history`, `ui`
+- details: [L3/onto-20261203-13-task-vs-session-history.md](L3/onto-20261203-13-task-vs-session-history.md)
+
+### Ontology: Windows-registry +/- tree lines and strict semantic color discipline
+- tags: `color`, `mvp`, `ontology`, `tree`, `ui`
+- details: [L3/onto-20261203-14-win-tree-and-semantic-colors.md](L3/onto-20261203-14-win-tree-and-semantic-colors.md)
+
+### Ontology: Debug pane 1:1 request binding with Request/Response split and turn diff
+- tags: `debug`, `mvp`, `observability`, `ontology`, `ui`
+- details: [L3/onto-20261203-15-debug-pane-request-binding.md](L3/onto-20261203-15-debug-pane-request-binding.md)
+
+### Ontology: Breadcrumb back navigation, image attachments, View Changes modal, and plan checklist
+- tags: `attachments`, `mvp`, `navigation`, `ontology`, `plan`, `ui`
+- details: [L3/onto-20261203-16-ui-nav-attachments-plan.md](L3/onto-20261203-16-ui-nav-attachments-plan.md)
+
+### Ontology: Rust inference kernel + layered ES Module UI locked by architecture gates
+- tags: `architecture`, `gate`, `mvp`, `ontology`, `rust`, `ui`
+- details: [L3/onto-20261203-17-rust-ui-layering-and-gates.md](L3/onto-20261203-17-rust-ui-layering-and-gates.md)
+
+### Ontology: CWD-first Workspace CRUD and auto-named projects locked on manual edit
+- tags: `autoname`, `mvp`, `ontology`, `project`, `ui`, `workspace`
+- details: [L3/onto-20261203-18-workspace-cwd-and-project-autoname.md](L3/onto-20261203-18-workspace-cwd-and-project-autoname.md)
+
+### Ontology: DAG acyclicity, valid dependencies, and explicit writeScope
+- tags: `concurrency`, `dag`, `mvp`, `ontology`, `write-scope`
+- details: [L3/onto-dag-01-validity-and-write-scope.md](L3/onto-dag-01-validity-and-write-scope.md)
+
+### Ontology: Skill-driven scenario-based parallel task splitting
+- tags: `concurrency`, `dag`, `mvp`, `ontology`, `skill`
+- details: [L3/onto-dag-02-skill-driven-parallel-splitting.md](L3/onto-dag-02-skill-driven-parallel-splitting.md)
+
+### Ontology: Framework writeScope mutex without head-of-line blocking
+- tags: `concurrency`, `dag`, `mutex`, `mvp`, `ontology`
+- details: [L3/onto-dag-03-write-scope-mutex-no-hol.md](L3/onto-dag-03-write-scope-mutex-no-hol.md)
+
+### Ontology: Bottleneck-first slot priority and upstream failure propagation
+- tags: `bottleneck`, `dag`, `failure`, `mvp`, `ontology`
+- details: [L3/onto-dag-04-bottleneck-priority-and-failure-prop.md](L3/onto-dag-04-bottleneck-priority-and-failure-prop.md)
+
+### Ontology: DAG re-evaluation on task completion and checklist check-off
+- tags: `checklist`, `dag`, `mvp`, `ontology`, `reevaluation`
+- details: [L3/onto-dag-05-completion-checklist-dag-reeval.md](L3/onto-dag-05-completion-checklist-dag-reeval.md)
+
+### Ontology: Project-level concurrency configuration and bottleneck visibility
+- tags: `concurrency`, `dag`, `mvp`, `ontology`, `ui`
+- details: [L3/onto-dag-06-project-concurrency-visibility.md](L3/onto-dag-06-project-concurrency-visibility.md)
 
 ### Goal ontology review: evidence and pending decisions
 - tags: `goal`, `ontology`, `pending-decision`, `review`

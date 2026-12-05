@@ -1,8 +1,9 @@
 import { apiClient } from '../api/client.js';
-import { state, resolveProjectName } from '../state/store.js';
+import { state, resolveProjectName, resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, isTerminalTaskStatus } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode } from '../components/win-tree.js';
+import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 
 export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen = new Set()) {
   if (seen.has(t.taskId)) return '';
@@ -12,15 +13,17 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
   const ownerLabel = formatOwnerLabel(t.currentOwner || t.agentKey || '', t.ownerDisplayName);
   const creatorLabel = formatOwnerLabel(t.creatorId || '');
   const tsStart = t.createdAt ? String(t.createdAt).slice(0, 16).replace('T', ' ') : '';
-  const elapsedMs = Math.max(0, Date.parse(t.updatedAt || t.createdAt || '') - Date.parse(t.createdAt || ''));
+  const isLive = !isTerminalTaskStatus(t);
+  const endMs = isLive ? Date.now() : Date.parse(t.updatedAt || t.createdAt || '');
+  const elapsedMs = Math.max(0, endMs - Date.parse(t.createdAt || ''));
   const elapsedText = Number.isFinite(elapsedMs) && elapsedMs > 0 ? `${(elapsedMs / 1000).toFixed(1)}s` : '';
   const outcomeRaw = String(
     (t.status === 'blocked' || t.status === 'failed')
       ? (t.pendingApproval?.reason || t.blockerDiagnosis?.diagnosis || t.error?.message || t.checkpoint?.title || '')
-      : (t.checkpoint?.title || t.directive || ''),
+      : (t.progressNote || t.checkpoint?.title || t.directive || ''),
   ).replace(/\s+/g, ' ').trim();
   const outcomeBrief = outcomeRaw.length > 90 ? `${outcomeRaw.slice(0, 89)}…` : outcomeRaw;
-  const targetAgentKey = t.agentKey || (t.projectId ? `${t.projectId}:implicit` : state.agentKey || '');
+  const targetAgentKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || state.agentKey || '';
   const targetProjId = t.projectId || state.projId || '';
   const headHtml = `
     <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
@@ -34,7 +37,7 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
     <div class="track-row-meta" style="padding-left:22px;">
       <span>派发：${esc(creatorLabel)} → 责任人：${esc(ownerLabel)}</span>
       ${tsStart ? `<span>· ${esc(tsStart)}</span>` : ''}
-      ${elapsedText ? `<span>· 用时 ${esc(elapsedText)}</span>` : ''}
+      ${elapsedText ? `<span>· ${isLive ? '已运行' : '用时'} ${esc(elapsedText)}</span>` : ''}
     </div>
     ${outcomeBrief ? `<div class="${(t.status === 'blocked' || t.status === 'failed') ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
     <div class="task-actions" style="margin-top:4px;padding-left:22px;">
@@ -46,7 +49,7 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
   `;
   const childrenHtml = kids.map((c) => renderTaskHistoryTreeNode(c, childrenByParent, depth + 1, nextSeen)).join('');
   return renderWinTreeNode({
-    cardClass: depth === 0 ? 'sub-card board-chain-card' : 'board-tree-child',
+    cardClass: depth === 0 ? `sub-card board-chain-card${isLive ? ' live-history-card' : ''}` : 'board-tree-child',
     dataAttr: `data-history-task-id="${esc(t.taskId)}"`,
     headHtml,
     bodyHtml,
@@ -55,35 +58,84 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
   });
 }
 
-export async function renderTaskHistoryView(containerEl, scope) {
-  containerEl.innerHTML = '<div class="msg system">加载任务历史...</div>';
+function belongsToCeoScope(t) {
+  const pid = String(t?.projectId || '');
+  const ak = String(t?.agentKey || '');
+  const globalIds = new Set((state.globalProjects || []).map((gp) => gp.id));
+  if (!pid || globalIds.has(pid)) return true;
+  for (const gid of globalIds) {
+    if (ak.startsWith(`${gid}:`)) return true;
+  }
+  return false;
+}
+
+export async function renderTaskHistoryView(containerEl, scopeInput) {
+  const scope = scopeInput?.scope || scopeInput || {};
   const isCeo = scope?.kind === 'ceo';
+  const scopeKey = isCeo ? 'ceo' : `project:${scope?.projId || state.projId || ''}`;
+  if (containerEl.dataset.historyScopeKey !== scopeKey) {
+    containerEl.dataset.historyScopeKey = scopeKey;
+    containerEl.dataset.lastHtml = '';
+    containerEl.innerHTML = '<div class="msg system">加载任务列表...</div>';
+  }
+  const prevScroll = containerEl.scrollTop;
+  const prevFolds = captureFoldState(containerEl);
+
   let allPool = [];
-  let titleText = 'CEO · 任务历史（任务与子任务）';
+  let titleText = 'CEO · 任务列表（进行中与历史）';
   if (isCeo) {
-    const res = await apiClient.getTasks();
-    allPool = Array.isArray(res.tasks) ? res.tasks : state.tasks;
+    const res = await apiClient.getTasks().catch(() => ({}));
+    const rawPool = Array.isArray(res.tasks) ? res.tasks : (Array.isArray(state.allTasks) ? state.allTasks : state.tasks);
+    allPool = rawPool.filter((t) => belongsToCeoScope(t));
   } else {
     const projId = scope?.projId || state.projId;
     const ov = projId ? await apiClient.getProjectOverview(projId).catch(() => ({})) : {};
-    allPool = Array.isArray(ov.tasks) ? ov.tasks : [];
+    allPool = Array.isArray(ov.tasks)
+      ? ov.tasks
+      : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => t.projectId === projId) : []);
     const projName = resolveProjectName(projId, ov.project?.name);
-    titleText = `${projName} · 任务历史（任务与子任务）`;
+    titleText = `${projName} · 任务列表（进行中与历史）`;
   }
-  const donePool = allPool.filter((t) => isTerminalTaskStatus(t));
-  const { roots: rootTasks, childrenByParent } = buildTaskHierarchy(donePool);
-  const childCount = donePool.length - rootTasks.length;
+
+  const sortByUpdatedDesc = (a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || '');
+  const activePool = allPool.filter((t) => !isTerminalTaskStatus(t)).sort(sortByUpdatedDesc);
+  const donePool = allPool.filter((t) => isTerminalTaskStatus(t)).sort(sortByUpdatedDesc);
+
+  const activeTree = buildTaskHierarchy(activePool);
+  const doneTree = buildTaskHierarchy(donePool);
+
   const headerHtml = `
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
-        <div class="task-meta">共 ${rootTasks.length} 条主任务 · ${childCount} 条子任务（仅展示任务接收、派发与完结状态；查看 Agent 运行会话与 Checkpoint 请点击「查看关联 Session」）</div>
+        <div class="task-meta">进行中 ${activePool.length} · 已完结 ${donePool.length}</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
   `;
-  const listHtml = rootTasks.length === 0
-    ? '<div class="msg system">暂无已完结任务</div>'
-    : `<ul class="win-tree history-list">${rootTasks.map((t) => renderTaskHistoryTreeNode(t, childrenByParent, 0)).join('')}</ul>`;
-  containerEl.innerHTML = headerHtml + listHtml;
+
+  const activeSectionHtml = activeTree.roots.length > 0
+    ? `
+      <div class="history-section-head active">
+        <span>进行中 / 待处理（${activePool.length}）</span>
+      </div>
+      <ul class="win-tree history-list">${activeTree.roots.map((t) => renderTaskHistoryTreeNode(t, activeTree.childrenByParent, 0)).join('')}</ul>
+    `
+    : '';
+
+  const doneSectionHtml = `
+    <div class="history-section-head">
+      <span>已完结历史（${donePool.length}）</span>
+    </div>
+    ${doneTree.roots.length === 0
+      ? '<div class="msg system">暂无已完结任务</div>'
+      : `<ul class="win-tree history-list">${doneTree.roots.map((t) => renderTaskHistoryTreeNode(t, doneTree.childrenByParent, 0)).join('')}</ul>`}
+  `;
+
+  const nextHtml = headerHtml + activeSectionHtml + doneSectionHtml;
+  if (containerEl.dataset.lastHtml === nextHtml) return;
+  containerEl.dataset.lastHtml = nextHtml;
+  containerEl.innerHTML = nextHtml;
+  restoreFoldState(containerEl, prevFolds);
+  containerEl.scrollTop = prevScroll;
 }

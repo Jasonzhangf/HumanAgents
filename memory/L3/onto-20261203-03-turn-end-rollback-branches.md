@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-20261203-03-turn-end-rollback-branches","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Append checkpoint.rollback journal record and project failedAttempts in API/UI"],"axis":"behavior","axis_id":"onto-20261203-03-turn-end-rollback-branches","clause_id":"clause-onto-20261203-03-turn-end-rollback-branches","effects":["Append checkpoint.rollback journal record and project failedAttempts in API/UI"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T16:21:19-08:00)"],"forbidden_actions":["Never hardcode empty failedAttempts or discard rollback trace"],"governance":"appsdk-gate","owner":"crates/ha-runtime/src/kernel_tool_dispatch.rs","scenario":"Ontology: turn.end rollback records failedAttempts branches","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"When turn.end sets shouldRollback=true"}},"source_refs":[],"tags":["checkpoint","failed-attempts","mvp","ontology","rollback"],"updated_at":""} -->
+
+# Ontology: turn.end rollback records failedAttempts branches
+
+turn.end 结构化字段支持 shouldRollback 与回退目标节点；回退时回到目标节点并将当前探索记录为 failedAttempts 失败尝试分支展示。
+<!-- project-memory:end -->

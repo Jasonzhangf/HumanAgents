@@ -1,0 +1,6 @@
+<!-- project-memory:v1 {"category":"knowledge","created_at":"","entry_kind":"rule","id":"onto-dag-01-validity-and-write-scope","importance":0,"memory_level":3,"review_evidence":[],"review_status":"unreviewed","rule_control":{"clause":{"allowed_actions":["Validate acyclicity and dependency existence via dag_sched_op"],"axis":"structure","axis_id":"onto-dag-01-validity-and-write-scope","clause_id":"clause-onto-dag-01-validity-and-write-scope","effects":["Validate acyclicity and dependency existence via dag_sched_op"],"evidence":["conversation f87308cb-1803-43d6-8c10-770203f47952 user approval (2026-12-03T17:17:10-08:00)"],"forbidden_actions":["Never allow cyclic DAG or missing dependency IDs"],"governance":"appsdk-gate","owner":"crates/ha-operators/src/dag_sched_op.rs","scenario":"Ontology: DAG acyclicity, valid dependencies, and explicit writeScope","scope":"humanagent-mvp","state_after":"enforced","state_before":"unbounded","trigger":"task.create with dependsOn or writeScope"}},"source_refs":[],"tags":["concurrency","dag","mvp","ontology","write-scope"],"updated_at":""} -->
+
+# Ontology: DAG acyclicity, valid dependencies, and explicit writeScope
+
+创建带依赖或并发写操作的子任务时必须声明 dependsOn 与 writeScope（只读为空）；框架入口纯算子校验无环且前置任务存在，拒绝环路或悬空依赖。
+<!-- project-memory:end -->

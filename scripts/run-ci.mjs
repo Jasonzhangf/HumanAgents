@@ -7,6 +7,6 @@ function option(args, name, fallback) {
 }
 
 const projectRoot = resolve(option(process.argv.slice(2), '--project-root', process.cwd()));
-for (const script of ['test:rust', 'test:gates', 'test:ui:syntax', 'e2e:mia:rust']) {
+for (const script of ['test:rust', 'test:gates', 'dagpipe:validate', 'test:ui:syntax', 'e2e:mia:rust']) {
   execFileSync('pnpm', ['run', script], { cwd: projectRoot, stdio: 'inherit' });
 }

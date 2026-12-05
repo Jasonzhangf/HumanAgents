@@ -27,7 +27,12 @@ impl KernelRuntime {
         if let Some(d) = detail {
             m.insert("detail".into(), Value::String(d.to_string()));
         }
-        let _ = self.append_and_apply(task_id, "checkpoint.edited", m)?;
+        let _ = self
+            .store
+            .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+        }
         self.broadcast_update(
             "task.updated",
             json!({ "taskId": task_id, "checkpointId": checkpoint_id, "edited": true }),
@@ -46,7 +51,12 @@ impl KernelRuntime {
         }
         let mut m = BTreeMap::new();
         m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
-        let _ = self.append_and_apply(task_id, "checkpoint.removed", m)?;
+        let _ = self
+            .store
+            .append(&self.store.journal_path(task_id), "checkpoint.removed", m)?;
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+        }
         self.broadcast_update(
             "task.updated",
             json!({ "taskId": task_id, "checkpointId": checkpoint_id, "removed": true }),
@@ -108,6 +118,7 @@ impl KernelRuntime {
                         "summary": c.summary,
                         "createdAt": ts,
                         "outcome": c.outcome,
+                        "branch": if c.outcome == "failed" { "error" } else { "main" },
                     }),
                 ));
             }
@@ -175,5 +186,57 @@ impl KernelRuntime {
     /// Build compact 3-layer checkpoint context for model prompts (reflecting all edits and removals).
     pub fn build_task_checkpoints_context(&self, snap: &ha_types::TaskSnapshot) -> String {
         build_checkpoints_context_prompt(&snap.checkpoints)
+    }
+
+    /// Local session error-slot index file under `<data_root>/sessions/error-slots/<safe_agent>.jsonl`.
+    pub fn session_error_slot_path(&self, agent_key: &str) -> std::path::PathBuf {
+        let safe: String = agent_key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
+            .collect();
+        self.config
+            .data_root
+            .join("sessions")
+            .join("error-slots")
+            .join(format!("{safe}.jsonl"))
+    }
+
+    /// Record a failed checkpoint's title-only reference into the session's local error slot
+    /// so it stays searchable without polluting the clean main context.
+    pub fn record_error_checkpoint_slot(
+        &self,
+        agent_key: &str,
+        task_id: &str,
+        checkpoint_id: &str,
+        title: &str,
+    ) {
+        let mut m = BTreeMap::new();
+        m.insert("agentKey".into(), Value::String(agent_key.to_string()));
+        m.insert("taskId".into(), Value::String(task_id.to_string()));
+        m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
+        m.insert("title".into(), Value::String(title.chars().take(80).collect()));
+        m.insert("branch".into(), Value::String("error".into()));
+        let _ = self.store.append(
+            &self.session_error_slot_path(agent_key),
+            "checkpoint.error_slot",
+            m,
+        );
+    }
+
+    /// Read all title-only error-branch checkpoint entries recorded in a session's error slot.
+    pub fn list_session_error_slot(&self, agent_key: &str) -> Vec<Value> {
+        self.store
+            .replay(&self.session_error_slot_path(agent_key))
+            .into_iter()
+            .filter(|e| e.kind == "checkpoint.error_slot")
+            .map(|e| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("ts".into(), Value::String(e.ts));
+                for (k, v) in e.data {
+                    obj.insert(k, v);
+                }
+                Value::Object(obj)
+            })
+            .collect()
     }
 }

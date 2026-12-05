@@ -1,3 +1,5 @@
+pub mod daemon;
+pub mod macos_tcc;
 mod routes;
 
 use axum::routing::{get, patch, post};
@@ -16,13 +18,38 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
     let state = AppState { runtime, ui_root };
     Router::new()
         .route("/api/health", get(routes::api::health))
+        .route("/api/daemon/permissions", get(routes::api::get_daemon_permissions))
+        .route("/api/daemon/permissions/activate", post(routes::api::post_daemon_permission_activate))
+        .route("/api/daemon/permissions/complete", post(routes::api::post_daemon_permissions_complete))
+        .route("/api/daemon/restart", post(routes::api::post_daemon_restart))
+        .route("/api/cluster/status", get(routes::api::get_cluster_status))
+        .route("/api/cluster/promote", post(routes::api::post_cluster_promote))
+        .route("/api/cluster/envelope", post(routes::api::post_cluster_envelope))
+        .route("/api/cluster/ticket/dispatch", post(routes::api::post_cluster_ticket_dispatch))
+        .route("/api/cluster/ticket/receive", post(routes::api::post_cluster_ticket_receive))
+        .route("/api/cluster/ticket/report", post(routes::api::post_cluster_ticket_report))
         .route("/api/liveness", get(routes::api::liveness))
         .route("/api/auth/session", get(routes::api::auth_session))
         .route("/api/runtime/status", get(routes::api::runtime_status))
+        .route("/api/providers", get(routes::api::get_providers).post(routes::api::post_provider))
+        .route("/api/providers/defaults", post(routes::api::post_provider_defaults))
+        .route("/api/providers/{id}", axum::routing::delete(routes::api::delete_provider))
+        .route("/api/providers/{id}/oauth/start", post(routes::api::post_provider_oauth_start))
+        .route("/api/providers/{id}/oauth/import-local", post(routes::api::post_provider_oauth_import_local))
+        .route("/api/providers/{id}/oauth", axum::routing::delete(routes::api::delete_provider_oauth))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
+        .route(
+            "/api/runtime/startup-gate",
+            get(routes::api::get_startup_gate),
+        )
+        .route(
+            "/api/runtime/startup-gate/resolve",
+            post(routes::api::post_startup_gate_resolve),
+        )
         .route("/api/dashboard", get(routes::api::runtime_status))
         .route("/api/scope/status", get(routes::api::scope_status))
         .route("/api/events", get(routes::api::sse_events))
+        .route("/api/fs/dirs", get(routes::api::get_fs_dirs))
         .route("/api/workspaces", get(routes::api::get_workspaces).post(routes::api::post_workspace))
         .route(
             "/api/workspaces/{id}",
@@ -41,24 +68,48 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
         .route("/api/agents/{key}/board", post(routes::api::post_agent_board))
         .route("/api/agents/{key}/tickets", post(routes::api::post_agent_ticket))
         .route("/api/agents/{key}/comm", post(routes::api::post_agent_comm))
-        .route("/api/agents/{key}/paths", post(routes::api::post_agent_path))
+        .route("/api/agents/{key}/paths", post(routes::api::post_agent_paths))
         .route("/api/agents/{key}/session/remove", post(routes::api::post_session_remove))
+        .route("/api/agents/{key}/session/fork", post(routes::api::post_session_fork))
         .route("/api/agents/{key}/session/rerun", post(routes::api::post_session_rerun))
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
         .route("/api/memory/{id}/approve", post(routes::api::post_memory_approve))
         .route("/api/memory/{id}/remove", post(routes::api::post_memory_remove))
+        .route(
+            "/api/memory/rejection-reflection/flush",
+            post(routes::api::post_memory_rejection_reflection_flush),
+        )
+        .route("/api/backups/daily", get(routes::api::get_daily_backups))
+        .route("/api/backups/daily/run", post(routes::api::post_daily_backup_run))
+        .route(
+            "/api/backups/daily/{date}/restore",
+            post(routes::api::post_daily_backup_restore),
+        )
         .route("/api/approvals", get(routes::api::get_approvals))
+        .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
+        .route(
+            "/api/approvals/inbox/resolve",
+            post(routes::api::post_approvals_inbox_resolve),
+        )
         .route("/api/checkpoints/search", get(routes::api::get_checkpoints_search))
         .route("/api/checkpoints/prune", post(routes::api::post_checkpoints_prune))
         .route("/api/tasks", get(routes::api::list_tasks).post(routes::api::create_task))
         .route("/api/tasks/archived", get(routes::api::get_archived_tasks))
         .route("/api/tasks/{id}", get(routes::api::get_task))
         .route("/api/tasks/{id}/remove", post(routes::api::post_task_remove))
+        .route("/api/tasks/{id}/close", post(routes::api::post_task_close))
+        .route("/api/tasks/{id}/detail/{detail_id}", get(routes::api::get_task_detail))
         .route("/api/tasks/{id}/archive", post(routes::api::post_task_archive))
         .route("/api/tasks/{id}/unarchive", post(routes::api::post_task_unarchive))
         .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
         .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
+        .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
+        .route("/api/runtime/stop-agent", post(routes::api::post_runtime_stop_agent))
+        .route("/api/zterm/status", get(routes::api::get_zterm_status))
+        .route("/api/zterm/machines", get(routes::api::get_zterm_machines))
+        .route("/api/zterm/login", post(routes::api::post_zterm_login))
+        .route("/api/zterm/logout", post(routes::api::post_zterm_logout))
         .route("/api/tasks/{id}/resume", post(routes::api::resume_task))
         .route("/api/tasks/{id}/start", post(routes::api::resume_task))
         .route("/api/tasks/{id}/steer", post(routes::api::steer_task))

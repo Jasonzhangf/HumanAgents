@@ -1,0 +1,1359 @@
+import { apiClient } from './api/client.js';
+import { state, findCurrentSelection, resolveProjectAgentKey } from './state/store.js';
+import { esc } from './operators/task-tree.js';
+import { renderMarkdown } from './operators/checkpoint-view.js';
+import { openChangesModal, selectChangesModalFile, closeChangesModal } from './components/changes-modal.js';
+import { openWorkspaceModal, closeWorkspaceModal } from './components/workspace-modal.js';
+import { openSettingsModal } from './components/settings-modal.js';
+import { renderStepItem } from './components/task-card.js';
+import { renderDebugPane } from './views/debug-pane.js';
+import { renderMemoryApprovalsView } from './views/memory-approvals.js';
+import { renderApprovalInboxView } from './views/approval-inbox.js';
+import { pushNavSnapshot, restoreNavSnapshot } from './views/session-view.js';
+
+function isAgentImplicit(agentKey) {
+  if (!agentKey) return false;
+  for (const p of state.globalProjects) {
+    const a = p.agents?.find((x) => x.key === agentKey);
+    if (a) return a.role === 'implicit';
+  }
+  for (const ws of state.workspaces) {
+    for (const p of ws.projects) {
+      const a = p.agents?.find((x) => x.key === agentKey);
+      if (a) return a.role === 'implicit';
+    }
+  }
+  return false;
+}
+
+function findWorkspaceById(wsId) {
+  return state.workspaces.find((w) => w.id === wsId) || null;
+}
+
+function findProjectById(projId) {
+  for (const p of state.globalProjects) {
+    if (p.id === projId) return p;
+  }
+  for (const ws of state.workspaces) {
+    const p = ws.projects.find((x) => x.id === projId);
+    if (p) return p;
+  }
+  return null;
+}
+
+export function registerDomEvents(ctx) {
+  const {
+    els,
+    refreshAll,
+    renderView,
+    renderSidebar,
+    renderChat,
+    renderTaskPills,
+    openPanel,
+    closePanel,
+  } = ctx;
+  const {
+    sidebarEl,
+    toggleRuntimeBtn,
+    debugToggleBtn,
+    debugSummaryEl,
+    debugPaneEl,
+    projectOverviewEl,
+    chatForm,
+    chatInput,
+    turboModeBtn,
+  } = els;
+
+  document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => sidebarEl.classList.toggle('open'));
+  document.getElementById('close-panel-btn')?.addEventListener('click', closePanel);
+  document.getElementById('back-to-session-tab-btn')?.addEventListener('click', closePanel);
+  document.getElementById('open-context-btn')?.addEventListener('click', () => void openPanel('context'));
+  document.getElementById('corner-ckpt-btn')?.addEventListener('click', () => void openPanel('checkpoints'));
+  document.getElementById('corner-trace-btn')?.addEventListener('click', () => void openPanel('trace'));
+  document.getElementById('corner-comm-btn')?.addEventListener('click', () => void openPanel('comm'));
+
+  turboModeBtn?.addEventListener('click', async () => {
+    const next = state.runtimeMode === 'turbo' ? 'manual' : 'turbo';
+    await apiClient.setRuntimeMode(next);
+    await refreshAll();
+  });
+
+  debugToggleBtn?.addEventListener('click', () => {
+    state.debug = !state.debug;
+    if (state.debug) state.debugCollapsed = false;
+    debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
+    renderView();
+  });
+
+  document.getElementById('add-global-proj-btn')?.addEventListener('click', () => {
+    openWorkspaceModal({
+      mode: 'create-proj',
+      wsId: 'global',
+      onSaved: async () => { await refreshAll(); },
+    });
+  });
+
+  document.getElementById('cancel-rerun-btn')?.addEventListener('click', () => {
+    state.rerunFromSeq = null;
+    document.getElementById('rerun-banner')?.classList.add('hidden');
+  });
+
+  document.getElementById('add-ws-btn')?.addEventListener('click', () => {
+    openWorkspaceModal({
+      mode: 'create-ws',
+      onSaved: async (data) => {
+        for (const p of (data?.workspace?.projects || [])) state.expandedProjIds.add(p.id);
+        await refreshAll();
+      },
+    });
+  });
+
+  toggleRuntimeBtn?.addEventListener('click', async () => {
+    const { proj, agent } = findCurrentSelection();
+    if (state.viewMode === 'project' && proj) {
+      state.viewMode = 'agent';
+      state.agentKey = proj.agents[0]?.key || null;
+      closePanel();
+      await refreshAll();
+      return;
+    }
+    if (!agent) return;
+    await apiClient.setAgentRuntime(agent.key, !agent.live);
+    await refreshAll();
+  });
+
+  for (const b of document.querySelectorAll('.tool-tab')) {
+    b.addEventListener('click', () => {
+      if (b.dataset.panel === 'session') closePanel();
+      else void openPanel(b.dataset.panel);
+    });
+  }
+
+  function autoGrowChatInput() {
+    if (!chatInput) return;
+    chatInput.style.height = 'auto';
+    const next = Math.min(Math.max(chatInput.scrollHeight, 44), 160);
+    chatInput.style.height = `${next}px`;
+    chatInput.style.overflowY = chatInput.scrollHeight > 160 ? 'auto' : 'hidden';
+  }
+  chatInput?.addEventListener('input', autoGrowChatInput);
+
+  document.getElementById('steer-btn')?.addEventListener('click', async () => {
+    const input = chatInput.value.trim();
+    if (!input) return;
+    chatInput.value = '';
+    autoGrowChatInput();
+    const { agent } = findCurrentSelection();
+    await apiClient.sendChat({ input, mode: 'steer', ...(agent ? { agentKey: agent.key } : {}) });
+    await refreshAll();
+  });
+
+  const imageFileInput = document.getElementById('image-file-input');
+  const attachImageBtn = document.getElementById('attach-image-btn');
+  const composerAttachmentsEl = document.getElementById('composer-attachments');
+  let pendingImages = [];
+
+  function renderPendingImages() {
+    if (!composerAttachmentsEl) return;
+    if (pendingImages.length === 0) {
+      composerAttachmentsEl.classList.add('hidden');
+      composerAttachmentsEl.innerHTML = '';
+      return;
+    }
+    composerAttachmentsEl.classList.remove('hidden');
+    composerAttachmentsEl.innerHTML = pendingImages.map((img) => `
+      <div class="attachment-chip" title="${esc(img.name || 'image')}">
+        <img src="${esc(img.dataUrl)}" alt="${esc(img.name || 'image')}" />
+        <span class="attachment-name">${esc(img.name || 'image')}</span>
+        <button type="button" class="attachment-remove" data-remove-attachment="${esc(img.id)}" aria-label="移除图片">×</button>
+      </div>
+    `).join('');
+  }
+
+  async function addImageFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+    for (const file of files) {
+      if (pendingImages.length >= 8) break;
+      if (file.size > 10 * 1024 * 1024) continue;
+      const dataUrl = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) continue;
+      pendingImages.push({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name || `pasted-${pendingImages.length + 1}.png`,
+        mimeType: file.type || 'image/png',
+        dataUrl,
+        sizeBytes: file.size,
+      });
+    }
+    renderPendingImages();
+  }
+
+  attachImageBtn?.addEventListener('click', () => imageFileInput?.click());
+  imageFileInput?.addEventListener('change', async (e) => {
+    const target = e.target;
+    if (target?.files?.length) {
+      await addImageFiles(target.files);
+      target.value = '';
+    }
+  });
+  composerAttachmentsEl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-remove-attachment]');
+    if (!btn) return;
+    const id = btn.getAttribute('data-remove-attachment');
+    pendingImages = pendingImages.filter((img) => img.id !== id);
+    renderPendingImages();
+  });
+  chatInput?.addEventListener('paste', async (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items.filter((it) => it.type?.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      await addImageFiles(imgFiles);
+    }
+  });
+  chatForm?.addEventListener('dragover', (e) => e.preventDefault());
+  chatForm?.addEventListener('drop', async (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      e.preventDefault();
+      await addImageFiles(files);
+    }
+  });
+
+  const providerSelect = document.getElementById('provider-select');
+  providerSelect?.addEventListener('change', () => {
+    state.selectedProviderId = providerSelect.value || '';
+  });
+
+  chatForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = chatInput.value.trim();
+    const imagesToSend = pendingImages.slice();
+    if (!input && imagesToSend.length === 0) return;
+    chatInput.value = '';
+    pendingImages = [];
+    renderPendingImages();
+    autoGrowChatInput();
+    const { agent } = findCurrentSelection();
+    state.pendingIntakeStartedAt = Date.now();
+    state.pendingText = input || `（已附 ${imagesToSend.length} 张图片）`;
+    renderChat(agent);
+    try {
+      if (state.rerunFromSeq !== null && agent) {
+        const seq = state.rerunFromSeq;
+        state.rerunFromSeq = null;
+        document.getElementById('rerun-banner')?.classList.add('hidden');
+        await apiClient.rerunSession(agent.key, seq, input);
+        await refreshAll();
+        return;
+      }
+      const isImplicitFocused = Boolean(agent && agent.role === 'implicit' && state.selectedTaskId);
+      const selectedProvider = state.selectedProviderId || document.getElementById('provider-select')?.value || '';
+      await apiClient.sendChat({
+        input,
+        ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+        ...(agent ? { agentKey: agent.key } : {}),
+        ...(isImplicitFocused ? { taskId: state.selectedTaskId } : {}),
+        ...(selectedProvider ? { providerId: selectedProvider } : {}),
+      });
+      await refreshAll();
+    } catch (err) {
+      state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
+      renderChat(agent);
+    } finally {
+      state.pendingIntakeStartedAt = null;
+      state.pendingText = null;
+    }
+  });
+
+  document.addEventListener('input', (e) => {
+    const form = e.target.closest?.('form[data-waiting-task]');
+    if (!form) return;
+    const tid = form.getAttribute('data-waiting-task');
+    if (tid && e.target instanceof HTMLInputElement) {
+      state.waitingDrafts.set(tid, e.target.value);
+    }
+  });
+
+  async function submitWaitingAnswer(taskId, input) {
+    if (!taskId || !input) return;
+    state.waitingDrafts.delete(taskId);
+    const targetTask = state.tasks.find((t) => t.taskId === taskId)
+      || state.allTasks.find((t) => t.taskId === taskId);
+    const curSel = findCurrentSelection();
+    const isExplicitRole = (key) => {
+      if (!key) return false;
+      const allProjs = [...(state.globalProjects || []), ...(state.workspaces || []).flatMap((w) => w.projects || [])];
+      for (const p of allProjs) {
+        const matched = (p.agents || []).find((a) => a.key === key);
+        if (matched) return matched.role === 'ceo' || matched.role === 'explicit';
+      }
+      return false;
+    };
+    const candidates = [
+      curSel.agent?.key,
+      targetTask?.proxyAgent,
+      targetTask?.pendingAsk?.askedBy,
+      targetTask?.creatorId,
+    ].filter(Boolean);
+    let targetAgentKey = candidates.find(isExplicitRole);
+    if (!targetAgentKey) {
+      const pid = targetTask?.projectId || curSel.proj?.id;
+      targetAgentKey = resolveProjectAgentKey(pid, 'explicit') || resolveProjectAgentKey(pid, 'ceo') || curSel.agent?.key;
+    }
+    await apiClient.sendChat({ input, taskId, ...(targetAgentKey ? { agentKey: targetAgentKey } : {}) });
+    await refreshAll();
+  }
+
+  document.addEventListener('submit', async (e) => {
+    const waitingForm = e.target.closest('form[data-waiting-task]');
+    if (waitingForm) {
+      e.preventDefault();
+      const taskId = waitingForm.getAttribute('data-waiting-task');
+      const input = waitingForm.querySelector('input')?.value?.trim();
+      await submitWaitingAnswer(taskId, input);
+      return;
+    }
+    const editCkptForm = e.target.closest('form[data-edit-ckpt-form]');
+    if (editCkptForm) {
+      e.preventDefault();
+      const tid = editCkptForm.getAttribute('data-edit-ckpt-task');
+      const cid = editCkptForm.getAttribute('data-edit-ckpt-form');
+      const title = editCkptForm.querySelector('[name="title"]')?.value?.trim() || '';
+      const summary = editCkptForm.querySelector('[name="summary"]')?.value?.trim() || '';
+      const detail = editCkptForm.querySelector('[name="detail"]')?.value?.trim() || '';
+      await apiClient.editCheckpoint(tid, cid, { title, summary, detail });
+      editCkptForm.hidden = true;
+      await refreshAll();
+      return;
+    }
+    const archiveForm = e.target.closest('form[data-archive-search-form]');
+    if (!archiveForm) return;
+    e.preventDefault();
+    const scope = archiveForm.getAttribute('data-archive-search-form') || 'session';
+    const q = archiveForm.querySelector('.archive-search-input')?.value?.trim() || '';
+    state.archiveSearchQuery = q;
+    const resultsEl = archiveForm.parentElement?.parentElement?.querySelector(`[data-archive-results="${scope}"]`)
+      || document.querySelector(`[data-archive-results="${scope}"]`);
+    if (!resultsEl) return;
+    if (!q) {
+      resultsEl.innerHTML = '';
+      return;
+    }
+    const res = await apiClient.searchArchivedTasks(q, state.agentKey);
+    const items = Array.isArray(res.tasks) ? res.tasks : [];
+    resultsEl.innerHTML = items.length === 0
+      ? '<div class="muted" style="font-size:11.5px;">未找到匹配的已归档任务</div>'
+      : items.map((t) => `
+          <div class="sub-card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div style="min-width:0;flex:1;">
+              <strong>${esc(t.title)}</strong>
+              <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.checkpoint?.summary || t.directive || t.taskId)}</div>
+            </div>
+            <button type="button" class="send-btn" data-unarchive-task="${esc(t.taskId)}">恢复</button>
+          </div>
+        `).join('');
+  });
+
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('button[data-debug-collapse]')) {
+      state.debugCollapsed = !state.debugCollapsed;
+      debugPaneEl?.classList.toggle('collapsed', state.debugCollapsed);
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      return;
+    }
+    if (e.target.closest('button[data-debug-close]')) {
+      state.debug = false;
+      state.debugCollapsed = false;
+      if (debugToggleBtn) debugToggleBtn.textContent = '打开 Debug';
+      renderView();
+      return;
+    }
+    const debugScopeBtn = e.target.closest('button[data-debug-scope]');
+    if (debugScopeBtn) {
+      state.debugScopeOverride = debugScopeBtn.getAttribute('data-debug-scope');
+      state.debugAgentKey = null;
+      state.debugSessionFilter = 'all';
+      state.debugReqIndex = null;
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      return;
+    }
+    const debugPickReqBtn = e.target.closest('button[data-debug-pick-req]');
+    if (debugPickReqBtn) {
+      const idx = Number(debugPickReqBtn.getAttribute('data-debug-pick-req'));
+      const isNewest = debugPickReqBtn.getAttribute('data-debug-is-newest') === '1';
+      if (!Number.isNaN(idx) && idx >= 0) {
+        state.debugFollowLatest = isNewest;
+        state.debugReqIndex = isNewest ? null : idx;
+        const sel = findCurrentSelection();
+        void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
+    const debugPickTaskBtn = e.target.closest('button[data-debug-pick-task]');
+    if (debugPickTaskBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = debugPickTaskBtn.getAttribute('data-debug-pick-task');
+      const akey = debugPickTaskBtn.getAttribute('data-debug-pick-agent');
+      if (tid && akey) {
+        state.debugSelectedAgentKey = akey;
+        state.debugSelectedTaskId = tid;
+        state.debugAgentKey = akey;
+        state.debugFollowLatest = true;
+        state.debugReqIndex = null;
+        state.debugLocked = true;
+        const sel = findCurrentSelection();
+        void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
+    const debugPickAgentBtn = e.target.closest('button[data-debug-pick-agent]');
+    if (debugPickAgentBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const akey = debugPickAgentBtn.getAttribute('data-debug-pick-agent');
+      if (akey) {
+        state.debugSelectedAgentKey = akey;
+        state.debugSelectedTaskId = null;
+        state.debugAgentKey = akey;
+        state.debugFollowLatest = true;
+        state.debugSessionFilter = 'all';
+        state.debugLocked = true;
+        state.debugReqIndex = null;
+        const sel = findCurrentSelection();
+        void renderDebugPane(debugPaneEl, sel.agent, null);
+      }
+      return;
+    }
+    if (e.target.closest('button[data-debug-clear-selection]')) {
+      state.debugSelectedAgentKey = null;
+      state.debugSelectedTaskId = null;
+      state.debugAgentKey = null;
+      state.debugReqIndex = null;
+      const sel = findCurrentSelection();
+      void renderDebugPane(debugPaneEl, sel.agent, null);
+      return;
+    }
+    const debugNavBtn = e.target.closest('button[data-debug-nav]');
+    if (debugNavBtn) {
+      const dir = debugNavBtn.getAttribute('data-debug-nav');
+      const total = Number(debugPaneEl?.dataset.reqTotal || '0');
+      if (total > 0) {
+        const curRaw = Number(debugPaneEl?.dataset.reqIdx ?? '-1');
+        const cur = curRaw >= 0 ? curRaw : (state.debugReqIndex === null ? total - 1 : Math.min(state.debugReqIndex, total - 1));
+        state.debugLocked = true;
+        state.debugReqIndex = dir === 'prev' ? Math.max(0, cur - 1) : Math.min(total - 1, cur + 1);
+        const sel = findCurrentSelection();
+        if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      }
+      return;
+    }
+    const debugTurnBtn = e.target.closest('button[data-debug-turn-idx]');
+    if (debugTurnBtn) {
+      const idx = Number(debugTurnBtn.getAttribute('data-debug-turn-idx'));
+      if (!Number.isNaN(idx) && idx >= 0) {
+        state.debugLocked = true;
+        state.debugReqIndex = idx;
+        const sel = findCurrentSelection();
+        if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      }
+      return;
+    }
+    if (e.target.closest('button[data-debug-follow-latest]')) {
+      state.debugLocked = false;
+      state.debugAgentKey = null;
+      state.debugScopeOverride = null;
+      state.debugSessionFilter = 'all';
+      state.selectedUserSeq = null;
+      state.selectedRequestId = null;
+      state.selectedTaskId = null;
+      state.debugReqIndex = null;
+      const sel = findCurrentSelection();
+      renderChat(sel.agent);
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, null);
+      return;
+    }
+    if (e.target.closest('button[data-debug-diff-toggle]')) {
+      state.debugShowDiff = !state.debugShowDiff;
+      const sel = findCurrentSelection();
+      if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      return;
+    }
+    const askOptBtn = e.target.closest('button[data-ask-opt][data-ask-task]');
+    if (askOptBtn) {
+      const tid = askOptBtn.getAttribute('data-ask-task');
+      if (askOptBtn.getAttribute('data-ask-custom') === 'true') {
+        state.customAskOpenTaskIds?.add?.(tid);
+        const formEl = document.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"]`);
+        if (formEl) {
+          formEl.hidden = false;
+          const inputEl = formEl.querySelector('input');
+          if (inputEl) {
+            inputEl.placeholder = '请输入你的自定义补充说明...';
+            inputEl.focus();
+          }
+        }
+        return;
+      }
+      state.customAskOpenTaskIds?.delete?.(tid);
+      await submitWaitingAnswer(tid, askOptBtn.getAttribute('data-ask-opt'));
+      return;
+    }
+    const pillBtn = e.target.closest('button[data-pill-task]');
+    if (pillBtn) {
+      const tid = pillBtn.getAttribute('data-pill-task');
+      state.openPillTaskId = state.openPillTaskId === tid ? null : tid;
+      renderTaskPills();
+      return;
+    }
+    const openDrawerBtn = e.target.closest('button[data-open-drawer-task]');
+    if (openDrawerBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = openDrawerBtn.getAttribute('data-open-drawer-task');
+      const target = state.tasks.find((t) => t.taskId === tid) || state.allTasks.find((t) => t.taskId === tid);
+      pushNavSnapshot();
+      state.openPillTaskId = null;
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.selectedTaskId = tid;
+      if (target?.agentKey) state.agentKey = target.agentKey;
+      if (target?.projectId) {
+        state.projId = target.projectId;
+        state.scopeType = (state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace';
+        state.expandedProjIds.add(target.projectId);
+      }
+      state.debugLocked = false;
+      const feed = document.getElementById('chat-feed');
+      if (feed) feed.dataset.lastHtml = '';
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    if (state.openPillTaskId && !e.target.closest('#task-pill-bar')) {
+      state.openPillTaskId = null;
+      renderTaskPills();
+    }
+    const approveMemBtn = e.target.closest('button[data-approve-mem]');
+    if (approveMemBtn) {
+      const cid = approveMemBtn.getAttribute('data-approve-mem');
+      if (cid) {
+        approveMemBtn.disabled = true;
+        approveMemBtn.textContent = '入库中...';
+        await apiClient.approveMemory(cid);
+        if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+        else await refreshAll();
+      }
+      return;
+    }
+    const removeMemBtn = e.target.closest('button[data-remove-mem]');
+    if (removeMemBtn) {
+      const cid = removeMemBtn.getAttribute('data-remove-mem');
+      if (cid) {
+        removeMemBtn.disabled = true;
+        await apiClient.removeMemory(cid);
+        state.hasUnflushedMemoryRejections = true;
+        if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+        else await refreshAll();
+      }
+      return;
+    }
+    if (e.target.closest('[data-open-approval-inbox]')) {
+      state.viewMode = 'approval-inbox';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const inboxSelectBtn = e.target.closest('[data-inbox-select-ticket]');
+    if (inboxSelectBtn) {
+      state.selectedInboxTicketKey = inboxSelectBtn.getAttribute('data-inbox-select-ticket');
+      void renderApprovalInboxView(projectOverviewEl, true);
+      return;
+    }
+    const inboxMarkAllBtn = e.target.closest('[data-inbox-mark-all]');
+    if (inboxMarkAllBtn) {
+      const dec = inboxMarkAllBtn.getAttribute('data-inbox-mark-all');
+      const tkKey = inboxMarkAllBtn.getAttribute('data-ticket-key');
+      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
+      if (tk && dec) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        for (const item of (tk.items || [])) {
+          const cur = state.inboxDrafts.get(item.taskId) || { decision: 'approve', note: '' };
+          cur.decision = dec;
+          state.inboxDrafts.set(item.taskId, cur);
+        }
+        void renderApprovalInboxView(projectOverviewEl, true);
+      }
+      return;
+    }
+    const inboxDecBtn = e.target.closest('[data-inbox-item-decision]');
+    if (inboxDecBtn) {
+      const dec = inboxDecBtn.getAttribute('data-inbox-item-decision');
+      const tid = inboxDecBtn.getAttribute('data-task-id');
+      if (tid && dec) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        const cur = state.inboxDrafts.get(tid) || { decision: 'approve', note: '' };
+        cur.decision = dec;
+        state.inboxDrafts.set(tid, cur);
+        void renderApprovalInboxView(projectOverviewEl, true);
+      }
+      return;
+    }
+    const inboxOptBtn = e.target.closest('[data-inbox-item-opt]');
+    if (inboxOptBtn) {
+      const opt = inboxOptBtn.getAttribute('data-inbox-item-opt');
+      const tid = inboxOptBtn.getAttribute('data-task-id');
+      if (tid && opt) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+        const cur = state.inboxDrafts.get(tid) || { decision: 'option', selectedOption: '', note: '' };
+        cur.decision = 'approve';
+        cur.selectedOption = opt;
+        if (noteEl) cur.note = noteEl.value;
+        state.inboxDrafts.set(tid, cur);
+        void renderApprovalInboxView(projectOverviewEl, true).then(() => {
+          if (/其他|自定义|other/i.test(opt)) {
+            const nextInput = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+            if (nextInput) nextInput.focus();
+          }
+        });
+      }
+      return;
+    }
+    const inboxSubmitBtn = e.target.closest('[data-inbox-submit-ticket]');
+    if (inboxSubmitBtn) {
+      const tkKey = inboxSubmitBtn.getAttribute('data-inbox-submit-ticket');
+      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
+      if (tk) {
+        const payload = [];
+        for (let i = 0; i < (tk.items || []).length; i += 1) {
+          const item = tk.items[i];
+          const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
+          const hasOptions = opts.length > 0;
+          const draft = state.inboxDrafts?.get(item.taskId) || { decision: hasOptions ? 'option' : 'approve', selectedOption: '', note: '' };
+          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(item.taskId)}"]`);
+          const customNote = noteEl ? noteEl.value.trim() : (draft.note || '').trim();
+          const chosenOpt = (draft.selectedOption || '').trim();
+          if (hasOptions) {
+            if (!chosenOpt && !customNote) {
+              window.alert(`第 ${i + 1} 项「${item.title || item.taskId}」包含多个决策选项，请先选择一个方案或填写自定义说明后再提交。`);
+              return;
+            }
+            if (/其他|自定义|other/i.test(chosenOpt) && !customNote) {
+              window.alert(`第 ${i + 1} 项选择了「${chosenOpt}」，请在下方输入框填写具体说明后再提交。`);
+              if (noteEl) noteEl.focus();
+              return;
+            }
+            const finalNote = (/其他|自定义|other/i.test(chosenOpt) && customNote)
+              ? customNote
+              : (chosenOpt && customNote ? `${chosenOpt}\n补充说明：${customNote}` : (chosenOpt || customNote));
+            payload.push({
+              taskId: item.taskId,
+              decision: 'approve',
+              note: finalNote,
+            });
+          } else {
+            payload.push({
+              taskId: item.taskId,
+              decision: draft.decision === 'reject' ? 'reject' : 'approve',
+              note: customNote || undefined,
+            });
+          }
+        }
+        const origLabel = inboxSubmitBtn.textContent;
+        inboxSubmitBtn.disabled = true;
+        inboxSubmitBtn.textContent = '提交中...';
+        try {
+          const res = await apiClient.resolveApprovalInbox(payload, 'human');
+          if (res && res.ok === false) {
+            const firstErr = (res.results || []).find((r) => !r.ok)?.error || '部分审批项提交失败';
+            window.alert(`提交审批失败：${firstErr}`);
+          } else {
+            for (const item of (tk.items || [])) {
+              state.inboxDrafts?.delete(item.taskId);
+            }
+          }
+          await refreshAll();
+          if (state.viewMode === 'approval-inbox') {
+            await renderApprovalInboxView(projectOverviewEl, true);
+          }
+        } catch (err) {
+          window.alert(`提交审批失败：${err?.message || err}`);
+        } finally {
+          if (document.body.contains(inboxSubmitBtn)) {
+            inboxSubmitBtn.disabled = false;
+            inboxSubmitBtn.textContent = origLabel;
+          }
+        }
+      }
+      return;
+    }
+    if (e.target.closest('[data-promote-cluster-ceo]')) {
+      const btn = e.target.closest('[data-promote-cluster-ceo]');
+      if (!window.confirm('确认将本机切换为全局主节点？原主节点将自动降级为本地节点。')) return;
+      btn.disabled = true;
+      try {
+        await apiClient.promoteClusterCeo();
+        await refreshAll();
+      } catch (err) {
+        window.alert(`切换主节点失败：${err?.message || err}`);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (e.target.closest('[data-open-global-dashboard]')) {
+      state.viewMode = 'global-dashboard';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const openMemBtn = e.target.closest('[data-open-memory-approvals]');
+    if (openMemBtn) {
+      const scope = openMemBtn.getAttribute('data-open-memory-approvals');
+      state.viewMode = 'memory-approvals';
+      state.memoryApprovalProjId = scope === 'global' ? null : scope;
+      if (scope && scope !== 'global') state.projId = scope;
+      sidebarEl.classList.remove('open');
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const openHistoryBtn = e.target.closest('[data-open-history]');
+    if (openHistoryBtn) {
+      const kind = openHistoryBtn.getAttribute('data-open-history');
+      const projId = openHistoryBtn.getAttribute('data-proj-id');
+      state.viewMode = 'history';
+      state.historyScope = { kind: kind === 'ceo' ? 'ceo' : 'project', projId };
+      if (projId) state.projId = projId;
+      sidebarEl.classList.remove('open');
+      renderSidebar();
+      renderView();
+      return;
+    }
+    if (e.target.closest('[data-back-to-session]')) {
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const editWsBtn = e.target.closest('[data-edit-ws]');
+    if (editWsBtn) {
+      e.stopPropagation();
+      const ws = findWorkspaceById(editWsBtn.getAttribute('data-edit-ws'));
+      if (ws) openWorkspaceModal({ mode: 'edit-ws', ws, onSaved: async () => { await refreshAll(); } });
+      return;
+    }
+    const deleteWsBtn = e.target.closest('[data-delete-ws]');
+    if (deleteWsBtn) {
+      e.stopPropagation();
+      const wsId = deleteWsBtn.getAttribute('data-delete-ws');
+      const ws = findWorkspaceById(wsId);
+      if (ws && window.confirm(`确定移除 Workspace「${ws.name}」及其下项目列表吗？（不会删除磁盘文件）`)) {
+        await apiClient.deleteWorkspace(wsId);
+        if (ws.projects.some((p) => p.id === state.projId)) {
+          state.projId = null;
+          state.agentKey = null;
+        }
+        await refreshAll();
+      }
+      return;
+    }
+    const editProjBtn = e.target.closest('[data-edit-proj]');
+    if (editProjBtn) {
+      e.stopPropagation();
+      const proj = findProjectById(editProjBtn.getAttribute('data-edit-proj'));
+      if (proj) openWorkspaceModal({ mode: 'edit-proj', proj, onSaved: async () => { await refreshAll(); } });
+      return;
+    }
+    const deleteProjBtn = e.target.closest('[data-delete-proj]');
+    if (deleteProjBtn) {
+      e.stopPropagation();
+      const projId = deleteProjBtn.getAttribute('data-delete-proj');
+      const proj = findProjectById(projId);
+      if (proj && window.confirm(`确定移除项目「${proj.name}」吗？（不会删除磁盘文件）`)) {
+        await apiClient.deleteProject(projId);
+        if (state.projId === projId) {
+          state.projId = null;
+          state.agentKey = null;
+        }
+        await refreshAll();
+      }
+      return;
+    }
+    const settingsBtn = e.target.closest('[data-open-settings-modal]');
+    if (settingsBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tab = settingsBtn.getAttribute('data-open-settings-modal') || 'providers';
+      void openSettingsModal({ tab, onChanged: refreshAll });
+      return;
+    }
+    if (e.target.closest('button[data-open-providers-modal]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      void openSettingsModal({ tab: 'providers', onChanged: refreshAll });
+      return;
+    }
+    if (e.target.closest('button[data-open-permissions-modal]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      void openSettingsModal({ tab: 'permissions', onChanged: refreshAll });
+      return;
+    }
+    if (e.target.closest('button[data-open-account-modal]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      void openSettingsModal({ tab: 'account', onChanged: refreshAll });
+      return;
+    }
+    const brakeAllBtn = e.target.closest('button[data-emergency-stop-all]');
+    if (brakeAllBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      brakeAllBtn.disabled = true;
+      brakeAllBtn.textContent = '正在急停…';
+      try {
+        await apiClient.stopAllReasoning('global-emergency-brake');
+      } finally {
+        await refreshAll();
+      }
+      return;
+    }
+    const stopAgentBtn = e.target.closest('button[data-stop-agent]');
+    if (stopAgentBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetAgentKey = stopAgentBtn.getAttribute('data-stop-agent');
+      if (targetAgentKey) {
+        stopAgentBtn.disabled = true;
+        stopAgentBtn.textContent = '…';
+        try {
+          await apiClient.stopAgent(targetAgentKey, 'agent-cascade-stop');
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
+    const stopRtBtn = e.target.closest('button[data-stop-runtime-task]');
+    if (stopRtBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = stopRtBtn.getAttribute('data-stop-runtime-task');
+      if (tid) {
+        stopRtBtn.disabled = true;
+        stopRtBtn.textContent = '…';
+        try {
+          await apiClient.stopTask(tid);
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
+    const projBtn = e.target.closest('[data-select-proj]');
+    if (projBtn && !e.target.closest('[data-edit-proj], [data-delete-proj]')) {
+      const pid = projBtn.getAttribute('data-select-proj');
+      const scope = projBtn.getAttribute('data-scope-type') || 'workspace';
+      if (scope !== 'global') {
+        if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
+        const currentlyExpanded = projBtn.getAttribute('data-is-expanded') === '1';
+        if (currentlyExpanded) {
+          state.expandedProjIds.delete(pid);
+          state.collapsedProjIds.add(pid);
+          renderSidebar();
+          return;
+        }
+        state.collapsedProjIds.delete(pid);
+        state.expandedProjIds.add(pid);
+      }
+      state.viewMode = 'project';
+      state.projId = pid;
+      state.scopeType = scope;
+      sidebarEl.classList.remove('open');
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const toggleEditCkptBtn = e.target.closest('button[data-toggle-edit-ckpt]');
+    if (toggleEditCkptBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = toggleEditCkptBtn.getAttribute('data-toggle-edit-ckpt');
+      const node = toggleEditCkptBtn.closest('.ckpt-node');
+      const details = node?.querySelector('details.ckpt-3layer');
+      if (details) details.open = true;
+      const form = node?.querySelector(`form[data-edit-ckpt-form="${cid}"]`);
+      if (form) form.hidden = !form.hidden;
+      return;
+    }
+    const removeCkptDirectBtn = e.target.closest('button[data-remove-ckpt-task][data-remove-ckpt-id]');
+    if (removeCkptDirectBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      removeCkptDirectBtn.disabled = true;
+      await apiClient.removeCheckpoint(
+        removeCkptDirectBtn.getAttribute('data-remove-ckpt-task'),
+        removeCkptDirectBtn.getAttribute('data-remove-ckpt-id'),
+      );
+      await refreshAll();
+      return;
+    }
+    const archiveTaskBtn = e.target.closest('button[data-archive-task]');
+    if (archiveTaskBtn) {
+      archiveTaskBtn.disabled = true;
+      await apiClient.archiveTask(archiveTaskBtn.getAttribute('data-archive-task'));
+      await refreshAll();
+      return;
+    }
+    const unarchiveTaskBtn = e.target.closest('button[data-unarchive-task]');
+    if (unarchiveTaskBtn) {
+      unarchiveTaskBtn.disabled = true;
+      await apiClient.unarchiveTask(unarchiveTaskBtn.getAttribute('data-unarchive-task'));
+      await refreshAll();
+      return;
+    }
+    if (e.target.closest('button[data-nav-back]')) {
+      restoreNavSnapshot(undefined, { closePanel, refreshAll });
+      return;
+    }
+    const navCrumbBtn = e.target.closest('button[data-nav-index]');
+    if (navCrumbBtn) {
+      restoreNavSnapshot(Number(navCrumbBtn.getAttribute('data-nav-index')), { closePanel, refreshAll });
+      return;
+    }
+    const approveTaskBtn = e.target.closest('button[data-approve-task]');
+    if (approveTaskBtn) {
+      const tid = approveTaskBtn.getAttribute('data-approve-task');
+      const card = approveTaskBtn.closest('[data-approval-task]');
+      const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
+      approveTaskBtn.disabled = true;
+      await apiClient.approveTask(tid, 'approve', note);
+      await refreshAll();
+      return;
+    }
+    const rejectTaskBtn = e.target.closest('button[data-reject-task]');
+    if (rejectTaskBtn) {
+      const tid = rejectTaskBtn.getAttribute('data-reject-task');
+      const card = rejectTaskBtn.closest('[data-approval-task], .task-card');
+      const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
+      rejectTaskBtn.disabled = true;
+      await apiClient.approveTask(tid, 'reject', note);
+      await refreshAll();
+      return;
+    }
+    const openPanelBtn = e.target.closest('[data-open-panel]');
+    if (openPanelBtn) {
+      const panelKind = openPanelBtn.getAttribute('data-open-panel');
+      if (panelKind) {
+        void openPanel(panelKind);
+        return;
+      }
+    }
+    const enterTaskBtn = e.target.closest('[data-enter-task]');
+    if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
+      const targetTaskId = enterTaskBtn.getAttribute('data-enter-task');
+      const targetAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
+      const targetProjId = enterTaskBtn.getAttribute('data-proj-id') || state.projId;
+      pushNavSnapshot();
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      if (targetAgentKey) state.agentKey = targetAgentKey;
+      if (targetProjId) {
+        state.projId = targetProjId;
+        state.expandedProjIds.add(targetProjId);
+      }
+      state.selectedTaskId = targetTaskId;
+      state.openPillTaskId = null;
+      state.debugLocked = false;
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    const jumpImplicitBtn = e.target.closest('[data-jump-implicit-runtime]');
+    if (jumpImplicitBtn) {
+      pushNavSnapshot();
+      const targetTaskId = jumpImplicitBtn.getAttribute('data-jump-implicit-runtime');
+      const targetAgentKey = jumpImplicitBtn.getAttribute('data-agent-key');
+      let targetProjId = jumpImplicitBtn.getAttribute('data-proj-id') || '';
+      let targetScope = jumpImplicitBtn.getAttribute('data-scope-type') || 'workspace';
+      if (!targetProjId && targetAgentKey) {
+        for (const p of state.globalProjects) {
+          if (p.agents.some((a) => a.key === targetAgentKey)) {
+            targetProjId = p.id;
+            targetScope = 'global';
+          }
+        }
+        for (const ws of state.workspaces) {
+          for (const p of ws.projects) {
+            if (p.agents.some((a) => a.key === targetAgentKey)) {
+              targetProjId = p.id;
+              targetScope = 'workspace';
+            }
+          }
+        }
+      }
+      if (targetProjId) state.expandedProjIds.add(targetProjId);
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      if (targetAgentKey) state.agentKey = targetAgentKey;
+      if (targetProjId) state.projId = targetProjId;
+      state.scopeType = targetScope;
+      state.selectedTaskId = targetTaskId;
+      state.debugLocked = false;
+      state.selectedUserSeq = null;
+      state.selectedRequestId = null;
+      state.debugReqIndex = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    const agentBtn = e.target.closest('[data-select-agent]');
+    if (agentBtn) {
+      const fromSidebar = Boolean(agentBtn.closest('#sidebar'));
+      if (!fromSidebar && state.viewMode !== 'agent') {
+        pushNavSnapshot();
+      } else if (fromSidebar) {
+        state.navStack = [];
+      }
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      state.agentKey = agentBtn.getAttribute('data-select-agent');
+      state.projId = agentBtn.getAttribute('data-proj-id');
+      state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
+      state.selectedTaskId = null;
+      state.debugLocked = false;
+      state.selectedUserSeq = null;
+      state.selectedRequestId = null;
+      state.debugReqIndex = null;
+      sidebarEl.classList.remove('open');
+      void refreshAll();
+      return;
+    }
+    const addProjBtn = e.target.closest('[data-add-proj]');
+    if (addProjBtn) {
+      const wsId = addProjBtn.getAttribute('data-add-proj');
+      openWorkspaceModal({
+        mode: 'create-proj',
+        wsId,
+        onSaved: async (data) => {
+          if (data?.id) state.expandedProjIds.add(data.id);
+          await refreshAll();
+        },
+      });
+      return;
+    }
+    const closeTaskBtn = e.target.closest('button[data-close-task]');
+    if (closeTaskBtn) {
+      closeTaskBtn.disabled = true;
+      await apiClient.closeTask(closeTaskBtn.getAttribute('data-close-task'), state.agentKey || undefined);
+      await refreshAll();
+      return;
+    }
+    const stopBtn = e.target.closest('button[data-stop-task]');
+    if (stopBtn) {
+      await apiClient.stopTask(stopBtn.getAttribute('data-stop-task'));
+      await refreshAll();
+      return;
+    }
+    const resumeBtn = e.target.closest('button[data-resume-task]');
+    if (resumeBtn) {
+      await apiClient.resumeTask(resumeBtn.getAttribute('data-resume-task'));
+      await refreshAll();
+      return;
+    }
+    const startBtn = e.target.closest('button[data-start-task]');
+    if (startBtn) {
+      await apiClient.startTask(startBtn.getAttribute('data-start-task'));
+      await refreshAll();
+      return;
+    }
+    const openCallchainBtn = e.target.closest('button[data-open-callchain-task]');
+    if (openCallchainBtn) {
+      await openPanel('callchain', openCallchainBtn.getAttribute('data-open-callchain-task'));
+      return;
+    }
+    const jumpCallchainTaskBtn = e.target.closest('button[data-jump-callchain-task]');
+    if (jumpCallchainTaskBtn) {
+      const tid = jumpCallchainTaskBtn.getAttribute('data-jump-callchain-task');
+      const tk = state.allTasks.find((x) => x.taskId === tid) || state.tasks.find((x) => x.taskId === tid);
+      pushNavSnapshot();
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      if (tk?.agentKey) state.agentKey = tk.agentKey;
+      if (tk?.projectId) {
+        state.projId = tk.projectId;
+        state.expandedProjIds.add(tk.projectId);
+      }
+      state.selectedTaskId = tid;
+      state.openPillTaskId = null;
+      state.debugLocked = false;
+      closePanel();
+      await refreshAll();
+      return;
+    }
+    const jumpCallchainAgentBtn = e.target.closest('button[data-jump-callchain-agent]');
+    if (jumpCallchainAgentBtn) {
+      const targetKey = jumpCallchainAgentBtn.getAttribute('data-jump-callchain-agent');
+      if (targetKey) {
+        pushNavSnapshot();
+        state.viewMode = 'agent';
+        state.historyScope = null;
+        state.agentKey = targetKey;
+        const pid = targetKey.split(':')[0];
+        if (pid && !pid.startsWith('gp-')) {
+          state.projId = pid;
+          state.expandedProjIds.add(pid);
+        }
+        state.selectedTaskId = null;
+        state.openPillTaskId = null;
+        state.debugLocked = false;
+        closePanel();
+        await refreshAll();
+      }
+      return;
+    }
+    const traceBtn = e.target.closest('button[data-trace-task]');
+    if (traceBtn) {
+      await openPanel('trace', traceBtn.getAttribute('data-trace-task'));
+      return;
+    }
+    const ckptBtn = e.target.closest('button[data-ckpt-task]');
+    if (ckptBtn) {
+      await openPanel('checkpoints', ckptBtn.getAttribute('data-ckpt-task'));
+      return;
+    }
+    if (e.target.closest('[data-close-changes-modal]')) {
+      closeChangesModal();
+      return;
+    }
+    const selectChangeFileBtn = e.target.closest('button[data-select-change-path]');
+    if (selectChangeFileBtn) {
+      selectChangesModalFile(selectChangeFileBtn.getAttribute('data-select-change-path'));
+      return;
+    }
+    const toggleChangesBtn = e.target.closest('button[data-toggle-changes]');
+    if (toggleChangesBtn) {
+      const card = toggleChangesBtn.closest('.edited-files-card');
+      const raw = card?.getAttribute('data-files-json');
+      if (raw) {
+        try {
+          const files = JSON.parse(raw);
+          openChangesModal(files, files[0]?.path || null);
+        } catch {}
+      }
+      return;
+    }
+    const openChangeRow = e.target.closest('.edited-files-row[data-open-change-path]');
+    if (openChangeRow) {
+      const card = openChangeRow.closest('.edited-files-card');
+      const raw = card?.getAttribute('data-files-json');
+      if (raw) {
+        try {
+          openChangesModal(JSON.parse(raw), openChangeRow.getAttribute('data-open-change-path'));
+        } catch {}
+      }
+      return;
+    }
+    const removeCkptBtn = e.target.closest('button[data-remove-ckpt-id]');
+    if (removeCkptBtn) {
+      const taskId = removeCkptBtn.getAttribute('data-remove-ckpt-task');
+      const ckptId = removeCkptBtn.getAttribute('data-remove-ckpt-id');
+      if (taskId && ckptId) {
+        await apiClient.removeCheckpoint(taskId, ckptId);
+        await refreshAll();
+      }
+      return;
+    }
+    const removeTaskBtn = e.target.closest('button[data-remove-task]');
+    if (removeTaskBtn) {
+      const taskId = removeTaskBtn.getAttribute('data-remove-task');
+      if (taskId) {
+        await apiClient.removeTask(taskId);
+        await refreshAll();
+      }
+      return;
+    }
+    const detailBtn = e.target.closest('button[data-detail-task]');
+    if (detailBtn) {
+      const taskId = detailBtn.getAttribute('data-detail-task');
+      const detailId = detailBtn.getAttribute('data-detail-id');
+      const box = document.querySelector(`[data-detail-box="${CSS.escape(detailId)}"]`);
+      if (!box) return;
+      if (!box.hidden) {
+        box.hidden = true;
+        return;
+      }
+      const res = await apiClient.getTaskDetail(taskId, detailId);
+      const d = res?.detail;
+      if (!d) {
+        box.innerHTML = '<div>未找到该轮详细流水</div>';
+      } else {
+        const stepsList = Array.isArray(d.steps) && d.steps.length > 0
+          ? `<div class="task-steps">${d.steps.map((s) => renderStepItem(s)).join('')}</div>`
+          : '';
+        box.innerHTML = `${d.detail ? `<div class="md-body">${renderMarkdown(d.detail)}</div>` : ''}${stepsList}`;
+      }
+      box.hidden = false;
+      return;
+    }
+    const copyBtn = e.target.closest('button[data-copy-seq]');
+    if (copyBtn) {
+      const seq = Number(copyBtn.getAttribute('data-copy-seq'));
+      const msg = state.messages.find((m) => m.seq === seq);
+      if (msg?.data?.content && navigator.clipboard) {
+        await navigator.clipboard.writeText(String(msg.data.content)).catch(() => {});
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
+      }
+      return;
+    }
+    const removeBtn = e.target.closest('button[data-remove-seq]');
+    if (removeBtn) {
+      const seq = Number(removeBtn.getAttribute('data-remove-seq'));
+      const { agent } = findCurrentSelection();
+      if (agent) {
+        await apiClient.removeSessionSeq(agent.key, seq);
+        await refreshAll();
+      }
+      return;
+    }
+    const forkBtn = e.target.closest('button[data-fork-seq]');
+    if (forkBtn) {
+      const seq = Number(forkBtn.getAttribute('data-fork-seq'));
+      const { agent } = findCurrentSelection();
+      if (agent) {
+        await apiClient.forkSessionSeq(agent.key, seq);
+        await refreshAll();
+      }
+      return;
+    }
+    const rerunBtn = e.target.closest('button[data-rerun-seq]');
+    if (rerunBtn) {
+      const seq = Number(rerunBtn.getAttribute('data-rerun-seq'));
+      const msg = state.messages.find((m) => m.seq === seq);
+      if (msg?.data?.content) {
+        state.rerunFromSeq = seq;
+        chatInput.value = String(msg.data.content);
+        autoGrowChatInput();
+        chatInput.focus();
+        const banner = document.getElementById('rerun-banner');
+        const bannerText = document.getElementById('rerun-banner-text');
+        if (banner && bannerText) {
+          bannerText.textContent = `重跑自 #${seq}（可直接发送或编辑后发送）`;
+          banner.classList.remove('hidden');
+        }
+      }
+      return;
+    }
+    if (!e.target.closest('button, a, input, textarea, select, form')) {
+      const subtaskHolder = e.target.closest('[data-subtask-id]');
+      if (subtaskHolder) {
+        const subTid = subtaskHolder.getAttribute('data-subtask-id');
+        const subTask = subTid
+          ? (state.tasks.find((t) => t.taskId === subTid) || state.allTasks.find((t) => t.taskId === subTid))
+          : null;
+        if (subTid) {
+          pushNavSnapshot();
+          state.openPillTaskId = null;
+          state.viewMode = 'agent';
+          state.historyScope = null;
+          state.sessionStickToBottom = true;
+          state.selectedTaskId = subTid;
+          if (subTask?.agentKey) state.agentKey = subTask.agentKey;
+          if (subTask?.projectId) {
+            state.projId = subTask.projectId;
+            state.scopeType = (state.globalProjects || []).some((gp) => gp.id === subTask.projectId) ? 'global' : 'workspace';
+            state.expandedProjIds.add(subTask.projectId);
+          }
+          state.debugLocked = false;
+          const feed = document.getElementById('chat-feed');
+          if (feed) feed.dataset.lastHtml = '';
+          closePanel();
+          void refreshAll();
+          return;
+        }
+      }
+      if (e.target.closest('summary')) return;
+      const focusHolder = e.target.closest('.task-card[data-task-id], .msg[data-user-seq], .msg[data-msg-seq], .msg[data-task-id]');
+      if (focusHolder) {
+        const clickedTid = focusHolder.getAttribute('data-subtask-id') || focusHolder.getAttribute('data-task-id') || null;
+        const userSeqRaw = focusHolder.getAttribute('data-user-seq');
+        const clickedUserSeq = userSeqRaw !== null && userSeqRaw !== '' && !Number.isNaN(Number(userSeqRaw))
+          ? Number(userSeqRaw)
+          : null;
+        const clickedReqId = focusHolder.getAttribute('data-request-id') || null;
+        const clickedTask = clickedTid
+          ? (state.tasks.find((t) => t.taskId === clickedTid) || state.allTasks.find((t) => t.taskId === clickedTid))
+          : null;
+        if (
+          clickedTid &&
+          e.target.closest('.task-head') &&
+          clickedTask?.agentKey &&
+          isAgentImplicit(clickedTask.agentKey) &&
+          state.agentKey !== clickedTask.agentKey
+        ) {
+          const targetProjId = clickedTask.projectId || state.projId;
+          if (targetProjId) state.expandedProjIds.add(targetProjId);
+          state.viewMode = 'agent';
+          state.historyScope = null;
+          state.agentKey = clickedTask.agentKey;
+          if (targetProjId) state.projId = targetProjId;
+          state.selectedTaskId = clickedTid;
+          state.debugLocked = true;
+          state.selectedUserSeq = null;
+          state.selectedRequestId = null;
+          state.debugReqIndex = null;
+          void refreshAll();
+          return;
+        }
+        state.debugLocked = true;
+        state.selectedTaskId = clickedTid;
+        state.selectedUserSeq = clickedUserSeq;
+        state.selectedRequestId = clickedReqId;
+        state.debugReqIndex = null;
+        debugSummaryEl.textContent = clickedUserSeq !== null
+          ? `Debug · 已锁定请求 #${clickedUserSeq}${clickedTid ? ` (${clickedTid})` : ''}`
+          : (clickedTid ? `Debug · 已锁定任务 ${clickedTid}` : 'Debug · 已锁定当前请求');
+        const { agent } = findCurrentSelection();
+        renderChat(agent);
+        if (state.debug && agent) void renderDebugPane(debugPaneEl, agent, clickedTid);
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (state.openPillTaskId) {
+        state.openPillTaskId = null;
+        renderTaskPills();
+      }
+      closeChangesModal();
+      closeWorkspaceModal();
+    }
+  });
+}

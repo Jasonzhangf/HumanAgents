@@ -21,26 +21,49 @@ function stripRustTests(src) {
   return idx >= 0 ? src.slice(0, idx) : src;
 }
 
-test('gate_no_hardcoded_identities: crates/ business code has no raw gp-mvp magic strings outside ha-types', () => {
+test('gate_no_hardcoded_identities: crates/ business code has no raw gp-mvp or :role suffix literals outside ha-types', () => {
   const rsFiles = walkFiles(path.join(ROOT, 'crates'), ['.rs']);
   const violations = [];
   for (const file of rsFiles) {
     const rel = path.relative(ROOT, file);
     if (rel === 'crates/ha-types/src/lib.rs') continue;
+    if (rel.startsWith('crates/ha-runtime/tests/')) continue;
     const prod = stripRustTests(fs.readFileSync(file, 'utf8'));
     const lines = prod.split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (line.trimStart().startsWith('//')) continue;
-      if (/"gp-mvp(:ceo)?"/.test(line)) {
+      if (/"gp-mvp(:ceo)?"/.test(line) || /:(explicit|implicit|memory|ceo)"/.test(line)) {
         violations.push(`${rel}:${i + 1}: ${line.trim()}`);
       }
     }
   }
-  assert.deepEqual(violations, [], `Found raw gp-mvp literals outside ha-types:\n${violations.join('\n')}`);
+  assert.deepEqual(violations, [], `Found raw identity/role suffix literals outside ha-types:\n${violations.join('\n')}`);
 });
 
-test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators/components/views without fetch in views or decorative blue', () => {
+test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js is registered in ha-server', () => {
+  const clientSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/api/client.js'), 'utf8');
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/lib.rs'), 'utf8');
+  const normalize = (p) => p
+    .split('?')[0]
+    .replace(/\$\{qs\}$/, '')
+    .replace(/\$\{[^}]+\}/g, '{}')
+    .replace(/\{[^}]+\}/g, '{}')
+    .replace(/\/+$/, '');
+
+  const serverRoutes = new Set(
+    [...serverSrc.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => normalize(m[1])),
+  );
+  const clientMatches = [...clientSrc.matchAll(/['"`](\/api\/[^'"`]+)['"`]/g)].map((m) => m[1]);
+  const missing = [];
+  for (const raw of clientMatches) {
+    const norm = normalize(raw);
+    if (!serverRoutes.has(norm)) missing.push(`${raw} (normalized: ${norm})`);
+  }
+  assert.deepEqual(missing, [], `UI api/client.js calls routes missing from ha-server:\n${missing.join('\n')}`);
+});
+
+test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators/components/views without fetch outside api/client.js, suffix hardcoding, or decorative blue', async () => {
   const uiDir = path.join(ROOT, 'docs', 'ui');
   const requiredModules = [
     'api/client.js',
@@ -49,32 +72,44 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
     'operators/checkpoint-view.js',
     'components/win-tree.js',
     'components/status-badge.js',
+    'components/task-card.js',
+    'components/workspace-modal.js',
     'views/task-history-view.js',
     'views/board-view.js',
     'views/project-overview.js',
     'views/global-dashboard.js',
     'views/memory-approvals.js',
     'views/debug-pane.js',
+    'views/sidebar-view.js',
+    'views/session-view.js',
+    'views/inspector-panels.js',
+    'dom-events.js',
   ];
   const missing = requiredModules.filter((m) => !fs.existsSync(path.join(uiDir, m)));
   assert.deepEqual(missing, [], `Missing required UI modules:\n${missing.join('\n')}`);
 
-  for (const dirName of ['views', 'components', 'operators']) {
-    const dirPath = path.join(uiDir, dirName);
-    if (!fs.existsSync(dirPath)) continue;
-    for (const f of walkFiles(dirPath, ['.js'])) {
-      const content = fs.readFileSync(f, 'utf8');
+  for (const f of walkFiles(uiDir, ['.js'])) {
+    const rel = path.relative(uiDir, f).replace(/\\/g, '/');
+    const content = fs.readFileSync(f, 'utf8');
+    if (rel !== 'api/client.js') {
       assert.equal(
         /\bfetch\s*\(/.test(content),
         false,
-        `${path.relative(ROOT, f)} must not call fetch() directly; use api/client.js`,
+        `docs/ui/${rel} must not call fetch() directly; use api/client.js`,
+      );
+    }
+    for (const forbidden of [':implicit', ':explicit', ':ceo', 'gp-mvp', '/tmp/workspace-']) {
+      assert.equal(
+        content.includes(forbidden),
+        false,
+        `docs/ui/${rel} must not hardcode "${forbidden}"`,
       );
     }
   }
 
   const appSrc = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
   const appLines = appSrc.split('\n').length;
-  assert.ok(appLines <= 2200, `docs/ui/app.js has ${appLines} lines; must be modularized`);
+  assert.ok(appLines <= 220, `docs/ui/app.js has ${appLines} lines; must be <= 220`);
   assert.equal(
     /\bfetch\s*\(/.test(appSrc),
     false,
@@ -85,6 +120,38 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   const blueTokens = ['#38bdf8', '#7dd3fc', '#4da3ff', '#93c5fd'];
   const foundBlues = blueTokens.filter((tok) => css.includes(tok));
   assert.deepEqual(foundBlues, [], `Decorative blue tokens must not exist in styles.css: ${foundBlues.join(', ')}`);
+
+  // Unit tests for UI operators
+  const taskTree = await import(new URL('../../docs/ui/operators/task-tree.js', import.meta.url).href);
+  assert.equal(taskTree.formatOwnerLabel('proj-1:explicit'), '显式 Agent');
+  assert.equal(taskTree.formatOwnerLabel('proj-1:implicit'), '隐式编排 Agent');
+  assert.equal(taskTree.formatOwnerLabel('x', '自定义名称'), '自定义名称');
+  const hierarchy = taskTree.buildTaskHierarchy([
+    { taskId: 't-root', status: 'running' },
+    { taskId: 't-child', parentTaskId: 't-root', status: 'succeeded' },
+  ]);
+  assert.equal(hierarchy.roots.length, 1);
+  assert.equal(hierarchy.childrenByParent.get('t-root')?.length, 1);
+
+  const ckptView = await import(new URL('../../docs/ui/operators/checkpoint-view.js', import.meta.url).href);
+  assert.ok(ckptView.renderMarkdown('**hi**').includes('<strong>hi</strong>'));
+  assert.ok(ckptView.renderExpandableMd('a'.repeat(250), 100).includes('<details'));
+
+  const shellTool = await import(new URL('../../docs/ui/operators/shell-tool.js', import.meta.url).href);
+  const rGit = shellTool.resolveToolDisplay('exec_command', { command: 'cd /repo && git -C /repo status -sb' });
+  assert.equal(rGit.isShell, true);
+  assert.equal(rGit.displayName, 'git status');
+  assert.equal(rGit.parsed.tool, 'git');
+  assert.equal(rGit.parsed.subcommand, 'status');
+  assert.ok(!rGit.displayName.includes('exec_command'));
+  const rRg = shellTool.resolveToolDisplay('exec_command', JSON.stringify({ command: '/opt/homebrew/bin/rg -n "foo" crates/ | head -n 5' }));
+  assert.equal(rRg.displayName, 'rg');
+  assert.deepEqual(rRg.parsed.flags, ['-n']);
+  assert.deepEqual(rRg.parsed.args, ['foo', 'crates/']);
+  assert.deepEqual(rRg.parsed.chain, ['rg', 'head']);
+  const payload = shellTool.formatParsedShellPayload(rRg.parsed, rRg.rawCommand);
+  assert.ok(payload.includes('工具: rg'));
+  assert.ok(!payload.includes('exec_command'));
 });
 
 test('gate_ci_single_truth: legacy TS dual-write packages are ablated and package.json routes test/ci to Rust + UI gates', () => {

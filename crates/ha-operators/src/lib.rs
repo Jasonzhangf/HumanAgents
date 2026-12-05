@@ -1,12 +1,17 @@
 pub mod checkpoint_op;
+pub mod cluster_op;
 pub mod codec_anthropic;
 pub mod codec_responses;
+pub mod codex_oauth_op;
 pub mod context_op;
+pub mod dag_sched_op;
 pub mod intake_op;
 pub mod projection_op;
 pub mod retry_op;
+pub mod status_projection_op;
 pub mod task_ops;
 pub mod tool_ops;
+pub mod zterm_bridge_op;
 
 /// Pure deterministic operators with zero filesystem or network side effects.
 pub mod pure {
@@ -28,14 +33,16 @@ pub mod effects {
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 
-/// Unified protocol dispatcher preserving independent Responses and Anthropic codec implementations.
+/// Unified protocol dispatcher preserving independent Responses, Codex OAuth Responses, and Anthropic codec implementations.
 pub async fn invoke_model_codec(
     client: &Client,
     req: &ModelRequest,
     on_event: impl FnMut(ModelEvent),
 ) {
     match req.endpoint.protocol {
-        ProviderProtocol::Responses => codec_responses::responses_codec_op(client, req, on_event).await,
+        ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
+            codec_responses::responses_codec_op(client, req, on_event).await
+        }
         ProviderProtocol::Anthropic => codec_anthropic::anthropic_codec_op(client, req, on_event).await,
     }
 }
@@ -89,6 +96,7 @@ mod tests {
                     api_key: None,
                     model: "gpt-5.4".into(),
                     timeout_ms: Some(5_000),
+                    extra_headers: std::collections::BTreeMap::new(),
                 },
                 messages: vec![ModelMessage {
                     role: MessageRole::User,
@@ -128,6 +136,7 @@ mod tests {
                     api_key: Some("sk-test".into()),
                     model: "claude-sonnet-4-6".into(),
                     timeout_ms: Some(5_000),
+                    extra_headers: std::collections::BTreeMap::new(),
                 },
                 messages: vec![ModelMessage {
                     role: MessageRole::User,
@@ -146,5 +155,71 @@ mod tests {
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::TextDelta { delta } if delta == "done")));
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::Completed { .. })));
+
+        // 3. Codex OAuth Responses SSE replay (/codex/responses with chatgpt-account-id & store:false)
+        let codex_sse = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"codex-ok\"}\n\n",
+            "data: {\"type\":\"response.done\",\"response\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":2,\"total_tokens\":10}}}\n\n"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = tx.send(req_str);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{codex_sse}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let mut extra_headers = std::collections::BTreeMap::new();
+        extra_headers.insert("chatgpt-account-id".into(), "acct_codex_99".into());
+        let mut codex_events = Vec::new();
+        invoke_model_codec(
+            &client,
+            &ModelRequest {
+                endpoint: ModelEndpointConfig {
+                    protocol: ProviderProtocol::CodexResponses,
+                    base_url: format!("http://{addr}"),
+                    api_key: Some("oauth-jwt-token".into()),
+                    model: "gpt-5.4".into(),
+                    timeout_ms: Some(5_000),
+                    extra_headers,
+                },
+                messages: vec![
+                    ModelMessage {
+                        role: MessageRole::System,
+                        content: "You are Codex.".into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                    },
+                    ModelMessage {
+                        role: MessageRole::User,
+                        content: "ping".into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                    },
+                ],
+                tools: vec![],
+                stream: true,
+                cache_key: Some("sess-1".into()),
+            },
+            |ev| codex_events.push(ev),
+        )
+        .await;
+        let captured = rx.await.unwrap();
+        assert!(captured.contains("POST /codex/responses"), "got:\n{captured}");
+        assert!(captured.to_ascii_lowercase().contains("chatgpt-account-id: acct_codex_99"));
+        assert!(captured.to_ascii_lowercase().contains("openai-beta: responses=experimental"));
+        assert!(captured.contains("\"store\":false"));
+        assert!(captured.contains("\"instructions\":\"You are Codex.\""));
+        assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::TextDelta { delta } if delta == "codex-ok")));
+        assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::Completed { .. })));
     }
 }

@@ -1,0 +1,503 @@
+import { apiClient } from '../api/client.js';
+import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
+import { esc, formatOwnerLabel } from '../operators/task-tree.js';
+import { isShellWrapperTool, resolveToolDisplay } from '../operators/shell-tool.js';
+import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
+import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { renderBoardView } from './board-view.js';
+import { renderRegistryTree } from './debug-pane.js';
+import { extractProjectBugs } from './project-overview.js';
+
+export function parseTraceSemantic(entry) {
+  const d = entry?.data || {};
+  const resolved = d.name
+    ? resolveToolDisplay(d.name, d.arguments, { shellTool: d.shellTool || d.semantic?.shellTool })
+    : null;
+  if (d.semantic && d.semantic.title) {
+    const semTitle = isShellWrapperTool(d.semantic.title) && resolved
+      ? resolved.displayName
+      : d.semantic.title;
+    const semAction = isShellWrapperTool(d.semantic.action) && resolved
+      ? resolved.displayCommand
+      : (d.semantic.action || (resolved?.isShell ? resolved.displayCommand : ''));
+    return {
+      title: semTitle,
+      action: semAction,
+      summary: d.semantic.summary || (typeof d.output === 'string' && d.ok === false ? d.output : undefined),
+    };
+  }
+  if (entry.kind === 'model.request') return { title: '发出模型请求', action: `调用模型 ${d.model || '默认'}（上下文 ${d.messageCount ?? 0} 条消息）` };
+  if (entry.kind === 'model.delta') return { title: '接收模型流式输出', action: `增量片段 ${d.bytes ?? 0} 字节` };
+  if (entry.kind === 'tool.ask_user') return { title: '向用户发起确认询问', action: d.question || '等待补充信息' };
+  if (entry.kind === 'tool.turn_end') return { title: d.shouldRollback ? '记录失败探索并回退重算' : '汇总本轮结论并收口检查点', action: d.outcome ? `结果状态：${d.outcome}` : '提交检查点' };
+  if (entry.kind === 'turn.detail') return { title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' };
+  if (d.name && resolved) {
+    const argsStr = resolved.isShell
+      ? resolved.displayCommand
+      : (d.arguments ? JSON.stringify(d.arguments) : '');
+    return {
+      title: `${d.ok === false ? '调用失败：' : '调用工具：'}${resolved.displayName}`,
+      action: argsStr || resolved.displayName,
+      summary: typeof d.output === 'string' ? d.output.slice(0, 160) : undefined,
+    };
+  }
+  return { title: '运行记录', action: JSON.stringify(d) };
+}
+
+export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
+  state.activePanel = null;
+  sidePanelEl.classList.add('hidden');
+  agentTabPanelEl?.classList.add('hidden');
+  if (state.viewMode === 'agent') {
+    agentSessionEl.classList.remove('hidden');
+    if (state.debugOpen) debugPaneEl?.classList.remove('hidden');
+  } else if (state.viewMode === 'project') {
+    projectOverviewEl.classList.remove('hidden');
+  }
+  for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
+}
+
+export async function openPanel(kind, taskId, els) {
+  const {
+    sidePanelEl,
+    panelTitleEl,
+    panelContentEl,
+    agentTabPanelEl,
+    tabPanelTitleEl,
+    tabPanelContentEl,
+    agentSessionEl,
+    projectOverviewEl,
+    debugPaneEl,
+  } = els;
+  state.activePanel = kind;
+  if (taskId) state.selectedTaskId = taskId;
+  const isMainTab = MAIN_TAB_PANELS.has(kind);
+  const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
+  const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
+  if (isMainTab && agentTabPanelEl) {
+    sidePanelEl.classList.add('hidden');
+    agentSessionEl.classList.add('hidden');
+    projectOverviewEl.classList.add('hidden');
+    agentTabPanelEl.classList.remove('hidden');
+    if (state.debugOpen && state.viewMode === 'agent') debugPaneEl?.classList.remove('hidden');
+    for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
+  } else {
+    sidePanelEl.classList.remove('hidden');
+    debugPaneEl?.classList.add('hidden');
+  }
+  const { agent } = findCurrentSelection();
+  const targetTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
+
+  if (kind === 'callchain') {
+    panelTitleEl.textContent = '任务调用链（上下游导航）';
+    if (!targetTaskId) {
+      panelContentEl.innerHTML = '<div class="msg system">未选择任务</div>';
+      return;
+    }
+    const pool = new Map();
+    for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) pool.set(item.taskId, item);
+    for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) pool.set(item.taskId, item);
+    if (!pool.has(targetTaskId)) {
+      const fetched = await apiClient.getTask(targetTaskId).catch(() => null);
+      if (fetched?.task) pool.set(fetched.task.taskId, fetched.task);
+    }
+    const cur = pool.get(targetTaskId);
+    if (!cur) {
+      panelContentEl.innerHTML = `<div class="msg system">未找到任务 ${esc(targetTaskId)}</div>`;
+      return;
+    }
+    const ancestors = [];
+    const seenUp = new Set([cur.taskId]);
+    let walk = cur;
+    while (walk?.parentTaskId && pool.has(walk.parentTaskId) && !seenUp.has(walk.parentTaskId)) {
+      const p = pool.get(walk.parentTaskId);
+      ancestors.unshift(p);
+      seenUp.add(p.taskId);
+      walk = p;
+    }
+    const upDeps = (Array.isArray(cur.dependsOn) ? cur.dependsOn : [])
+      .map((id) => pool.get(id))
+      .filter(Boolean);
+    const allList = Array.from(pool.values());
+    const directChildren = (pid) => allList.filter((t) => t.parentTaskId === pid);
+    const downDeps = allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(cur.taskId));
+
+    const renderFlowBox = (tk, opts = {}) => {
+      const role = tk.subagentRole || formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
+      const isCurrent = Boolean(opts.isCurrent);
+      const tag = opts.tag || '';
+      const childCnt = directChildren(tk.taskId).length;
+      const ckptCnt = Array.isArray(tk.checkpoints) ? tk.checkpoints.length : (tk.checkpoint ? 1 : 0);
+      const statusCls = ['running', 'queued'].includes(tk.status)
+        ? 'live'
+        : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+      return `<div class="flow-box ${statusCls}${isCurrent ? ' current' : ''}">
+        <div class="flow-box-head">
+          <span class="flow-box-tags">
+            ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
+            <span class="board-role-pill">${esc(role)}</span>
+          </span>
+          ${formatTaskTrackingBadge(tk)}
+        </div>
+        <div class="flow-box-title" title="${esc(tk.title || tk.taskId)}">${esc(tk.title || tk.taskId)}</div>
+        <div class="flow-box-meta">
+          <span><code>${esc(tk.taskId)}</code></span>
+          <span>子任务 ${childCnt} · Checkpoints ${ckptCnt}</span>
+        </div>
+        <div class="flow-box-actions">
+          <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位会话' : '进入会话 →'}</button>
+          ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">设为中心</button>` : ''}
+        </div>
+      </div>`;
+    };
+
+    const renderArrow = (label = '') => `<div class="flow-arrow"><span class="flow-arrow-line"></span><span class="flow-arrow-head">▼</span>${label ? `<span class="flow-arrow-label">${esc(label)}</span>` : ''}</div>`;
+
+    const renderDownBranch = (pid, depth = 0, seen = new Set([cur.taskId])) => {
+      const kids = directChildren(pid).filter((k) => !seen.has(k.taskId));
+      if (kids.length === 0) return '';
+      return `
+        ${renderArrow(depth === 0 ? `派发子任务（${kids.length}）` : `下级派发（${kids.length}）`)}
+        <div class="flow-branch-row">
+          ${kids.map((k) => {
+            const nextSeen = new Set(seen);
+            nextSeen.add(k.taskId);
+            return `<div class="flow-branch-col">${renderFlowBox(k, { tag: '子任务' })}${renderDownBranch(k.taskId, depth + 1, nextSeen)}</div>`;
+          }).join('')}
+        </div>
+      `;
+    };
+
+    const rootOriginAgent = (ancestors[0] || cur).creatorId || '';
+    const originBox = rootOriginAgent
+      ? `<div class="flow-box origin">
+          <div class="flow-box-head">
+            <span class="flow-box-tags"><span class="board-role-pill">发起入口</span></span>
+            <button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootOriginAgent)}">发起会话 →</button>
+          </div>
+          <div class="flow-box-title">${esc(formatOwnerLabel(rootOriginAgent))}</div>
+        </div>`
+      : '';
+    const ancestorFlowHtml = ancestors.map((a) => `${renderArrow('派发')}${renderFlowBox(a, { tag: '上级任务' })}`).join('');
+    const upDepsHtml = upDeps.length > 0
+      ? `<div class="flow-deps-group">
+          <div class="flow-group-label">DAG 前置依赖（${upDeps.length}）</div>
+          <div class="flow-branch-row">${upDeps.map((d) => `<div class="flow-branch-col">${renderFlowBox(d, { tag: '前置' })}</div>`).join('')}</div>
+          ${renderArrow('依赖就绪')}
+        </div>`
+      : '';
+    const downTreeHtml = renderDownBranch(cur.taskId);
+    const downDepsHtml = downDeps.length > 0
+      ? `${renderArrow(`触发下游依赖（${downDeps.length}）`)}
+         <div class="flow-branch-row">${downDeps.map((d) => `<div class="flow-branch-col">${renderFlowBox(d, { tag: 'DAG 下游' })}</div>`).join('')}</div>`
+      : '';
+    panelContentEl.innerHTML = `
+      <div class="flow-diagram">
+        ${originBox}
+        ${ancestorFlowHtml}
+        ${upDepsHtml}
+        ${(originBox || ancestors.length > 0) && upDeps.length === 0 ? renderArrow('执行流向') : ''}
+        ${renderFlowBox(cur, { isCurrent: true, tag: '当前节点' })}
+        ${downTreeHtml}
+        ${downDepsHtml}
+      </div>
+    `;
+    return;
+  }
+
+  if (kind === 'trace') {
+    panelTitleEl.textContent = '只读观测（分层注册表）';
+    if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
+    const res = await apiClient.getTaskTrace(targetTaskId);
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    if (entries.length === 0) {
+      panelContentEl.innerHTML = '<div class="msg system">暂无步骤轨迹</div>';
+      return;
+    }
+    const fmtBytes = (b) => (b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`);
+    let toolCalls = 0;
+    let modelCalls = 0;
+    let totalBytes = 0;
+    const rowsHtml = entries.map((e) => {
+      const sem = parseTraceSemantic(e);
+      const rawStr = JSON.stringify(e.data ?? {});
+      const bytes = rawStr.length;
+      totalBytes += bytes;
+      if (e.kind?.startsWith('tool.') || e.data?.name) toolCalls += 1;
+      if (e.kind?.startsWith('model.')) modelCalls += 1;
+      const dur = typeof e.data?.durationMs === 'number' ? ` · ${e.data.durationMs}ms` : '';
+      const statusTag = e.data?.ok === false ? ' [失败]' : (e.data?.ok === true ? ' [成功]' : '');
+      return `<details class="reg-node trace-reg-node">
+        <summary>
+          <span class="reg-key">#${esc(String(e.seq))} ${esc(sem.title)}</span>
+          <span class="muted">${esc(e.kind || '')}${esc(statusTag)} · ${esc(fmtBytes(bytes))}${esc(dur)}</span>
+        </summary>
+        <div class="reg-children">
+          ${sem.action ? `<div class="reg-row"><span class="reg-key">动作</span><span class="reg-sep">:</span><span class="reg-val">${esc(sem.action)}</span></div>` : ''}
+          ${renderRegistryTree('数据字段', e.data ?? {}, false)}
+        </div>
+      </details>`;
+    }).join('');
+    panelContentEl.innerHTML = `
+      <div class="trace-stats-bar">
+        <span>总事件 <strong>${entries.length}</strong> · 模型 <strong>${modelCalls}</strong> · 工具 <strong>${toolCalls}</strong> · 总量 <strong>${esc(fmtBytes(totalBytes))}</strong></span>
+        <button type="button" class="subtle-btn" id="collapse-all-trace-btn">全部折叠</button>
+      </div>
+      <div class="reg-tree">${rowsHtml}</div>
+    `;
+    document.getElementById('collapse-all-trace-btn')?.addEventListener('click', () => {
+      for (const d of panelContentEl.querySelectorAll('details')) d.open = false;
+    });
+    return;
+  }
+
+  if (kind === 'context') {
+    panelTitleEl.textContent = '上下文管理 · 请求与分层解析';
+    if (!agent) { panelContentEl.innerHTML = '<div class="msg system">当前未选中 Agent</div>'; return; }
+    const res = await apiClient.getAgentDebugContext(agent.key, targetTaskId);
+    const taskLayers = Array.isArray(res.taskLayers) ? res.taskLayers : [];
+    const requests = Array.isArray(res.requests) ? res.requests : [];
+    if (taskLayers.length === 0 && requests.length === 0) {
+      panelContentEl.innerHTML = '<div class="msg system">当前会话暂无请求或任务上下文</div>';
+      return;
+    }
+    const collapseBar = `<div style="display:flex;justify-content:flex-end;"><button type="button" class="subtle-btn" id="collapse-all-ctx-btn">全部折叠</button></div>`;
+    const taskLayersHtml = taskLayers.map((l) => `
+      <div class="ctx-layer">
+        <div class="ctx-head">
+          <strong>#${l.order} ${esc(l.layer)}</strong>
+          <span class="task-meta">${esc(l.role)} · ${l.bytes} B</span>
+        </div>
+        <div class="task-meta">${esc(l.summary)}</div>
+        <details><summary>展开下一层内容</summary><pre>${esc(l.content)}</pre></details>
+      </div>
+    `).join('');
+    const reqsHtml = requests.slice().reverse().map((r, idx) => {
+      const d = r.data || {};
+      const rLayers = Array.isArray(d.layers) ? d.layers : [];
+      return `
+        <details class="ctx-req-node">
+          <summary>#${requests.length - idx} [${esc(d.phase || 'call')}] ${esc(d.model || '')} · ${rLayers.length} 层</summary>
+          <div class="ctx-req-body">
+            ${rLayers.map((l) => `
+              <details class="sub-card">
+                <summary>#${l.order} ${esc(l.layer)}（${esc(l.role)}）</summary>
+                <pre>${esc(l.content)}</pre>
+              </details>
+            `).join('')}
+            <details class="sub-card">
+              <summary>模型响应结果</summary>
+              <pre>${esc(d.response || '')}</pre>
+            </details>
+          </div>
+        </details>
+      `;
+    }).join('');
+    panelContentEl.innerHTML = collapseBar + taskLayersHtml + reqsHtml;
+    document.getElementById('collapse-all-ctx-btn')?.addEventListener('click', () => {
+      for (const d of panelContentEl.querySelectorAll('details')) d.open = false;
+    });
+    return;
+  }
+
+  if (kind === 'checkpoints') {
+    panelTitleEl.textContent = 'Checkpoint 与失败记忆（三层管理）';
+    const task = targetTaskId ? state.tasks.find((t) => t.taskId === targetTaskId) : null;
+    panelContentEl.innerHTML = `
+      <form class="ckpt-search-bar" id="panel-ckpt-search-form" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+        <input type="search" name="q" placeholder="搜索 Checkpoint 关键词..." class="approval-note-input" style="flex:1;min-width:140px;" />
+        <input type="date" name="before" title="筛选某天之前" class="approval-note-input" style="width:130px;" />
+        <select name="sort" class="approval-note-input" style="width:92px;">
+          <option value="desc">最新优先</option>
+          <option value="asc">最早优先</option>
+        </select>
+        <button type="submit" class="send-btn">搜索</button>
+      </form>
+      <div id="panel-ckpt-list"></div>
+    `;
+    const listEl = document.getElementById('panel-ckpt-list');
+    const renderItems = (items, fails = []) => {
+      if (!listEl) return;
+      const failHtml = fails.map((f) => `<div class="sub-card"><strong>失败尝试记忆（${esc(f.reason)}）</strong><span>${esc(f.summary)}</span></div>`).join('');
+      const nodes = items.map((c) => renderCheckpoint3LayerItem(c.taskId || targetTaskId || '', c, { openLevel2: false })).join('');
+      listEl.innerHTML = (failHtml + nodes) || '<div class="msg system">暂无匹配 Checkpoint</div>';
+    };
+    if (task) {
+      const ckpts = (task.checkpoints && task.checkpoints.length > 0 ? task.checkpoints : (task.checkpoint ? [task.checkpoint] : []))
+        .map((c) => ({ ...c, taskId: task.taskId }));
+      renderItems([...ckpts].reverse(), task.failedAttempts || []);
+    } else {
+      const params = { sort: 'desc' };
+      if (agent?.key) params.agentKey = agent.key;
+      const res = await apiClient.searchCheckpoints(params);
+      renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
+    }
+    const formEl = document.getElementById('panel-ckpt-search-form');
+    formEl?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(formEl);
+      const params = { sort: String(fd.get('sort') || 'desc') };
+      if (agent?.key) params.agentKey = agent.key;
+      const q = String(fd.get('q') || '').trim();
+      const before = String(fd.get('before') || '').trim();
+      if (q) params.q = q;
+      if (before) params.before = before;
+      const res = await apiClient.searchCheckpoints(params);
+      renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
+    });
+    return;
+  }
+
+  if (!agent) return;
+  if (kind === 'tickets') {
+    targetTitleEl.textContent = `Ticket 调用链 · ${agent.name}`;
+    const projId = state.projId;
+    const ticketTasks = (state.allTasks || [])
+      .filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const ticketFlowHtml = ticketTasks.map((tk) => {
+      const fromLabel = formatOwnerLabel(tk.creatorId || 'user');
+      const toLabel = formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
+      const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
+      const statusCls = ['running', 'queued'].includes(tk.status) ? 'live' : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+      return `
+        <div class="flow-ticket-card ${statusCls}">
+          <div class="flow-ticket-head">
+            <strong title="${esc(tk.title)}">${esc(tk.title)}</strong>
+            ${formatTaskTrackingBadge(tk)}
+          </div>
+          <div class="flow-ticket-chain">
+            <span class="flow-mini-box origin">${esc(fromLabel)}</span>
+            <span class="flow-inline-arrow">──▶</span>
+            <span class="flow-mini-box current">${esc(toLabel)} · <code>${esc(tk.taskId)}</code></span>
+            ${kids.length > 0 ? `<span class="flow-inline-arrow">──▶</span><span class="flow-mini-box">子任务 ${kids.length}</span>` : ''}
+          </div>
+          <div class="flow-box-actions">
+            <button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">查看框图调用链</button>
+            <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">进入会话 →</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+    const nextTicketsHtml = [
+      `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agent.key)}</span></div>`,
+      `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
+      ticketFlowHtml || '<div class="muted" style="font-size:12px;">当前作用域暂无跨项目 Ticket 调用链</div>',
+    ].join('');
+    if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
+      targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
+      targetContentEl.innerHTML = nextTicketsHtml;
+      document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const ticket = ev.target.querySelector('input').value.trim();
+        if (!ticket) return;
+        await apiClient.addTicket(agent.key, ticket);
+        targetContentEl.dataset.lastTicketsHtml = '';
+        await openPanel('tickets', taskId, els);
+      });
+    }
+    return;
+  }
+  if (kind === 'bugs') {
+    const { proj } = findCurrentSelection();
+    targetTitleEl.textContent = `Bug 工具 · ${proj?.name || '当前项目'}`;
+    const ov = proj ? await apiClient.getProjectOverview(proj.id).catch(() => ({})) : {};
+    const projTasks = Array.isArray(ov.tasks) ? ov.tasks : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => !proj || t.projectId === proj.id) : []);
+    const allBugs = extractProjectBugs(proj || {}, projTasks);
+    const p0Count = allBugs.filter((b) => b.severity === 'P0').length;
+    const p1Count = allBugs.filter((b) => b.severity === 'P1').length;
+    const defaultExplicitKey = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key || state.agentKey || '';
+    const summaryHtml = `
+      <div class="sub-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <span>共 <strong>${allBugs.length}</strong> 条 Bug / 异常 · <span class="dash-sev-pill sev-p0">P0: ${p0Count}</span> · <span class="dash-sev-pill sev-p1">P1: ${p1Count}</span></span>
+        <span class="muted" style="font-size:12px;">点击条目直接进入对应任务处理</span>
+      </div>
+    `;
+    const listHtml = allBugs.length === 0
+      ? '<div class="msg system">当前项目暂无已记录的 P0/P1 Bug 或失败任务。</div>'
+      : `<div class="dash-task-list">${allBugs.map((b) => {
+          const clickAttrs = b.taskId
+            ? `data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(b.agentKey || defaultExplicitKey)}" data-proj-id="${esc(proj?.id || state.projId || '')}"`
+            : '';
+          return `
+            <div class="dash-task-row${b.severity === 'P0' ? ' is-attention' : ''}" ${clickAttrs}>
+              <div class="dash-task-main">
+                <div class="dash-task-title-line">
+                  <span class="dash-sev-pill sev-${esc(b.severity.toLowerCase())}">${esc(b.severity)}</span>
+                  <span class="dash-task-title">${esc(b.title)}</span>
+                </div>
+                ${b.detail ? `<div class="dash-task-meta"><span class="dash-task-blocker">${esc(b.detail)}</span></div>` : ''}
+              </div>
+              <div class="dash-task-right">
+                ${b.status ? `<span class="muted" style="font-size:12px;">${esc(b.status)}</span>` : ''}
+                ${b.taskId ? '<span class="dash-row-go">进入处理 →</span>' : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}</div>`;
+    targetContentEl.innerHTML = summaryHtml + listHtml;
+    return;
+  }
+
+  const agentState = await apiClient.getAgentState(agent.key);
+  const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
+  if (kind === 'board') {
+    renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
+  } else if (kind === 'inbox') {
+    targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
+    const allAgents = [
+      ...state.globalProjects.flatMap((p) => p.agents.map((a) => ({ label: `全局 / ${p.name} / ${a.name}`, key: a.key }))),
+      ...state.workspaces.flatMap((w) => w.projects.flatMap((p) => p.agents.map((a) => ({ label: `${w.name} / ${p.name} / ${a.name}`, key: a.key })))),
+    ].filter((a) => a.key !== agent.key);
+    const items = agentState.inbox || [];
+    targetContentEl.innerHTML = [
+      sessionHeader,
+      `<form class="sub-card" id="panel-comm-form">
+        <strong>向其他 Agent 投递消息</strong>
+        <select id="comm-target" style="background:var(--surface);color:var(--text);border:none;border-radius:6px;padding:6px;">${allAgents.map((a) => `<option value="${esc(a.key)}">${esc(a.label)}</option>`).join('')}</select>
+        <input id="comm-body" type="text" placeholder="输入消息内容..." style="background:var(--surface);color:var(--text);border:none;border-radius:6px;padding:6px;" required />
+        <button type="submit" class="send-btn">投递</button>
+        <div id="comm-feedback" class="task-meta"></div>
+      </form>`,
+      ...(items.filter((m) => m.kind !== 'memory.pending_approval').length === 0
+        ? ['<div class="msg system">收件箱为空</div>']
+        : items.filter((m) => m.kind !== 'memory.pending_approval').map((m) => `<div class="sub-card"><strong>${esc(m.data?.subject || (m.kind === 'patrol.tick' ? '周期巡检回执' : '消息'))}</strong><span>${esc(m.data?.body || m.data?.prompt || '')}</span></div>`)),
+    ].join('');
+    document.getElementById('panel-comm-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const toAgentKey = document.getElementById('comm-target')?.value;
+      const body = document.getElementById('comm-body')?.value?.trim();
+      const fb = document.getElementById('comm-feedback');
+      if (!toAgentKey || !body) return;
+      try {
+        await apiClient.sendComm(agent.key, toAgentKey, '控制台投递', body);
+        await openPanel('inbox', taskId, els);
+      } catch (err) {
+        if (fb) fb.textContent = `权限拒绝：${err?.message || '未知错误'}`;
+      }
+    });
+  } else if (kind === 'patrol') {
+    targetTitleEl.textContent = `巡检配置 · ${agent.name}`;
+    const p = agentState.agent?.patrol || {};
+    targetContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
+  } else if (kind === 'comm') {
+    panelTitleEl.textContent = '通讯与权限边界';
+    const paths = agentState.allowedPaths || [];
+    const scopeDesc = agent.role === 'ceo' ? 'CEO 全项目权限（新路径申请一次后持久化）' : `默认限制在当前 cwd（${agentState.project?.cwd || ''}），可追加授权路径`;
+    panelContentEl.innerHTML = [
+      sessionHeader,
+      `<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div>`,
+      `<div class="sub-card"><strong>允许工具</strong><span>${esc((agent.allowedTools || []).join(' · '))}</span></div>`,
+      `<div class="sub-card"><strong>沙箱路径策略</strong><span>${esc(scopeDesc)}</span></div>`,
+      `<form class="waiting-form" id="panel-path-form"><input type="text" placeholder="+ 添加授权路径（如 /Volumes/...）" required /><button type="submit" class="send-btn">+ 路径</button></form>`,
+      ...paths.map((p) => `<div class="sub-card"><span>${esc(p)}</span></div>`),
+    ].join('');
+    document.getElementById('panel-path-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const pathVal = ev.target.querySelector('input').value.trim();
+      if (!pathVal) return;
+      await apiClient.addAllowedPath(agent.key, pathVal);
+      await openPanel('comm', taskId, els);
+    });
+  }
+}
