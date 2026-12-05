@@ -159,9 +159,10 @@ mod tests {
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::Completed { .. })));
 
-        // 3. Codex OAuth Responses SSE replay (/codex/responses with chatgpt-account-id & store:false)
+        // 3. Codex OAuth Responses SSE replay (/codex/responses with chatgpt-account-id, store:false & dotted tool-name encoding)
         let codex_sse = concat!(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"codex-ok\"}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c_codex\",\"name\":\"file__read\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}\n\n",
             "data: {\"type\":\"response.done\",\"response\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":2,\"total_tokens\":10}}}\n\n"
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -189,7 +190,7 @@ mod tests {
                     protocol: ProviderProtocol::CodexResponses,
                     base_url: format!("http://{addr}"),
                     api_key: Some("oauth-jwt-token".into()),
-                    model: "gpt-5.4".into(),
+                    model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
                     extra_headers,
                 },
@@ -209,7 +210,11 @@ mod tests {
                         tool_call_id: None,
                     },
                 ],
-                tools: vec![],
+                tools: vec![ha_types::ToolDefinition {
+                    name: "file.read".into(),
+                    description: "Read a file".into(),
+                    parameters: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
+                }],
                 stream: true,
                 cache_key: Some("sess-1".into()),
             },
@@ -222,7 +227,10 @@ mod tests {
         assert!(captured.to_ascii_lowercase().contains("openai-beta: responses=experimental"));
         assert!(captured.contains("\"store\":false"));
         assert!(captured.contains("\"instructions\":\"You are Codex.\""));
+        assert!(captured.contains("\"name\":\"file__read\""), "expected sanitized tool name, got:\n{captured}");
+        assert!(!captured.contains("\"name\":\"file.read\""), "dotted tool name must not be sent to Codex");
         assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::TextDelta { delta } if delta == "codex-ok")));
+        assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "file.read")));
         assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::Completed { .. })));
     }
 }

@@ -1158,6 +1158,26 @@ impl KernelRuntime {
                                 )
                                 .await
                             {
+                                let now_utc = chrono::Utc::now();
+                                self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                                    ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                    ts_ms: now_utc.timestamp_millis(),
+                                    provider_id: resolved_provider_id.clone(),
+                                    key_id: resolved_key_id.clone(),
+                                    model: endpoint.model.clone(),
+                                    project_id: stat_project_id.clone(),
+                                    agent_key: holder.clone(),
+                                    agent_category: stat_agent_cat.to_string(),
+                                    work_role: stat_work_role.to_string(),
+                                    task_id: Some(task_id.to_string()),
+                                    ok: false,
+                                    error_code: Some(err.code.clone()),
+                                    input_tokens: 0,
+                                    output_tokens: 0,
+                                    cached_input_tokens: 0,
+                                    total_tokens: 0,
+                                    latency_ms: call_latency_ms,
+                                });
                                 used_failover = true;
                                 let mut fm = BTreeMap::new();
                                 fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));

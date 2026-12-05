@@ -16,6 +16,33 @@ fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
     }
 }
 
+/// Encodes dotted/non-conforming internal tool names (e.g. `file.read`, `code.search`) into
+/// OpenAI Codex Responses API-compliant names matching `^[a-zA-Z0-9_-]+$` (`file__read`).
+fn encode_codex_tool_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else if ch == '.' {
+            out.push_str("__");
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "tool".to_string()
+    } else {
+        out
+    }
+}
+
+fn decode_codex_tool_name(wire: &str, wire_to_internal: &BTreeMap<String, String>) -> String {
+    if let Some(orig) = wire_to_internal.get(wire) {
+        return orig.clone();
+    }
+    wire.replace("__", ".")
+}
+
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub async fn responses_codec_op(
     client: &Client,
@@ -23,6 +50,17 @@ pub async fn responses_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
+    let mut wire_to_internal = BTreeMap::<String, String>::new();
+    if is_codex {
+        for t in &req.tools {
+            wire_to_internal.insert(encode_codex_tool_name(&t.name), t.name.clone());
+        }
+        for m in &req.messages {
+            for c in &m.tool_calls {
+                wire_to_internal.insert(encode_codex_tool_name(&c.name), c.name.clone());
+            }
+        }
+    }
     let url = if is_codex {
         crate::codex_oauth_op::resolve_codex_responses_url(&req.endpoint.base_url)
     } else {
@@ -51,10 +89,15 @@ pub async fn responses_codec_op(
                 }
                 for c in &m.tool_calls {
                     let args_str = serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
+                    let wire_name = if is_codex {
+                        encode_codex_tool_name(&c.name)
+                    } else {
+                        c.name.clone()
+                    };
                     input.push(json!({
                         "type": "function_call",
                         "call_id": c.call_id,
-                        "name": c.name,
+                        "name": wire_name,
                         "arguments": args_str,
                     }));
                 }
@@ -113,9 +156,14 @@ pub async fn responses_codec_op(
             .tools
             .iter()
             .map(|t| {
+                let wire_name = if is_codex {
+                    encode_codex_tool_name(&t.name)
+                } else {
+                    t.name.clone()
+                };
                 json!({
                     "type": "function",
-                    "name": t.name,
+                    "name": wire_name,
                     "description": t.description,
                     "parameters": t.parameters,
                 })
@@ -215,9 +263,14 @@ pub async fn responses_codec_op(
                             item.get("name").and_then(|v| v.as_str()),
                         ) {
                             let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
+                            let decoded_name = if is_codex {
+                                decode_codex_tool_name(name, &wire_to_internal)
+                            } else {
+                                name.to_string()
+                            };
                             let call = ToolCall {
                                 call_id: call_id.to_string(),
-                                name: name.to_string(),
+                                name: decoded_name,
                                 arguments: safe_json_args(args_raw),
                             };
                             tool_calls.push(call.clone());
@@ -291,12 +344,17 @@ pub async fn responses_codec_op(
                 Some("response.function_call_arguments.done") => {
                     if let Some(cid) = evt.get("call_id").and_then(|v| v.as_str()) {
                         let entry = pending_args.remove(cid);
-                        let name = evt
+                        let raw_name = evt
                             .get("name")
                             .and_then(|v| v.as_str())
                             .map(ToString::to_string)
                             .or_else(|| entry.as_ref().map(|e| e.0.clone()))
                             .unwrap_or_else(|| "unknown".to_string());
+                        let name = if is_codex {
+                            decode_codex_tool_name(&raw_name, &wire_to_internal)
+                        } else {
+                            raw_name
+                        };
                         let args_raw = evt
                             .get("arguments")
                             .and_then(|v| v.as_str())

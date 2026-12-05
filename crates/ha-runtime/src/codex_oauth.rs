@@ -727,6 +727,25 @@ impl KernelRuntime {
                             .map(ToString::to_string);
                         (canon, fm)
                     })
+                    .or_else(|| {
+                        // Automatic global-default backup failover when role-specific fallback isn't explicitly set
+                        // and the failed provider differs from the global default healthy provider.
+                        let global_def = st
+                            .default_provider_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ha_config::canonical_provider_id)
+                            .unwrap_or("rcc-responses");
+                        let failed_canon = ha_config::canonical_provider_id(failed_provider_id);
+                        if global_def != failed_canon
+                            && st.provider_pool.get(global_def).map(|e| e.enabled).unwrap_or(false)
+                        {
+                            Some((global_def.to_string(), st.default_model_id.clone()))
+                        } else {
+                            None
+                        }
+                    })
             }
         };
         let Some((fb_provider, fb_model)) = fallback_spec else {

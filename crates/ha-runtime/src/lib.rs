@@ -689,7 +689,13 @@ impl KernelRuntime {
                 .or_else(|| effective.creator_id.clone())
                 .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
         }
+        // Never synthesize a fake human permission approval for a provider/runtime error (`effective.error.is_some()`).
+        // Provider errors must stay errors (triggering failover or reporting back to the parent/issuer), not masquerade as approvals.
+        let is_provider_error_without_approval = effective.error.is_some()
+            && effective.waiting_question.is_none()
+            && effective.pending_ask.is_none();
         if effective.pending_approval.is_none()
+            && !is_provider_error_without_approval
             && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
         {
             let kind = if effective.status == TaskStatus::Blocked {
