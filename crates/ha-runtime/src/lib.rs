@@ -2537,9 +2537,11 @@ impl KernelRuntime {
 
         // Phase 3: wake CEO / Explicit owner when a task enters ReadyForReview so the
         // owner ALWAYS reports progress/results to the user and either closes or calls ask.user(options).
-        // Covers both top-level tasks and child tasks whose parent is already closed/terminal/missing
-        // (closing the Phase 2 / Phase 3 gap where an orphaned ReadyForReview child could otherwise stall).
-        let review_candidates: Vec<(TaskSnapshot, String, String)> = {
+        // Covers both top-level tasks and orphan child tasks whose parent is already closed/terminal/missing:
+        // if an orphan ReadyForReview child's owner is NOT Explicit/CEO (e.g. Implicit or unregistered),
+        // fall back and hand it off to the project's registered Explicit Agent so Explicit can re-dispatch
+        // to Implicit or close it cleanly.
+        let review_candidates: Vec<(TaskSnapshot, String, String, bool)> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.tasks
                 .values()
@@ -2569,11 +2571,13 @@ impl KernelRuntime {
                         && !st.queue.iter().any(|q| q == &t.task_id)
                 })
                 .filter_map(|t| {
-                    let owner = t.current_owner.as_deref()?;
-                    if !matches!(
-                        ConsoleAgentRole::from_agent_key(owner),
+                    let raw_owner = t.current_owner.as_deref().unwrap_or("");
+                    let is_explicit_owner = matches!(
+                        ConsoleAgentRole::from_agent_key(raw_owner),
                         ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                    ) {
+                    );
+                    let is_orphan_fallback = !is_explicit_owner;
+                    if is_orphan_fallback && t.parent_task_id.is_none() && raw_owner.is_empty() {
                         return None;
                     }
                     if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&t.updated_at) {
@@ -2585,26 +2589,55 @@ impl KernelRuntime {
                     if st.patrol_woken_parents.get(&sig).is_some() {
                         return None;
                     }
-                    Some((t.clone(), owner.to_string(), sig))
+                    Some((t.clone(), raw_owner.to_string(), sig, is_orphan_fallback))
                 })
                 .collect()
         };
 
         let mut woken_reviewers: Vec<String> = Vec::new();
-        for (task, owner, sig) in review_candidates {
+        for (task, raw_owner, sig, is_orphan_fallback) in review_candidates {
             {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 st.patrol_woken_parents.insert(sig.clone(), "woken".into());
             }
+            let owner = if is_orphan_fallback {
+                let fallback_hub = self.resolve_registered_explicit_hub(&task);
+                if let Ok(handed) = task_handoff_op(
+                    &self.store,
+                    &task.task_id,
+                    if raw_owner.is_empty() { "framework-monitor" } else { &raw_owner },
+                    &fallback_hub,
+                    task.owner_epoch,
+                    TaskStage::ReadyForReview,
+                    Some("orphan_subagent_fallback_to_explicit"),
+                    Some("父任务已关闭或不存在，自动兜底回流给显式 Agent 核查并重派或收口"),
+                ) {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .insert(task.task_id.clone(), handed);
+                }
+                fallback_hub
+            } else {
+                raw_owner.clone()
+            };
             let last_summary = task
                 .checkpoint
                 .as_ref()
                 .map(|c| c.summary.as_str())
                 .unwrap_or("子执行已交回结果");
-            let review_directive = format!(
-                "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
-                task.title, task.task_id, owner, last_summary, task.task_id
-            );
+            let review_directive = if is_orphan_fallback {
+                format!(
+                    "[孤儿任务兜底 · 回流显式 Agent]\n子任务「{}」（{}）的父任务已关闭或不存在，原接收方（{}）未承接，框架已自动兜底回流给你（{}）。\n最新交回摘要：{}\n\n请立即核查并处理：\n1. 若该孤儿任务仍有未完成工作，请立即重新派发给本项目隐式 Agent（ticket.create / task.create）继续执行；\n2. 若目标已全部达成或已作废，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若确实需要用户拍板，调用 ask.user(question=\"...\", options=[...])。",
+                    task.title, task.task_id, raw_owner, owner, last_summary, task.task_id
+                )
+            } else {
+                format!(
+                    "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
+                    task.title, task.task_id, owner, last_summary, task.task_id
+                )
+            };
             let mut wm = BTreeMap::new();
             wm.insert("signature".into(), Value::String(sig));
             wm.insert("owner".into(), Value::String(owner.clone()));
@@ -2626,10 +2659,78 @@ impl KernelRuntime {
             }
             self.broadcast_update(
                 "task.review_wakeup",
-                json!({ "taskId": task.task_id, "owner": owner }),
+                json!({ "taskId": task.task_id, "owner": owner, "orphanFallback": is_orphan_fallback }),
             );
             let _ = self.enqueue(&task.task_id);
             woken_reviewers.push(task.task_id);
+        }
+
+        // Phase 4: detect orphan Open Tickets (no live linked task) created within 24h and
+        // fall back to the project's Explicit Agent so no dispatched ticket is silently lost.
+        let mut woken_orphan_tickets: Vec<String> = Vec::new();
+        let open_tickets: Vec<ha_types::TicketRecord> = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .filter(|t| t.status == ha_types::TicketStatus::Open)
+            .collect();
+        for tkt in open_tickets {
+            if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&tkt.created_at) {
+                if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds() > 86_400 {
+                    continue;
+                }
+            }
+            let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
+                let st = self.read_state();
+                st.tasks.get(ltid).map_or(false, |snap| {
+                    !snap.archived && snap.stage != Some(TaskStage::Closed)
+                })
+            });
+            if has_live_linked_task {
+                continue;
+            }
+            let sig = format!("orphan_ticket:{}", tkt.ticket_id);
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if st.patrol_woken_parents.contains_key(&sig) {
+                    continue;
+                }
+                st.patrol_woken_parents.insert(sig, "woken".into());
+            }
+            let target_explicit = ha_types::default_explicit_agent_for_project(&tkt.project_id);
+            let fallback_owner = if self.is_registered_agent(&target_explicit) {
+                target_explicit
+            } else {
+                ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+            };
+            let target_cwd = self.find_project_cwd(&tkt.project_id);
+            let recovery_directive = format!(
+                "[孤儿 Ticket 兜底唤醒 · {}]\n系统巡检发现工单「{}」（{}，指派目标：{}）仍处于 Open 状态，但没有任何在途执行任务。\n详情：{}\n\n请显式 Agent 立即核查：\n1. 若该工单仍有效且需执行，请立即调用 task.create 派发给本项目隐式 Agent（并更新工单关联）；\n2. 若该工单已被后续工单替代或作废，请调用 ticket.reject / ticket.resolve 关闭该工单并调用 task.close 收口。",
+                tkt.ticket_id, tkt.title, tkt.ticket_id, tkt.assignee_agent_key, tkt.description
+            );
+            if let Ok(recovery_task) = self.create_task(
+                TaskCreateInput {
+                    title: format!("孤儿工单兜底 [{}] {}", tkt.ticket_id, tkt.title),
+                    directive: recovery_directive,
+                    project_id: Some(tkt.project_id.clone()),
+                    parent_task_id: None,
+                    ticket_id: Some(tkt.ticket_id.clone()),
+                    creator_id: Some("framework-monitor".into()),
+                    initial_owner: Some(fallback_owner.clone()),
+                    agent_key: Some(fallback_owner),
+                    workspace_cwd: target_cwd,
+                    ..Default::default()
+                },
+                true,
+            ) {
+                let _ = self.update_structured_ticket(
+                    &tkt.ticket_id,
+                    "framework-monitor",
+                    Some(ha_types::TicketStatus::InProgress),
+                    Some(&recovery_task.snapshot.task_id),
+                    Some("巡检发现孤儿 Open 工单（无在途任务），已自动兜底唤醒显式 Agent 核查并重派或收口"),
+                );
+                woken_orphan_tickets.push(tkt.ticket_id);
+            }
         }
 
         json!({
@@ -2637,7 +2738,31 @@ impl KernelRuntime {
             "anomalyIds": anomaly_ids,
             "wokenParents": woken_parents,
             "wokenReviewers": woken_reviewers,
+            "wokenOrphanTickets": woken_orphan_tickets,
         })
+    }
+
+    pub(crate) fn is_registered_agent(&self, agent_key: &str) -> bool {
+        let key = agent_key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut any_registered = false;
+        for proj in st
+            .workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+        {
+            for a in &proj.agents {
+                any_registered = true;
+                if a.key == key {
+                    return true;
+                }
+            }
+        }
+        !any_registered
     }
 
     /// Resolve the registered user-facing Explicit/CEO agent key for a task so that terminal
@@ -4757,6 +4882,164 @@ mod tests {
             .await
             .unwrap();
         assert!(allowed_end.ok, "turn.end after completed reviewer must succeed: {}", allowed_end.output);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn same_project_ticket_create_wakes_implicit_assignee() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-same-proj-tkt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let rec = rt
+            .create_structured_ticket(
+                ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+                "task",
+                "补第 5 测试并独立 review",
+                "按用户指令执行补测、独立审查与 push/PR",
+                Some("gp-mvp:implicit"),
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                None,
+            )
+            .expect("same-project ticket.create should succeed");
+        let linked_tid = rec
+            .linked_task_id
+            .clone()
+            .expect("same-project ticket assigned to implicit MUST create and bind a task");
+        let task = rt.get_task(&linked_tid).expect("linked task must exist");
+        assert_eq!(task.snapshot.current_owner.as_deref(), Some("gp-mvp:implicit"));
+        assert_eq!(task.snapshot.ticket_id.as_deref(), Some(rec.ticket_id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn orphan_ready_for_review_subagent_falls_back_to_explicit() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-orphan-rfr-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "已关闭父任务".into(),
+                    directive: "parent".into(),
+                    project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "孤儿子任务".into(),
+                    directive: "child".into(),
+                    project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    creator_id: Some("gp-mvp:implicit".into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        // Close parent first, then leave child in ReadyForReview owned by implicit
+        let _ = rt.close_task_by_actor(&parent.snapshot.task_id, "admin", Some("parent closed"));
+        let handed = ha_operators::task_ops::task_handoff_op(
+            &rt.store,
+            &child.snapshot.task_id,
+            "gp-mvp:implicit",
+            "gp-mvp:implicit",
+            child.snapshot.owner_epoch,
+            TaskStage::ReadyForReview,
+            Some("orphan_child_return"),
+            Some("孤儿子任务已完成，等待接管"),
+        )
+        .unwrap();
+        rt.state
+            .write()
+            .unwrap()
+            .tasks
+            .insert(child.snapshot.task_id.clone(), handed);
+
+        let res = rt.inspect_task_anomalies();
+        let woken = res["wokenReviewers"].as_array().unwrap();
+        assert!(
+            woken.iter().any(|v| v.as_str() == Some(child.snapshot.task_id.as_str())),
+            "orphan ReadyForReview child must be woken: {res}"
+        );
+        let after = rt.get_task(&child.snapshot.task_id).unwrap();
+        assert_eq!(
+            after.snapshot.current_owner.as_deref(),
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            "orphan child must fall back to registered Explicit/CEO hub"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn orphan_open_ticket_without_linked_task_wakes_explicit_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-orphan-tkt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // Append a legacy-style Open ticket with no linkedTaskId directly into tickets.jsonl
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut data = BTreeMap::new();
+        data.insert("ticketId".into(), Value::String("tkt-orphan-0001".into()));
+        data.insert("projectId".into(), Value::String(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()));
+        data.insert("kind".into(), Value::String("task".into()));
+        data.insert("title".into(), Value::String("丢失的孤儿工单".into()));
+        data.insert("description".into(), Value::String("应自动兜底唤醒显式 Agent".into()));
+        data.insert("status".into(), Value::String("open".into()));
+        data.insert("assigneeAgentKey".into(), Value::String("gp-mvp:implicit".into()));
+        data.insert("fromAgentKey".into(), Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.into()));
+        data.insert("createdAt".into(), Value::String(now.clone()));
+        data.insert("updatedAt".into(), Value::String(now));
+        rt.store
+            .append(&rt.tickets_journal_path(), "ticket.created", data)
+            .unwrap();
+
+        let res = rt.inspect_task_anomalies();
+        let woken = res["wokenOrphanTickets"].as_array().unwrap();
+        assert!(
+            woken.iter().any(|v| v.as_str() == Some("tkt-orphan-0001")),
+            "orphan open ticket must be recovered: {res}"
+        );
+        let updated = rt
+            .list_structured_tickets(None)
+            .into_iter()
+            .find(|t| t.ticket_id == "tkt-orphan-0001")
+            .unwrap();
+        assert_eq!(updated.status, ha_types::TicketStatus::InProgress);
+        assert!(updated.linked_task_id.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

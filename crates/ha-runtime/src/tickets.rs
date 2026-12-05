@@ -278,10 +278,15 @@ impl KernelRuntime {
             updated_at: now,
         };
 
-        // Wake target project's Explicit Agent to triage & dispatch internally when cross-project
+        // Wake target agent:
+        // 1) Cross-project tickets always wake target project's Explicit Agent to triage internally.
+        // 2) Same-project tickets assigned to another agent (e.g. Explicit -> Implicit) MUST also
+        //    create & auto-run a bound task so dispatched tickets never stall as silent open records.
+        //    If the requested assignee is unregistered/orphan, fall back to target project's Explicit
+        //    Agent so Explicit can inspect and re-dispatch to Implicit.
+        let target_cwd = self.find_project_cwd(target_proj);
         if is_cross_project {
             let target_explicit = default_explicit_agent_for_project(target_proj);
-            let target_cwd = self.find_project_cwd(target_proj);
             let triage_directive = format!(
                 "[跨项目 Ticket 挂单 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}\n\n请作为项目「{target_proj}」的显式 Agent 评估此 Ticket：\n1. 调用 ticket.update(ticketId=\"{ticket_id}\", status=\"in_progress\") 接单，并按需拆解派发给本项目内部隐式 Agent 执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_id}\", reason=\"...\") 回传结案结果给发起方。"
             );
@@ -303,6 +308,41 @@ impl KernelRuntime {
                 true,
             ) {
                 rec.linked_task_id = Some(triage_task.snapshot.task_id);
+            }
+        } else if assignee != from_agent_key {
+            let target_explicit = default_explicit_agent_for_project(target_proj);
+            let assignee_registered = self.is_registered_agent(&assignee);
+            let (exec_owner, exec_directive) = if assignee_registered {
+                (
+                    assignee.clone(),
+                    format!(
+                        "[项目内 Ticket 派发 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}\n\n请按工单要求执行并交付。完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 turn.end 回传结果与实测证据。"
+                    ),
+                )
+            } else {
+                (
+                    target_explicit.clone(),
+                    format!(
+                        "[孤儿 Ticket 兜底回流 {ticket_id} · 原指派目标 {assignee} 未注册]\n来源：{from_agent_key}\n类型：{kind}\n标题：{title}\n详情：{description}\n\n原指派目标（{assignee}）不是已注册 Agent，框架已自动兜底回流给本项目显式 Agent（{target_explicit}）。请核查后重新派发给本项目隐式 Agent 执行，或调用 ticket.reject 关闭。"
+                    ),
+                )
+            };
+            if let Ok(exec_task) = self.create_task(
+                TaskCreateInput {
+                    title: format!("Ticket [{ticket_id}] {title}"),
+                    directive: exec_directive,
+                    project_id: Some(target_proj.to_string()),
+                    parent_task_id: None,
+                    ticket_id: Some(ticket_id.clone()),
+                    creator_id: Some(from_agent_key.to_string()),
+                    initial_owner: Some(exec_owner.clone()),
+                    agent_key: Some(exec_owner),
+                    workspace_cwd: target_cwd,
+                    ..Default::default()
+                },
+                true,
+            ) {
+                rec.linked_task_id = Some(exec_task.snapshot.task_id);
             }
         }
 
@@ -491,9 +531,21 @@ impl KernelRuntime {
                     }
                 });
             let origin_cwd = self.find_project_cwd(&origin_proj);
-            let cb_directive = format!(
-                "{cb_msg}\n\n请核对上述跨项目 Ticket 结案回执，向用户汇报最终结果并完成收口（调用 task.close 或 ask.user）。"
-            );
+            let callback_target = if self.is_registered_agent(&updated.from_agent_key) {
+                updated.from_agent_key.clone()
+            } else {
+                default_explicit_agent_for_project(&origin_proj)
+            };
+            let cb_directive = if callback_target != updated.from_agent_key {
+                format!(
+                    "{cb_msg}\n\n[孤儿回执兜底] 原发起方（{}）已不可达，框架已回流给显式 Agent（{}）。请核对结果，若仍需隐式 Agent 继续处理请重新派发，否则向用户汇报并调用 task.close 收口。",
+                    updated.from_agent_key, callback_target
+                )
+            } else {
+                format!(
+                    "{cb_msg}\n\n请核对上述 Ticket 结案回执，向用户汇报最终结果并完成收口（调用 task.close 或 ask.user）。"
+                )
+            };
             let _ = self.create_task(
                 TaskCreateInput {
                     title: format!("Ticket 结案回调 [{ticket_id}] {}", updated.title),
@@ -501,8 +553,8 @@ impl KernelRuntime {
                     project_id: Some(origin_proj),
                     parent_task_id: None,
                     creator_id: Some("user".into()),
-                    initial_owner: Some(updated.from_agent_key.clone()),
-                    agent_key: Some(updated.from_agent_key.clone()),
+                    initial_owner: Some(callback_target.clone()),
+                    agent_key: Some(callback_target),
                     workspace_cwd: origin_cwd,
                     ..Default::default()
                 },
