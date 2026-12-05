@@ -107,6 +107,13 @@ pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceNode>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatrolTickOutcome {
+    Sent,
+    DeferredBusy,
+    Inactive,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatrolSubscription {
@@ -231,6 +238,7 @@ impl KernelRuntime {
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
             runtime.spawn_cluster_infra_loop();
+            runtime.spawn_subagent_stall_watchdog();
         }
         runtime
     }
@@ -1526,39 +1534,281 @@ impl KernelRuntime {
         }
     }
 
+    /// Returns `true` when `agent_key` currently has any live (`Running`/`Queued`) task
+    /// in the active pool or dispatch queue. Used by patrol loops to defer delivery while busy.
+    pub fn is_agent_busy(&self, agent_key: &str) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.tasks.values().any(|t| {
+            if t.archived || t.stage == Some(TaskStage::Closed) {
+                return false;
+            }
+            let owned = t.agent_key.as_deref() == Some(agent_key)
+                || t.current_owner.as_deref() == Some(agent_key);
+            if !owned {
+                return false;
+            }
+            st.active.contains(&t.task_id)
+                || st.queue.iter().any(|q| q == &t.task_id)
+                || matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
+        })
+    }
+
+    /// Attempts to deliver a single patrol tick for `sid`.
+    /// Strictly defers without sending (`DeferredBusy`) while the subscriber agent is busy.
+    pub fn try_dispatch_patrol_tick(self: &Arc<Self>, sid: &str) -> PatrolTickOutcome {
+        let sub_opt = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_subscriptions
+            .get(sid)
+            .filter(|s| s.active)
+            .cloned();
+        let Some(active_sub) = sub_opt else {
+            return PatrolTickOutcome::Inactive;
+        };
+        if self.is_agent_busy(&active_sub.subscriber_agent) {
+            return PatrolTickOutcome::DeferredBusy;
+        }
+        let report = self.inspect_task_anomalies();
+        let summary = format!(
+            "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
+            active_sub.subscription_id, active_sub.reason, report
+        );
+        let _ = self.send_agent_comm(
+            "patrol-subscription",
+            &active_sub.subscriber_agent,
+            "巡航订阅状态报告",
+            &summary,
+        );
+        PatrolTickOutcome::Sent
+    }
+
     fn spawn_patrol_loop(self: &Arc<Self>, sid: String, clamped_secs: u64) {
         if tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
+            let defer_secs = (clamped_secs / 4).clamp(5, 30);
             tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(clamped_secs));
-                interval.tick().await;
                 loop {
-                    interval.tick().await;
-                    let sub_opt = rt
-                        .state
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .patrol_subscriptions
-                        .get(&sid)
-                        .filter(|s| s.active)
-                        .cloned();
-                    let Some(active_sub) = sub_opt else {
-                        break;
-                    };
-                    let report = rt.inspect_task_anomalies();
-                    let summary = format!(
-                        "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
-                        active_sub.subscription_id, active_sub.reason, report
-                    );
-                    let _ = rt.send_agent_comm(
-                        "patrol-subscription",
-                        &active_sub.subscriber_agent,
-                        "巡航订阅状态报告",
-                        &summary,
-                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(clamped_secs)).await;
+                    loop {
+                        match rt.try_dispatch_patrol_tick(&sid) {
+                            PatrolTickOutcome::Inactive => return,
+                            PatrolTickOutcome::Sent => break,
+                            PatrolTickOutcome::DeferredBusy => {
+                                tokio::time::sleep(std::time::Duration::from_secs(defer_secs)).await;
+                            }
+                        }
+                    }
                 }
             });
         }
+    }
+
+    /// Framework-level active subagent stall detector (zero LLM tokens, no patrol required).
+    pub fn detect_stalled_active_tasks(
+        self: &Arc<Self>,
+        stall_threshold_secs: u64,
+    ) -> Vec<String> {
+        self.detect_stalled_active_tasks_at(stall_threshold_secs, chrono::Utc::now())
+    }
+
+    /// Deterministic stall detector parameterized by `now` for zero-sleep verification.
+    /// Detects tasks in `st.active` (or `Running` subagents) whose `updated_at` has not advanced
+    /// for `stall_threshold_secs`, notifies their parent/dispatcher, and wakes an idle parent task.
+    pub fn detect_stalled_active_tasks_at(
+        self: &Arc<Self>,
+        stall_threshold_secs: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<String> {
+        let stalled: Vec<(String, String, Option<String>, Option<String>, String, i64, String)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter_map(|t| {
+                    if t.archived || t.stage == Some(TaskStage::Closed) {
+                        return None;
+                    }
+                    let is_active_running =
+                        st.active.contains(&t.task_id) || t.status == TaskStatus::Running;
+                    if !is_active_running {
+                        return None;
+                    }
+                    let updated = chrono::DateTime::parse_from_rfc3339(&t.updated_at).ok()?;
+                    let idle_secs = now
+                        .signed_duration_since(updated.with_timezone(&chrono::Utc))
+                        .num_seconds();
+                    if idle_secs < stall_threshold_secs as i64 {
+                        return None;
+                    }
+                    let holder = t
+                        .current_owner
+                        .clone()
+                        .or_else(|| t.agent_key.clone())
+                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    Some((
+                        t.task_id.clone(),
+                        holder,
+                        t.creator_id.clone(),
+                        t.parent_task_id.clone(),
+                        t.title.clone(),
+                        idle_secs,
+                        t.updated_at.clone(),
+                    ))
+                })
+                .collect()
+        };
+
+        let mut alerted = Vec::new();
+        for (tid, holder, creator_opt, parent_tid_opt, title, idle_secs, updated_at) in stalled {
+            let count_key = format!("stall-count:{tid}");
+            let escalated_key = format!("stall-escalated:{tid}:{updated_at}");
+            let attempt: u32 = {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if st.patrol_woken_parents.get(&escalated_key).is_some() {
+                    continue;
+                }
+                let prev = st
+                    .patrol_woken_parents
+                    .get(&count_key)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let next = prev + 1;
+                st.patrol_woken_parents
+                    .insert(count_key.clone(), next.to_string());
+                if next >= 3 {
+                    st.patrol_woken_parents
+                        .insert(escalated_key, "escalated".into());
+                }
+                next
+            };
+
+            if attempt < 3 {
+                // Tier 1 (attempts 1..2): wake the stalled task ITSELF first without disturbing parent.
+                let self_nudge = format!(
+                    "[框架自愈唤醒 第 {attempt}/2 次] 当前任务「{title}」（{tid}）已停滞 {idle_secs} 秒无进展。请立即检查当前执行状态并继续推进，若遇到外部阻塞请按合同回报派发方。"
+                );
+                let mut upd = BTreeMap::new();
+                upd.insert("directive".into(), Value::String(self_nudge.clone()));
+                upd.insert(
+                    "progressNote".into(),
+                    Value::String(format!("停滞 {idle_secs} 秒，框架已发起第 {attempt} 次自愈唤醒")),
+                );
+                let _ = self.store.append(&self.store.journal_path(&tid), "task.updated", upd);
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .insert(tid.clone(), rebuilt);
+                }
+                let _ = self.enqueue(&tid);
+                self.broadcast_update(
+                    "task.stall_self_wake",
+                    json!({
+                        "taskId": tid,
+                        "attempt": attempt,
+                        "idleSecs": idle_secs,
+                    }),
+                );
+                alerted.push(tid);
+                continue;
+            }
+
+            // Tier 2 (attempt >= 3): consecutive self-wakes failed -> escalate to parent/dispatcher.
+            let notice = format!(
+                "[框架卡死升级告警 · 连续自唤醒失败] 子任务「{title}」（{tid}）已停滞 {idle_secs} 秒且连续 {attempt} 次自愈唤醒均无进展。请派发方立即介入，决定调用 task.stop 终止并重派，或切换其他 Provider 重试。"
+            );
+            let mut parent_agent_opt = creator_opt
+                .clone()
+                .filter(|c| !c.trim().is_empty() && c != "user" && c != &holder);
+            if parent_agent_opt.is_none() {
+                if let Some(ref pid) = parent_tid_opt {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pt) = st.tasks.get(pid) {
+                        parent_agent_opt = pt
+                            .current_owner
+                            .clone()
+                            .or_else(|| pt.agent_key.clone())
+                            .filter(|a| a != "user");
+                    }
+                }
+            }
+            let target_agent = parent_agent_opt.unwrap_or_else(|| holder.clone());
+            let _ = self.send_agent_comm(
+                "framework-monitor",
+                &target_agent,
+                "子任务连续卡死升级通知",
+                &notice,
+            );
+            self.append_chat("system", &notice, Some(&target_agent), Some(&tid), &[]);
+            self.broadcast_update(
+                "task.stalled",
+                json!({
+                    "taskId": tid,
+                    "parentTaskId": parent_tid_opt,
+                    "targetAgent": target_agent,
+                    "idleSecs": idle_secs,
+                    "attempts": attempt,
+                }),
+            );
+
+            // If the parent task exists and is currently idle, wake it immediately so it can act.
+            if let Some(ref pid) = parent_tid_opt {
+                let should_wake_parent = {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.tasks.get(pid).map(|p| {
+                        !p.archived
+                            && p.stage != Some(TaskStage::Closed)
+                            && !st.active.contains(pid)
+                            && !st.queue.iter().any(|q| q == pid)
+                    })
+                }
+                .unwrap_or(false);
+                if should_wake_parent {
+                    let mut upd = BTreeMap::new();
+                    upd.insert("directive".into(), Value::String(notice.clone()));
+                    upd.insert("stage".into(), Value::String("executing".into()));
+                    upd.insert(
+                        "progressNote".into(),
+                        Value::String(format!("子任务 {tid} 连续自唤醒失败，框架已升级唤醒父级处理")),
+                    );
+                    let _ = self.store.append(&self.store.journal_path(pid), "task.updated", upd);
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
+                        self.state
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .tasks
+                            .insert(pid.clone(), rebuilt);
+                    }
+                    let _ = self.enqueue(pid);
+                }
+            }
+
+            alerted.push(tid);
+        }
+        alerted
+    }
+
+    pub(crate) fn spawn_subagent_stall_watchdog(self: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let threshold_secs = std::env::var("HA_SUBAGENT_STALL_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(300)
+            .max(30);
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let _ = rt.detect_stalled_active_tasks(threshold_secs);
+                let _ = rt.inspect_task_anomalies();
+            }
+        });
     }
 
     pub(crate) fn restore_patrol_subscriptions(self: &Arc<Self>) {
@@ -1704,6 +1954,58 @@ impl KernelRuntime {
             }
             self.broadcast_update("task.state_anomaly", json!({ "taskId": tid, "reason": "missing_from_live_pool" }));
             anomaly_ids.push(tid);
+        }
+
+        // Phase 1.5: immediately notify parent whenever ANY individual child enters Stopped/Failed
+        // (do NOT wait for all sibling tasks to finish before alerting the dispatcher).
+        let abnormal_children: Vec<(String, String, String, TaskStatus, String)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter_map(|child| {
+                    if child.archived || !matches!(child.status, TaskStatus::Stopped | TaskStatus::Failed) {
+                        return None;
+                    }
+                    let pid = child.parent_task_id.as_ref()?;
+                    let parent = st.tasks.get(pid)?;
+                    if parent.archived || parent.stage == Some(TaskStage::Closed) {
+                        return None;
+                    }
+                    let target_agent = parent
+                        .current_owner
+                        .clone()
+                        .or_else(|| parent.agent_key.clone())
+                        .filter(|a| a != "user")
+                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    Some((
+                        child.task_id.clone(),
+                        pid.clone(),
+                        target_agent,
+                        child.status,
+                        child.title.clone(),
+                    ))
+                })
+                .collect()
+        };
+        for (cid, pid, target_agent, status, title) in abnormal_children {
+            let sig = format!("child-abnormal:{cid}:{status:?}");
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if st.patrol_woken_parents.get(&sig).is_some() {
+                    continue;
+                }
+                st.patrol_woken_parents.insert(sig, "notified".into());
+            }
+            let st_label = if status == TaskStatus::Stopped { "已停止" } else { "已失败" };
+            let notice = format!(
+                "[子任务异常通知 · 无需巡航] 子任务「{title}」（{cid}）已变为「{st_label}」。请父任务（{pid}）立即检查并决定调用 task.resume 恢复、重派替代子任务，或将其收口。"
+            );
+            let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务异常停止/失败通知", &notice);
+            self.broadcast_update(
+                "task.child_abnormal",
+                json!({ "childTaskId": cid, "parentTaskId": pid, "status": status, "targetAgent": target_agent }),
+            );
+            anomaly_ids.push(cid);
         }
 
         // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)

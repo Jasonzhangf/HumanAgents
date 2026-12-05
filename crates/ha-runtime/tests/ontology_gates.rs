@@ -3630,3 +3630,133 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-stall-patrol-gate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("proj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    // 1. Parent Implicit task dispatches a subagent and goes idle (NO patrol subscription)
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent Implicit Ticket".into(),
+                directive: "Coordinate subagents".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let sub = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker Subagent".into(),
+                directive: "Long build".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    // Simulate subagent persisted as Running (stalled in active pool for 600s > 300s threshold)
+    let store = ha_store::JsonlStore::new(dir.clone());
+    let mut started_data = std::collections::BTreeMap::new();
+    started_data.insert("note".into(), serde_json::Value::String("subagent started".into()));
+    let _ = store.append(&store.journal_path(&sub.snapshot.task_id), "task.started", started_data);
+    let rt = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let future_now = chrono::Utc::now() + chrono::Duration::seconds(600);
+    let count_escalations = || {
+        rt.list_agent_inbox(&implicit_key)
+            .into_iter()
+            .filter(|m| {
+                m.get("data")
+                    .and_then(|d| d.get("subject"))
+                    .and_then(|v| v.as_str())
+                    == Some("子任务连续卡死升级通知")
+            })
+            .count()
+    };
+    // Attempts 1 & 2: self-wake the stalled child first without escalating to parent
+    assert!(rt.detect_stalled_active_tasks_at(300, future_now).contains(&sub.snapshot.task_id));
+    assert_eq!(count_escalations(), 0, "1st stall must self-wake child first, not escalate to parent");
+    assert!(rt.detect_stalled_active_tasks_at(300, future_now).contains(&sub.snapshot.task_id));
+    assert_eq!(count_escalations(), 0, "2nd stall must still self-wake child first");
+    // Attempt 3: consecutive self-wakes failed -> escalate to parent!
+    assert!(rt.detect_stalled_active_tasks_at(300, future_now).contains(&sub.snapshot.task_id));
+    assert_eq!(count_escalations(), 1, "3rd consecutive stall must escalate to parent");
+    // Deduplicated after escalation
+    assert!(
+        !rt.detect_stalled_active_tasks_at(300, future_now)
+            .contains(&sub.snapshot.task_id)
+    );
+
+    // 2. Patrol busy-deferral: while subscriber agent is busy (subagent Running), patrol MUST defer and NOT send
+    let patrol = rt.subscribe_patrol(&implicit_key, 60, vec![], "定时外部环境检查");
+    assert!(rt.is_agent_busy(&implicit_key));
+    let count_patrol_msgs = || {
+        rt.list_agent_inbox(&implicit_key)
+            .into_iter()
+            .filter(|m| {
+                m.get("data")
+                    .and_then(|d| d.get("from"))
+                    .and_then(|v| v.as_str())
+                    == Some("patrol-subscription")
+            })
+            .count()
+    };
+    assert_eq!(count_patrol_msgs(), 0);
+    assert_eq!(
+        rt.try_dispatch_patrol_tick(&patrol.subscription_id),
+        ha_runtime::PatrolTickOutcome::DeferredBusy,
+        "patrol must defer when subscriber agent is busy"
+    );
+    assert_eq!(
+        count_patrol_msgs(),
+        0,
+        "deferred patrol tick must send zero patrol comm messages"
+    );
+
+    // 3. Once all tasks of subscriber become non-live (idle), patrol tick delivers normally
+    let _ = rt.stop_task(&sub.snapshot.task_id, "done").await;
+    let _ = rt.stop_task(&parent.snapshot.task_id, "done").await;
+    assert!(!rt.is_agent_busy(&implicit_key));
+    assert_eq!(
+        rt.try_dispatch_patrol_tick(&patrol.subscription_id),
+        ha_runtime::PatrolTickOutcome::Sent,
+        "patrol must deliver once subscriber agent becomes idle"
+    );
+    assert_eq!(count_patrol_msgs(), 1);
+    rt.unsubscribe_patrol(&patrol.subscription_id);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
