@@ -63,6 +63,7 @@ pub struct TaskCreateInput {
     pub agent_key: Option<String>,
     pub workspace_cwd: Option<String>,
     pub subagent_role: Option<SubagentRole>,
+    pub task_kind: Option<ha_types::TaskKind>,
     pub provider_id: Option<String>,
     pub model_override: Option<String>,
     pub depends_on: Vec<String>,
@@ -110,6 +111,11 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         if let Some(r) = input.subagent_role {
             if let Ok(v) = serde_json::to_value(r) {
                 m.insert("subagentRole".into(), v);
+            }
+        }
+        if let Some(tk) = input.task_kind {
+            if let Ok(v) = serde_json::to_value(tk) {
+                m.insert("taskKind".into(), v);
             }
         }
         if let Some(v) = &input.provider_id {

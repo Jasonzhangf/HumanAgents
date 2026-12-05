@@ -9,6 +9,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+static USAGE_LEDGER_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +116,10 @@ impl KernelRuntime {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(line) = serde_json::to_string(rec) {
+            let _guard = USAGE_LEDGER_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)

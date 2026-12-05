@@ -178,19 +178,74 @@ export function renderNavBreadcrumbBar() {
   </div>`;
 }
 
+const INTERNAL_AGENT_SYSTEM_PREFIXES = [
+  '[启动自检',
+  '[内置定时器唤醒',
+  '[框架巡检',
+  '[任务状态异常通知',
+  '[子任务回执回收 · 自动唤醒',
+  '[下游请示已路由至',
+];
+
+function isInternalAgentSystemMessage(m) {
+  if (!m || m.data?.role !== 'system') return false;
+  if (m.data?.eventCard) return false;
+  if (m.data?.audience === 'agent') return true;
+  const content = String(m.data?.content || '').trim();
+  return INTERNAL_AGENT_SYSTEM_PREFIXES.some((prefix) => content.startsWith(prefix));
+}
+
+function renderEventCardHtml(m, focusClass, attrs) {
+  const card = m.data.eventCard || {};
+  const status = String(card.status || 'succeeded').toLowerCase();
+  const statusMeta = status === 'failed'
+    ? { cls: 'is-failed', label: '失败' }
+    : (status === 'stopped'
+      ? { cls: 'is-stopped', label: '已停止' }
+      : (status === 'waiting'
+        ? { cls: 'is-waiting', label: '待处理' }
+        : { cls: 'is-succeeded', label: '已完成' }));
+  const sourceLabel = card.sourceAgent ? formatOwnerLabel(card.sourceAgent) : '';
+  const taskId = card.taskId || m.data?.taskId || '';
+  const taskTitle = card.taskTitle || taskId;
+  const projId = card.projectId || state.projId || '';
+  const projectDone = Boolean(card.projectDone);
+  const projectPill = `<span class="event-card-proj-pill ${projectDone ? 'is-done' : 'is-open'}">${projectDone ? '项目已收口' : '项目进行中'}</span>`;
+  const taskLinkHtml = taskId
+    ? `<button type="button" class="event-card-task-link" data-enter-task="${esc(taskId)}" data-proj-id="${esc(projId)}">${esc(taskTitle)} ›</button>`
+    : (taskTitle ? `<span class="event-card-task-title">${esc(taskTitle)}</span>` : '');
+  const items = Array.isArray(card.items) ? card.items : [];
+  const bodyHtml = items.length > 0
+    ? `<div class="event-card-items">${items.map((it) => {
+        const itFail = String(it.status || '').toLowerCase() !== 'succeeded';
+        const itOwner = it.agentKey ? formatOwnerLabel(it.agentKey) : '';
+        return `<div class="event-card-item">
+          <div class="event-card-item-head">
+            <span class="event-card-dot ${itFail ? 'is-failed' : 'is-succeeded'}"></span>
+            <button type="button" class="event-card-task-link" data-enter-task="${esc(it.taskId || '')}" data-agent-key="${esc(it.agentKey || '')}" data-proj-id="${esc(projId)}">${esc(it.title || it.taskId || '子任务')} ›</button>
+            ${itOwner ? `<span class="event-card-meta">${esc(itOwner)}</span>` : ''}
+          </div>
+          ${it.summary ? `<div class="event-card-item-summary md-body">${renderMarkdown(String(it.summary))}</div>` : ''}
+        </div>`;
+      }).join('')}</div>`
+    : `<div class="event-card-summary md-body">${renderMarkdown(String(card.summary || m.data?.content || ''))}</div>`;
+  return `<div class="msg event-card-msg ${statusMeta.cls}${focusClass}"${attrs}>
+    <div class="event-card-head">
+      <div class="event-card-head-left">
+        <span class="event-card-status ${statusMeta.cls}">${statusMeta.label}</span>
+        ${sourceLabel ? `<span class="event-card-meta">来自 ${esc(sourceLabel)}</span>` : ''}
+        ${taskLinkHtml}
+      </div>
+      ${projectPill}
+    </div>
+    ${bodyHtml}
+  </div>`;
+}
+
 export function renderMessageHtml(m) {
   const role = m.data?.role || 'system';
   const content = m.data?.content || '';
   const seq = m.seq;
-  const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
-  const actionsHtml = canAct
-    ? `<div class="msg-actions">
-        <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
-        <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
-        ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
-        <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
-      </div>`
-    : '';
   const taskAttr = m.data?.taskId ? ` data-task-id="${esc(m.data.taskId)}"` : '';
   const userSeq = role === 'user' && typeof seq === 'number'
     ? seq
@@ -208,9 +263,21 @@ export function renderMessageHtml(m) {
     ),
   );
   const focusClass = isBoundMsg ? ' selected-focus' : '';
+  if (m.data?.eventCard && typeof m.data.eventCard === 'object') {
+    return renderEventCardHtml(m, focusClass, `${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}`);
+  }
+  const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
+  const actionsHtml = canAct
+    ? `<div class="msg-actions">
+        <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
+        <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
+        ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
+        <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
+      </div>`
+    : '';
   const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
   const conclusionBadge = linkedTask
-    ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}（${esc(linkedTask.taskId)}）</div>`
+    ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}</div>`
     : '';
   const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
   const imagesHtml = msgImages.length > 0
@@ -220,7 +287,7 @@ export function renderMessageHtml(m) {
     Boolean(m.data?.isTaskConclusion)
     || content.startsWith('[跨项目 Ticket 结案回执')
     || content.startsWith('[任务结论')
-    || (content.length > 180 && content.includes('\n') && !content.startsWith('[启动自检'))
+    || (content.length > 180 && content.includes('\n'))
   );
   const formalClass = isFormalReport ? ' formal-report' : '';
   return `<div class="msg ${esc(role)}${formalClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
@@ -349,8 +416,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     && !state.pendingIntakeStartedAt
   ) {
     const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
-      ? `${agent.name} 当前处于离线（OFFLINE）状态。点击右上角「启动 Runtime」或发送消息即可恢复至空闲（IDLE）。`
-      : '空闲就绪（IDLE）：可直接提问，或下达复杂任务自动建档执行。';
+      ? `${agent.name} 已离线`
+      : '就绪';
     chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(emptyMsg)}</div>`;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
@@ -366,13 +433,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : null;
   const navBarHtml = renderNavBreadcrumbBar();
   const visibleTasks = focusedTask ? [focusedTask] : state.tasks.slice(0, 12);
+  const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m));
   const visibleMessages = focusedTask
-    ? state.messages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
-    : state.messages;
+    ? baseMessages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
+    : baseMessages;
   const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
-        <span class="muted">隐式 Runtime（1 Runtime = 1 任务）：</span>
+        <span class="muted">任务：</span>
         ${state.tasks.slice(0, 8).map((rt) => `
           <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
             ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
@@ -523,7 +591,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       ? `待审批 ${waitingCount}`
       : (runningCount > 0 ? `进行中 ${runningCount}` : '执行中'));
   const liveZoneHtml = hasLiveWork
-    ? `<section class="live-zone" aria-label="Live 动态执行区">
+    ? `<section class="live-zone" aria-label="进行中">
         <div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></div>
         ${liveBodyHtml}
       </section>`
@@ -645,7 +713,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
         }
       }
-      const rowsHtml = rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">尚无模型输出或工具调用记录（等待执行启动）</div>';
+      const rowsHtml = rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>';
       const metaText = `共 ${rows.length} 步 · 最近活动 ${agoLabel}`;
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');

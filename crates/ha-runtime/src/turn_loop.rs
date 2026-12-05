@@ -256,11 +256,15 @@ impl KernelRuntime {
             let journal_entries = self.store.replay(&self.store.journal_path(task_id));
             let mut followup_inputs: Vec<String> = Vec::new();
             let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
+            let mut active_provider_notices: Vec<String> = Vec::new();
             for entry in &journal_entries {
                 if entry.kind == "task.input" {
                     if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
                         let t = txt.trim();
-                        if !t.is_empty() && t != snap.directive.trim() {
+                        if !t.is_empty()
+                            && t != snap.directive.trim()
+                            && !t.starts_with("[Provider 失败闭合上报")
+                        {
                             followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
                         }
                     }
@@ -271,7 +275,42 @@ impl KernelRuntime {
                             followup_images.extend(imgs);
                         }
                     }
+                } else if entry.kind == "provider.escalation" {
+                    let child_tid = entry
+                        .data
+                        .get("childTaskId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let still_failed = if child_tid.is_empty() {
+                        false
+                    } else {
+                        self.get_task(child_tid)
+                            .map(|p| {
+                                !p.snapshot.archived
+                                    && p.snapshot.status == ha_types::TaskStatus::Failed
+                                    && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                            })
+                            .unwrap_or(false)
+                    };
+                    if still_failed {
+                        if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                            active_provider_notices.push(txt.trim().to_string());
+                        }
+                    }
                 }
+            }
+            if !active_provider_notices.is_empty() {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
+                        active_provider_notices.len(),
+                        active_provider_notices.join("\n\n")
+                    ),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
             }
             if !followup_inputs.is_empty() {
                 let tail_start = followup_inputs.len().saturating_sub(8);
@@ -1573,10 +1612,15 @@ impl KernelRuntime {
                  3) 若子角色均不可用，由你直接接管完成，或将具体失败原因汇总上报给 Explicit/CEO。"
             );
             let mut pinp = BTreeMap::new();
+            pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
+            pinp.insert("role".into(), Value::String(role_hint.to_string()));
             pinp.insert("text".into(), Value::String(escalate_msg));
+            if let Some(ref sp) = sample_path {
+                pinp.insert("errorSamplePath".into(), Value::String(sp.clone()));
+            }
             let _ = self
                 .store
-                .append(&self.store.journal_path(parent_tid), "task.input", pinp);
+                .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp);
             if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
                 self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
             }
@@ -1592,13 +1636,22 @@ impl KernelRuntime {
             }
         }
 
+        // Provider failures stay strictly in error logs (`~/.humanagent/logs/errors/`),
+        // control-plane `task.error`, and dispatch log — NEVER appended to chat history.
+        self.record_dispatch_event(
+            task_id,
+            snap.parent_task_id.as_deref(),
+            snap.ticket_id.as_deref(),
+            holder,
+            snap.creator_id.as_deref(),
+            snap.subagent_role,
+            snap.task_kind,
+            "task.failed",
+            "failed",
+            None,
+            Some(err_summary),
+        );
         let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", err_summary);
-        self.append_chat("system", err_summary, Some(holder), Some(task_id), &[]);
-        if let Some(creator) = snap.creator_id.as_deref() {
-            if creator != holder {
-                self.append_chat("system", err_summary, Some(creator), Some(task_id), &[]);
-            }
-        }
     }
 
     /// Generates a strictly sequential, hierarchical, monotonically increasing request ID

@@ -248,6 +248,7 @@ impl JsonlStore {
         let mut closed_at: Option<String> = None;
         let mut requires_creator_close = false;
         let mut subagent_role: Option<SubagentRole> = None;
+        let mut task_kind: Option<ha_types::TaskKind> = None;
         let mut provider_id: Option<String> = None;
         let mut model_override: Option<String> = None;
         let mut depends_on: Vec<String> = Vec::new();
@@ -261,6 +262,7 @@ impl JsonlStore {
         let mut pending_approval: Option<ha_types::PendingApproval> = None;
         let mut archived = false;
         let mut plan_steps: Vec<ha_types::PlanStep> = Vec::new();
+        let mut review_receipts: Vec<ha_types::ReviewReceipt> = Vec::new();
 
         let str_field = |d: &BTreeMap<String, Value>, k: &str| -> Option<String> {
             d.get(k)
@@ -304,6 +306,13 @@ impl JsonlStore {
                     }
                     if let Some(v) = d.get("subagentRole").and_then(|v| serde_json::from_value(v.clone()).ok()) {
                         subagent_role = Some(v);
+                    }
+                    if let Some(tk) = d
+                        .get("taskKind")
+                        .and_then(|v| v.as_str())
+                        .and_then(ha_types::TaskKind::parse_loose)
+                    {
+                        task_kind = Some(tk);
                     }
                     if let Some(v) = str_field(d, "providerId").filter(|s| !s.trim().is_empty()) {
                         provider_id = Some(v);
@@ -619,7 +628,14 @@ impl JsonlStore {
                                     status = TaskStatus::ReadyForReview;
                                     stage = Some(TaskStage::ReadyForReview);
                                 }
-                                _ => {}
+                                "review.receipt" => {
+                    if let Ok(rec) = serde_json::from_value::<ha_types::ReviewReceipt>(
+                        Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                    ) {
+                        review_receipts.push(rec);
+                    }
+                }
+                _ => {}
                             }
                         }
                     }
@@ -695,6 +711,13 @@ impl JsonlStore {
                     waiting_question = None;
                     pending_ask = None;
                 }
+                "review.receipt" => {
+                    if let Ok(rec) = serde_json::from_value::<ha_types::ReviewReceipt>(
+                        Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                    ) {
+                        review_receipts.push(rec);
+                    }
+                }
                 _ => {}
             }
         }
@@ -720,6 +743,7 @@ impl JsonlStore {
             closed_at,
             requires_creator_close,
             subagent_role,
+            task_kind,
             provider_id,
             model_override,
             depends_on,
@@ -742,6 +766,7 @@ impl JsonlStore {
             pending_approval,
             archived,
             plan_steps,
+            review_receipts,
         })
     }
 

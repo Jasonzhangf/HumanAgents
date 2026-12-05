@@ -482,15 +482,8 @@ impl KernelRuntime {
         if requires_human {
             self.append_chat("assistant", &notice, Some(&origin_initiator), Some(task_id), &[]);
         } else {
-            // Explicit-First Triage: never bypass Explicit/CEO to disturb the user.
-            // Log a concise system line in the Explicit/CEO session and wake it to decide autonomously.
-            self.append_chat(
-                "system",
-                &format!("[下游请示已路由至 {current_approver} 自主裁决] {notice}"),
-                Some(&current_approver),
-                Some(task_id),
-                &[],
-            );
+            // Explicit-First Triage: route strictly to Explicit/CEO inbox & wakeup task —
+            // never dump internal routing chatter into the human chat stream.
             let _ = self.send_agent_comm(
                 requested_by,
                 &current_approver,

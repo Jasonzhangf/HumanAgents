@@ -140,11 +140,7 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
                 <span style="color:#cbd5e1;font-weight:600;">任务背景：</span>${esc(item.directiveSummary)}${item.directiveSummary.length >= 240 ? '…' : ''}
               </div>`
             : '';
-          const actionHint = hasOptions
-            ? '请从下方选择一个方案，提交后任务将按你的决定继续执行。'
-            : (item.kind === 'permission'
-              ? '批准：放行上述受限操作并继续执行；拒绝：阻止该操作并通知发起 Agent 调整方案。'
-              : '批准/补充意见后将把你的回复回传给发起 Agent 继续推进。');
+          const actionHint = '';
           return `
             <div class="inbox-item-card" data-inbox-item-task="${esc(item.taskId)}">
               <div class="inbox-item-head">
@@ -155,8 +151,8 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
                 ${headerControl}
               </div>
               ${directiveHtml}
-              <div class="inbox-item-reason md-body">${renderMarkdown(item.reason || '请确认此项操作')}</div>
-              <div class="muted" style="font-size:11px;margin:4px 0 6px;">${esc(actionHint)}</div>
+              <div class="inbox-item-reason md-body">${renderMarkdown(item.reason || '请确认')}</div>
+              ${actionHint ? `<div class="muted" style="font-size:11px;margin:4px 0 6px;">${esc(actionHint)}</div>` : ''}
               ${hasOptions ? `
                 <div class="inbox-opt-list">
                   ${opts.map((opt, optIdx) => {
@@ -168,14 +164,14 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
                   }).join('')}
                 </div>
               ` : ''}
-              <input type="text" class="inbox-item-note" data-inbox-item-note="${esc(item.taskId)}" placeholder="${hasOptions ? '补充说明（选填；如选择「其他」请在此填写具体指示）...' : '补充意见（可选）...'}" value="${esc(draft.note || '')}" />
+              <input type="text" class="inbox-item-note" data-inbox-item-note="${esc(item.taskId)}" placeholder="补充意见（可选）" value="${esc(draft.note || '')}" />
             </div>
           `;
         }).join('')}
       </div>
       <div class="inbox-submit-bar">
-        <span class="task-meta">共 ${selectedTicket.itemCount} 项（同一 Ticket 一次性提交）</span>
-        <button type="button" class="send-btn" data-inbox-submit-ticket="${esc(selectedTicket.ticketKey)}">一次性提交本 Ticket 审批（${selectedTicket.itemCount} 项）</button>
+        <span class="task-meta">共 ${selectedTicket.itemCount} 项</span>
+        <button type="button" class="send-btn" data-inbox-submit-ticket="${esc(selectedTicket.ticketKey)}">提交审批（${selectedTicket.itemCount} 项）</button>
       </div>
     `;
 
@@ -184,7 +180,7 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
       <div class="history-head">
         <div>
           <h3 style="margin:0;font-size:16px;">审批收件箱</h3>
-          <div class="task-meta">共 ${totalTickets} 张待审批 Ticket · ${totalItems} 项待处理（按项目分组，同一链条仅允许单一角色发起审批）</div>
+          <div class="task-meta">${totalTickets} 张待审批 · ${totalItems} 项</div>
         </div>
         <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
       </div>

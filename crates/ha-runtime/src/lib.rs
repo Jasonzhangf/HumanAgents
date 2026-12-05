@@ -446,11 +446,9 @@ impl KernelRuntime {
                     prev_status, holder
                 );
                 let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：唤醒当前责任人", &notice);
-                self.append_chat("system", &notice, Some(&holder), Some(&tid), &[]);
                 if let Some(creator) = creator_opt {
                     if creator != holder {
                         let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：已唤醒执行责任人", &notice);
-                        self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
                     }
                 }
                 self.broadcast_update(
@@ -1813,13 +1811,6 @@ impl KernelRuntime {
                 "内置定时器到期唤醒",
                 &notice,
             );
-            rt.append_chat(
-                "system",
-                &notice,
-                Some(&rec.holder_agent),
-                rec.task_id.as_deref(),
-                &[],
-            );
             if let Some(ref tid) = rec.task_id {
                 let should_wake = {
                     let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
@@ -2072,7 +2063,6 @@ impl KernelRuntime {
                 "子任务连续卡死升级通知",
                 &notice,
             );
-            self.append_chat("system", &notice, Some(&target_agent), Some(&tid), &[]);
             self.broadcast_update(
                 "task.stalled",
                 json!({
@@ -2280,7 +2270,6 @@ impl KernelRuntime {
             if let Some(creator) = creator_opt {
                 if creator != holder {
                     let _ = self.send_agent_comm("framework-monitor", &creator, "派发任务状态异常通知", &notice);
-                    self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
                 }
             }
             self.broadcast_update("task.state_anomaly", json!({ "taskId": tid, "reason": "missing_from_live_pool" }));
@@ -2469,7 +2458,68 @@ impl KernelRuntime {
                 .or_else(|| parent.agent_key.clone())
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
             let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务已全部结束·自动唤醒", &continuation_directive);
-            self.append_chat("system", &continuation_directive, Some(&target_agent), Some(&parent.task_id), &[]);
+            // Only emit a clean, structured human event card into the Explicit/CEO session —
+            // NEVER leak internal agent directives (`checkpoint.read`, `plan.update`, `turn.end`).
+            let human_items: Vec<Value> = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(220)
+                        .collect();
+                    let status_str = if k.status == TaskStatus::Succeeded {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    };
+                    json!({
+                        "taskId": k.task_id,
+                        "title": k.title,
+                        "status": status_str,
+                        "summary": sum,
+                        "agentKey": k.current_owner.as_deref().or(k.agent_key.as_deref()).unwrap_or(""),
+                    })
+                })
+                .collect();
+            let card_status = if fail_cnt > 0 { "failed" } else { "succeeded" };
+            let human_summary = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(220)
+                        .collect();
+                    format!("- {}：{}", k.title, sum)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let event_card = json!({
+                "kind": "subtask_receipt",
+                "status": card_status,
+                "sourceAgent": kids.first().and_then(|k| k.current_owner.as_deref().or(k.agent_key.as_deref())).unwrap_or("implicit"),
+                "taskId": parent.task_id,
+                "taskTitle": parent.title,
+                "projectId": parent.project_id,
+                "projectDone": false,
+                "succeededCount": ok_cnt,
+                "failedCount": fail_cnt,
+                "items": human_items,
+                "summary": human_summary,
+            });
+            self.append_human_event_chat(
+                &target_agent,
+                Some(&parent.task_id),
+                event_card,
+                &human_summary,
+            );
             self.broadcast_update(
                 "patrol.wakeup",
                 json!({
@@ -2804,6 +2854,227 @@ impl KernelRuntime {
         ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
     }
 
+    /// Walks `parent_task_id` chain up to find the root task ID for full concurrent dispatch correlation.
+    pub fn resolve_root_task_id(&self, task_id: &str) -> String {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut cur = task_id.to_string();
+        for _ in 0..16 {
+            let Some(parent) = st
+                .tasks
+                .get(&cur)
+                .and_then(|t| t.parent_task_id.as_deref())
+                .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
+            else {
+                break;
+            };
+            cur = parent.to_string();
+        }
+        cur
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_dispatch_event(
+        &self,
+        task_id: &str,
+        parent_task_id: Option<&str>,
+        ticket_id: Option<&str>,
+        actor_agent_key: &str,
+        target_agent_key: Option<&str>,
+        subagent_role: Option<ha_types::SubagentRole>,
+        task_kind: Option<ha_types::TaskKind>,
+        action: &str,
+        status: &str,
+        review_receipt_id: Option<&str>,
+        summary: Option<&str>,
+    ) {
+        let root_task_id = self.resolve_root_task_id(task_id);
+        let role_str = subagent_role.map(|r| match r {
+            ha_types::SubagentRole::Planner => "planner".to_string(),
+            ha_types::SubagentRole::Worker => "worker".to_string(),
+            ha_types::SubagentRole::Reviewer => "reviewer".to_string(),
+        });
+        let kind_str = task_kind.map(|k| match k {
+            ha_types::TaskKind::Simple => "simple".to_string(),
+            ha_types::TaskKind::Search => "search".to_string(),
+            ha_types::TaskKind::Coding => "coding".to_string(),
+            ha_types::TaskKind::Debug => "debug".to_string(),
+        });
+        let ev = ha_operators::dispatch_log_op::DispatchLogEvent {
+            ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            root_task_id,
+            task_id: task_id.to_string(),
+            parent_task_id: parent_task_id.map(ToString::to_string),
+            ticket_id: ticket_id.map(ToString::to_string),
+            actor_agent_key: actor_agent_key.to_string(),
+            target_agent_key: target_agent_key.map(ToString::to_string),
+            subagent_role: role_str,
+            task_kind: kind_str,
+            action: action.to_string(),
+            status: status.to_string(),
+            review_receipt_id: review_receipt_id.map(ToString::to_string),
+            summary: summary.map(|s| s.chars().take(240).collect()),
+        };
+        ha_operators::dispatch_log_op::append_dispatch_event(&self.config.data_root, &ev);
+    }
+
+    /// Mints an unforgeable runtime `ReviewReceipt` on the parent task's journal when an
+    /// independent `reviewer` subagent finishes.
+    pub fn mint_review_receipt_for_parent(
+        &self,
+        reviewer_snap: &TaskSnapshot,
+        reviewer_holder: &str,
+        outcome: &str,
+        summary_note: &str,
+    ) -> Option<ha_types::ReviewReceipt> {
+        let parent_tid = reviewer_snap.parent_task_id.as_deref()?;
+        let lower = summary_note.to_ascii_lowercase();
+        let looks_rejected = outcome != "succeeded"
+            || lower.contains("verdict: reject")
+            || lower.contains("review: reject")
+            || lower.contains("审查不通过")
+            || lower.contains("评审不通过")
+            || lower.contains("拒绝通过")
+            || lower.contains("阻断项");
+        let verdict = if looks_rejected { "rejected" } else { "ok" };
+        let receipt = ha_types::ReviewReceipt {
+            receipt_id: format!("rev-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+            reviewer_task_id: reviewer_snap.task_id.clone(),
+            reviewer_agent_key: reviewer_holder.to_string(),
+            reviewer_provider: reviewer_snap.provider_id.clone(),
+            reviewer_model: reviewer_snap.model_override.clone(),
+            verdict: verdict.to_string(),
+            summary: summary_note.chars().take(400).collect(),
+            issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        };
+        if let Ok(Value::Object(map)) = serde_json::to_value(&receipt) {
+            let mut bm = BTreeMap::new();
+            for (k, v) in map {
+                bm.insert(k, v);
+            }
+            let _ = self
+                .store
+                .append(&self.store.journal_path(parent_tid), "review.receipt", bm);
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(parent_tid) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(parent_tid.to_string(), rebuilt);
+            }
+        }
+        self.record_dispatch_event(
+            parent_tid,
+            None,
+            reviewer_snap.ticket_id.as_deref(),
+            reviewer_holder,
+            None,
+            Some(ha_types::SubagentRole::Reviewer),
+            reviewer_snap.task_kind,
+            "review.receipt",
+            verdict,
+            Some(&receipt.receipt_id),
+            Some(summary_note),
+        );
+        Some(receipt)
+    }
+
+    /// Returns `true` when task `tid` requires a Planner contract & independent Reviewer
+    /// runtime receipt (`Coding` or `Debug` tasks, OR any task that declared non-empty
+    /// `writeScope` or recorded actual `file_changes`). Pure `Search`/`Simple` tasks return `false`.
+    pub fn task_requires_plan_and_review(&self, tid: &str) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let Some(task) = st.tasks.get(tid) else {
+            return false;
+        };
+        if let Some(kind) = task.task_kind {
+            if kind.requires_plan_and_review() {
+                return true;
+            }
+        }
+        if !task.write_scope.is_empty() {
+            return true;
+        }
+        let has_file_changes = |t: &TaskSnapshot| -> bool {
+            t.checkpoints.iter().any(|c| {
+                c.compressed
+                    .as_ref()
+                    .map(|cm| !cm.file_changes.is_empty())
+                    .unwrap_or(false)
+            })
+        };
+        if has_file_changes(task) {
+            return true;
+        }
+        for child in st.tasks.values() {
+            if child.archived || child.parent_task_id.as_deref() != Some(tid) {
+                continue;
+            }
+            if child.task_kind.map(|k| k.requires_plan_and_review()).unwrap_or(false)
+                || (child.subagent_role == Some(ha_types::SubagentRole::Worker)
+                    && !child.write_scope.is_empty())
+                || has_file_changes(child)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Enforces the runtime-minted `ReviewReceipt` gate before returning/closing a coding/debug task.
+    /// Returns `Ok(Some(receipt))` when a valid `verdict == "ok"` receipt exists, `Ok(None)` when
+    /// the task is non-coding/search or when an independent reviewer exhausted all providers (3-tier fallback),
+    /// or `Err(reason)` when blocked.
+    pub fn check_review_receipt_gate(&self, tid: &str) -> Result<Option<ha_types::ReviewReceipt>, String> {
+        if !self.task_requires_plan_and_review(tid) {
+            return Ok(None);
+        }
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let Some(task) = st.tasks.get(tid) else {
+            return Ok(None);
+        };
+        // Only enforce on orchestrator/parent tasks (not on leaf planner/worker/reviewer subagents themselves).
+        if task.subagent_role.is_some() {
+            return Ok(None);
+        }
+        if let Some(ok_rec) = task
+            .review_receipts
+            .iter()
+            .rev()
+            .find(|r| r.verdict == "ok")
+        {
+            return Ok(Some(ok_rec.clone()));
+        }
+        // Check if any direct child Implicit task already obtained an `ok` ReviewReceipt (for Explicit/CEO closing parent).
+        for child in st.tasks.values() {
+            if child.archived || child.parent_task_id.as_deref() != Some(tid) {
+                continue;
+            }
+            if let Some(ok_rec) = child
+                .review_receipts
+                .iter()
+                .rev()
+                .find(|r| r.verdict == "ok")
+            {
+                return Ok(Some(ok_rec.clone()));
+            }
+        }
+        // Allow 3-tier provider-failure fallback ONLY if a reviewer subagent actually ran and failed due to provider exhaustion.
+        let reviewer_provider_exhausted = st.tasks.values().any(|c| {
+            !c.archived
+                && c.parent_task_id.as_deref() == Some(tid)
+                && c.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                && c.status == TaskStatus::Failed
+                && c.error.is_some()
+        });
+        if reviewer_provider_exhausted {
+            return Ok(None);
+        }
+        Err(
+            "独立 Review 运行时回执门禁拒绝：当前任务属于 coding / debug（或存在文件写入），但尚未拿到独立 reviewer 完成后由 runtime 签发的通过回执（ReviewReceipt verdict=ok）。请先调用 task.create(subagentRole=\"reviewer\", writeScope=[], ...) 完成独立审查（含根因分析或代码改动复核）并拿到 runtime ReviewReceipt 后，再返回或关闭 Ticket。"
+                .to_string(),
+        )
+    }
+
     pub fn return_ownership_to_creator(
         &self,
         task_id: &str,
@@ -2863,6 +3134,26 @@ impl KernelRuntime {
             false
         };
 
+        // Runtime-Minted ReviewReceipt Law: ONLY when an independent `reviewer` subagent
+        // completes its turn does the runtime mint an unforgeable `review.receipt` event on
+        // the parent task's journal. Agents cannot forge this marker via text or parameters.
+        if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+            let _ = self.mint_review_receipt_for_parent(snap, holder, outcome, summary_note);
+        }
+        self.record_dispatch_event(
+            task_id,
+            snap.parent_task_id.as_deref(),
+            snap.ticket_id.as_deref(),
+            holder,
+            Some(&target),
+            snap.subagent_role,
+            snap.task_kind,
+            "ownership.return",
+            outcome,
+            None,
+            Some(summary_note),
+        );
+
         // Guaranteed Final Summary Presentation Law:
         // When a non-explicit runtime (`:implicit`) finishes and there is NO open parent task
         // left to wake up and synthesize, deliver a clear final summary directly to the receiving
@@ -2883,27 +3174,37 @@ impl KernelRuntime {
             if !has_open_parent_to_wake
                 && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
             {
-                let outcome_label = match outcome {
-                    "failed" => "执行失败",
-                    "stopped" => "已停止",
-                    _ => "已完成",
+                let card_status = match outcome {
+                    "failed" => "failed",
+                    "stopped" => "stopped",
+                    _ => "succeeded",
                 };
-                let tkt_prefix = snap
-                    .ticket_id
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|t| format!("[{t}] "))
-                    .unwrap_or_default();
-                let delivered_text = format!(
-                    "**[交付汇总 · {}{}（{}）]**\n{}",
-                    tkt_prefix, snap.title, outcome_label, clean_summary
-                );
-                self.append_chat(
-                    "assistant",
-                    &delivered_text,
-                    Some(&target),
+                let project_has_other_live = snap.project_id.as_deref().map(|pid| {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.tasks.values().any(|t| {
+                        t.task_id != task_id
+                            && !t.archived
+                            && t.project_id.as_deref() == Some(pid)
+                            && t.stage != Some(TaskStage::Closed)
+                            && !t.status.is_terminal()
+                    })
+                }).unwrap_or(false);
+                let event_card = json!({
+                    "kind": "task_delivery",
+                    "status": card_status,
+                    "sourceAgent": holder,
+                    "taskId": task_id,
+                    "taskTitle": snap.title,
+                    "ticketId": snap.ticket_id,
+                    "projectId": snap.project_id,
+                    "projectDone": !project_has_other_live,
+                    "summary": clean_summary,
+                });
+                self.append_human_event_chat(
+                    &target,
                     Some(task_id),
-                    &[],
+                    event_card,
+                    clean_summary,
                 );
             }
         }

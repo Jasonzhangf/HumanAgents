@@ -33,7 +33,7 @@
         </div>
         <div class="group" id="header-right-actions">
           <button type="button" class="subtle-btn" id="toggle-runtime-btn">休眠 / 释放</button>
-          <button type="button" class="subtle-btn" data-open-settings-modal="providers" title="打开系统设置（Provider 配置池 · 账号 · 权限 · 运行参数）">⚙ 系统设置</button>
+          <button type="button" class="subtle-btn" data-open-settings-modal="providers" title="系统设置">⚙ 系统设置</button>
         </div>
       </div>
       <div class="toolbar-row" id="toolbar-row-2">
@@ -79,7 +79,7 @@
           <form class="composer" id="chat-form">
             <input type="file" id="image-file-input" accept="image/*" multiple hidden />
             <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
-            <textarea id="chat-input" rows="2" placeholder="输入问题直接问答，或下达复杂任务自动拆解执行（支持 Ctrl/Cmd+V 粘贴或拖拽图片）..."></textarea>
+            <textarea id="chat-input" rows="2" placeholder="输入消息..."></textarea>
             <div class="composer-toolbar">
               <div class="composer-toolbar-left">
                 <button type="button" class="composer-icon-btn" id="attach-image-btn" title="添加图片（也支持粘贴或拖拽）" aria-label="添加图片">
@@ -100,7 +100,7 @@
                   </svg>
                   <span id="composer-ctx-text">0% · 262K</span>
                 </span>
-                <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式（MVP 默认）：除批量删除与危险命令外全部默认允许">Turbo</button>
+                <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式">Turbo</button>
                 <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
                 <button type="submit" class="send-btn composer-send-btn" id="send-btn" title="发送（Enter 发送，Shift+Enter 换行）" aria-label="发送">
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>

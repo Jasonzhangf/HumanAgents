@@ -53,6 +53,39 @@ impl KernelRuntime {
         );
     }
 
+    /// Appends a structured human-facing event card (`audience: "human"`, `eventCard: {...}`)
+    /// into an Explicit/CEO session chat. Never includes internal agent tool instructions
+    /// (`checkpoint.read`, `plan.update`, `turn.end`, etc.).
+    pub fn append_human_event_chat(
+        &self,
+        agent_key: &str,
+        task_id: Option<&str>,
+        event_card: Value,
+        summary_text: &str,
+    ) {
+        if agent_key.trim().is_empty() {
+            return;
+        }
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String("system".to_string()));
+        m.insert("audience".into(), Value::String("human".to_string()));
+        m.insert("content".into(), Value::String(summary_text.to_string()));
+        m.insert("eventCard".into(), event_card);
+        if let Some(tid) = task_id {
+            m.insert("taskId".into(), Value::String(tid.to_string()));
+        }
+        let _ = self.store.append(&self.chat_path(Some(agent_key)), "chat.message", m);
+        self.broadcast_update(
+            "chat.message",
+            json!({
+                "role": "system",
+                "audience": "human",
+                "agentKey": agent_key,
+                "taskId": task_id
+            }),
+        );
+    }
+
     /// Idempotently appends a formal task conclusion summary (`isTaskConclusion: true`) into the
     /// user-facing Explicit/CEO session chat so the session ALWAYS advances forward when a live
     /// turn ends and the Live Zone clears.

@@ -79,8 +79,7 @@ export async function openPermissionsModal({ initialData = null, onCompleted = n
         </div>
         <div class="ws-modal-form" style="gap:10px;">
           <div class="muted" style="font-size:12px;line-height:1.5;">
-            本面板每 2 秒自动向操作系统实时监测真实授权状态（绝不假定已开启）。
-            ${pendingSys > 0 ? `当前仍有 ${pendingSys} 项系统权限未授权，请逐项点击「去激活」并在系统弹窗或设置中开启。` : '全部系统权限均已真实生效。'}
+            ${pendingSys > 0 ? `${pendingSys} 项系统权限未授权` : '系统权限已全部授权'}
           </div>
           ${isMac ? `
           <div class="acct-signed-card" style="padding:8px 10px;">
