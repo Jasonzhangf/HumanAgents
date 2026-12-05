@@ -375,20 +375,119 @@ export function parseShellCommand(rawCmd) {
   if (!parsed) return null;
 
   const chain = [];
+  const chainCommands = [];
   for (const seg of segments) {
     const toks = unwrapShellTokens(tokenizeShellSegment(seg), 0);
     if (toks.length === 0) continue;
     const base = toolBasename(toks[0]);
     if (!SETUP_BUILTINS.has(base)) {
       const segParsed = parseSegmentIntoShellTool(toks);
-      if (segParsed) chain.push(segParsed.displayName);
+      if (segParsed) {
+        chain.push(segParsed.displayName);
+        chainCommands.push(segParsed.displayCommand);
+      }
     }
   }
   if (chain.length > 1) {
     parsed.displayName = chain.join(' → ');
     parsed.chain = chain;
+    parsed.chainCommands = chainCommands;
+    const joinedCmds = chainCommands.join(' → ');
+    parsed.argsPreview = joinedCmds.length > 160 ? `${joinedCmds.slice(0, 160)}…` : joinedCmds;
+    parsed.displayCommand = joinedCmds;
   }
   return parsed;
+}
+
+function compactPath(p) {
+  const s = String(p || '').trim();
+  if (!s) return '';
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length <= 3) return s;
+  return `…/${parts.slice(-3).join('/')}`;
+}
+
+function summarizeNonShellArgs(rawName, argsObj) {
+  if (!argsObj || typeof argsObj !== 'object') return '';
+  const name = String(rawName || '').toLowerCase();
+  const pickStr = (...keys) => {
+    for (const k of keys) {
+      const v = argsObj[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const pickNum = (...keys) => {
+    for (const k of keys) {
+      const v = argsObj[k];
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+    }
+    return null;
+  };
+
+  // File read / edit / write tools: always surface target file path + line range
+  if (
+    name === 'read_file' || name === 'file.read'
+    || name === 'edit_file' || name === 'file.edit'
+    || name === 'write_file' || name === 'file.write'
+  ) {
+    const fp = compactPath(pickStr('path', 'Path', 'file', 'filePath', 'file_path', 'targetFile', 'TargetFile'));
+    const startLine = pickNum('startLine', 'StartLine', 'start_line', 'offset');
+    const endLine = pickNum('endLine', 'EndLine', 'end_line');
+    const range = startLine !== null
+      ? (endLine !== null ? ` (L${startLine}-${endLine})` : ` (L${startLine}+)`)
+      : '';
+    if (fp) return `${fp}${range}`;
+  }
+
+  // Code intelligence & search tools: always surface symbol/query/pattern + scope/file
+  if (
+    name.startsWith('code.')
+    || name === 'grep_search' || name === 'find_by_name' || name === 'list_dir'
+  ) {
+    const parts = [];
+    const sym = pickStr('symbol', 'query', 'pattern', 'Query', 'Pattern', 'name', 'target');
+    const fp = compactPath(pickStr('path', 'Path', 'file', 'dir', 'SearchPath', 'SearchDirectory', 'DirectoryPath', 'scope'));
+    const kind = pickStr('kind', 'mode', 'subcommand');
+    if (kind) parts.push(kind);
+    if (sym) parts.push(`"${sym.slice(0, 48)}"`);
+    if (fp) parts.push(`in ${fp}`);
+    if (parts.length > 0) return parts.join(' ');
+  }
+
+  // Task / Ticket / Comm orchestration tools: surface role/kind/target/title
+  if (name.startsWith('task.') || name.startsWith('ticket.') || name.startsWith('comm.') || name === 'ask.user') {
+    const parts = [];
+    const role = pickStr('subagentRole');
+    const kind = pickStr('taskKind', 'kind');
+    const id = pickStr('taskId', 'ticketId', 'toAgentKey', 'projectId');
+    const title = pickStr('title', 'subject', 'question', 'outcome', 'status');
+    if (role) parts.push(role);
+    if (kind) parts.push(`[${kind}]`);
+    if (id) parts.push(id);
+    if (title) parts.push(title.slice(0, 48));
+    if (parts.length > 0) return parts.join(' · ');
+  }
+
+  // Generic concise parameter summary (skip huge text blobs)
+  const skip = new Set(['content', 'Content', 'target', 'Target', 'replacement', 'Replacement', 'edits', 'Edits', 'purpose', 'directive', 'summary', 'description']);
+  const pairs = [];
+  for (const [k, v] of Object.entries(argsObj)) {
+    if (skip.has(k) || v === null || v === undefined) continue;
+    if (typeof v === 'string' && v.trim()) {
+      const val = (k.toLowerCase().includes('path') || k.toLowerCase().includes('file'))
+        ? compactPath(v)
+        : v.trim().slice(0, 40);
+      pairs.push(`${k}=${val}`);
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      pairs.push(`${k}=${v}`);
+    } else if (Array.isArray(v) && v.length > 0) {
+      const preview = v.slice(0, 3).map((x) => (typeof x === 'string' ? compactPath(x) : String(x))).join(',');
+      pairs.push(`${k}=[${preview}${v.length > 3 ? ',…' : ''}]`);
+    }
+    if (pairs.length >= 3) break;
+  }
+  return pairs.join(' ');
 }
 
 function parseArgumentsObject(args) {
@@ -484,13 +583,14 @@ export function resolveToolDisplay(name, args, extra = {}) {
   const argsObj = parseArgumentsObject(args);
   if (isShellWrapperTool(rawName)) {
     const rawCommand = String(argsObj.command || argsObj.cmd || '').trim();
-    const parsed = (extra?.shellTool && extra.shellTool.tool)
-      ? extra.shellTool
-      : parseShellCommand(rawCommand);
+    const reparsed = rawCommand ? parseShellCommand(rawCommand) : null;
+    const parsed = (reparsed && Array.isArray(reparsed.chainCommands) && reparsed.chainCommands.length > 1)
+      ? reparsed
+      : ((extra?.shellTool && extra.shellTool.tool) ? extra.shellTool : reparsed);
     const displayName = (Array.isArray(parsed?.chain) && parsed.chain.length > 1)
       ? parsed.chain.join(' → ')
       : (parsed?.displayName || 'shell-command');
-    const argsPreview = parsed?.argsPreview || '';
+    const argsPreview = parsed?.argsPreview || reparsed?.argsPreview || '';
     const displayCommand = parsed?.displayCommand || rawCommand || displayName;
     return {
       isShell: true,
@@ -506,7 +606,6 @@ export function resolveToolDisplay(name, args, extra = {}) {
       readInfo: null,
     };
   }
-
   const label = TOOL_LABELS[rawName] || rawName;
   const pathArg = String(argsObj.path || argsObj.filePath || argsObj.file_path || extra?.fileChange?.path || extra?.readInfo?.path || '').trim();
   const shortPath = shortenFilePath(pathArg);
@@ -560,7 +659,10 @@ export function resolveToolDisplay(name, args, extra = {}) {
     const q = String(argsObj.pattern || argsObj.query || argsObj.symbol || argsObj.name || '').trim();
     targetLabel = q && shortPath ? `${q} · ${shortPath}` : (q || shortPath);
   } else if (rawName === 'task.create' || rawName === 'ticket.create') {
-    targetLabel = String(argsObj.title || '').trim();
+    const role = String(argsObj.subagentRole || '').trim();
+    const kind = String(argsObj.taskKind || argsObj.kind || '').trim();
+    const title = String(argsObj.title || '').trim();
+    targetLabel = [role, kind ? `[${kind}]` : '', title].filter(Boolean).join(' · ');
   } else if (rawName === 'task.inspect' || rawName === 'task.close' || rawName === 'checkpoint.read') {
     targetLabel = String(argsObj.taskId || argsObj.task_id || '').trim();
   } else if (rawName === 'comm.send') {
@@ -573,6 +675,9 @@ export function resolveToolDisplay(name, args, extra = {}) {
     targetLabel = String(argsObj.outcome || '').trim();
   } else if (shortPath) {
     targetLabel = shortPath;
+  }
+  if (!targetLabel) {
+    targetLabel = summarizeNonShellArgs(rawName, argsObj);
   }
 
   return {

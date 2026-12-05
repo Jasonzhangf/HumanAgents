@@ -1330,6 +1330,7 @@ pub fn parse_shell_command(raw_cmd: &str) -> Option<ParsedShellTool> {
     let mut parsed = parse_segment_into_shell_tool(&primary_tokens)?;
 
     let mut chain = Vec::new();
+    let mut chain_commands = Vec::new();
     for seg in &segments {
         let toks = unwrap_shell_tokens(tokenize_shell_segment(seg), 0);
         if let Some(first) = toks.first() {
@@ -1337,6 +1338,7 @@ pub fn parse_shell_command(raw_cmd: &str) -> Option<ParsedShellTool> {
             if !is_setup_builtin(&base) {
                 if let Some(seg_parsed) = parse_segment_into_shell_tool(&toks) {
                     chain.push(seg_parsed.display_name);
+                    chain_commands.push(seg_parsed.display_command);
                 }
             }
         }
@@ -1344,6 +1346,13 @@ pub fn parse_shell_command(raw_cmd: &str) -> Option<ParsedShellTool> {
     if chain.len() > 1 {
         parsed.display_name = chain.join(" → ");
         parsed.chain = chain;
+        let joined = chain_commands.join(" → ");
+        parsed.args_preview = Some(if joined.chars().count() > 160 {
+            format!("{}…", joined.chars().take(160).collect::<String>())
+        } else {
+            joined.clone()
+        });
+        parsed.display_command = joined;
     }
     Some(parsed)
 }

@@ -705,10 +705,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
             output: resEntry?.data?.output,
           });
+          const argsHint = resolved.argsPreview ? resolved.argsPreview.slice(0, 120) : '';
           const purposeText = e.data?.arguments?.purpose ? String(e.data.arguments.purpose).slice(0, 48) : '';
-          const targetText = resolved.targetLabel || purposeText;
+          const targetParts = [];
+          const primaryTarget = resolved.targetLabel || argsHint;
+          if (primaryTarget) targetParts.push(primaryTarget);
+          if (purposeText && !primaryTarget.includes(purposeText)) targetParts.push(purposeText);
+          const targetText = targetParts.join(' · ');
           const targetHtml = targetText
-            ? `<span class="tool-target-label" title="${esc(resolved.filePath || targetText)}">${esc(targetText.slice(0, 72))}</span>`
+            ? `<span class="tool-target-label" title="${esc(resolved.filePath || targetText)}">${esc(targetText.slice(0, 110))}</span>`
             : '';
           const diffStatHtml = resolved.fileChange
             ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
