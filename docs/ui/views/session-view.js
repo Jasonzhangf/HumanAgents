@@ -11,6 +11,72 @@ import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { resolveToolDisplay, formatParsedShellPayload } from '../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../components/task-card.js';
 
+let lastQuotaPillProviderId = '';
+let lastQuotaPillFetchedAt = 0;
+
+function formatCompactQuotaText(q) {
+  if (!q || !q.supported) return '';
+  const parts = [];
+  if (q.planType) parts.push(String(q.planType).toUpperCase());
+  const w = q.secondaryWindow && typeof q.secondaryWindow.usedPercent === 'number'
+    ? q.secondaryWindow
+    : (q.primaryWindow && typeof q.primaryWindow.usedPercent === 'number' ? q.primaryWindow : null);
+  if (w) {
+    const rem = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
+    const lbl = Number(w.windowSeconds) >= 86400 * 6 ? '周剩' : '剩';
+    parts.push(`${lbl} ${rem}%`);
+  }
+  if (q.credits?.unlimited) {
+    parts.push('Credits ∞');
+  } else if (q.credits?.hasCredits && q.credits?.balance) {
+    const num = Number(q.credits.balance);
+    if (Number.isFinite(num)) {
+      parts.push(num >= 1000 ? `Credits ${(num / 1000).toFixed(1)}K` : `Credits ${num.toFixed(0)}`);
+    }
+  }
+  return parts.join(' · ');
+}
+
+export async function refreshComposerQuotaPill(providerId, force = false) {
+  const pill = document.getElementById('provider-quota-pill');
+  if (!pill) return;
+  const prov = (state.providers || []).find((p) => p.id === providerId);
+  const isCodex = prov && (prov.kind === 'codex-oauth' || prov.kind === 'codex') && prov.oauthAuthorized;
+  if (!isCodex) {
+    pill.classList.add('hidden');
+    pill.textContent = '';
+    lastQuotaPillProviderId = '';
+    return;
+  }
+  if (!force && lastQuotaPillProviderId === providerId && Date.now() - lastQuotaPillFetchedAt < 45_000 && pill.textContent) {
+    pill.classList.remove('hidden');
+    return;
+  }
+  lastQuotaPillProviderId = providerId;
+  lastQuotaPillFetchedAt = Date.now();
+  pill.classList.remove('hidden');
+  if (!pill.textContent || force) pill.textContent = '额度检测中…';
+  try {
+    const q = await apiClient.getProviderQuota(providerId, force);
+    if ((state.selectedProviderId || state.defaultProvider) !== providerId && document.getElementById('provider-select')?.value !== providerId) {
+      return;
+    }
+    const text = formatCompactQuotaText(q);
+    if (text) {
+      pill.textContent = text;
+      pill.style.color = q.limitReached ? '#fca5a5' : '#86efac';
+      pill.style.borderColor = q.limitReached ? 'rgba(248,113,113,0.45)' : 'rgba(74,222,128,0.35)';
+      pill.classList.remove('hidden');
+    } else {
+      pill.classList.add('hidden');
+    }
+  } catch {
+    pill.textContent = '额度重试';
+    pill.style.color = '#fbbf24';
+    pill.classList.remove('hidden');
+  }
+}
+
 export function syncProviderSelector(rtStatusRes) {
   if (!rtStatusRes || !Array.isArray(rtStatusRes.providers)) return;
   state.providers = rtStatusRes.providers;
@@ -20,7 +86,7 @@ export function syncProviderSelector(rtStatusRes) {
   if (!selEl) return;
   const currentVal = state.selectedProviderId || selEl.value || '';
   const optsHtml = rtStatusRes.providers.map((p) => {
-    const kindPrefix = p.kind === 'codex' ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');
+    const kindPrefix = (p.kind === 'codex-oauth' || p.kind === 'codex') ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');
     const title = p.label || p.id;
     const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
     return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (默认)' : ''}</option>`;
@@ -33,6 +99,7 @@ export function syncProviderSelector(rtStatusRes) {
   } else if (state.defaultProvider) {
     selEl.value = state.defaultProvider;
   }
+  void refreshComposerQuotaPill(selEl.value || state.defaultProvider, false);
 }
 
 export function currentNavLabel() {

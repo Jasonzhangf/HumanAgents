@@ -63,7 +63,9 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
-  getProviderQuota: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/quota`),
+  getProviderQuota: (id, refresh = false) => requestJson(
+    `/api/providers/${encodeURIComponent(id)}/quota${refresh ? '?refresh=1' : ''}`,
+  ),
   getUsageStats: (params = {}) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params || {})) {

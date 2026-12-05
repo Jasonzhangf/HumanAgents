@@ -582,17 +582,39 @@ pub async fn fetch_codex_oauth_usage(
         client_version.trim()
     };
 
-    let resp = client
-        .get(&url)
-        .header("authorization", format!("Bearer {access_token}"))
-        .header("chatgpt-account-id", account_id)
-        .header("originator", "codex_cli_rs")
-        .header("user-agent", format!("codex_cli_rs/{ver}"))
-        .header("accept", "application/json")
-        .timeout(std::time::Duration::from_secs(12))
-        .send()
-        .await
-        .map_err(|e| format!("拉取 Codex 额度网络失败: {e}"))?;
+    let mut last_err = String::new();
+    let mut resp_opt = None;
+    for (attempt, delay_ms) in [0_u64, 400, 900].into_iter().enumerate() {
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        let res = client
+            .get(&url)
+            .header("authorization", format!("Bearer {access_token}"))
+            .header("chatgpt-account-id", account_id)
+            .header("originator", "codex_cli_rs")
+            .header("user-agent", format!("codex_cli_rs/{ver}"))
+            .header("accept", "application/json")
+            .header("connection", "close")
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await;
+        match res {
+            Ok(r) if r.status().is_server_error() && attempt < 2 => {
+                last_err = format!("HTTP {}", r.status().as_u16());
+                continue;
+            }
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        }
+    }
+    let resp = resp_opt.ok_or_else(|| format!("拉取 Codex 额度网络失败: {last_err}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status().as_u16();

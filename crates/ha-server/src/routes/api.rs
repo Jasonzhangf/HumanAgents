@@ -165,11 +165,19 @@ pub async fn delete_provider_oauth(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct QuotaQuery {
+    #[serde(default)]
+    pub refresh: Option<String>,
+}
+
 pub async fn get_provider_quota(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<QuotaQuery>,
 ) -> Response {
-    match st.runtime.get_provider_quota(&id).await {
+    let force = matches!(q.refresh.as_deref(), Some("1") | Some("true") | Some("yes"));
+    match st.runtime.get_provider_quota(&id, force).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }

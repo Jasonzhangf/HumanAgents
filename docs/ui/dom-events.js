@@ -9,7 +9,7 @@ import { renderStepItem } from './components/task-card.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
 import { renderApprovalInboxView } from './views/approval-inbox.js';
-import { pushNavSnapshot, restoreNavSnapshot } from './views/session-view.js';
+import { pushNavSnapshot, restoreNavSnapshot, refreshComposerQuotaPill } from './views/session-view.js';
 
 function isAgentImplicit(agentKey) {
   if (!agentKey) return false;
@@ -228,6 +228,11 @@ export function registerDomEvents(ctx) {
   const providerSelect = document.getElementById('provider-select');
   providerSelect?.addEventListener('change', () => {
     state.selectedProviderId = providerSelect.value || '';
+    void refreshComposerQuotaPill(state.selectedProviderId || state.defaultProvider, false);
+  });
+  document.getElementById('provider-quota-pill')?.addEventListener('click', () => {
+    const pid = state.selectedProviderId || providerSelect?.value || state.defaultProvider || '';
+    if (pid) void refreshComposerQuotaPill(pid, true);
   });
 
   chatForm?.addEventListener('submit', async (e) => {

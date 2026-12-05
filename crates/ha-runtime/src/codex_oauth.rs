@@ -448,9 +448,17 @@ impl KernelRuntime {
         }))
     }
 
-    /// Fetches real-time subscription quota & credit balance for a `codex-oauth` provider.
-    pub async fn get_provider_quota(&self, provider_id: &str) -> Result<Value, KernelError> {
+    /// Fetches real-time subscription quota & credit balance for a `codex-oauth` provider (60s in-memory cache unless `force_refresh`).
+    pub async fn get_provider_quota(&self, provider_id: &str, force_refresh: bool) -> Result<Value, KernelError> {
         let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
+        if !force_refresh {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_at, cached_val)) = st.quota_cache.get(&clean_id) {
+                if cached_at.elapsed() < Duration::from_secs(60) {
+                    return Ok(cached_val.clone());
+                }
+            }
+        }
         let entry = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.provider_pool.get(&clean_id).cloned()
@@ -487,7 +495,11 @@ impl KernelRuntime {
         .map_err(KernelError::Invalid)?;
         if let Some(obj) = usage.as_object_mut() {
             obj.insert("supported".into(), Value::Bool(true));
-            obj.insert("providerId".into(), Value::String(clean_id));
+            obj.insert("providerId".into(), Value::String(clean_id.clone()));
+        }
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.quota_cache.insert(clean_id, (Instant::now(), usage.clone()));
         }
         Ok(usage)
     }

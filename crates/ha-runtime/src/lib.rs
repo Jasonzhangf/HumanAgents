@@ -173,6 +173,7 @@ pub(crate) struct RuntimeState {
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
+    pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
 }
@@ -254,6 +255,7 @@ impl KernelRuntime {
                 subagent_defaults: initial_subagent_defaults,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
+                quota_cache: HashMap::new(),
                 cluster: initial_cluster,
                 startup_inference_gate: StartupInferenceGateState::default(),
             }),
