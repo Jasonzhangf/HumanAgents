@@ -56,7 +56,7 @@ export async function renderGlobalDashboardView(containerEl) {
         `<div class="dash-row">
           <div class="dash-row-main">
             <span class="dash-row-title">本机 · ${esc(cluster.localNodeId || '本机')}</span>
-            <span class="dash-row-sub">${isLocalActiveCeo ? '全局主节点 · 承接用户对话与跨机调度' : `本地节点 · 主节点 ${esc(cluster.activeCeoNodeId || '未知')}`}</span>
+            <span class="dash-row-sub">${isLocalActiveCeo ? '主节点' : `主节点：${esc(cluster.activeCeoNodeId || '未知')}`}</span>
           </div>
           <div class="dash-row-right">
             <span class="dash-pill ok">${isLocalActiveCeo ? '主节点' : '本地节点'}</span>
@@ -171,7 +171,7 @@ export async function renderGlobalDashboardView(containerEl) {
   containerEl.innerHTML = `<div class="global-dashboard-root">
     <div class="history-head">
       <div>
-        <h3 style="margin:0;font-size:16px;">全局 Dashboard · 全项目运行总览</h3>
+        <h3 style="margin:0;font-size:16px;">全局总览</h3>
         <div class="task-meta">运行中 ${snap.globalLiveCount} · 待审批 ${totalWaitingItems}（${totalWaitingTickets} 单） · 项目 ${allProjects.length}</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>

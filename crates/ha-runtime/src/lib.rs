@@ -446,11 +446,9 @@ impl KernelRuntime {
                     prev_status, holder
                 );
                 let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：唤醒当前责任人", &notice);
-                self.append_chat("system", &notice, Some(&holder), Some(&tid), &[]);
                 if let Some(creator) = creator_opt {
                     if creator != holder {
                         let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：已唤醒执行责任人", &notice);
-                        self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
                     }
                 }
                 self.broadcast_update(
@@ -1813,13 +1811,6 @@ impl KernelRuntime {
                 "内置定时器到期唤醒",
                 &notice,
             );
-            rt.append_chat(
-                "system",
-                &notice,
-                Some(&rec.holder_agent),
-                rec.task_id.as_deref(),
-                &[],
-            );
             if let Some(ref tid) = rec.task_id {
                 let should_wake = {
                     let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
@@ -2072,7 +2063,6 @@ impl KernelRuntime {
                 "子任务连续卡死升级通知",
                 &notice,
             );
-            self.append_chat("system", &notice, Some(&target_agent), Some(&tid), &[]);
             self.broadcast_update(
                 "task.stalled",
                 json!({
@@ -2280,7 +2270,6 @@ impl KernelRuntime {
             if let Some(creator) = creator_opt {
                 if creator != holder {
                     let _ = self.send_agent_comm("framework-monitor", &creator, "派发任务状态异常通知", &notice);
-                    self.append_chat("system", &notice, Some(&creator), Some(&tid), &[]);
                 }
             }
             self.broadcast_update("task.state_anomaly", json!({ "taskId": tid, "reason": "missing_from_live_pool" }));
@@ -2469,7 +2458,68 @@ impl KernelRuntime {
                 .or_else(|| parent.agent_key.clone())
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
             let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务已全部结束·自动唤醒", &continuation_directive);
-            self.append_chat("system", &continuation_directive, Some(&target_agent), Some(&parent.task_id), &[]);
+            // Only emit a clean, structured human event card into the Explicit/CEO session —
+            // NEVER leak internal agent directives (`checkpoint.read`, `plan.update`, `turn.end`).
+            let human_items: Vec<Value> = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(220)
+                        .collect();
+                    let status_str = if k.status == TaskStatus::Succeeded {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    };
+                    json!({
+                        "taskId": k.task_id,
+                        "title": k.title,
+                        "status": status_str,
+                        "summary": sum,
+                        "agentKey": k.current_owner.as_deref().or(k.agent_key.as_deref()).unwrap_or(""),
+                    })
+                })
+                .collect();
+            let card_status = if fail_cnt > 0 { "failed" } else { "succeeded" };
+            let human_summary = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(220)
+                        .collect();
+                    format!("- {}：{}", k.title, sum)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let event_card = json!({
+                "kind": "subtask_receipt",
+                "status": card_status,
+                "sourceAgent": kids.first().and_then(|k| k.current_owner.as_deref().or(k.agent_key.as_deref())).unwrap_or("implicit"),
+                "taskId": parent.task_id,
+                "taskTitle": parent.title,
+                "projectId": parent.project_id,
+                "projectDone": false,
+                "succeededCount": ok_cnt,
+                "failedCount": fail_cnt,
+                "items": human_items,
+                "summary": human_summary,
+            });
+            self.append_human_event_chat(
+                &target_agent,
+                Some(&parent.task_id),
+                event_card,
+                &human_summary,
+            );
             self.broadcast_update(
                 "patrol.wakeup",
                 json!({
@@ -2883,27 +2933,37 @@ impl KernelRuntime {
             if !has_open_parent_to_wake
                 && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
             {
-                let outcome_label = match outcome {
-                    "failed" => "执行失败",
-                    "stopped" => "已停止",
-                    _ => "已完成",
+                let card_status = match outcome {
+                    "failed" => "failed",
+                    "stopped" => "stopped",
+                    _ => "succeeded",
                 };
-                let tkt_prefix = snap
-                    .ticket_id
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|t| format!("[{t}] "))
-                    .unwrap_or_default();
-                let delivered_text = format!(
-                    "**[交付汇总 · {}{}（{}）]**\n{}",
-                    tkt_prefix, snap.title, outcome_label, clean_summary
-                );
-                self.append_chat(
-                    "assistant",
-                    &delivered_text,
-                    Some(&target),
+                let project_has_other_live = snap.project_id.as_deref().map(|pid| {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.tasks.values().any(|t| {
+                        t.task_id != task_id
+                            && !t.archived
+                            && t.project_id.as_deref() == Some(pid)
+                            && t.stage != Some(TaskStage::Closed)
+                            && !t.status.is_terminal()
+                    })
+                }).unwrap_or(false);
+                let event_card = json!({
+                    "kind": "task_delivery",
+                    "status": card_status,
+                    "sourceAgent": holder,
+                    "taskId": task_id,
+                    "taskTitle": snap.title,
+                    "ticketId": snap.ticket_id,
+                    "projectId": snap.project_id,
+                    "projectDone": !project_has_other_live,
+                    "summary": clean_summary,
+                });
+                self.append_human_event_chat(
+                    &target,
                     Some(task_id),
-                    &[],
+                    event_card,
+                    clean_summary,
                 );
             }
         }

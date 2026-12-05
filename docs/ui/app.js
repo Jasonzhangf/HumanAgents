@@ -360,7 +360,6 @@ function syncStartupGateModal(gate) {
         <span class="inbox-count-pill">待恢复 ${pendingCount} 项</span>
       </div>
       <div class="startup-gate-desc" style="font-size:13.5px;line-height:1.6;color:var(--text);"></div>
-      <div style="font-size:12px;color:var(--muted);">这是全局一次性重启保护开关，无需逐个 Agent 或逐条任务审批。</div>
       <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:4px;">
         <button type="button" class="subtle-btn" data-startup-gate-choice="pause">暂不推理（保持空闲）</button>
         <button type="button" class="send-btn" data-startup-gate-choice="resume">继续推理</button>

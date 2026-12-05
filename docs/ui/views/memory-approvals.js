@@ -101,7 +101,7 @@ export function renderPendingMemoryGroupsHtml(groups) {
                 <div class="mem-cand-body md-body">${renderMarkdown(raw)}</div>
                 <footer class="mem-actions">
                   <div class="mem-comment-row">
-                    <input type="text" class="mem-comment-input" placeholder="补充修改意见，打回让记忆 Agent 重新整理..." />
+                    <input type="text" class="mem-comment-input" placeholder="修改意见..." />
                     <button type="button" class="subtle-btn mem-btn" data-revise-mem="${esc(cid)}">打回重整</button>
                   </div>
                   <div class="mem-decision-row">
@@ -158,7 +158,7 @@ export async function renderMemoryApprovalsView(containerEl, projectId) {
   const headerHtml = `
     <div class="history-head">
       <div>
-        <h3 style="margin:0;font-size:16px;">记忆审批中心${esc(label)}</h3>
+        <h3 style="margin:0;font-size:16px;">记忆审批${esc(label)}</h3>
         <div class="task-meta">共 ${total} 条待审批</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>

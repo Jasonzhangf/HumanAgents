@@ -2556,3 +2556,143 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
+
+/* Structured human-facing task / receipt event card (uniform 1px border, semantic status color) */
+.msg.event-card-msg {
+  max-width: 100%;
+  width: 100%;
+  align-self: stretch;
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.msg.event-card-msg.is-succeeded {
+  border-color: rgba(34, 197, 94, 0.28);
+}
+.msg.event-card-msg.is-failed {
+  border-color: rgba(239, 68, 68, 0.34);
+}
+.msg.event-card-msg.is-waiting {
+  border-color: rgba(245, 158, 11, 0.32);
+}
+.event-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.event-card-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.event-card-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+.event-card-status.is-succeeded {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.32);
+}
+.event-card-status.is-failed {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.34);
+}
+.event-card-status.is-waiting {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.34);
+}
+.event-card-status.is-stopped {
+  background: rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+.event-card-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.event-card-task-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: rgba(226, 232, 240, 0.3);
+  text-underline-offset: 3px;
+}
+.event-card-task-link:hover {
+  color: #ffffff;
+  text-decoration-color: rgba(255, 255, 255, 0.7);
+}
+.event-card-proj-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--divider);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.event-card-proj-pill.is-done {
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.3);
+  background: rgba(34, 197, 94, 0.1);
+}
+.event-card-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.event-card-item {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.event-card-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.event-card-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.event-card-dot.is-succeeded {
+  background: #22c55e;
+}
+.event-card-dot.is-failed {
+  background: #ef4444;
+}
+.event-card-item-summary,
+.event-card-summary {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #d4d8e1;
+}
