@@ -159,10 +159,13 @@ mod tests {
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
         assert!(ant_events.iter().any(|e| matches!(e, ModelEvent::Completed { .. })));
 
-        // 3. Codex OAuth Responses SSE replay (/codex/responses with chatgpt-account-id, store:false & dotted tool-name encoding)
+        // 3. Codex OAuth Responses SSE replay (/codex/responses with chatgpt-account-id, store:false,
+        // dotted tool-name encoding, AND official OpenAI `item_id` + `response.output_item.done` tool calls)
         let codex_sse = concat!(
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"codex-ok\"}\n\n",
-            "data: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c_codex\",\"name\":\"file__read\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_01\",\"call_id\":\"call_codex_1\",\"type\":\"function_call\",\"name\":\"file__read\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_01\",\"delta\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_01\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}\n\n",
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_01\",\"call_id\":\"call_codex_1\",\"type\":\"function_call\",\"name\":\"file__read\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}}\n\n",
             "data: {\"type\":\"response.done\",\"response\":{\"usage\":{\"input_tokens\":8,\"output_tokens\":2,\"total_tokens\":10}}}\n\n"
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -229,8 +232,16 @@ mod tests {
         assert!(captured.contains("\"instructions\":\"You are Codex.\""));
         assert!(captured.contains("\"name\":\"file__read\""), "expected sanitized tool name, got:\n{captured}");
         assert!(!captured.contains("\"name\":\"file.read\""), "dotted tool name must not be sent to Codex");
-        assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::TextDelta { delta } if delta == "codex-ok")));
-        assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "file.read")));
+        let codex_calls: Vec<_> = codex_events
+            .iter()
+            .filter_map(|e| match e {
+                ModelEvent::ToolCall { call } => Some(call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(codex_calls.len(), 1, "expected exactly 1 deduplicated tool call, got {codex_calls:?}");
+        assert_eq!(codex_calls[0].call_id, "call_codex_1");
+        assert_eq!(codex_calls[0].name, "file.read");
         assert!(codex_events.iter().any(|e| matches!(e, ModelEvent::Completed { .. })));
     }
 }
