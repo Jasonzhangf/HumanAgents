@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --bg: #0b0b0c;
   --surface: #141416;
   --surface-2: #1c1c1f;
@@ -8,18 +8,6 @@
   --divider: rgba(255, 255, 255, 0.08);
   --ok-border: #22c55e;
   --fail-border: #ef4444;
-}
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f6f6f7;
-    --surface: #ffffff;
-    --surface-2: #ededf0;
-    --text: #111113;
-    --muted: #6e6e73;
-    --divider: rgba(0, 0, 0, 0.08);
-    --ok-border: #16a34a;
-    --fail-border: #dc2626;
-  }
 }
 
 * { box-sizing: border-box; }

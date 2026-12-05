@@ -327,7 +327,7 @@ impl KernelRuntime {
                     let proj_id = ws.projects.first().map(|p| p.id.clone());
                     let explicit_key = proj_id
                         .as_deref()
-                        .map(|pid| format!("{pid}:explicit"));
+                        .map(|pid| ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Explicit));
                     return Some(ok(json!({
                         "ok": true,
                         "alreadyExists": true,
@@ -354,7 +354,7 @@ impl KernelRuntime {
                 let proj_id = ws.projects.first().map(|p| p.id.clone());
                 let explicit_key = proj_id
                     .as_deref()
-                    .map(|pid| format!("{pid}:explicit"));
+                    .map(|pid| ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Explicit));
                 self.broadcast_update("workspaces.updated", json!({ "workspaceId": ws.id }));
                 self.record_dispatch_event(
                     task_id,

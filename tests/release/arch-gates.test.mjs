@@ -135,6 +135,15 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   const blueTokens = ['#38bdf8', '#7dd3fc', '#4da3ff', '#93c5fd'];
   const foundBlues = blueTokens.filter((tok) => css.includes(tok));
   assert.deepEqual(foundBlues, [], `Decorative blue tokens must not exist in styles.css: ${foundBlues.join(', ')}`);
+  assert.equal(
+    css.includes('prefers-color-scheme: light'),
+    false,
+    'styles.css must default strictly to dark theme (black bg + white text) and never flip to white-on-white light mode',
+  );
+  assert.ok(
+    css.includes('color-scheme: dark;'),
+    'styles.css :root must explicitly lock color-scheme: dark',
+  );
 
   // Unit tests for UI operators
   const taskTree = await import(new URL('../../docs/ui/operators/task-tree.js', import.meta.url).href);
