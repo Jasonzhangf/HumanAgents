@@ -375,16 +375,36 @@ impl KernelRuntime {
                 }
             }
             "comm.send" => {
-                let to_agent = body
+                let to_agent_raw = body
                     .get("toAgentKey")
                     .and_then(|v| v.as_str())
                     .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                let to_agent_resolved = if let Some(ws_name) = to_agent_raw.strip_prefix("workspace:") {
+                    let q = ws_name.trim();
+                    let reg = self.list_workspaces();
+                    let found_pid = reg.workspaces.iter().find_map(|w| {
+                        if w.name.eq_ignore_ascii_case(q) {
+                            w.projects.first().map(|p| p.id.clone())
+                        } else {
+                            w.projects
+                                .iter()
+                                .find(|p| p.name.eq_ignore_ascii_case(q) || p.id.eq_ignore_ascii_case(q))
+                                .map(|p| p.id.clone())
+                        }
+                    });
+                    match found_pid {
+                        Some(pid) => ha_types::agent_key_for_project(&pid, ConsoleAgentRole::Explicit),
+                        None => ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
+                    }
+                } else {
+                    to_agent_raw.to_string()
+                };
                 // Enforce cross-machine encapsulation: never allow direct remote comm to `:implicit`
-                let safe_target = if ConsoleAgentRole::from_agent_key(to_agent) == ConsoleAgentRole::Implicit {
-                    let pid = ha_types::project_id_from_agent_key(to_agent);
+                let safe_target = if ConsoleAgentRole::from_agent_key(&to_agent_resolved) == ConsoleAgentRole::Implicit {
+                    let pid = ha_types::project_id_from_agent_key(&to_agent_resolved);
                     ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit)
                 } else {
-                    to_agent.to_string()
+                    to_agent_resolved
                 };
                 let from_agent = body
                     .get("fromAgentKey")

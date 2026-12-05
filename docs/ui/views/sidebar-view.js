@@ -191,38 +191,27 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </div>
     `
     : '';
-  const clusterNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
-    .filter((n) => n.isSelf || n.hasHumanAgent === true || Boolean(n.daemonVersion));
+  const localGlobalProjs = (state.localGlobalProjects && state.localGlobalProjects.length > 0)
+    ? state.localGlobalProjects
+    : state.globalProjects;
+  const localWorkspaces = (state.activeNodeId && Array.isArray(state.localWorkspaces))
+    ? state.localWorkspaces
+    : state.workspaces;
+  const remoteNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
+    .filter((n) => !n.isSelf && (n.hasHumanAgent === true || Boolean(n.daemonVersion)));
   const activeRemoteBase = getDaemonBaseUrl();
-  const clusterNodesCard = (clusterNodes.length > 1 || activeRemoteBase)
-    ? `
-      <div class="proj-node" style="margin-top:6px;padding:6px 8px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-          <span class="muted" style="font-size:10.5px;font-weight:600;">集群节点 (${clusterNodes.length || 1})</span>
-          ${activeRemoteBase ? '<button type="button" class="subtle-btn" data-reset-daemon-node="1" style="font-size:10px;padding:1px 6px;">返回默认</button>' : ''}
-        </div>
-        ${clusterNodes.map((n) => {
-          const modeLabel = n.connectionMode === 'self' ? '当前' : (n.connectionMode === 'direct' ? '直连' : '代理');
-          const roleLabel = n.role === 'active_ceo' ? '总控' : '本地';
-          const verLabel = n.daemonVersion ? ` v${n.daemonVersion}` : '';
-          const nodeLabel = n.displayName || n.nodeId;
-          return `<button type="button" class="history-row ${n.isSelf ? 'active' : ''}" data-switch-daemon-node="${esc(n.nodeId)}" title="${esc(n.endpointUrl || n.proxyBase || n.nodeId)}" style="margin-top:2px;">
-            <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;">
-              <span class="acct-dot ${n.online ? 'ok' : 'off'}" style="width:6px;height:6px;flex-shrink:0;"></span>
-              <span style="overflow:hidden;text-overflow:ellipsis;">${esc(nodeLabel)}</span>
-            </span>
-            <span class="muted" style="font-size:10px;white-space:nowrap;">${esc(roleLabel)}·${esc(modeLabel)}${esc(verLabel)}</span>
-          </button>`;
-        }).join('')}
-      </div>
-    `
+  const activeRemoteBanner = (state.activeNodeId || activeRemoteBase)
+    ? `<div class="proj-node" style="margin-top:6px;padding:5px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span class="muted" style="font-size:10.5px;">当前焦点：${esc(state.activeNodeId || activeRemoteBase)}</span>
+        <button type="button" class="subtle-btn" data-reset-daemon-node="1" style="font-size:10px;padding:1px 6px;">返回本机</button>
+      </div>`
     : '';
-  const nextGlobalHtml = accountCard + clusterNodesCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard;
+  const nextGlobalHtml = accountCard + activeRemoteBanner + brakePanel + localGlobalProjs.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard;
   if (globalProjListEl.dataset.lastHtml !== nextGlobalHtml) {
     globalProjListEl.dataset.lastHtml = nextGlobalHtml;
     globalProjListEl.innerHTML = nextGlobalHtml;
   }
-  const nextWsHtml = state.workspaces.map((ws) => `
+  const localWsHtml = localWorkspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">
         <span class="ws-name">${esc(ws.name)}${ws.machineId ? ` <span class="subtle-btn" style="font-size:10px;padding:0 5px;" title="跨机器 Workspace（${esc(ws.machineId)}）">@${esc(ws.machineName || ws.machineId)}</span>` : ''}</span>
@@ -238,6 +227,73 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </div>
     </div>
   `).join('');
+
+  const remoteNodesHtml = remoteNodes.map((n) => {
+    const isExp = state.expandedRemoteNodes?.has(n.nodeId) || state.activeNodeId === n.nodeId;
+    const isActiveNode = state.activeNodeId === n.nodeId;
+    const snap = state.remoteNodeSnapshots?.[n.nodeId] || null;
+    const nodeLabel = n.nickname || n.displayName || n.nodeId;
+    const modeLabel = n.connectionMode === 'direct' ? '直连' : '隧道';
+    let innerHtml = '';
+    if (isExp) {
+      if (snap?.loading) {
+        innerHtml = '<div class="muted" style="font-size:11px;padding:4px 8px;">正在加载远端目录...</div>';
+      } else if (snap?.error) {
+        innerHtml = `<div class="muted" style="font-size:11px;padding:4px 8px;">连接失败：${esc(snap.error)}</div>`;
+      } else {
+        const rGlobals = Array.isArray(snap?.globalProjects) ? snap.globalProjects : [];
+        const rWs = Array.isArray(snap?.workspaces) ? snap.workspaces : [];
+        const ceoBtn = rGlobals.map((gp) => (gp.agents || []).map((a) => `
+          <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(gp.id)}" data-scope-type="global">
+            <span>${esc(a.name || 'CEO')}</span>
+            <span class="muted" style="font-size:10px;">总控</span>
+          </button>
+        `).join('')).join('') || `<button type="button" class="agent-row live" data-select-remote-agent="" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="" data-scope-type="global"><span>CEO / 总控</span><span class="muted" style="font-size:10px;">进入</span></button>`;
+        const rWsHtml = rWs.length > 0
+          ? rWs.map((w) => `
+            <div style="margin-top:6px;padding-left:8px;border-left:1px solid var(--border);">
+              <div class="ws-head" style="margin-bottom:2px;">
+                <span class="ws-name" style="font-size:11.5px;">${esc(w.name)}</span>
+                <button type="button" class="subtle-btn" data-add-remote-proj="${esc(w.id)}" data-remote-node-id="${esc(n.nodeId)}" style="font-size:10px;padding:0 5px;">+ 项目</button>
+              </div>
+              <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
+              ${(w.projects || []).map((p) => `
+                <div class="proj-node" style="margin-top:4px;padding:4px 6px;">
+                  <div style="font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</div>
+                  ${(p.agents || []).map((a) => `
+                    <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(p.id)}" data-scope-type="workspace">
+                      <span>${esc(a.name)}</span>
+                      <span class="muted" style="font-size:10px;">${esc(a.role)}</span>
+                    </button>
+                  `).join('')}
+                </div>
+              `).join('')}
+            </div>
+          `).join('')
+          : '<div class="muted" style="font-size:10.5px;padding:4px 6px;">暂无远端 Workspace，点击上方 + Workspace 创建</div>';
+        innerHtml = `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${ceoBtn}${rWsHtml}</div>`;
+      }
+    }
+    return `
+      <div class="ws-block ${isActiveNode ? 'selected-proj' : ''}" style="margin-top:8px;">
+        <div class="ws-head">
+          <button type="button" class="subtle-btn" data-toggle-remote-node="${esc(n.nodeId)}" style="display:inline-flex;align-items:center;gap:5px;padding:1px 4px;font-weight:600;">
+            <span>${isExp ? '▾' : '▸'}</span>
+            <span class="acct-dot ${n.online ? 'ok' : 'off'}" style="width:6px;height:6px;"></span>
+            <span>${esc(nodeLabel)}</span>
+            <span class="muted" style="font-size:10px;">${esc(modeLabel)}</span>
+          </button>
+          <span style="display:inline-flex;align-items:center;gap:4px;">
+            <button type="button" class="subtle-btn" data-edit-node-nickname="${esc(n.nodeId)}" data-current-nickname="${esc(n.nickname || '')}" title="设置机器别名" style="font-size:10px;padding:1px 5px;">改名</button>
+            <button type="button" class="subtle-btn" data-add-remote-ws="${esc(n.nodeId)}" title="在该远端机器上创建 Workspace" style="font-size:10px;padding:1px 5px;">+ Workspace</button>
+          </span>
+        </div>
+        ${innerHtml}
+      </div>
+    `;
+  }).join('');
+
+  const nextWsHtml = localWsHtml + remoteNodesHtml;
   if (workspaceTreeEl.dataset.lastHtml !== nextWsHtml) {
     workspaceTreeEl.dataset.lastHtml = nextWsHtml;
     workspaceTreeEl.innerHTML = nextWsHtml;

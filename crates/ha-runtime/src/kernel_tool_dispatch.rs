@@ -1073,8 +1073,48 @@ impl KernelRuntime {
                 let to = call
                     .arguments
                     .get("toAgentKey")
+                    .or_else(|| call.arguments.get("toAddress"))
+                    .or_else(|| call.arguments.get("to"))
                     .and_then(|v| v.as_str())
                     .unwrap_or(DEFAULT_CEO_AGENT_KEY);
+                // Support canonical `machine.workspace` / `nickname.workspace` / `machine.ceo` addressing
+                if let Some((remote_dev_id, remote_nick, resolved_target_key)) =
+                    self.resolve_machine_workspace_address(to)
+                {
+                    let subject = call
+                        .arguments
+                        .get("subject")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("跨机器消息");
+                    let body = call
+                        .arguments
+                        .get("body")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let payload = json!({
+                        "fromAgentKey": holder,
+                        "toAgentKey": resolved_target_key,
+                        "subject": subject,
+                        "body": body,
+                    });
+                    return match self
+                        .send_remote_envelope(&remote_dev_id, "comm.send", payload, "durable_queue")
+                        .await
+                    {
+                        Ok(res) => Some(ok(json!({
+                            "sent": res.ok,
+                            "remote": true,
+                            "targetMachineId": remote_dev_id,
+                            "targetMachineName": remote_nick,
+                            "resolvedTargetKey": resolved_target_key,
+                            "delivery": res,
+                        })
+                        .to_string())),
+                        Err(e) => Some(err(format!(
+                            "跨机器消息投递到 {remote_dev_id} 失败：{e}"
+                        ))),
+                    };
+                }
                 let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let target_proj_str = ha_types::project_id_from_agent_key(to);
                 let is_cross_proj = !target_proj_str.is_empty() && target_proj_str != caller_proj;

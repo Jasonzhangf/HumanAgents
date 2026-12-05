@@ -1,8 +1,18 @@
 const DAEMON_URL_STORAGE_KEY = 'ha.daemonBaseUrl';
 const DAEMON_TOKEN_STORAGE_KEY = 'ha.daemonToken';
+let activeRouteBaseUrl = '';
 
 function normalizeBaseUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
+}
+
+export function getActiveRouteBaseUrl() {
+  return activeRouteBaseUrl;
+}
+
+export function setActiveRouteBaseUrl(url) {
+  activeRouteBaseUrl = normalizeBaseUrl(url);
+  return activeRouteBaseUrl;
 }
 
 export function getDaemonBaseUrl() {
@@ -52,7 +62,9 @@ export function getDaemonToken() {
 }
 
 export function buildDaemonUrl(path, explicitBaseUrl = null) {
-  const base = explicitBaseUrl !== null ? normalizeBaseUrl(explicitBaseUrl) : getDaemonBaseUrl();
+  const base = explicitBaseUrl !== null
+    ? normalizeBaseUrl(explicitBaseUrl)
+    : (activeRouteBaseUrl || getDaemonBaseUrl());
   if (!base || /^https?:\/\//i.test(path)) return path;
   const suffix = path.startsWith('/') ? path : `/${path}`;
   return `${base}${suffix}`;
@@ -93,9 +105,20 @@ async function requestJson(url, options = {}) {
   return defaultNode.requestJson(url, options);
 }
 
+async function anchorRequestJson(url, options = {}) {
+  const anchorClient = createNodeClient(getDaemonBaseUrl(), null);
+  return anchorClient.requestJson(url, options);
+}
+
 export const apiClient = {
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
-  getNodes: () => requestJson('/api/nodes').catch(() => null),
+  getNodes: () => anchorRequestJson('/api/nodes').catch(() => null),
+  updateNodeNickname: (nodeId, nickname) => anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nickname: String(nickname || '') }),
+  }),
+  getAnchorWorkspaces: () => anchorRequestJson('/api/workspaces'),
   getDaemonReleases: () => requestJson('/api/daemon/releases').catch(() => null),
   rollbackDaemon: (restart = true) => requestJson('/api/daemon/rollback', {
     method: 'POST',

@@ -32,15 +32,20 @@ fn role_str(r: ClusterNodeRole) -> &'static str {
 /// Returns the unified node directory (self + known cluster peers) for multi-node UI clients.
 pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
     let cluster = st.runtime.cluster_status();
+    let nicknames = st.runtime.load_node_nicknames();
     let local_env = st.runtime.build_local_infra_envelope(
         ha_operators::cluster_op::ClusterEnvelopeKind::InfraSyncSnapshot,
         None,
     );
 
     let mut nodes = Vec::with_capacity(cluster.peers.len() + 1);
+    let self_nick = nicknames.get(&cluster.local_node_id).cloned();
     nodes.push(json!({
         "nodeId": cluster.local_node_id,
+        "nickname": self_nick,
+        "displayName": self_nick.as_deref().unwrap_or(&cluster.local_node_id),
         "isSelf": true,
+        "hasHumanAgent": true,
         "role": role_str(cluster.role),
         "online": true,
         "endpointUrl": st.runtime.config.advertise_url,
@@ -61,9 +66,13 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         if !seen_ids.insert(peer.node_id.clone()) {
             continue;
         }
+        let nick = nicknames.get(&peer.node_id).cloned();
         nodes.push(json!({
             "nodeId": peer.node_id,
+            "nickname": nick,
+            "displayName": nick.as_deref().unwrap_or(&peer.node_id),
             "isSelf": false,
+            "hasHumanAgent": true,
             "role": role_str(peer.role),
             "online": peer.online,
             "endpointUrl": peer.endpoint_url,
@@ -97,14 +106,19 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
             if dev_id.is_empty() || !seen_ids.insert(dev_id.to_string()) {
                 continue;
             }
-            let display_name = m
-                .get("deviceName")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let nick = nicknames.get(dev_id).cloned();
+            let display_name = nick
+                .as_deref()
+                .or_else(|| {
+                    m.get("deviceName")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or(dev_id);
             nodes.push(json!({
                 "nodeId": dev_id,
+                "nickname": nick,
                 "displayName": display_name,
                 "isSelf": false,
                 "role": "local_president",
@@ -130,6 +144,35 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         "activeCeoNodeId": cluster.active_ceo_node_id,
         "nodes": nodes,
     }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchNodeBody {
+    #[serde(default)]
+    pub nickname: String,
+}
+
+/// Updates or clears the human-readable nickname for a machine node (persisted in `node-nicknames.json`).
+pub async fn patch_node(
+    State(st): State<AppState>,
+    AxumPath(node_id): AxumPath<String>,
+    Json(body): Json<PatchNodeBody>,
+) -> Response {
+    match st.runtime.set_node_nickname(&node_id, &body.nickname) {
+        Ok(nicknames) => Json(json!({
+            "ok": true,
+            "nodeId": node_id,
+            "nickname": nicknames.get(&node_id).cloned(),
+            "nicknames": nicknames,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
 }
 
 /// Transparently forwards HTTP requests from a client (e.g. mobile/remote web) to a peer Daemon's `endpointUrl`.

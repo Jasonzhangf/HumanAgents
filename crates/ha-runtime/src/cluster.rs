@@ -123,6 +123,97 @@ impl KernelRuntime {
         st.cluster.clone()
     }
 
+    pub fn node_nicknames_path(&self) -> PathBuf {
+        self.config.data_root.join("node-nicknames.json")
+    }
+
+    pub fn load_node_nicknames(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(self.node_nicknames_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_node_nickname(&self, node_id: &str, nickname: &str) -> Result<BTreeMap<String, String>, String> {
+        let nid = node_id.trim();
+        if nid.is_empty() {
+            return Err("nodeId is required".into());
+        }
+        let mut map = self.load_node_nicknames();
+        let clean = nickname.trim();
+        if clean.is_empty() {
+            map.remove(nid);
+        } else {
+            map.insert(nid.to_string(), clean.to_string());
+        }
+        let body = serde_json::to_string_pretty(&map)
+            .map_err(|e| format!("failed to serialize node-nicknames.json: {e}"))?;
+        write_file_atomic(&self.node_nicknames_path(), &body).map_err(|e| e.to_string())?;
+        Ok(map)
+    }
+
+    /// Resolves `machine.workspace` / `nickname.workspace` / `machine.ceo` addressing into
+    /// `(target_node_id, display_name, target_agent_key_or_workspace_ref)`.
+    pub fn resolve_machine_workspace_address(
+        &self,
+        raw: &str,
+    ) -> Option<(String, Option<String>, String)> {
+        let trimmed = raw.trim();
+        let (machine_part, rest) = trimmed.split_once('.')?;
+        let machine_q = machine_part.trim();
+        let target_part = rest.trim();
+        if machine_q.is_empty() || target_part.is_empty() {
+            return None;
+        }
+        let mq_lower = machine_q.to_ascii_lowercase();
+        let nicknames = self.load_node_nicknames();
+        let cluster = self.cluster_status();
+
+        // 1. Match by nickname (case-insensitive)
+        let mut matched_node_id = nicknames
+            .iter()
+            .find(|(_, nick)| nick.trim().to_ascii_lowercase() == mq_lower)
+            .map(|(nid, _)| nid.clone());
+
+        // 2. Match by cluster peer node_id
+        if matched_node_id.is_none() {
+            matched_node_id = cluster
+                .peers
+                .keys()
+                .find(|nid| nid.to_ascii_lowercase() == mq_lower)
+                .cloned();
+        }
+
+        // 3. Do not route as remote if it points to local node
+        let node_id = matched_node_id?;
+        if node_id == cluster.local_node_id {
+            return None;
+        }
+        let display_name = nicknames.get(&node_id).cloned();
+
+        // Parse second segment (`workspace` or `workspace.role` or `ceo`)
+        let (ws_or_proj, _maybe_role) = target_part
+            .split_once('.')
+            .map(|(a, b)| (a.trim(), Some(b.trim())))
+            .unwrap_or((target_part, None));
+        let ws_lower = ws_or_proj.to_ascii_lowercase();
+        let target_key = if matches!(ws_lower.as_str(), "ceo" | "全局" | "总控") {
+            ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+        } else if let Some(peer) = cluster.peers.get(&node_id) {
+            if let Some(proj) = peer.projects.iter().find(|p| {
+                p.project_id.eq_ignore_ascii_case(ws_or_proj)
+                    || p.name.eq_ignore_ascii_case(ws_or_proj)
+            }) {
+                ha_types::agent_key_for_project(&proj.project_id, ha_types::ConsoleAgentRole::Explicit)
+            } else {
+                format!("workspace:{ws_or_proj}")
+            }
+        } else {
+            format!("workspace:{ws_or_proj}")
+        };
+        Some((node_id, display_name, target_key))
+    }
+
     pub fn build_local_infra_envelope(
         &self,
         kind: ClusterEnvelopeKind,

@@ -1,4 +1,4 @@
-import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl } from './api/client.js';
+import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl, setActiveRouteBaseUrl } from './api/client.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -61,7 +61,6 @@ state.selectedUserSeq = null;
 state.selectedRequestId = null;
 state.debugReqIndex = null;
 state.rerunFromSeq = null;
-state.clusterNodes = [];
 const nodePool = createNodePool();
 
 function showOverviewShell(hideAgentControls = true) {
@@ -215,7 +214,9 @@ async function refreshAll() {
     try {
       wsRes = await apiClient.getWorkspaces();
     } catch (err) {
-      if (getDaemonBaseUrl()) {
+      if (state.activeNodeId || getDaemonBaseUrl()) {
+        state.activeNodeId = null;
+        setActiveRouteBaseUrl('');
         setDaemonBaseUrl('');
         wsRes = await apiClient.getWorkspaces();
       } else {
@@ -224,6 +225,20 @@ async function refreshAll() {
     }
     state.globalProjects = wsRes.globalProjects || [];
     state.workspaces = wsRes.workspaces || [];
+    if (!state.activeNodeId) {
+      state.localGlobalProjects = state.globalProjects;
+      state.localWorkspaces = state.workspaces;
+    } else {
+      state.remoteNodeSnapshots[state.activeNodeId] = {
+        globalProjects: state.globalProjects,
+        workspaces: state.workspaces,
+      };
+      const anchorWs = await apiClient.getAnchorWorkspaces().catch(() => null);
+      if (anchorWs) {
+        state.localGlobalProjects = anchorWs.globalProjects || [];
+        state.localWorkspaces = anchorWs.workspaces || [];
+      }
+    }
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;

@@ -1,4 +1,4 @@
-import { apiClient, setDaemonBaseUrl } from './api/client.js';
+import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from './api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from './state/store.js';
 import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
@@ -69,33 +69,107 @@ export function registerDomEvents(ctx) {
   sidebarEl?.addEventListener('click', async (ev) => {
     const resetBtn = ev.target.closest('button[data-reset-daemon-node]');
     if (resetBtn) {
+      state.activeNodeId = null;
+      setActiveRouteBaseUrl('');
       setDaemonBaseUrl('');
-      window.location.reload();
+      state.agentKey = null;
+      state.projId = null;
+      await refreshAll();
       return;
     }
-    const switchBtn = ev.target.closest('button[data-switch-daemon-node]');
-    if (switchBtn && nodePool) {
-      const targetNodeId = switchBtn.getAttribute('data-switch-daemon-node');
-      if (!targetNodeId) return;
-      const transport = nodePool.resolveNodeTransport(targetNodeId);
-      if (transport.mode === 'self') return;
-      if (switchBtn.disabled) return;
-      switchBtn.disabled = true;
-      const origTitle = switchBtn.title;
-      switchBtn.title = '正在探测远端 HumanAgent Daemon...';
-      try {
-        const meta = await nodePool.requestNode(targetNodeId, '/api/meta');
-        if (!meta || meta.ok === false || !meta.apiVersion) {
-          throw new Error('目标节点未返回有效的 HumanAgent Daemon 握手信息');
-        }
-        const finalTransport = nodePool.resolveNodeTransport(targetNodeId);
-        setDaemonBaseUrl(finalTransport.baseUrl);
-        window.location.reload();
-      } catch (err) {
-        switchBtn.disabled = false;
-        switchBtn.title = origTitle;
-        window.alert(`无法切换到节点 ${targetNodeId}：${err?.message || '远端未运行 HumanAgent Daemon 或网络不可达'}`);
+
+    const toggleNodeBtn = ev.target.closest('button[data-toggle-remote-node]');
+    if (toggleNodeBtn && nodePool) {
+      const nodeId = toggleNodeBtn.getAttribute('data-toggle-remote-node');
+      if (!nodeId) return;
+      if (state.expandedRemoteNodes.has(nodeId)) {
+        state.expandedRemoteNodes.delete(nodeId);
+        renderSidebar();
+        return;
       }
+      state.expandedRemoteNodes.add(nodeId);
+      state.remoteNodeSnapshots[nodeId] = { loading: true };
+      renderSidebar();
+      try {
+        const wsRes = await nodePool.requestNode(nodeId, '/api/workspaces');
+        state.remoteNodeSnapshots[nodeId] = {
+          globalProjects: wsRes.globalProjects || [],
+          workspaces: wsRes.workspaces || [],
+        };
+      } catch (err) {
+        state.remoteNodeSnapshots[nodeId] = { error: err?.message || '远端不可达' };
+      }
+      renderSidebar();
+      return;
+    }
+
+    const editNickBtn = ev.target.closest('button[data-edit-node-nickname]');
+    if (editNickBtn) {
+      const nodeId = editNickBtn.getAttribute('data-edit-node-nickname');
+      const cur = editNickBtn.getAttribute('data-current-nickname') || '';
+      const next = window.prompt(`为机器 ${nodeId} 设置别名（用于 machine.workspace 寻址，留空则恢复默认名）：`, cur);
+      if (next === null) return;
+      await apiClient.updateNodeNickname(nodeId, next.trim()).catch((e) => window.alert(`保存别名失败：${e?.message || e}`));
+      await refreshAll();
+      return;
+    }
+
+    const addRemoteWsBtn = ev.target.closest('button[data-add-remote-ws]');
+    if (addRemoteWsBtn && nodePool) {
+      const nodeId = addRemoteWsBtn.getAttribute('data-add-remote-ws');
+      if (!nodeId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      openWorkspaceModal({
+        mode: 'create-ws',
+        onSaved: async () => { await refreshAll(); },
+      });
+      return;
+    }
+
+    const addRemoteProjBtn = ev.target.closest('button[data-add-remote-proj]');
+    if (addRemoteProjBtn && nodePool) {
+      const nodeId = addRemoteProjBtn.getAttribute('data-remote-node-id');
+      const wsId = addRemoteProjBtn.getAttribute('data-add-remote-proj');
+      if (!nodeId || !wsId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      setActiveRouteBaseUrl(transport.baseUrl);
+      openWorkspaceModal({
+        mode: 'create-proj',
+        wsId,
+        onSaved: async () => { await refreshAll(); },
+      });
+      return;
+    }
+
+    const remoteAgentBtn = ev.target.closest('button[data-select-remote-agent]');
+    if (remoteAgentBtn && nodePool) {
+      const nodeId = remoteAgentBtn.getAttribute('data-remote-node-id');
+      const agentKey = remoteAgentBtn.getAttribute('data-select-remote-agent') || null;
+      const projId = remoteAgentBtn.getAttribute('data-remote-proj-id') || null;
+      const scopeType = remoteAgentBtn.getAttribute('data-scope-type') || 'workspace';
+      if (!nodeId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      state.viewMode = 'agent';
+      state.scopeType = scopeType;
+      state.projId = projId;
+      state.agentKey = agentKey;
+      state.selectedTaskId = null;
+      await refreshAll();
+      return;
+    }
+
+    // Clicking any local agent/project switches focus seamlessly back to local Daemon
+    const localSelect = ev.target.closest('[data-select-agent], [data-select-proj], [data-add-proj]');
+    if (localSelect && !localSelect.hasAttribute('data-remote-node-id') && state.activeNodeId) {
+      state.activeNodeId = null;
+      setActiveRouteBaseUrl('');
     }
   });
   document.getElementById('close-panel-btn')?.addEventListener('click', closePanel);

@@ -40,6 +40,7 @@ pub fn build_router_with_options(
     Router::new()
         .route("/api/meta", get(acp::get_meta))
         .route("/api/nodes", get(node_proxy::get_nodes))
+        .route("/api/nodes/{node_id}", patch(node_proxy::patch_node))
         .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
         .route("/api/nodes/{node_id}/rescue", post(node_proxy::post_node_rescue))
         .route("/api/nodes/{node_id}/upgrade", post(node_proxy::post_node_upgrade))

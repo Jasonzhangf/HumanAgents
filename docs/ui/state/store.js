@@ -31,6 +31,12 @@ export const state = {
   archiveSearchQuery: '',
   customAskOpenTaskIds: new Set(),
   clusterStatus: null,
+  clusterNodes: [],
+  activeNodeId: null,
+  expandedRemoteNodes: new Set(),
+  remoteNodeSnapshots: {},
+  localGlobalProjects: [],
+  localWorkspaces: [],
 };
 
 export function findCurrentSelection() {
