@@ -80,44 +80,56 @@ pub fn attribute_task_scope(
 /// Single authoritative status projection operator shared by all runtime status endpoints.
 ///
 /// Busy/Idle Distinction:
-/// When an Explicit / CEO parent task has already delegated execution to a live child task
-/// (e.g., an Implicit Agent running a Ticket), the Explicit / CEO agent is NOT reasoning —
-/// it must display `Idle` while the delegated Implicit Agent displays `Busy`.
+/// 1. When an Explicit / CEO parent task has already delegated execution to an open (non-terminal)
+///    child task and is NOT currently reasoning (`active_lease.is_none()`), it must display `Idle`.
+///    If it IS actively reasoning (`active_lease.is_some()`), it displays `Busy`.
+/// 2. An Implicit Agent typically holds only one ticket and must NEVER display `Idle` while it
+///    holds any open (non-archived, non-terminal) ticket — even when waiting/blocked or delegating
+///    subagents.
 pub fn project_registry_status(
     tasks: &[TaskSnapshot],
     known_project_ids: &HashSet<String>,
     known_agent_keys: &HashSet<String>,
 ) -> RegistryStatusSummary {
-    let parents_with_live_child: HashSet<&str> = tasks
+    let parents_with_open_child: HashSet<&str> = tasks
         .iter()
-        .filter(|t| !t.archived && is_live_task_status(t.status))
+        .filter(|t| !t.archived && !t.status.is_terminal())
         .filter_map(|t| t.parent_task_id.as_deref())
         .collect();
 
     let mut out = RegistryStatusSummary::default();
     for t in tasks {
-        if t.archived {
+        if t.archived || t.status.is_terminal() {
             continue;
         }
         let is_live = is_live_task_status(t.status);
         let is_wait = is_attention_task_status(t.status);
-        if !is_live && !is_wait {
-            continue;
-        }
         let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);
-        if is_live {
-            let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
-            let delegated_explicit_parent = matches!(
-                role,
-                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-            ) && parents_with_live_child.contains(t.task_id.as_str());
-            if delegated_explicit_parent {
-                continue;
-            }
+        let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
+        let is_explicit_or_ceo = matches!(
+            role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        );
+        let is_implicit = role == ha_types::ConsoleAgentRole::Implicit;
+
+        let delegated_explicit_not_reasoning = is_explicit_or_ceo
+            && parents_with_open_child.contains(t.task_id.as_str())
+            && t.active_lease.is_none();
+
+        // Implicit agent holding ANY open ticket is always Busy (never Idle).
+        // Explicit/CEO agent is Busy only when live and not merely holding a delegated ticket without reasoning.
+        let counts_as_live = if is_implicit {
+            true
+        } else {
+            is_live && !delegated_explicit_not_reasoning
+        };
+
+        if counts_as_live {
             out.global_live_count += 1;
-            *out.project_live_counts.entry(proj_id).or_insert(0) += 1;
-            *out.agent_live_counts.entry(agent_key).or_insert(0) += 1;
-        } else if is_wait {
+            *out.project_live_counts.entry(proj_id.clone()).or_insert(0) += 1;
+            *out.agent_live_counts.entry(agent_key.clone()).or_insert(0) += 1;
+        }
+        if is_wait {
             out.global_waiting_count += 1;
             *out.project_waiting_counts.entry(proj_id).or_insert(0) += 1;
             *out.agent_waiting_counts.entry(agent_key).or_insert(0) += 1;

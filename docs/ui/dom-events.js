@@ -791,6 +791,14 @@ export function registerDomEvents(ctx) {
       await refreshAll();
       return;
     }
+    const openPanelBtn = e.target.closest('[data-open-panel]');
+    if (openPanelBtn) {
+      const panelKind = openPanelBtn.getAttribute('data-open-panel');
+      if (panelKind) {
+        void openPanel(panelKind);
+        return;
+      }
+    }
     const enterTaskBtn = e.target.closest('[data-enter-task]');
     if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
       const targetTaskId = enterTaskBtn.getAttribute('data-enter-task');

@@ -6,6 +6,7 @@ import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 import { renderRegistryTree } from './debug-pane.js';
+import { extractProjectBugs } from './project-overview.js';
 
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
@@ -397,6 +398,47 @@ export async function openPanel(kind, taskId, els) {
     }
     return;
   }
+  if (kind === 'bugs') {
+    const { proj } = findCurrentSelection();
+    targetTitleEl.textContent = `Bug 工具 · ${proj?.name || '当前项目'}`;
+    const ov = proj ? await apiClient.getProjectOverview(proj.id).catch(() => ({})) : {};
+    const projTasks = Array.isArray(ov.tasks) ? ov.tasks : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => !proj || t.projectId === proj.id) : []);
+    const allBugs = extractProjectBugs(proj || {}, projTasks);
+    const p0Count = allBugs.filter((b) => b.severity === 'P0').length;
+    const p1Count = allBugs.filter((b) => b.severity === 'P1').length;
+    const defaultExplicitKey = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key || state.agentKey || '';
+    const summaryHtml = `
+      <div class="sub-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <span>共 <strong>${allBugs.length}</strong> 条 Bug / 异常 · <span class="dash-sev-pill sev-p0">P0: ${p0Count}</span> · <span class="dash-sev-pill sev-p1">P1: ${p1Count}</span></span>
+        <span class="muted" style="font-size:12px;">点击条目直接进入对应任务处理</span>
+      </div>
+    `;
+    const listHtml = allBugs.length === 0
+      ? '<div class="msg system">当前项目暂无已记录的 P0/P1 Bug 或失败任务。</div>'
+      : `<div class="dash-task-list">${allBugs.map((b) => {
+          const clickAttrs = b.taskId
+            ? `data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(b.agentKey || defaultExplicitKey)}" data-proj-id="${esc(proj?.id || state.projId || '')}"`
+            : '';
+          return `
+            <div class="dash-task-row${b.severity === 'P0' ? ' is-attention' : ''}" ${clickAttrs}>
+              <div class="dash-task-main">
+                <div class="dash-task-title-line">
+                  <span class="dash-sev-pill sev-${esc(b.severity.toLowerCase())}">${esc(b.severity)}</span>
+                  <span class="dash-task-title">${esc(b.title)}</span>
+                </div>
+                ${b.detail ? `<div class="dash-task-meta"><span class="dash-task-blocker">${esc(b.detail)}</span></div>` : ''}
+              </div>
+              <div class="dash-task-right">
+                ${b.status ? `<span class="muted" style="font-size:12px;">${esc(b.status)}</span>` : ''}
+                ${b.taskId ? '<span class="dash-row-go">进入处理 →</span>' : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}</div>`;
+    targetContentEl.innerHTML = summaryHtml + listHtml;
+    return;
+  }
+
   const agentState = await apiClient.getAgentState(agent.key);
   const sessionHeader = `<div class="sub-card"><strong>Session 单位</strong><span>${esc(agentState.sessionId || agent.key)}</span></div>`;
   if (kind === 'board') {

@@ -125,4 +125,31 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     cssSrc.includes('ha-attention-flash'),
     'styles.css must define pulsing flash animation for waiting-approval items',
   );
+
+  // 7. Explicit delegated parent (not reasoning) must show idle, while Implicit holding a waiting ticket MUST stay busy
+  const delegatedTasks = [
+    {
+      taskId: 't-exp-parent',
+      title: 'Explicit delegated parent',
+      status: 'running',
+      activeLease: null,
+      projectId: 'proj-rc',
+      agentKey: 'proj-rc:explicit',
+      currentOwner: 'proj-rc:explicit',
+    },
+    {
+      taskId: 't-imp-child',
+      parentTaskId: 't-exp-parent',
+      title: 'Implicit held waiting ticket',
+      status: 'waiting',
+      projectId: 'proj-rc',
+      agentKey: 'proj-rc:implicit',
+      currentOwner: 'proj-rc:implicit',
+    },
+  ];
+  const delSnap = computeStatusSnapshot(delegatedTasks, globalProjects, workspaces);
+  const rcExpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'explicit');
+  const rcImpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'implicit');
+  assert.equal(selectAgentStatus(delSnap, rcExpAgent).runtimeStatus, 'idle', 'delegated explicit not reasoning must be idle');
+  assert.equal(selectAgentStatus(delSnap, rcImpAgent).runtimeStatus, 'busy', 'implicit holding open waiting ticket must be busy (never idle)');
 });

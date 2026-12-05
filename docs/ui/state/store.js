@@ -1,4 +1,4 @@
-export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'inbox', 'patrol']);
+export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'inbox', 'patrol', 'bugs']);
 
 export const state = {
   globalProjects: [],

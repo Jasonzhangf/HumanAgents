@@ -912,11 +912,12 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
 
-    // 1. 3-strike restart-storm cap: 3 prior startup_self_check entries -> 4th restart blocks task
+    // 1. Periodic restart-storm arbitration (every 3rd restart: 3, 6, 9, ...):
+    //    - 2 prior startup_self_check entries -> 3rd restart blocks (Waiting)
     let storm_t = rt
         .create_task(
             TaskCreateInput {
-                title: "Storm task".into(),
+                title: "Storm task 3rd".into(),
                 directive: "keep crashing".into(),
                 project_id: Some("gp-mvp".into()),
                 ..Default::default()
@@ -925,16 +926,60 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
         )
         .unwrap();
     let _ = rt.store.append(&rt.store.journal_path(&storm_t.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
-    for _ in 0..3 {
+    for _ in 0..2 {
         let _ = rt.store.append(
             &rt.store.journal_path(&storm_t.snapshot.task_id),
             "task.startup_self_check",
             std::collections::BTreeMap::new(),
         );
     }
+    //    - 3 prior startup_self_check entries -> 4th restart must NOT block (auto-wakes!)
+    let storm_t4 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Storm task 4th".into(),
+                directive: "continue after approval".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.store.append(&rt.store.journal_path(&storm_t4.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
+    for _ in 0..3 {
+        let _ = rt.store.append(
+            &rt.store.journal_path(&storm_t4.snapshot.task_id),
+            "task.startup_self_check",
+            std::collections::BTreeMap::new(),
+        );
+    }
+    //    - 5 prior startup_self_check entries -> 6th restart blocks again (Waiting)
+    let storm_t6 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Storm task 6th".into(),
+                directive: "hit 6th restart".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let _ = rt.store.append(&rt.store.journal_path(&storm_t6.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
+    for _ in 0..5 {
+        let _ = rt.store.append(
+            &rt.store.journal_path(&storm_t6.snapshot.task_id),
+            "task.startup_self_check",
+            std::collections::BTreeMap::new(),
+        );
+    }
     let rt2 = ha_runtime::KernelRuntime::new(cfg.clone(), false);
     let after_storm = rt2.get_task(&storm_t.snapshot.task_id).unwrap();
-    assert_eq!(after_storm.snapshot.status, ha_types::TaskStatus::Waiting, "3-strike storm cap must escalate to Waiting/Blocked");
+    assert_eq!(after_storm.snapshot.status, ha_types::TaskStatus::Waiting, "3rd restart must escalate to Waiting/Blocked");
+    let after_storm4 = rt2.get_task(&storm_t4.snapshot.task_id).unwrap();
+    assert_ne!(after_storm4.snapshot.status, ha_types::TaskStatus::Waiting, "4th restart must NOT block; only every 3rd restart arbitrates");
+    let after_storm6 = rt2.get_task(&storm_t6.snapshot.task_id).unwrap();
+    assert_eq!(after_storm6.snapshot.status, ha_types::TaskStatus::Waiting, "6th restart must escalate to Waiting/Blocked");
 
     // 2. Scoped Waiting reply: Waiting task in proj-a is NOT hijacked by chat in proj-b
     let ws_a = rt2.create_workspace("ws-a", dir.to_str().unwrap());
@@ -2924,22 +2969,42 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
         )
         .unwrap();
 
-    // 1. Explicit parent delegated to a live Implicit child must show Idle (0 live), while Implicit shows Busy (1 live)
+    // 1. Explicit parent delegated to an open Implicit child (Running or Waiting) without active_lease
+    //    must show Idle (0 live), while Implicit MUST show Busy (1 live) even when Waiting/Blocked.
     let mut p_snap = parent.snapshot.clone();
     p_snap.status = ha_types::TaskStatus::Running;
+    p_snap.active_lease = None;
     let mut c_snap = child.snapshot.clone();
-    c_snap.status = ha_types::TaskStatus::Running;
+    c_snap.status = ha_types::TaskStatus::Waiting;
     let known_projects: std::collections::HashSet<String> = [proj_id.clone()].into_iter().collect();
     let known_agents: std::collections::HashSet<String> =
         [explicit_key.clone(), implicit_key.clone()].into_iter().collect();
     let summary = ha_operators::status_projection_op::project_registry_status(
-        &[p_snap, c_snap],
+        &[p_snap.clone(), c_snap.clone()],
         &known_projects,
         &known_agents,
     );
-    assert_eq!(summary.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 0);
-    assert_eq!(summary.agent_live_counts.get(&implicit_key).copied().unwrap_or(0), 1);
+    assert_eq!(summary.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 0, "delegated explicit parent not reasoning must be Idle");
+    assert_eq!(summary.agent_live_counts.get(&implicit_key).copied().unwrap_or(0), 1, "implicit holding open Waiting ticket must stay Busy (never Idle)");
     assert_eq!(summary.global_live_count, 1);
+
+    // 1b. When Explicit parent IS actively reasoning (active_lease is Some), it shows Busy (1 live)
+    let mut p_reasoning = p_snap.clone();
+    p_reasoning.active_lease = Some(ha_types::TaskLease {
+        run_id: "run-1".into(),
+        holder: explicit_key.clone(),
+        pid: 1234,
+        acquired_at: "2026-12-04T00:00:00Z".into(),
+        turn_count_at_start: 1,
+    });
+    let summary_reasoning = ha_operators::status_projection_op::project_registry_status(
+        &[p_reasoning, c_snap],
+        &known_projects,
+        &known_agents,
+    );
+    assert_eq!(summary_reasoning.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 1, "actively reasoning explicit agent must be Busy");
+    assert_eq!(summary_reasoning.agent_live_counts.get(&implicit_key).copied().unwrap_or(0), 1);
+    assert_eq!(summary_reasoning.global_live_count, 2);
 
     // 2. Implicit tools include `ask.agent` and exclude `ask.user`
     let imp_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);

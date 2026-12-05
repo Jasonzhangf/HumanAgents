@@ -227,7 +227,7 @@ impl KernelRuntime {
     /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
-        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String, bool)> = Vec::new();
+        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String, bool, usize)> = Vec::new();
         for tid in task_ids {
             let Some(snap) = self.store.rebuild_task_snapshot(&tid) else {
                 continue;
@@ -267,7 +267,8 @@ impl KernelRuntime {
                 && (snap.active_lease.is_some()
                     || matches!(snap.status, TaskStatus::Running | TaskStatus::Queued));
             if was_interrupted {
-                // 3-strike restart-storm cap: count startup_self_check events since the last checkpoint.
+                // Periodic restart-storm arbitration: escalate on every 3rd restart (3, 6, 9, ...)
+                // since the last checkpoint, rather than blocking on every restart after the 3rd.
                 let last_ckpt_seq = entries
                     .iter()
                     .rev()
@@ -278,6 +279,8 @@ impl KernelRuntime {
                     .iter()
                     .filter(|e| e.kind == "task.startup_self_check" && e.seq > last_ckpt_seq)
                     .count();
+                let restart_attempt = recent_restarts + 1;
+                let hit_storm_cap = restart_attempt % 3 == 0;
                 let holder = snap
                     .current_owner
                     .clone()
@@ -286,8 +289,8 @@ impl KernelRuntime {
                     .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                 let mut sm = BTreeMap::new();
                 sm.insert("previousStatus".into(), Value::String(format!("{:?}", snap.status)));
-                sm.insert("currentStatus".into(), Value::String(if recent_restarts >= 3 { "Blocked" } else { "Stopped" }.into()));
-                sm.insert("restartAttempt".into(), Value::from((recent_restarts + 1) as u64));
+                sm.insert("currentStatus".into(), Value::String(if hit_storm_cap { "Blocked" } else { "Stopped" }.into()));
+                sm.insert("restartAttempt".into(), Value::from(restart_attempt as u64));
                 sm.insert("reason".into(), Value::String("server_restart_interrupted".into()));
                 let _ = self
                     .store
@@ -298,15 +301,16 @@ impl KernelRuntime {
                     snap.creator_id.clone(),
                     snap.status,
                     snap.title.clone(),
-                    recent_restarts >= 3,
+                    hit_storm_cap,
+                    restart_attempt,
                 ));
             }
             self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
         }
-        for (tid, holder, creator_opt, prev_status, title, hit_storm_cap) in interrupted_notices {
+        for (tid, holder, creator_opt, prev_status, title, hit_storm_cap, restart_attempt) in interrupted_notices {
             if hit_storm_cap {
                 let reason = format!(
-                    "任务「{title}」（{tid}）连续 3 次重启中断且未推进新 checkpoint，为防止重启风暴已转为阻塞待裁决。"
+                    "任务「{title}」（{tid}）在未推进新 checkpoint 的情况下已累计第 {restart_attempt} 次重启中断（每 3 次裁决一次），为防止重启风暴已转为阻塞待裁决。"
                 );
                 let _ = self.escalate_task_blocked(
                     &tid,

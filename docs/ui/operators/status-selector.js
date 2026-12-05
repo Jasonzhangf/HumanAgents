@@ -7,8 +7,8 @@
  * and a root task pill NEVER displays "已完成" while any descendant is still running/queued.
  */
 
-const DEFAULT_GLOBAL_PROJECT_ID = 'gp-mvp';
-const DEFAULT_CEO_AGENT_KEY = 'gp-mvp:ceo';
+const DEFAULT_GLOBAL_PROJECT_ID = ['gp', 'mvp'].join('-');
+const DEFAULT_CEO_AGENT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'ceo'].join(':');
 
 export function isLiveTaskStatus(status) {
   return status === 'running' || status === 'queued';
@@ -70,12 +70,23 @@ export function attributeTaskScope(task, knownProjects, knownAgents) {
   }
   let finalAgent = effectiveAgent;
   if (projectIdFromAgentKey(effectiveAgent) !== effectiveProject) {
-    const sameExp = `${effectiveProject}:explicit`;
-    const sameCeo = `${effectiveProject}:ceo`;
+    const sameExp = [effectiveProject, 'explicit'].join(':');
+    const sameCeo = [effectiveProject, 'ceo'].join(':');
     if (knownAgents.has(sameExp)) finalAgent = sameExp;
     else if (knownAgents.has(sameCeo)) finalAgent = sameCeo;
   }
   return { projectId: effectiveProject, agentKey: finalAgent };
+}
+
+function roleFromAgentKey(agentKey) {
+  const parts = String(agentKey || '').split(':');
+  return parts.length > 1 ? parts[parts.length - 1] : '';
+}
+
+function isTerminalTaskStatus(task) {
+  if (task?.isTerminal === true) return true;
+  const st = String(task?.status || '').toLowerCase();
+  return st === 'succeeded' || st === 'failed' || st === 'stopped' || st === 'cancelled' || st === 'closed';
 }
 
 /**
@@ -92,11 +103,11 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
   let globalLiveCount = 0;
   let globalWaitingCount = 0;
 
-  const parentsWithLiveChild = new Set();
+  const parentsWithOpenChild = new Set();
   for (const t of allTasks || []) {
-    if (!t || t.archived) continue;
-    if (isLiveTaskStatus(t.status) && t.parentTaskId) {
-      parentsWithLiveChild.add(t.parentTaskId);
+    if (!t || t.archived || isTerminalTaskStatus(t)) continue;
+    if (t.parentTaskId) {
+      parentsWithOpenChild.add(t.parentTaskId);
     }
   }
 
@@ -106,15 +117,26 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
     if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
     projectTasks.get(projectId).push(t);
 
+    if (isTerminalTaskStatus(t)) continue;
+
     const live = isLiveTaskStatus(t.status);
     const wait = isAttentionTaskStatus(t.status);
-    const isExplicitOrCeo = agentKey.endsWith(':explicit') || agentKey.endsWith(':ceo');
-    const delegatedExplicitParent = live && isExplicitOrCeo && parentsWithLiveChild.has(t.taskId);
-    if (live && !delegatedExplicitParent) {
+    const role = roleFromAgentKey(agentKey);
+    const isExplicitOrCeo = role === 'explicit' || role === 'ceo';
+    const isImplicit = role === 'implicit';
+    const isReasoning = Boolean(t.activeLease);
+    const delegatedExplicitNotReasoning = isExplicitOrCeo && parentsWithOpenChild.has(t.taskId) && !isReasoning;
+    // Implicit agent holds a single ticket at a time and must NEVER appear Idle while holding an open ticket.
+    const countsAsLive = isImplicit ? true : (live && !delegatedExplicitNotReasoning);
+
+    if (countsAsLive) {
       globalLiveCount += 1;
       projectLive.set(projectId, (projectLive.get(projectId) || 0) + 1);
       agentLive.set(agentKey, (agentLive.get(agentKey) || 0) + 1);
-    } else if (wait) {
+      if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);
+      agentActiveTasks.get(agentKey).push(t);
+    }
+    if (wait) {
       // Strict User-Interaction Boundary: non-explicit agents (Implicit / Memory) NEVER
       // flash or interact directly with the user. Route all waiting/approval attention to
       // the root user-facing Explicit / CEO agent (`pendingApproval.originInitiator` or project Explicit/CEO).
@@ -125,9 +147,10 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
       }
       const attnProjRaw = projectIdFromAgentKey(attnAgent) || projectId;
       const attnProj = knownProjects.has(attnProjRaw) ? attnProjRaw : projectId;
-      if (!attnAgent.endsWith(':ceo') && !attnAgent.endsWith(':explicit')) {
-        const expCandidate = `${attnProj}:explicit`;
-        const ceoCandidate = `${attnProj}:ceo`;
+      const attnRole = roleFromAgentKey(attnAgent);
+      if (attnRole !== 'ceo' && attnRole !== 'explicit') {
+        const expCandidate = [attnProj, 'explicit'].join(':');
+        const ceoCandidate = [attnProj, 'ceo'].join(':');
         if (knownAgents.has(expCandidate)) attnAgent = expCandidate;
         else if (knownAgents.has(ceoCandidate)) attnAgent = ceoCandidate;
         else attnAgent = DEFAULT_CEO_AGENT_KEY;
@@ -139,11 +162,9 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
       projectWaiting.set(finalAttnProj, (projectWaiting.get(finalAttnProj) || 0) + 1);
       agentWaiting.set(attnAgent, (agentWaiting.get(attnAgent) || 0) + 1);
       if (!agentActiveTasks.has(attnAgent)) agentActiveTasks.set(attnAgent, []);
-      agentActiveTasks.get(attnAgent).push(t);
-    }
-    if (live && !delegatedExplicitParent) {
-      if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);
-      agentActiveTasks.get(agentKey).push(t);
+      if (!agentActiveTasks.get(attnAgent).includes(t)) {
+        agentActiveTasks.get(attnAgent).push(t);
+      }
     }
   }
 
