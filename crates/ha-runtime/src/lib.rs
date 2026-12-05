@@ -1217,24 +1217,33 @@ impl KernelRuntime {
         }
         let mut stopped = Vec::new();
         for tid in &unique_ids {
-            let turn_count = self
+            let snap_before = self
                 .state
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .tasks
                 .get(tid)
-                .map(|t| t.turn_count);
-            let Some(tc) = turn_count else {
+                .cloned();
+            let Some(snap_b) = snap_before else {
                 continue;
             };
+            let stop_summary = format!("任务「{}」已停止：{reason}", snap_b.title);
             let _ = commit_checkpoint(
                 &self.store,
                 tid,
                 CommitCheckpointInput {
                     outcome: "stopped".into(),
-                    summary: format!("stopped ({reason})"),
-                    turn_count: tc,
-                    compressed: None,
+                    summary: stop_summary.clone(),
+                    turn_count: snap_b.turn_count + 1,
+                    compressed: Some(ha_types::CompressedCheckpoint {
+                        summary: stop_summary.clone(),
+                        purpose: Some(snap_b.title.clone()),
+                        process: Some("停止本轮执行并写入收口 checkpoint".into()),
+                        result: Some(stop_summary.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
+                    }),
                     recovery_state: None,
                 },
             );
@@ -1248,6 +1257,7 @@ impl KernelRuntime {
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");
             }
+            self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
             self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
             stopped.push(tid.clone());
         }
@@ -2551,6 +2561,155 @@ impl KernelRuntime {
             "wokenParents": woken_parents,
             "wokenReviewers": woken_reviewers,
         })
+    }
+
+    /// Resolve the registered user-facing Explicit/CEO agent key for a task so that terminal
+    /// summaries ALWAYS advance the visible Explicit/CEO session conversation (never falling into
+    /// an unregistered orphan key).
+    pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
+        let registered_agents: HashSet<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .flat_map(|p| p.agents.iter().map(|a| a.key.clone()))
+                .collect()
+        };
+        let origin = self.resolve_origin_initiator(snap);
+        if matches!(
+            ConsoleAgentRole::from_agent_key(&origin),
+            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+        ) && (registered_agents.is_empty() || registered_agents.contains(&origin))
+        {
+            return origin;
+        }
+        if let Some(pid) = snap.project_id.as_deref() {
+            let proj_exp = ha_types::default_explicit_agent_for_project(pid);
+            if registered_agents.contains(&proj_exp) {
+                return proj_exp;
+            }
+        }
+        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+    }
+
+    /// Emits a formal conclusion summary into the Explicit/CEO session when a top-level task
+    /// (or a task whose parent is already closed/absent) terminates, advancing the session
+    /// forward as the Live Zone clears.
+    pub(crate) fn emit_explicit_session_summary_if_top_level(&self, task_id: &str, summary: &str) {
+        let trimmed = summary.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let (snap_opt, has_live_parent) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let snap = st.tasks.get(task_id).cloned();
+            let live_parent = snap
+                .as_ref()
+                .and_then(|s| s.parent_task_id.as_deref())
+                .and_then(|pid| st.tasks.get(pid))
+                .map(|p| {
+                    !p.archived
+                        && p.stage != Some(TaskStage::Closed)
+                        && !matches!(
+                            p.status,
+                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
+                        )
+                })
+                .unwrap_or(false);
+            (snap, live_parent)
+        };
+        let Some(snap) = snap_opt else {
+            return;
+        };
+        // Internal subagents whose parent orchestrator is still live roll up into their parent's
+        // summary; top-level / explicit / CEO turns always advance the Explicit/CEO session.
+        if has_live_parent && snap.subagent_role.is_some() {
+            return;
+        }
+        let hub = self.resolve_registered_explicit_hub(&snap);
+        self.append_task_conclusion_chat(trimmed, &hub, task_id);
+    }
+
+    /// Live-Turn Checkpoint + Summary Law:
+    /// Every live turn exit MUST increment a checkpoint with a non-empty summary AND advance the
+    /// Explicit/CEO session conversation with that summary before the Live Zone clears.
+    pub(crate) fn ensure_terminal_checkpoint_and_summary(
+        &self,
+        task_id: &str,
+        outcome: &str,
+        summary_opt: Option<&str>,
+        process_label: &str,
+        file_changes: &[ha_types::FileChangeRecord],
+    ) {
+        let snap_opt = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .get(task_id)
+            .cloned();
+        let Some(snap) = snap_opt else {
+            return;
+        };
+        let resolved_summary = summary_opt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                snap.checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                snap.progress_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| format!("任务「{}」已结束（{outcome}）", snap.title));
+
+        let already_has_matching_ckpt = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| {
+                c.outcome.eq_ignore_ascii_case(outcome)
+                    && !c.summary.trim().is_empty()
+                    && (summary_opt.is_none() || c.summary.trim() == resolved_summary)
+            })
+            .unwrap_or(false);
+
+        if !already_has_matching_ckpt {
+            let _ = commit_checkpoint(
+                &self.store,
+                task_id,
+                CommitCheckpointInput {
+                    outcome: outcome.to_string(),
+                    summary: resolved_summary.clone(),
+                    turn_count: snap.turn_count + 1,
+                    compressed: Some(ha_types::CompressedCheckpoint {
+                        summary: resolved_summary.clone(),
+                        purpose: Some(snap.title.clone()),
+                        process: Some(process_label.to_string()),
+                        result: Some(resolved_summary.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: file_changes.to_vec(),
+                    }),
+                    recovery_state: None,
+                },
+            );
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(task_id.to_string(), rebuilt);
+            }
+        }
+        self.emit_explicit_session_summary_if_top_level(task_id, &resolved_summary);
     }
 
     /// Resolve the registered upward receiver for a completed non-explicit task so summaries
@@ -4008,6 +4167,101 @@ mod tests {
             woken.iter().any(|v| v.as_str() == Some(p2.snapshot.task_id.as_str())),
             "ReadyForReview child must wake parent wave, got: {report}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn live_turn_exit_requires_summary_increments_checkpoint_and_advances_explicit_session() {
+        let dir = std::env::temp_dir().join(format!("ha-rt-ckpt-sum-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let mk_args = |val: Value| -> BTreeMap<String, Value> {
+            val.as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default()
+        };
+        let t1 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "交付闭环验证".into(),
+                    directive: "验证关闭必增 checkpoint 且推进显式会话".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("gp-mvp:ceo".into()),
+                    agent_key: Some("gp-mvp:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid1 = t1.snapshot.task_id.clone();
+
+        // 1) `task.close` with empty summary MUST be rejected (no summary = cannot stop)
+        let empty_close = rt
+            .handle_kernel_tool(
+                &tid1,
+                &t1.snapshot,
+                "gp-mvp:ceo",
+                &ha_types::ToolCall {
+                    call_id: "c-empty-close".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({ "taskId": tid1, "outcome": "succeeded", "summary": "   " })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!empty_close.ok, "empty summary task.close must be rejected");
+        assert!(empty_close.output.contains("summary"));
+
+        // 2) `close_task_by_actor` MUST increment checkpoint and append idempotent summary to CEO chat
+        let closed = rt
+            .close_task_by_actor(&tid1, "gp-mvp:ceo", Some("已完成验证并交付最终摘要"))
+            .unwrap();
+        assert!(closed.snapshot.checkpoint.is_some());
+        assert_eq!(
+            closed.snapshot.checkpoint.as_ref().unwrap().summary,
+            "已完成验证并交付最终摘要"
+        );
+        let chat = rt.read_chat_history(Some("gp-mvp:ceo"));
+        let conclusions: Vec<_> = chat
+            .iter()
+            .filter(|e| {
+                e.data.get("taskId").and_then(|v| v.as_str()) == Some(tid1.as_str())
+                    && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
+            })
+            .collect();
+        assert_eq!(conclusions.len(), 1, "explicit/CEO session must advance with 1 summary");
+
+        // 3) `stop_task` MUST also increment checkpoint and advance CEO session with summary
+        let t2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "中断收口验证".into(),
+                    directive: "验证停止必出 summary".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("gp-mvp:ceo".into()),
+                    agent_key: Some("gp-mvp:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid2 = t2.snapshot.task_id.clone();
+        let stopped = rt.stop_task(&tid2, "用户主动停止").await.unwrap();
+        assert!(stopped.snapshot.checkpoint.is_some());
+        let chat2 = rt.read_chat_history(Some("gp-mvp:ceo"));
+        assert!(chat2.iter().any(|e| {
+            e.data.get("taskId").and_then(|v| v.as_str()) == Some(tid2.as_str())
+                && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
+        }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

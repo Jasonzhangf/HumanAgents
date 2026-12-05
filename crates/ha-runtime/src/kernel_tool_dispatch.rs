@@ -612,7 +612,19 @@ impl KernelRuntime {
                     .get("outcome")
                     .and_then(|v| v.as_str())
                     .unwrap_or("succeeded");
-                let summary = call.arguments.get("summary").and_then(|v| v.as_str());
+                let raw_summary = call
+                    .arguments
+                    .get("summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw_summary.is_empty() {
+                    return Some(err(
+                        "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。"
+                            .to_string(),
+                    ));
+                }
+                let summary = Some(raw_summary);
                 // Guard against premature parent closure while child tasks (e.g., independent review)
                 // or outgoing cross-project tickets are still live/in-flight.
                 if outcome == "succeeded" {
@@ -640,50 +652,24 @@ impl KernelRuntime {
                         )));
                     }
                 }
-                // Commit a 3-layer Turn Recap Checkpoint before closing so every completed live turn
-                // leaves a clear Codex/DSH-style recap (Goal / Process / Result) in the Stable Zone.
-                if tid == task_id {
-                    let recap_summary = summary
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("任务已完成并正式关闭");
-                    let _ = commit_checkpoint(
-                        &self.store,
-                        task_id,
-                        CommitCheckpointInput {
-                            outcome: outcome.to_string(),
-                            summary: recap_summary.to_string(),
-                            turn_count: snap.turn_count + 1,
-                            compressed: Some(CompressedCheckpoint {
-                                summary: recap_summary.to_string(),
-                                purpose: Some(snap.title.clone()),
-                                process: Some("完成本轮收口校验并执行 task.close 交付关闭".into()),
-                                result: Some(recap_summary.to_string()),
-                                key_facts: Vec::new(),
-                                artifacts: Vec::new(),
-                                file_changes: turn_file_changes.to_vec(),
-                            }),
-                            recovery_state: None,
-                        },
-                    );
-                    self.append_chat("assistant", recap_summary, Some(holder), Some(task_id), &[]);
-                    if let Some(orig_agent) = snap.agent_key.as_deref() {
-                        if orig_agent != holder
-                            && matches!(
-                                ha_types::ConsoleAgentRole::from_agent_key(orig_agent),
-                                ha_types::ConsoleAgentRole::Ceo
-                                    | ha_types::ConsoleAgentRole::Explicit
-                            )
-                        {
-                            self.append_chat(
-                                "assistant",
-                                recap_summary,
-                                Some(orig_agent),
-                                Some(task_id),
-                                &[],
-                            );
-                        }
-                    }
+                // Live-Turn Checkpoint + Summary Law: ALWAYS commit a 3-layer final checkpoint on
+                // `tid` (whether closing self or closing a delegated task) and advance the
+                // Explicit/CEO session conversation with the non-empty summary.
+                let fc = if tid == task_id { turn_file_changes } else { &[] };
+                self.ensure_terminal_checkpoint_and_summary(
+                    tid,
+                    outcome,
+                    Some(raw_summary),
+                    "完成本轮收口校验并执行 task.close 交付关闭",
+                    fc,
+                );
+                if tid == task_id
+                    && matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                    )
+                {
+                    self.append_task_conclusion_chat(raw_summary, holder, task_id);
                 }
                 let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
                 let has_manager_authority = match caller_role {

@@ -53,6 +53,58 @@ impl KernelRuntime {
         );
     }
 
+    /// Idempotently appends a formal task conclusion summary (`isTaskConclusion: true`) into the
+    /// user-facing Explicit/CEO session chat so the session ALWAYS advances forward when a live
+    /// turn ends and the Live Zone clears.
+    pub fn append_task_conclusion_chat(
+        &self,
+        content: &str,
+        agent_key: &str,
+        task_id: &str,
+    ) {
+        let trimmed = content.trim();
+        if trimmed.is_empty() || agent_key.trim().is_empty() {
+            return;
+        }
+        let history = self.read_chat_history(Some(agent_key));
+        let already_recorded = history.iter().rev().take(24).any(|e| {
+            let same_task = e.data.get("taskId").and_then(|v| v.as_str()) == Some(task_id);
+            if !same_task {
+                return false;
+            }
+            let is_conclusion = e
+                .data
+                .get("isTaskConclusion")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let same_assistant_body = e.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && e.data
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(|c| c.trim() == trimmed)
+                    .unwrap_or(false);
+            is_conclusion || same_assistant_body
+        });
+        if already_recorded {
+            return;
+        }
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String("assistant".to_string()));
+        m.insert("content".into(), Value::String(trimmed.to_string()));
+        m.insert("taskId".into(), Value::String(task_id.to_string()));
+        m.insert("isTaskConclusion".into(), Value::Bool(true));
+        let _ = self.store.append(&self.chat_path(Some(agent_key)), "chat.message", m);
+        self.broadcast_update(
+            "chat.message",
+            json!({
+                "role": "assistant",
+                "agentKey": agent_key,
+                "taskId": task_id,
+                "isTaskConclusion": true
+            }),
+        );
+    }
+
     pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
         self.store
             .replay_tail(&self.chat_path(agent_key), 80, 512 * 1024)
