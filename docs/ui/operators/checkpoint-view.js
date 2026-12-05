@@ -25,6 +25,24 @@ export function renderMarkdown(raw) {
   let codeLines = [];
   let listType = null;
   let para = [];
+  let quoteLines = [];
+
+  const splitTableRow = (rowLine) => {
+    let s = rowLine.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|')) s = s.slice(0, -1);
+    return s.split('|').map((c) => c.trim());
+  };
+  const isTableSep = (rowLine) => {
+    const s = rowLine.trim();
+    if (!s.includes('|') || !s.includes('-')) return false;
+    const cells = splitTableRow(s);
+    return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+  };
+  const isTableLine = (rowLine) => {
+    const s = rowLine.trim();
+    return s.includes('|') && splitTableRow(s).length >= 2;
+  };
 
   const flushPara = () => {
     if (para.length === 0) return;
@@ -36,11 +54,18 @@ export function renderMarkdown(raw) {
     out.push(`</${listType}>`);
     listType = null;
   };
+  const flushQuote = () => {
+    if (quoteLines.length === 0) return;
+    out.push(`<blockquote>${quoteLines.map((q) => `<p>${formatInlineMd(esc(q))}</p>`).join('')}</blockquote>`);
+    quoteLines = [];
+  };
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     if (line.trim().startsWith('```')) {
       flushPara();
       flushList();
+      flushQuote();
       if (!inCode) {
         inCode = true;
         codeLines = [];
@@ -58,8 +83,35 @@ export function renderMarkdown(raw) {
     if (!trimmed) {
       flushPara();
       flushList();
+      flushQuote();
       continue;
     }
+    if (isTableLine(trimmed) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      flushPara();
+      flushList();
+      flushQuote();
+      const headers = splitTableRow(trimmed);
+      i += 1; // skip separator line
+      const bodyRows = [];
+      while (i + 1 < lines.length && lines[i + 1].trim() && isTableLine(lines[i + 1])) {
+        i += 1;
+        bodyRows.push(splitTableRow(lines[i]));
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${formatInlineMd(esc(h))}</th>`).join('')}</tr></thead>`;
+      const tbody = bodyRows.length > 0
+        ? `<tbody>${bodyRows.map((r) => `<tr>${headers.map((_, ci) => `<td>${formatInlineMd(esc(r[ci] || ''))}</td>`).join('')}</tr>`).join('')}</tbody>`
+        : '';
+      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+    const bqMatch = trimmed.match(/^>\s?(.*)$/);
+    if (bqMatch) {
+      flushPara();
+      flushList();
+      quoteLines.push(bqMatch[1]);
+      continue;
+    }
+    flushQuote();
     const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       flushPara();
@@ -96,6 +148,7 @@ export function renderMarkdown(raw) {
   if (inCode) out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
   flushPara();
   flushList();
+  flushQuote();
   return out.join('');
 }
 

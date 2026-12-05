@@ -269,7 +269,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <strong>${approval?.kind === 'permission' ? '权限受阻 · 待审批' : '任务受阻 · 待审批'}</strong>
           <span class="muted">发起人：${esc(initiatorLabel)}</span>
         </div>
-        <div class="approval-reason">${esc(approval?.reason || normalizedReason || t.waitingQuestion || '需要上级或人类审批后才能继续执行')}</div>
+        <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要上级或人类审批后才能继续执行')}</div>
         ${approvalChainText ? `<div class="approval-chain">上报链路：${esc(approvalChainText)}</div>` : ''}
         <div class="approval-actions">
           <input type="text" class="approval-note-input" placeholder="审批说明或拒绝原因（可选）..." />
@@ -278,9 +278,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </div>
       </div>`
     : '';
+  const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
   const waitingHtml = t.status === 'waiting'
     ? `<div class="task-waiting">
-        <div class="ask-question-head">需要你选择或确认：${esc(t.waitingQuestion || t.pendingAsk?.question || '请选择下一步')}</div>
+        <div class="ask-question-label">需要你选择或确认</div>
+        <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
         ${approvalChainText ? `<div class="approval-chain">发起人：${esc(initiatorLabel)} · 上报链路：${esc(approvalChainText)}</div>` : ''}
         ${askOptsHtml}
         <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
