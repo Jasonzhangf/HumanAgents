@@ -227,7 +227,7 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   assert.equal(rGit.parsed.subcommand, 'status');
   assert.ok(!rGit.displayName.includes('exec_command'));
   const rRg = shellTool.resolveToolDisplay('exec_command', JSON.stringify({ command: '/opt/homebrew/bin/rg -n "foo" crates/ | head -n 5' }));
-  assert.equal(rRg.displayName, 'rg');
+  assert.equal(rRg.displayName, 'rg → head');
   assert.deepEqual(rRg.parsed.flags, ['-n']);
   assert.deepEqual(rRg.parsed.args, ['foo', 'crates/']);
   assert.deepEqual(rRg.parsed.chain, ['rg', 'head']);

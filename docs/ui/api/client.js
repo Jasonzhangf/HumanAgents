@@ -75,6 +75,9 @@ export function createNodeClient(baseUrl = null, token = null) {
     const resolvedUrl = buildDaemonUrl(url, baseUrl);
     const tok = token !== null ? String(token || '').trim() : getDaemonToken();
     const headers = { ...(options.headers || {}) };
+    if (typeof options.body === 'string' && !headers['content-type'] && !headers['Content-Type']) {
+      headers['content-type'] = 'application/json';
+    }
     if (tok && !headers.Authorization && !headers.authorization) {
       headers.Authorization = `Bearer ${tok}`;
     }
@@ -135,6 +138,7 @@ export const apiClient = {
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
   resolveStartupGate: (allowInference) => requestJson('/api/runtime/startup-gate/resolve', {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ allowInference: Boolean(allowInference) }),
   }),
   getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
