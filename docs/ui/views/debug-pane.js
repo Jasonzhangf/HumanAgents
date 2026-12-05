@@ -2,7 +2,12 @@ import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
-import { resolveToolDisplay, formatParsedShellPayload, renderToolDiffHtml } from '../operators/shell-tool.js';
+import {
+  resolveToolDisplay,
+  formatParsedShellPayload,
+  renderToolDiffHtml,
+  formatModelTimingSummary,
+} from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
@@ -211,8 +216,10 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
         ? reqMessages.map((m, idx) => `[#${idx + 1} ${m.role || 'msg'}] ${String(m.content || (m.toolCalls ? JSON.stringify(m.toolCalls) : '')).slice(0, 600)}`).join('\n\n')
         : '（无消息）';
 
+      const timingText = formatModelTimingSummary(respStruct?.timing);
       const usageLine = [
         activeReqData?.model || '',
+        timingText,
         budget ? `${fmtTokens(budget.usedTokens)} / ${fmtTokens(budget.windowTokens)} (${budget.usedPercent}%)` : '',
         cacheHitRate !== null ? `缓存 ${cacheHitRate}%` : '',
         respUsage ? `入 ${fmtTokens(respUsage.inputTokens)} / 出 ${fmtTokens(respUsage.outputTokens)}` : '',

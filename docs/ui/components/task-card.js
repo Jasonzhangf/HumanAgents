@@ -18,6 +18,7 @@ import {
   renderCheckpoint3LayerItem,
 } from './win-tree.js';
 import { renderDiffLines } from './changes-modal.js';
+import { formatDurationMs } from '../operators/shell-tool.js';
 
 export function renderStepItem(s) {
   if (s.action === 'model.text') {
@@ -38,7 +39,7 @@ export function renderStepItem(s) {
     : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
   const timeHtml = s.status === 'running'
     ? `<span class="live-timer" data-started-at="${esc(s.ts)}">${formatElapsed(s.ts)}</span>`
-    : (typeof s.durationMs === 'number' ? `<span>${s.durationMs}ms</span>` : '');
+    : (typeof s.durationMs === 'number' ? `<span>${esc(formatDurationMs(s.durationMs))}</span>` : '');
   const labelText = s.action && s.action !== s.title ? `${s.title} · ${s.action}` : s.title;
   const pathHtml = s.targetPath ? `<span class="task-step-path">${esc(s.targetPath)}</span>` : '';
   const sumHtml = s.summary

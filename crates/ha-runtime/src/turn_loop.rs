@@ -679,16 +679,26 @@ impl KernelRuntime {
                         let c = client.clone();
                         let r = req.clone();
                         async move {
+                            let attempt_started = std::time::Instant::now();
+                            let mut first_token_ms: Option<u64> = None;
                             let mut text = String::new();
                             let mut calls: Vec<ToolCall> = Vec::new();
                             let mut usage: Option<ModelUsage> = None;
                             let mut err_opt: Option<RetryError> = None;
                             invoke_model_codec(&c, &r, |evt| match evt {
+                                ModelEvent::TextDelta { .. } | ModelEvent::ToolCall { .. } => {
+                                    if first_token_ms.is_none() {
+                                        first_token_ms = Some(attempt_started.elapsed().as_millis() as u64);
+                                    }
+                                }
                                 ModelEvent::Completed {
                                     text: t,
                                     tool_calls,
                                     usage: u,
                                 } => {
+                                    if first_token_ms.is_none() {
+                                        first_token_ms = Some(attempt_started.elapsed().as_millis() as u64);
+                                    }
                                     text = t;
                                     calls = tool_calls;
                                     usage = u;
@@ -704,13 +714,13 @@ impl KernelRuntime {
                                         retryable,
                                     });
                                 }
-                                _ => {}
                             })
                             .await;
+                            let attempt_duration_ms = attempt_started.elapsed().as_millis() as u64;
                             if let Some(e) = err_opt {
                                 Err(e)
                             } else {
-                                Ok((text, calls, usage))
+                                Ok((text, calls, usage, attempt_duration_ms, first_token_ms))
                             }
                         }
                     },
@@ -738,12 +748,45 @@ impl KernelRuntime {
                 let stat_project_id = ha_types::project_id_from_agent_key(&holder).to_string();
 
                 match res {
-                    Ok((text, tool_calls, usage)) => {
+                    Ok((text, tool_calls, usage, model_duration_ms, first_token_ms)) => {
                         let now_utc = chrono::Utc::now();
                         let u_in = usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0);
                         let u_out = usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0);
                         let u_cached = usage.as_ref().and_then(|u| u.cached_input_tokens).unwrap_or(0);
                         let u_tot = usage.as_ref().and_then(|u| u.total_tokens).unwrap_or(u_in + u_out);
+                        let ttft_ms = first_token_ms.unwrap_or(model_duration_ms);
+                        let stream_ms = model_duration_ms.saturating_sub(ttft_ms);
+                        let (out_tokens_eff, tokens_estimated) = if u_out > 0 {
+                            (u_out, false)
+                        } else {
+                            let gen_chars = text.chars().count()
+                                + tool_calls
+                                    .iter()
+                                    .map(|tc| tc.name.len() + serde_json::to_string(&tc.arguments).map(|s| s.chars().count()).unwrap_or(0))
+                                    .sum::<usize>();
+                            let est = ((gen_chars as f64 / 3.5).ceil() as u64)
+                                .max(if gen_chars > 0 { 1 } else { 0 });
+                            (est, true)
+                        };
+                        let tokens_per_sec = if out_tokens_eff > 0 {
+                            let denom_ms = if stream_ms >= 50 {
+                                stream_ms
+                            } else {
+                                model_duration_ms.max(1)
+                            };
+                            ((out_tokens_eff as f64 / (denom_ms as f64 / 1000.0)) * 10.0).round() / 10.0
+                        } else {
+                            0.0
+                        };
+                        let round_model_timing = json!({
+                            "durationMs": model_duration_ms,
+                            "ttftMs": ttft_ms,
+                            "streamMs": stream_ms,
+                            "outputTokens": out_tokens_eff,
+                            "tokensPerSec": tokens_per_sec,
+                            "estimated": tokens_estimated,
+                            "model": endpoint.model,
+                        });
                         self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
                             ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                             ts_ms: now_utc.timestamp_millis(),
@@ -788,7 +831,7 @@ impl KernelRuntime {
                             );
                             dbg_data.insert(
                                 "response".into(),
-                                json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit }),
+                                json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit, "timing": round_model_timing }),
                             );
                             let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
                         }
@@ -796,6 +839,7 @@ impl KernelRuntime {
                         if !text.is_empty() {
                             let mut tm = BTreeMap::new();
                             tm.insert("text".into(), Value::String(text.clone()));
+                            tm.insert("modelTiming".into(), round_model_timing.clone());
                             let _ = self
                                 .store
                                 .append(&self.store.journal_path(task_id), "model.text", tm);
@@ -1263,6 +1307,7 @@ impl KernelRuntime {
                             if let Some(ref ri) = read_info {
                                 trace_rm.insert("readInfo".into(), ri.clone());
                             }
+                            trace_rm.insert("modelTiming".into(), round_model_timing.clone());
                             let _ = self.store.append(
                                 &self.store.trace_path(task_id),
                                 "tool.completed",
@@ -1304,6 +1349,7 @@ impl KernelRuntime {
                             if let Some(ref ri) = read_info {
                                 journal_rm.insert("readInfo".into(), ri.clone());
                             }
+                            journal_rm.insert("modelTiming".into(), round_model_timing.clone());
                             if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
                                 let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
                                 journal_rm.insert("output".into(), Value::String(preview));
