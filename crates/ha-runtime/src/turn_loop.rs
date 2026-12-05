@@ -62,6 +62,14 @@ impl KernelRuntime {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
+        if let Some(codex_spec) =
+            ha_operators::subagent_codex_op::parse_codex_provider_spec(snap.provider_id.as_deref())
+        {
+            self.run_codex_subagent_task(task_id, &snap, &holder, &ws_root, &codex_spec, &mut abort_rx)
+                .await;
+            return;
+        }
+
         if self.config.provider_mode == "fake" {
             if snap.directive.contains("[block]") {
                 let _ = self.escalate_task_blocked(

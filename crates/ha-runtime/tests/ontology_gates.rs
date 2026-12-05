@@ -3810,3 +3810,151 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_codex_subscription_subagent_backend_lifecycle() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("ha-codex-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. Mock Codex CLI emitting authentic `codex exec --json` JSONL stream
+    let ok_bin = dir.join("mock-codex-ok.sh");
+    std::fs::write(
+        &ok_bin,
+        r#"#!/bin/sh
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"thr_mock_001"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"cargo check","status":"completed"}}'
+echo '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Codex subagent verified workspace cleanly."}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":40}}'
+exit 0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&ok_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fail_bin = dir.join("mock-codex-fail.sh");
+    std::fs::write(
+        &fail_bin,
+        r#"#!/bin/sh
+cat >/dev/null
+echo '{"type":"error","message":"insufficient_quota: codex subscription limit reached"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fail_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ws", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent Implicit".into(),
+                directive: "Delegate to Codex subagent".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // Success path
+    std::env::set_var("HA_CODEX_BIN", ok_bin.to_str().unwrap());
+    let sub_ok = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Codex Read-Only Audit".into(),
+                directive: "Audit workspace".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                provider_id: Some("codex:gcm".into()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let cur = rt.get_task(&sub_ok.snapshot.task_id).unwrap();
+        if cur.snapshot.status == ha_types::TaskStatus::ReadyForReview {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let done_ok = rt.get_task(&sub_ok.snapshot.task_id).unwrap();
+    assert_eq!(done_ok.snapshot.status, ha_types::TaskStatus::ReadyForReview);
+    assert!(
+        done_ok
+            .snapshot
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.contains("Codex subagent verified workspace cleanly."))
+            .unwrap_or(false),
+        "Codex subagent summary must be committed into Checkpoint"
+    );
+
+    // Failure path -> automatic provider failure escalation to parent
+    std::env::set_var("HA_CODEX_BIN", fail_bin.to_str().unwrap());
+    let sub_fail = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Codex Quota Exhausted".into(),
+                directive: "Run failing codex".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                provider_id: Some("codex".into()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let cur = rt.get_task(&sub_fail.snapshot.task_id).unwrap();
+        if cur.snapshot.status == ha_types::TaskStatus::Failed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    std::env::remove_var("HA_CODEX_BIN");
+    let done_fail = rt.get_task(&sub_fail.snapshot.task_id).unwrap();
+    assert_eq!(done_fail.snapshot.status, ha_types::TaskStatus::Failed);
+    let inbox = rt.list_agent_inbox(&implicit_key);
+    assert!(
+        inbox.iter().any(|m| {
+            m.get("data")
+                .and_then(|d| d.get("body"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.contains("insufficient_quota"))
+                .unwrap_or(false)
+        }),
+        "Codex failure must escalate provider error to parent Implicit Agent"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

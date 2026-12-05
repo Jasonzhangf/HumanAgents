@@ -8,6 +8,7 @@ pub mod intake_op;
 pub mod projection_op;
 pub mod retry_op;
 pub mod status_projection_op;
+pub mod subagent_codex_op;
 pub mod task_ops;
 pub mod tool_ops;
 pub mod zterm_bridge_op;
