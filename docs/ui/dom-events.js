@@ -816,6 +816,34 @@ export function registerDomEvents(ctx) {
       state.openPillTaskId = null;
       renderTaskPills();
     }
+    const copyMemBtn = e.target.closest('button[data-copy-mem]');
+    if (copyMemBtn) {
+      const card = copyMemBtn.closest('.mem-cand-row');
+      const srcEl = card?.querySelector('.mem-copy-source');
+      const text = String(srcEl?.value || card?.querySelector('.mem-cand-body')?.textContent || '').trim();
+      if (text) {
+        let copied = false;
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          } catch {}
+        }
+        if (!copied) {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { copied = document.execCommand('copy'); } catch {}
+          ta.remove();
+        }
+        copyMemBtn.textContent = copied ? '已复制' : '复制失败';
+        setTimeout(() => { copyMemBtn.textContent = '复制'; }, 1600);
+      }
+      return;
+    }
     const approveMemBtn = e.target.closest('button[data-approve-mem]');
     if (approveMemBtn) {
       const cid = approveMemBtn.getAttribute('data-approve-mem');

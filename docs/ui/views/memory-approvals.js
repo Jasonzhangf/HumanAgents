@@ -92,13 +92,16 @@ export function renderPendingMemoryGroupsHtml(groups) {
               taskId ? `来源: ${taskId}` : '',
               item.createdAt ? new Date(item.createdAt).toLocaleString() : '',
             ].filter(Boolean).join(' · ');
+            const titleText = String(item.title || '未命名记忆提案').trim();
+            const copyPayload = raw ? `${titleText}\n\n${raw}` : titleText;
             return `
               <article class="mem-cand-row" data-mem-id="${esc(cid)}">
                 <header class="mem-cand-head">
-                  <h5 class="mem-cand-title">${esc(item.title || '未命名记忆提案')}</h5>
+                  <h5 class="mem-cand-title">${esc(titleText)}</h5>
                   <span class="mem-cand-meta" title="${esc(hoverDetails)}">${esc([scopeLabel(item.scope), relTime].filter(Boolean).join(' · '))}</span>
                 </header>
                 <div class="mem-cand-body md-body">${renderMarkdown(raw)}</div>
+                <textarea class="mem-copy-source" hidden readonly aria-hidden="true">${esc(copyPayload)}</textarea>
                 <footer class="mem-actions">
                   <div class="mem-comment-row">
                     <input type="text" class="mem-comment-input" placeholder="修改意见..." />
@@ -107,6 +110,7 @@ export function renderPendingMemoryGroupsHtml(groups) {
                   <div class="mem-decision-row">
                     <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">入库</button>
                     <button type="button" class="subtle-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝</button>
+                    <button type="button" class="subtle-btn mem-btn" data-copy-mem="${esc(cid)}" title="复制完整记忆文本">复制</button>
                   </div>
                 </footer>
               </article>

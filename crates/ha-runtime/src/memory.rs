@@ -75,7 +75,7 @@ impl KernelRuntime {
             task_id: task_id.map(ToString::to_string),
             checkpoint_id: None,
             title: title.to_string(),
-            content: content.chars().take(800).collect(),
+            content: content.trim().to_string(),
             target_file: target_path.display().to_string(),
             status: MemoryApprovalStatus::Pending,
             approved: false,
