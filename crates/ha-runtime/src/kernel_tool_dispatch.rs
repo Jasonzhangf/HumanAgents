@@ -1598,6 +1598,12 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
+                if is_routine_engineering_ask(q, &options) {
+                    return Some(err(
+                        "自主裁决门禁拒绝打扰用户：当前提问属于常规标准工程流程选择（补测试 / 独立 review / 派发 implicit / push 或 PR 一次闭环 / 是否另开一票）。用户已长期明确授权「默认采用最标准正规方案」：该补测试就补测试、该独立 review 就派独立 reviewer、该派给 :implicit 就直接派发、该 push/PR 就按项目 AGENTS.md 一次闭环。严禁就此调用 ask.user 等待人类拍板；请直接由你（或跨项目时由 CEO）自主裁决并立即下发执行。"
+                            .to_string(),
+                    ));
+                }
                 match self.escalate_task_blocked_with_options(
                     task_id,
                     ha_types::ApprovalKind::Feedback,
@@ -1913,5 +1919,87 @@ impl KernelRuntime {
             }
             _ => None,
         }
+    }
+}
+
+/// Detects routine engineering workflow questions (adding tests, dispatching independent review,
+/// dispatching to implicit, pushing/creating PR, or splitting tickets) that MUST be adjudicated
+/// autonomously by CEO/Explicit rather than blocking on `ask.user`.
+/// Always returns `false` (allowing `ask.user`) if any genuinely sensitive/destructive/production
+/// keyword is present.
+fn is_routine_engineering_ask(question: &str, options: &[String]) -> bool {
+    let mut combined = question.to_ascii_lowercase();
+    for opt in options {
+        combined.push(' ');
+        combined.push_str(&opt.to_ascii_lowercase());
+    }
+    const SENSITIVE_KEYWORDS: &[&str] = &[
+        "rm -rf",
+        "删除",
+        "清空",
+        "格式化",
+        "diskutil",
+        "force push",
+        "强推",
+        "reset --hard",
+        "drop table",
+        "生产环境",
+        "production",
+        "费用",
+        "付费",
+        "billing",
+        "密码",
+        "密钥",
+        "凭据",
+        "oauth",
+        "登录",
+        "tcc",
+        "回滚",
+    ];
+    if SENSITIVE_KEYWORDS.iter().any(|kw| combined.contains(kw)) {
+        return false;
+    }
+    const ROUTINE_ENG_SIGNALS: &[&str] = &[
+        "独立 review",
+        "独立review",
+        "独立审查",
+        "架构 review",
+        "派给 implicit",
+        "派 implicit",
+        "派给implicit",
+        "补测试",
+        "补第",
+        "push/pr",
+        "push / pr",
+        "一次闭环",
+        "另开一票",
+        "先不派 review",
+        "review 过再",
+        "review 通过后",
+    ];
+    let hit_count = ROUTINE_ENG_SIGNALS
+        .iter()
+        .filter(|sig| combined.contains(*sig))
+        .count();
+    hit_count >= 2
+}
+
+#[cfg(test)]
+mod routine_ask_guard_tests {
+    use super::is_routine_engineering_ask;
+
+    #[test]
+    fn blocks_routine_test_review_push_ask_and_allows_destructive_ask() {
+        let q = "按项目 AGENTS.md，仍缺独立架构 review -> push -> PR。有两种合理走法，请定：";
+        let opts = vec![
+            "补第 5 测试 + 独立 review 一并派给 implicit，review 过再统一 push/PR（一次闭环，推荐）".into(),
+            "不补第 5 测试，直接派独立 review + push/PR".into(),
+            "本票先结案，独立 review 与 PR 另开一票".into(),
+        ];
+        assert!(is_routine_engineering_ask(q, &opts));
+
+        let destructive_q = "检测到旧目录有未备份数据，是否确认执行删除？";
+        let destructive_opts = vec!["确认删除".into(), "保留".into()];
+        assert!(!is_routine_engineering_ask(destructive_q, &destructive_opts));
     }
 }
