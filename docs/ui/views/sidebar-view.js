@@ -164,7 +164,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   `;
   const zt = state.ztermInfo || null;
   const ztLoggedIn = Boolean(zt?.loggedIn);
-  const ztMachines = Array.isArray(zt?.machines) ? zt.machines : [];
+  const ztMachines = (Array.isArray(zt?.machines) ? zt.machines : []).filter((m) => m.hasHumanAgent);
   const ztOnlineCnt = ztMachines.filter((m) => m.online).length;
   const clusterRoleText = state.clusterStatus?.role === 'local_president'
     ? '本地节点'
@@ -191,7 +191,8 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </div>
     `
     : '';
-  const clusterNodes = Array.isArray(state.clusterNodes) ? state.clusterNodes : [];
+  const clusterNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
+    .filter((n) => n.isSelf || n.hasHumanAgent === true || Boolean(n.daemonVersion));
   const activeRemoteBase = getDaemonBaseUrl();
   const clusterNodesCard = (clusterNodes.length > 1 || activeRemoteBase)
     ? `

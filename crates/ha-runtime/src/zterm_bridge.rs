@@ -96,8 +96,8 @@ impl KernelRuntime {
             });
         };
         let auth = zterm_auth_status(&self.client, &rt).await.ok();
-        let dir_all = zterm_directory(&self.client, &rt, None).await.ok();
-        let devices = dir_all
+        let dir_ha = zterm_directory(&self.client, &rt, Some(HUMANAGENT_APP_ID)).await.ok();
+        let devices = dir_ha
             .as_ref()
             .and_then(|d| d.get("directory"))
             .and_then(|d| d.get("devices"))
@@ -106,7 +106,7 @@ impl KernelRuntime {
             .unwrap_or_default();
         let machines: Vec<Value> = devices
             .into_iter()
-            .map(|dev| {
+            .filter_map(|dev| {
                 let device_id = dev
                     .get("deviceId")
                     .and_then(|v| v.as_str())
@@ -136,19 +136,22 @@ impl KernelRuntime {
                     .and_then(|a| a.get("status").and_then(|v| v.as_str()))
                     .map(|s| s != "offline")
                     .unwrap_or(false);
+                if !has_humanagent {
+                    return None;
+                }
                 let remote_projects = ha_app
                     .and_then(|a| a.get("metadata"))
                     .and_then(|m| m.get("projects"))
                     .cloned()
                     .unwrap_or_else(|| json!([]));
-                json!({
+                Some(json!({
                     "deviceId": device_id,
                     "deviceName": device_name,
                     "isLocal": device_id == rt.device_id,
                     "online": online,
-                    "hasHumanAgent": has_humanagent,
+                    "hasHumanAgent": true,
                     "projects": remote_projects,
-                })
+                }))
             })
             .collect();
         json!({

@@ -116,13 +116,11 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     if (!isCreateWs || !machineSelect) return;
     try {
       const res = await apiClient.getZTermMachines();
-      const machines = Array.isArray(res?.machines) ? res.machines : [];
+      const machines = (Array.isArray(res?.machines) ? res.machines : []).filter((m) => m.hasHumanAgent);
       const opts = [`<option value="local">本机（${esc(res?.localDeviceId || 'local')}）</option>`];
       for (const m of machines) {
         if (m.isLocal) continue;
-        const st = m.online
-          ? (m.hasHumanAgent ? '在线 · HumanAgent 已就绪' : '在线 · 未启动 HumanAgent')
-          : '离线';
+        const st = m.online ? '在线 · HumanAgent 已就绪' : '离线';
         opts.push(`<option value="${esc(m.deviceId)}" data-machine-name="${esc(m.deviceName || m.deviceId)}">${esc(m.deviceName || m.deviceId)} [${st}]</option>`);
       }
       machineSelect.innerHTML = opts.join('');

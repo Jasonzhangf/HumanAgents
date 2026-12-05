@@ -627,15 +627,13 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const username = machinesRes?.user?.username || statusRes?.auth?.user?.username || '';
     const localDeviceId = machinesRes?.localDeviceId || statusRes?.deviceId || clusterRes?.localNodeId || 'local';
     const appsCount = statusRes?.health?.appsCount ?? 0;
-    const machines = Array.isArray(machinesRes?.machines) ? machinesRes.machines : [];
+    const machines = (Array.isArray(machinesRes?.machines) ? machinesRes.machines : []).filter((m) => m.hasHumanAgent);
     const roleLabel = clusterRes?.role === 'local_president' ? '本地节点' : '全局主节点';
 
     const machinesHtml = machines.length > 0
       ? machines.map((m) => {
-          const stText = m.online
-            ? (m.hasHumanAgent ? '在线 · HumanAgent 已就绪' : '在线 · 未启动 HumanAgent')
-            : '离线';
-          const dotCls = m.online ? (m.hasHumanAgent ? 'ok' : 'warn') : 'off';
+          const stText = m.online ? '在线 · HumanAgent 已就绪' : '离线';
+          const dotCls = m.online ? 'ok' : 'off';
           const projCount = Array.isArray(m.projects) ? m.projects.length : 0;
           return `<div class="acct-machine-row">
             <div class="acct-machine-main">
