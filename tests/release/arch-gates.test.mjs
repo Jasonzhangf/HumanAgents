@@ -46,6 +46,7 @@ test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js
   const clientSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/api/client.js'), 'utf8');
   const serverSrc = fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/lib.rs'), 'utf8');
   const normalize = (p) => p
+    .replace(/\$\{[^}]*\?[^}]*\}?$/g, '')
     .split('?')[0]
     .replace(/\$\{qs\}$/, '')
     .replace(/\$\{[^}]+\}/g, '{}')

@@ -137,7 +137,7 @@ impl KernelRuntime {
                         .current_owner
                         .as_deref()
                         .or(snap.agent_key.as_deref())
-                        .unwrap_or("gp-mvp:ceo");
+                        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
                     let (cat, wr) = classify_task_agent_and_role(owner, snap);
                     (
                         tid.clone(),
@@ -194,7 +194,7 @@ impl KernelRuntime {
                 let agent_key = data
                     .get("agentKey")
                     .and_then(|x| x.as_str())
-                    .unwrap_or("gp-mvp:ceo")
+                    .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
                     .to_string();
                 let task_id = data.get("taskId").and_then(|x| x.as_str()).map(ToString::to_string);
                 let model = data
@@ -269,7 +269,7 @@ impl KernelRuntime {
         }
 
         let mut project_names = BTreeMap::<String, String>::new();
-        project_names.insert("gp-mvp".into(), "全局 MVP 总控".into());
+        project_names.insert(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into(), "全局 MVP 总控".into());
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             for ws in &st.workspaces.workspaces {
