@@ -165,6 +165,7 @@ impl KernelRuntime {
                     .map(|target| (target - now).num_seconds().max(60) as u64)
                     .unwrap_or(86_400);
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                let _ = rt.run_daily_backup();
                 let _ = rt.run_daily_midnight_consolidation();
             }
         });
@@ -224,9 +225,18 @@ impl KernelRuntime {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(closed.output.as_str());
         let clipped_title: String = closed.title.chars().take(40).collect();
+        let user_signals = self.recent_user_conversation_signals(Some(&proj_id), 8);
+        let user_signal_block = if user_signals.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n[本项目近期用户会话信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
+                user_signals.join("\n")
+            )
+        };
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 项目 Skill 补充检查与高价值抽象筛选（仅三类可调用 memory.propose_approval）：对照现有记忆与工作区 `.agents/skills/`，仅当发现**现有记忆中缺失且高价值**的以下三类内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) Skills 补充建议（抽象出的稳定流程、操作规范、工具边界或避坑守则）；\n   (b) 项目架构与流程的真实内容或新 Ontology（经代码核实的架构边界、主链路规律、新 Ontology 或语义冲突）；\n   (c) 重点错误记忆与痛苦记忆（返工/故障的抽象根因、防复发规则与用户明确纠偏）。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
-            closed.title, closed.task_id, outcome, summary, memory_agent_key
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            closed.title, closed.task_id, outcome, summary, user_signal_block, memory_agent_key
         );
         let created = self
             .create_task(
@@ -467,16 +477,51 @@ impl KernelRuntime {
         });
     }
 
+    /// Read recent user conversation messages from the explicit/CEO chat journal so the
+    /// Memory Agent can observe what the user focuses on, ignores, and repeatedly corrects.
+    pub fn recent_user_conversation_signals(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Vec<String> {
+        let agent_key = match project_id {
+            Some(pid) if !pid.trim().is_empty() && !ha_types::is_global_project(pid) => {
+                ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit)
+            }
+            _ => DEFAULT_CEO_AGENT_KEY.to_string(),
+        };
+        let entries = self.read_chat_history(Some(&agent_key));
+        let mut msgs: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.kind == "chat.message")
+            .filter(|e| e.data.get("role").and_then(|v| v.as_str()) == Some("user"))
+            .filter_map(|e| {
+                let text = e.data.get("content").and_then(|v| v.as_str())?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let clipped: String = text.chars().take(180).collect();
+                Some(format!("- {}", clipped.replace('\n', " ")))
+            })
+            .collect();
+        if msgs.len() > limit {
+            msgs = msgs.split_off(msgs.len() - limit);
+        }
+        msgs
+    }
+
     /// Immediately scan all un-reflected user-rejected memory proposals, mark them reflected
     /// (idempotent watermark), and dispatch a `[记忆偏好复盘]` task to the Memory Agent to
-    /// abstract the user's rejection habit into a `user_preference` proposal ("memory about
-    /// the Memory Agent").
+    /// abstract the user's rejection/approval features and conversation focus into a
+    /// `user_preference` proposal ("memory about the Memory Agent").
     pub fn trigger_rejection_habit_reflection(self: &std::sync::Arc<Self>) -> Option<String> {
         use std::sync::atomic::Ordering;
         let path = self.config.data_root.join("memory").join("pending.jsonl");
         let entries = self.store.replay(&path);
         let mut by_id: std::collections::HashMap<String, MemoryEntry> =
             std::collections::HashMap::new();
+        let mut approved_ids: Vec<String> = Vec::new();
+        let mut seen_approved: HashSet<String> = HashSet::new();
         let mut reflected_ids: HashSet<String> = HashSet::new();
         let mut unreflected_removed_ids: Vec<String> = Vec::new();
         let mut seen_removed: HashSet<String> = HashSet::new();
@@ -488,6 +533,13 @@ impl KernelRuntime {
                         e.data.into_iter().collect(),
                     )) {
                         by_id.insert(entry.id.clone(), entry);
+                    }
+                }
+                "memory.approved" => {
+                    if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                        if seen_approved.insert(id.to_string()) {
+                            approved_ids.push(id.to_string());
+                        }
                     }
                 }
                 "memory.rejection_reflected" => {
@@ -515,6 +567,26 @@ impl KernelRuntime {
             }
         }
 
+        let approved_samples: Vec<String> = approved_ids
+            .into_iter()
+            .rev()
+            .filter_map(|id| by_id.get(&id))
+            .take(8)
+            .enumerate()
+            .map(|(idx, e)| {
+                let snippet: String = e.content.chars().take(180).collect();
+                format!(
+                    "{}. [{} | {:?} | 项目:{}] 标题：{}\n   内容摘要：{}",
+                    idx + 1,
+                    e.id,
+                    e.scope,
+                    e.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+                    e.title,
+                    snippet.replace('\n', " ")
+                )
+            })
+            .collect();
+
         let batch: Vec<MemoryEntry> = unreflected_removed_ids
             .into_iter()
             .filter(|id| !reflected_ids.contains(id))
@@ -536,7 +608,7 @@ impl KernelRuntime {
         wm.insert("ids".into(), json!(batch_ids));
         let _ = self.store.append(&path, "memory.rejection_reflected", wm);
 
-        let samples = batch
+        let rejected_samples = batch
             .iter()
             .take(15)
             .enumerate()
@@ -555,14 +627,36 @@ impl KernelRuntime {
             .collect::<Vec<_>>()
             .join("\n");
 
+        let approved_block = if approved_samples.is_empty() {
+            "（暂无近期已批准样本）".to_string()
+        } else {
+            approved_samples.join("\n")
+        };
+
+        let mut chat_signals = self.recent_user_conversation_signals(None, 6);
+        let first_proj = batch
+            .iter()
+            .filter_map(|e| e.project_id.as_deref())
+            .find(|p| !ha_types::is_global_project(p));
+        if let Some(pid) = first_proj {
+            chat_signals.extend(self.recent_user_conversation_signals(Some(pid), 6));
+        }
+        let chat_block = if chat_signals.is_empty() {
+            "（暂无近期用户会话样本）".to_string()
+        } else {
+            chat_signals.join("\n")
+        };
+
         let memory_agent_key = ha_types::agent_key_for_project(
             DEFAULT_GLOBAL_PROJECT_ID,
             ha_types::ConsoleAgentRole::Memory,
         );
         let directive = format!(
-            "[记忆偏好复盘 · 用户拒绝行为习惯抽象]\n用户刚刚在记忆审批中心拒绝了以下 {} 条记忆提案并已离开：\n{}\n\n请作为独立只读的记忆审计 Agent（{}），执行用户习惯复盘：\n1. 对照已有 `user-preferences.md`（已注入上下文），分析用户拒绝这批提案的共性原因（例如：过多描述单次项目/票号/PR 的具体执行过程、缺少“在什么情况下做什么”的抽象共有行为、粒度过细、属于常规状态播报或与已有记忆重复等）；\n2. 将该拒绝原因抽象为一条简洁、可执行的「用户对记忆 Agent 的筛选习惯规则」（按“触发场景 + 应当/禁止行为 + 原因”表达），作为用户对记忆 Agent 的长期偏好记忆；\n3. 调用 `memory.propose_approval(scope=\"user_preference\", title=\"用户对记忆 Agent 的筛选习惯：...\", content=\"...\")` 提交给用户审批（若已有完全一致的已审批偏好规则则不重复提交）；\n4. 完成后调用 `turn.end` 输出简洁复盘结论。",
+            "[记忆偏好复盘 · 用户批准/拒绝特征与会话习惯抽象]\n\n一、本批被用户拒绝的提案（{} 条）：\n{}\n\n二、近期被用户批准的提案对照：\n{}\n\n三、近期用户会话对话信号（观察用户关注什么、不关注什么、经常纠正什么）：\n{}\n\n请作为独立只读的记忆审计 Agent（{}），执行用户习惯复盘：\n1. 对比「被拒绝提案」「已批准提案」与「用户会话高频关注/纠偏」，归纳用户拒绝与批准内容的共同特征、用户在不同项目中重点关注与不关注的内容；\n2. 将这些规律抽象为一条简洁、可执行的「用户对记忆 Agent 的筛选习惯规则」（按“触发场景 + 应当/禁止行为 + 原因”表达），作为用户对记忆 Agent 的长期偏好记忆；\n3. 调用 `memory.propose_approval(scope=\"user_preference\", title=\"用户对记忆 Agent 的筛选习惯：...\", content=\"...\")` 提交给用户审批（若已有完全一致的已审批偏好规则则不重复提交）；\n4. 完成后调用 `turn.end` 输出简洁复盘结论。",
             batch.len(),
-            samples,
+            rejected_samples,
+            approved_block,
+            chat_block,
             memory_agent_key
         );
 

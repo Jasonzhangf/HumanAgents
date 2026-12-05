@@ -592,6 +592,28 @@ pub async fn post_memory_rejection_reflection_flush(State(st): State<AppState>) 
     }))
 }
 
+pub async fn get_daily_backups(State(st): State<AppState>) -> Json<Value> {
+    let backups = st.runtime.list_daily_backups();
+    Json(json!({ "ok": true, "backups": backups }))
+}
+
+pub async fn post_daily_backup_run(State(st): State<AppState>) -> Json<Value> {
+    match st.runtime.run_daily_backup() {
+        Ok(manifest) => Json(json!({ "ok": true, "backup": manifest })),
+        Err(err) => Json(json!({ "ok": false, "error": err })),
+    }
+}
+
+pub async fn post_daily_backup_restore(
+    State(st): State<AppState>,
+    AxumPath(date): AxumPath<String>,
+) -> Json<Value> {
+    match st.runtime.restore_memory_from_daily_backup(&date) {
+        Ok(res) => Json(res),
+        Err(err) => Json(json!({ "ok": false, "error": err })),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct BoardItemBody {
     item: String,

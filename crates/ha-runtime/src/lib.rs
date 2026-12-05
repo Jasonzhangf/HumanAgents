@@ -3,6 +3,7 @@ mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
 mod memory;
+mod storage;
 mod task_archive;
 mod tickets;
 mod turn_loop;
@@ -205,6 +206,7 @@ impl KernelRuntime {
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {
+            runtime.ensure_today_daily_backup();
             runtime.restore_patrol_subscriptions();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();

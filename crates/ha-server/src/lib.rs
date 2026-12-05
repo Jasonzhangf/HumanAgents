@@ -53,6 +53,12 @@ pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
             "/api/memory/rejection-reflection/flush",
             post(routes::api::post_memory_rejection_reflection_flush),
         )
+        .route("/api/backups/daily", get(routes::api::get_daily_backups))
+        .route("/api/backups/daily/run", post(routes::api::post_daily_backup_run))
+        .route(
+            "/api/backups/daily/{date}/restore",
+            post(routes::api::post_daily_backup_restore),
+        )
         .route("/api/approvals", get(routes::api::get_approvals))
         .route("/api/checkpoints/search", get(routes::api::get_checkpoints_search))
         .route("/api/checkpoints/prune", post(routes::api::post_checkpoints_prune))
