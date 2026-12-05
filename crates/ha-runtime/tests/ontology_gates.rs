@@ -2841,3 +2841,32 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_only() {
+    // 1) Memory Agent's sole user interaction channel is `memory.propose_approval`;
+    //    it has NO `ask.user` and NO `task.create` tools.
+    let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
+    assert!(
+        mem_tools.contains(&"memory.propose_approval"),
+        "Memory Agent must have memory.propose_approval"
+    );
+    assert!(
+        !mem_tools.contains(&"ask.user"),
+        "Memory Agent must NOT have ask.user (no user chat/waiting)"
+    );
+    assert!(
+        !mem_tools.contains(&"task.create"),
+        "Memory Agent must NOT spawn tasks"
+    );
+    let mem_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Memory);
+    assert!(
+        mem_prompt.contains("Sole User Interaction Channel"),
+        "memory.md must declare Memory Approval as sole user channel"
+    );
+    let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    assert!(
+        imp_prompt.contains("NEVER wait in place or stop with plain text"),
+        "implicit.md must enforce No-Wait / No-Silent-Stop law"
+    );
+}

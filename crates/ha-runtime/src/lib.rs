@@ -1366,30 +1366,62 @@ impl KernelRuntime {
                             }
                         }
                         if let Some(pid) = snap.project_id.as_deref() {
-                            let proj_cfg = st
-                                .project_overrides
-                                .get(pid)
-                                .or_else(|| self.config.project_concurrency.get(pid));
-                            let high_c = proj_cfg
-                                .map(|c| c.high_concurrency)
-                                .unwrap_or(self.config.default_project_high_concurrency);
-                            let max_c = proj_cfg
-                                .map(|c| c.max_concurrency)
-                                .unwrap_or(self.config.default_project_max_concurrency)
-                                .clamp(1, self.config.max_concurrent_tasks.min(Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT));
-                            let proj_limit = if high_c { max_c } else { 1 };
-                            let proj_busy = st
-                                .active
-                                .iter()
-                                .filter(|aid| {
-                                    st.tasks
-                                        .get(*aid)
-                                        .and_then(|t| t.project_id.as_deref())
-                                        == Some(pid)
-                                })
-                                .count();
-                            if proj_busy >= proj_limit {
-                                continue;
+                            // Separate the 8-slot Implicit Main Session cap (`subagent_role.is_none()`)
+                            // from parallel Sub-Agent execution (`subagent_role.is_some()`):
+                            // an Implicit Agent holds at most 8 live main orchestration sessions per
+                            // project, while each session may freely fan out concurrent Sub-Agents!
+                            if eff_role == ha_types::ConsoleAgentRole::Implicit
+                                && snap.subagent_role.is_none()
+                            {
+                                let implicit_main_busy = st
+                                    .active
+                                    .iter()
+                                    .filter(|aid| {
+                                        st.tasks
+                                            .get(*aid)
+                                            .map(|t| {
+                                                t.project_id.as_deref() == Some(pid)
+                                                    && t.subagent_role.is_none()
+                                                    && t.agent_key
+                                                        .as_deref()
+                                                        .map(ha_types::ConsoleAgentRole::from_agent_key)
+                                                        == Some(ha_types::ConsoleAgentRole::Implicit)
+                                            })
+                                            .unwrap_or(false)
+                                    })
+                                    .count();
+                                if implicit_main_busy >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT {
+                                    continue;
+                                }
+                            } else if snap.subagent_role.is_some() {
+                                let proj_cfg = st
+                                    .project_overrides
+                                    .get(pid)
+                                    .or_else(|| self.config.project_concurrency.get(pid));
+                                let high_c = proj_cfg
+                                    .map(|c| c.high_concurrency)
+                                    .unwrap_or(self.config.default_project_high_concurrency);
+                                let max_c = proj_cfg
+                                    .map(|c| c.max_concurrency)
+                                    .unwrap_or(self.config.default_project_max_concurrency)
+                                    .clamp(1, self.config.max_concurrent_tasks);
+                                let proj_limit = if high_c { max_c } else { 1 };
+                                let proj_sub_busy = st
+                                    .active
+                                    .iter()
+                                    .filter(|aid| {
+                                        st.tasks
+                                            .get(*aid)
+                                            .map(|t| {
+                                                t.project_id.as_deref() == Some(pid)
+                                                    && t.subagent_role.is_some()
+                                            })
+                                            .unwrap_or(false)
+                                    })
+                                    .count();
+                                if proj_sub_busy >= proj_limit {
+                                    continue;
+                                }
                             }
                         }
                         let score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);

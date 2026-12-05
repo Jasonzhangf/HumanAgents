@@ -631,6 +631,45 @@ impl KernelRuntime {
                                 .get_task(task_id)
                                 .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
                                 .unwrap_or(false);
+                            let is_non_explicit_worker = matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Implicit
+                            );
+                            // Strict No-Wait / No-Silent-Stop Law for Non-Explicit Agents (Implicit & Sub-Agents):
+                            // They may NEVER stop with plain text or wait in place. Every turn MUST either
+                            // pass work down (`task.create` / `ticket.create`) or return a structured contract
+                            // report upward (`turn.end(outcome, summary)` / `ticket.resolve` / `permission.request`).
+                            if is_non_explicit_worker
+                                && !is_already_closed
+                                && !self.has_inflight_delegations(task_id)
+                            {
+                                if authority_nudge_count < 2 {
+                                    authority_nudge_count += 1;
+                                    messages.push(ModelMessage {
+                                        role: MessageRole::User,
+                                        content: "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 permission.request(reason=\"<阻塞原因与需补充信息>\") 向上游派发者提交问题报告。".to_string(),
+                                        images: Vec::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_call_id: None,
+                                    });
+                                    continue;
+                                }
+                                let issue_report = if !text.trim().is_empty() {
+                                    format!(
+                                        "执行方未调用停机合同工具已强制上报派发者处理：{}",
+                                        text.trim()
+                                    )
+                                } else {
+                                    "执行方未调用停机合同工具且无输出，已强制上报派发者介入处理。".to_string()
+                                };
+                                let _ = self.escalate_task_blocked(
+                                    task_id,
+                                    ha_types::ApprovalKind::Permission,
+                                    &issue_report,
+                                    &holder,
+                                );
+                                break;
+                            }
                             if !has_agent_creator
                                 && !is_already_closed
                                 && !self.has_inflight_delegations(task_id)
@@ -964,10 +1003,19 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
-                        let err_summary = format!("执行失败（{}）：{}", err.code, err.message);
+                        let provider_label = snap
+                            .provider_id
+                            .as_deref()
+                            .unwrap_or(&endpoint.base_url);
+                        let err_summary = format!(
+                            "Provider 执行失败（provider={} model={} code={}）：{}",
+                            provider_label, endpoint.model, err.code, err.message
+                        );
                         let mut m = BTreeMap::new();
-                        m.insert("code".into(), Value::String(err.code));
-                        m.insert("message".into(), Value::String(err.message));
+                        m.insert("code".into(), Value::String(err.code.clone()));
+                        m.insert("message".into(), Value::String(err.message.clone()));
+                        m.insert("providerId".into(), Value::String(provider_label.to_string()));
+                        m.insert("model".into(), Value::String(endpoint.model.clone()));
                         m.insert("retryable".into(), Value::Bool(err.retryable));
                         let _ = self
                             .store
@@ -991,6 +1039,29 @@ impl KernelRuntime {
                                 recovery_state: None,
                             },
                         );
+                        // Automatic Provider Failure Escalation to Issuer:
+                        // Once backoff retries are exhausted, notify & wake the parent/issuer so it
+                        // can verify provider reachability, close the dead subagent, and re-dispatch
+                        // on an alternative healthy providerId.
+                        if let Some(ref parent_tid) = snap.parent_task_id {
+                            let escalate_msg = format!(
+                                "[Provider 失败自动上报 · 子任务 {task_id}]\n{err_summary}\n\n退避重试已耗尽。请先检查当前 provider（{}）是否可通信；若确认不可用，请关闭该失败子任务（task.close）并改派其他可用 provider（task.create 指定 providerId）继续推进。",
+                                provider_label
+                            );
+                            let mut pinp = BTreeMap::new();
+                            pinp.insert("text".into(), Value::String(escalate_msg));
+                            let _ = self
+                                .store
+                                .append(&self.store.journal_path(parent_tid), "task.input", pinp);
+                            if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
+                                self.state
+                                    .write()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .tasks
+                                    .insert(parent_tid.clone(), rebuilt_p);
+                            }
+                            let _ = self.enqueue(parent_tid);
+                        }
                         let _ = self.return_ownership_to_creator(
                             task_id,
                             &snap,

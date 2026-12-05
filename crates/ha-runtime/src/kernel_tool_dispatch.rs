@@ -327,6 +327,13 @@ impl KernelRuntime {
                         agent_key: to_agent,
                         workspace_cwd: target_cwd,
                         subagent_role: parsed_subagent_role,
+                        provider_id: call
+                            .arguments
+                            .get("providerId")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string),
                         depends_on,
                         write_scope,
                         ..Default::default()

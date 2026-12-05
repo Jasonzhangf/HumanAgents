@@ -448,7 +448,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             ) {
                 json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" } }, "required": ["title", "directive"] })
             } else {
-                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } } }, "required": ["title", "directive"] })
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } }, "providerId": { "type": "string", "description": "Optional alternative providerId when recovering from a failed subagent provider." } }, "required": ["title", "directive"] })
             },
         },
         ToolDefinition {
