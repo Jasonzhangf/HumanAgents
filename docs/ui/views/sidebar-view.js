@@ -163,15 +163,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           <div class="muted" style="font-size:10px;">${ztLoggedIn ? `跨机在线 ${ztOnlineCnt}/${ztMachines.length}` : (zt?.daemonAvailable ? '点击登录跨机互联' : 'Daemon 未连接')}</div>
         </div>
       </div>
-      <button type="button" class="subtle-btn" data-open-settings-modal="providers" style="white-space:nowrap;">设置</button>
-    </div>
-  `;
-  const settingsCard = `
-    <div class="proj-node" style="margin-top:6px;">
-      <button type="button" class="history-row" data-open-settings-modal="providers">
-        <span><strong>系统设置</strong></span>
-        <span class="muted">模型池 · 账号 · 权限</span>
-      </button>
+      <button type="button" class="subtle-btn" data-open-settings-modal="account" style="white-space:nowrap;">${ztLoggedIn ? '账号' : '登录'}</button>
     </div>
   `;
   const brakePanel = `
@@ -185,7 +177,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       </button>
     </div>
   `;
-  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard + settingsCard;
+  const nextGlobalHtml = accountCard + brakePanel + state.globalProjects.map((p) => renderProjectCard('global', p, statusSnap)).join('') + inboxCard + dashCard;
   if (globalProjListEl.dataset.lastHtml !== nextGlobalHtml) {
     globalProjListEl.dataset.lastHtml = nextGlobalHtml;
     globalProjListEl.innerHTML = nextGlobalHtml;
