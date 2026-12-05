@@ -384,7 +384,10 @@ export function parseShellCommand(rawCmd) {
       if (segParsed) chain.push(segParsed.displayName);
     }
   }
-  if (chain.length > 1) parsed.chain = chain;
+  if (chain.length > 1) {
+    parsed.displayName = chain.join(' → ');
+    parsed.chain = chain;
+  }
   return parsed;
 }
 
@@ -409,7 +412,9 @@ export function resolveToolDisplay(name, args, extra = {}) {
     const parsed = (extra?.shellTool && extra.shellTool.tool)
       ? extra.shellTool
       : parseShellCommand(rawCommand);
-    const displayName = parsed?.displayName || 'shell-command';
+    const displayName = (Array.isArray(parsed?.chain) && parsed.chain.length > 1)
+      ? parsed.chain.join(' → ')
+      : (parsed?.displayName || 'shell-command');
     const argsPreview = parsed?.argsPreview || '';
     const displayCommand = parsed?.displayCommand || rawCommand || displayName;
     return {

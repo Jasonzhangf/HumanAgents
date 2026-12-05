@@ -1335,6 +1335,7 @@ pub fn parse_shell_command(raw_cmd: &str) -> Option<ParsedShellTool> {
         }
     }
     if chain.len() > 1 {
+        parsed.display_name = chain.join(" → ");
         parsed.chain = chain;
     }
     Some(parsed)
@@ -1529,11 +1530,18 @@ mod tests {
         let p3 = parse_shell_command(r#"/opt/homebrew/bin/rg -n "exec_command" crates/ | head -n 20"#).unwrap();
         assert_eq!(p3.tool, "rg");
         assert_eq!(p3.subcommand, None);
-        assert_eq!(p3.display_name, "rg");
+        assert_eq!(p3.display_name, "rg → head");
         assert_eq!(p3.flags, vec!["-n"]);
         assert_eq!(p3.args, vec!["exec_command", "crates/"]);
         assert_eq!(p3.chain, vec!["rg", "head"]);
         assert_eq!(classify_shell_tool_category(&p3), "search");
+
+        let p_compound = parse_shell_command(
+            r#"cd /repo && grep -n foo mod.rs; touch mod.rs && cargo check -p ha-runtime 2>&1 | tail -3"#,
+        )
+        .unwrap();
+        assert_eq!(p_compound.chain, vec!["grep", "touch", "cargo check", "tail"]);
+        assert_eq!(p_compound.display_name, "grep → touch → cargo check → tail");
 
         let p4 = parse_shell_command(r#"bash -lc "pnpm run test:rust""#).unwrap();
         assert_eq!(p4.tool, "pnpm");
