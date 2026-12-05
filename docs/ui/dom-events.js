@@ -193,16 +193,37 @@ export function registerDomEvents(ctx) {
   } = els;
 
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const isPhoneViewport = () => window.innerWidth <= 640;
   const setSidebarOpen = (open) => {
+    if (!isPhoneViewport()) {
+      sidebarEl?.classList.remove('open');
+      sidebarBackdrop?.classList.add('hidden');
+      return;
+    }
+    sidebarEl?.classList.remove('collapsed');
     sidebarEl?.classList.toggle('open', open);
     sidebarBackdrop?.classList.toggle('hidden', !open);
   };
   document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => {
-    setSidebarOpen(!sidebarEl?.classList.contains('open'));
+    if (isPhoneViewport()) {
+      setSidebarOpen(!sidebarEl?.classList.contains('open'));
+    } else {
+      sidebarEl?.classList.remove('open');
+      sidebarBackdrop?.classList.add('hidden');
+      sidebarEl?.classList.toggle('collapsed');
+    }
   });
   sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
+  window.addEventListener('resize', () => {
+    if (isPhoneViewport()) {
+      sidebarEl?.classList.remove('collapsed');
+    } else {
+      sidebarEl?.classList.remove('open');
+      sidebarBackdrop?.classList.add('hidden');
+    }
+  });
   sidebarEl?.addEventListener('click', (ev) => {
-    if (window.innerWidth <= 1024 && ev.target.closest('button[data-select-agent], button[data-select-remote-agent], button[data-open-approval-inbox], button[data-open-global-dashboard], button[data-open-usage-stats], button[data-open-history], button[data-open-memory-approvals]')) {
+    if (isPhoneViewport() && ev.target.closest('button[data-select-agent], button[data-select-remote-agent], button[data-open-approval-inbox], button[data-open-global-dashboard], button[data-open-usage-stats], button[data-open-history], button[data-open-memory-approvals]')) {
       setSidebarOpen(false);
     }
   });
