@@ -11,7 +11,7 @@ import {
   formatInboxBodyMarkdown,
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
-import { isShellWrapperTool, resolveToolDisplay } from '../operators/shell-tool.js';
+import { isShellWrapperTool, resolveToolDisplay, renderToolDiffHtml } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
@@ -21,7 +21,12 @@ import { extractProjectBugs } from './project-overview.js';
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
   const resolved = d.name
-    ? resolveToolDisplay(d.name, d.arguments, { shellTool: d.shellTool || d.semantic?.shellTool })
+    ? resolveToolDisplay(d.name, d.arguments, {
+        shellTool: d.shellTool || d.semantic?.shellTool,
+        fileChange: d.fileChange || d.semantic?.fileChange,
+        readInfo: d.readInfo,
+        output: d.output,
+      })
     : null;
   if (d.semantic && d.semantic.title) {
     const semTitle = isShellWrapperTool(d.semantic.title) && resolved
@@ -29,10 +34,11 @@ export function parseTraceSemantic(entry) {
       : d.semantic.title;
     const semAction = isShellWrapperTool(d.semantic.action) && resolved
       ? resolved.displayCommand
-      : (d.semantic.action || (resolved?.isShell ? resolved.displayCommand : ''));
+      : (d.semantic.action || (resolved?.targetLabel ? resolved.displayCommand : ''));
     return {
       title: semTitle,
       action: semAction,
+      fileChange: resolved?.fileChange || null,
       summary: d.semantic.summary || (typeof d.output === 'string' && d.ok === false ? d.output : undefined),
     };
   }
@@ -42,12 +48,17 @@ export function parseTraceSemantic(entry) {
   if (entry.kind === 'tool.turn_end') return { title: d.shouldRollback ? '记录失败探索并回退重算' : '汇总本轮结论并收口检查点', action: d.outcome ? `结果状态：${d.outcome}` : '提交检查点' };
   if (entry.kind === 'turn.detail') return { title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' };
   if (d.name && resolved) {
+    const statSuffix = resolved.fileChange
+      ? ` (+${resolved.fileChange.added} -${resolved.fileChange.removed})`
+      : (resolved.kind === 'read' && resolved.readInfo?.lines ? ` (${resolved.readInfo.lines} 行)` : '');
+    const titleTarget = resolved.targetLabel ? ` · ${resolved.targetLabel}` : '';
     const argsStr = resolved.isShell
       ? resolved.displayCommand
-      : (d.arguments ? JSON.stringify(d.arguments) : '');
+      : (resolved.targetLabel ? resolved.displayCommand : (d.arguments ? JSON.stringify(d.arguments) : ''));
     return {
-      title: `${d.ok === false ? '调用失败：' : '调用工具：'}${resolved.displayName}`,
+      title: `${d.ok === false ? '失败：' : ''}${resolved.displayName}${titleTarget}${statSuffix}`,
       action: argsStr || resolved.displayName,
+      fileChange: resolved.fileChange || null,
       summary: typeof d.output === 'string' ? d.output.slice(0, 160) : undefined,
     };
   }
@@ -276,6 +287,7 @@ export async function openPanel(kind, taskId, els) {
         </summary>
         <div class="reg-children">
           ${sem.action ? `<div class="reg-row"><span class="reg-key">动作</span><span class="reg-sep">:</span><span class="reg-val">${esc(sem.action)}</span></div>` : ''}
+          ${sem.fileChange?.diff ? renderToolDiffHtml(sem.fileChange) : ''}
           ${renderRegistryTree('数据字段', e.data ?? {}, false)}
         </div>
       </details>`;

@@ -130,8 +130,17 @@ pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecor
     let removed = old_mid.len();
     let added = new_mid.len();
 
-    let mut diff_lines: Vec<String> = vec![format!("--- {path}"), format!("+++ {path}")];
     let ctx_start = prefix.saturating_sub(2);
+    let suf_start = old_lines.len() - suffix;
+    let suf_end = (suf_start + 2).min(old_lines.len());
+    let old_hunk_count = (prefix - ctx_start) + removed + (suf_end - suf_start);
+    let new_hunk_count = (prefix - ctx_start) + added + (suf_end - suf_start);
+    let hunk_start = ctx_start + 1;
+    let mut diff_lines: Vec<String> = vec![
+        format!("--- {path}"),
+        format!("+++ {path}"),
+        format!("@@ -{hunk_start},{old_hunk_count} +{hunk_start},{new_hunk_count} @@"),
+    ];
     for line in &old_lines[ctx_start..prefix] {
         diff_lines.push(format!(" {line}"));
     }
@@ -141,8 +150,6 @@ pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecor
     for line in new_mid {
         diff_lines.push(format!("+ {line}"));
     }
-    let suf_start = old_lines.len() - suffix;
-    let suf_end = (suf_start + 2).min(old_lines.len());
     for line in &old_lines[suf_start..suf_end] {
         diff_lines.push(format!(" {line}"));
     }

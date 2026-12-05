@@ -404,6 +404,81 @@ function parseArgumentsObject(args) {
   return typeof args === 'object' ? args : {};
 }
 
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function shortenFilePath(rawPath) {
+  const p = String(rawPath || '').trim();
+  if (!p) return '';
+  const parts = p.split('/').filter(Boolean);
+  if (parts.length <= 3) return p;
+  return `…/${parts.slice(-3).join('/')}`;
+}
+
+function synthesizeEditDiff(path, argsObj) {
+  const oldText = String(argsObj.oldText ?? argsObj.old_text ?? '');
+  const newText = String(argsObj.newText ?? argsObj.new_text ?? '');
+  if (!oldText && !newText) return null;
+  const oldLines = oldText ? oldText.split(/\r?\n/) : [];
+  const newLines = newText ? newText.split(/\r?\n/) : [];
+  const lines = [`--- ${path}`, `+++ ${path}`, `@@ -1,${oldLines.length} +1,${newLines.length} @@`];
+  for (const l of oldLines) lines.push(`- ${l}`);
+  for (const l of newLines) lines.push(`+ ${l}`);
+  return {
+    path,
+    added: newLines.length,
+    removed: oldLines.length,
+    diff: lines.join('\n'),
+  };
+}
+
+function synthesizeWriteDiff(path, argsObj) {
+  const content = String(argsObj.content ?? '');
+  if (!content) return null;
+  const newLines = content.split(/\r?\n/);
+  const preview = newLines.slice(0, 120);
+  const lines = [`--- /dev/null`, `+++ ${path}`, `@@ -0,0 +1,${newLines.length} @@`];
+  for (const l of preview) lines.push(`+ ${l}`);
+  if (newLines.length > preview.length) {
+    lines.push(`... (+${newLines.length - preview.length} more lines)`);
+  }
+  return {
+    path,
+    added: newLines.length,
+    removed: 0,
+    diff: lines.join('\n'),
+  };
+}
+
+const TOOL_LABELS = {
+  'file.read': '读取文件',
+  read_file: '读取文件',
+  'file.write': '写入文件',
+  write_file: '写入文件',
+  'file.edit': '编辑文件',
+  edit_file: '编辑文件',
+  'code.search': '代码搜索',
+  'code.query': '代码查询',
+  'code.symbols': '符号检索',
+  'code.calls': '调用链',
+  'code.value_flow': '值流分析',
+  'task.create': '创建任务',
+  'task.inspect': '检查任务',
+  'task.close': '关闭任务',
+  'checkpoint.read': '读取检查点',
+  'plan.update': '更新计划',
+  'ticket.create': '创建 Ticket',
+  'comm.send': '发送消息',
+  'memory.propose_approval': '记忆提案',
+  'turn.end': '结束本轮',
+  'ask.user': '询问用户',
+};
+
 export function resolveToolDisplay(name, args, extra = {}) {
   const rawName = String(name || 'tool');
   const argsObj = parseArgumentsObject(args);
@@ -419,21 +494,152 @@ export function resolveToolDisplay(name, args, extra = {}) {
     const displayCommand = parsed?.displayCommand || rawCommand || displayName;
     return {
       isShell: true,
+      kind: 'shell',
       parsed,
       displayName,
+      targetLabel: argsPreview,
       argsPreview,
       displayCommand,
       rawCommand,
+      filePath: '',
+      fileChange: null,
+      readInfo: null,
     };
   }
+
+  const label = TOOL_LABELS[rawName] || rawName;
+  const pathArg = String(argsObj.path || argsObj.filePath || argsObj.file_path || extra?.fileChange?.path || extra?.readInfo?.path || '').trim();
+  const shortPath = shortenFilePath(pathArg);
+
+  if (rawName === 'file.read' || rawName === 'read_file') {
+    const startLine = argsObj.startLine ?? argsObj.start_line ?? argsObj.offset;
+    const endLine = argsObj.endLine ?? argsObj.end_line ?? (typeof startLine === 'number' && typeof argsObj.limit === 'number' ? startLine + argsObj.limit - 1 : undefined);
+    const rangeSuffix = typeof startLine === 'number'
+      ? (typeof endLine === 'number' ? `:${startLine}-${endLine}` : `:${startLine}`)
+      : '';
+    const targetLabel = shortPath ? `${shortPath}${rangeSuffix}` : '';
+    const readInfo = extra?.readInfo || (typeof extra?.output === 'string' && extra.output
+      ? { path: pathArg, lines: extra.output.split(/\r?\n/).length, bytes: extra.output.length }
+      : null);
+    return {
+      isShell: false,
+      kind: 'read',
+      parsed: null,
+      displayName: label,
+      targetLabel,
+      argsPreview: targetLabel,
+      displayCommand: targetLabel ? `${label} ${targetLabel}` : label,
+      rawCommand: '',
+      filePath: pathArg,
+      fileChange: null,
+      readInfo,
+    };
+  }
+
+  if (rawName === 'file.edit' || rawName === 'edit_file' || rawName === 'file.write' || rawName === 'write_file') {
+    const isEdit = rawName === 'file.edit' || rawName === 'edit_file';
+    const fc = extra?.fileChange
+      || (isEdit ? synthesizeEditDiff(pathArg || 'file', argsObj) : synthesizeWriteDiff(pathArg || 'file', argsObj));
+    return {
+      isShell: false,
+      kind: isEdit ? 'edit' : 'write',
+      parsed: null,
+      displayName: label,
+      targetLabel: shortPath,
+      argsPreview: shortPath,
+      displayCommand: shortPath ? `${label} ${shortPath}` : label,
+      rawCommand: '',
+      filePath: pathArg,
+      fileChange: fc,
+      readInfo: null,
+    };
+  }
+
+  let targetLabel = '';
+  if (rawName.startsWith('code.')) {
+    const q = String(argsObj.pattern || argsObj.query || argsObj.symbol || argsObj.name || '').trim();
+    targetLabel = q && shortPath ? `${q} · ${shortPath}` : (q || shortPath);
+  } else if (rawName === 'task.create' || rawName === 'ticket.create') {
+    targetLabel = String(argsObj.title || '').trim();
+  } else if (rawName === 'task.inspect' || rawName === 'task.close' || rawName === 'checkpoint.read') {
+    targetLabel = String(argsObj.taskId || argsObj.task_id || '').trim();
+  } else if (rawName === 'comm.send') {
+    const to = String(argsObj.toAgentKey || argsObj.to || '').trim();
+    const subj = String(argsObj.subject || '').trim();
+    targetLabel = to && subj ? `${to} · ${subj}` : (subj || to);
+  } else if (rawName === 'memory.propose_approval') {
+    targetLabel = String(argsObj.title || '').trim();
+  } else if (rawName === 'turn.end') {
+    targetLabel = String(argsObj.outcome || '').trim();
+  } else if (shortPath) {
+    targetLabel = shortPath;
+  }
+
   return {
     isShell: false,
+    kind: 'other',
     parsed: null,
-    displayName: rawName,
-    argsPreview: '',
-    displayCommand: rawName,
+    displayName: label,
+    targetLabel,
+    argsPreview: targetLabel,
+    displayCommand: targetLabel ? `${label} ${targetLabel}` : label,
     rawCommand: '',
+    filePath: pathArg,
+    fileChange: extra?.fileChange || null,
+    readInfo: null,
   };
+}
+
+export function renderToolDiffHtml(fileChange, opts = {}) {
+  if (!fileChange || !fileChange.diff) return '';
+  const maxLines = opts.maxLines || 160;
+  const rawLines = String(fileChange.diff).split(/\r?\n/);
+  const visible = rawLines.slice(0, maxLines);
+  const path = String(fileChange.path || '').trim();
+  const added = Number(fileChange.added || 0);
+  const removed = Number(fileChange.removed || 0);
+  const linesHtml = visible.map((line) => {
+    let cls = 'diff-ctx';
+    if (line.startsWith('@@')) cls = 'diff-hunk';
+    else if (line.startsWith('+++') || line.startsWith('---')) cls = 'diff-meta';
+    else if (line.startsWith('+')) cls = 'diff-add';
+    else if (line.startsWith('-')) cls = 'diff-del';
+    return `<div class="tool-diff-line ${cls}">${escHtml(line || ' ')}</div>`;
+  }).join('');
+  const truncHtml = rawLines.length > maxLines
+    ? `<div class="tool-diff-line diff-meta">… 已省略其余 ${rawLines.length - maxLines} 行</div>`
+    : '';
+  return `<div class="tool-diff-box">
+    <div class="tool-diff-head">
+      <button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'diff')}</button>
+      <span class="tool-diff-stats">
+        ${added > 0 ? `<span class="diff-stat-add">+${added}</span>` : ''}
+        ${removed > 0 ? `<span class="diff-stat-del">-${removed}</span>` : ''}
+      </span>
+    </div>
+    <div class="tool-diff-lines">${linesHtml}${truncHtml}</div>
+  </div>`;
+}
+
+export function renderToolReadPreviewHtml(filePath, content, readInfo = null) {
+  const path = String(filePath || readInfo?.path || '').trim();
+  const text = String(content || '');
+  const lines = text ? text.split(/\r?\n/) : [];
+  const totalLines = Number(readInfo?.lines || lines.length || 0);
+  const previewLines = lines.slice(0, 80);
+  const bodyHtml = previewLines.length > 0
+    ? previewLines.map((line, idx) => `<div class="tool-read-line"><span class="tool-read-ln">${idx + 1}</span><span class="tool-read-code">${escHtml(line || ' ')}</span></div>`).join('')
+    : '<div class="tool-diff-line diff-meta">（空文件或等待返回）</div>';
+  const truncHtml = lines.length > previewLines.length
+    ? `<div class="tool-diff-line diff-meta">… 已预览前 ${previewLines.length} 行（共 ${totalLines} 行）</div>`
+    : '';
+  return `<div class="tool-diff-box tool-read-box">
+    <div class="tool-diff-head">
+      <button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'file')}</button>
+      <span class="tool-diff-stats"><span class="muted">${totalLines} 行</span></span>
+    </div>
+    <div class="tool-diff-lines">${bodyHtml}${truncHtml}</div>
+  </div>`;
 }
 
 export function formatParsedShellPayload(parsed, rawCommand = '') {
