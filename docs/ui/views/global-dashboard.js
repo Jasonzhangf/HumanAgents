@@ -40,8 +40,8 @@ export async function renderGlobalDashboardView(containerEl) {
   );
   const liveTasks = allTasks.filter((t) => {
     if (!t || t.archived || !isLiveTaskStatus(t.status)) return false;
-    const ak = String(t.agentKey || t.currentOwner || '');
-    const isExplicitOrCeo = ak.endsWith(':explicit') || ak.endsWith(':ceo');
+    const role = String(t.ownerRole || '').toLowerCase();
+    const isExplicitOrCeo = role === 'explicit' || role === 'ceo';
     if (isExplicitOrCeo && parentsWithLiveChild.has(t.taskId)) return false;
     return true;
   });

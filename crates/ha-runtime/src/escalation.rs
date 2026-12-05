@@ -1027,7 +1027,11 @@ impl KernelRuntime {
         let mut by_proj: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
         let mut total_items = 0usize;
         for t in &ticket_list {
-            let pid = t.get("projectId").and_then(|v| v.as_str()).unwrap_or("gp-mvp").to_string();
+            let pid = t
+                .get("projectId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+                .to_string();
             let pname = t.get("projectName").and_then(|v| v.as_str()).unwrap_or(&pid).to_string();
             let ic = t.get("itemCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             total_items += ic;

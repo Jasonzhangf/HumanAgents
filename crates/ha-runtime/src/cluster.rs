@@ -440,7 +440,10 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
         let created_local_ticket_id = if self.project_exists(&dispatch.project_id) {
-            let remote_from = format!("remote:{}:ceo", dispatch.issuer_node_id);
+            let remote_from = ha_types::agent_key_for_project(
+                &format!("remote:{}", dispatch.issuer_node_id),
+                ha_types::ConsoleAgentRole::Ceo,
+            );
             self.create_structured_ticket(
                 &dispatch.project_id,
                 "task",

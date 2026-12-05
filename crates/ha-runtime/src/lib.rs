@@ -2588,10 +2588,15 @@ impl KernelRuntime {
                 }
             }
         }
-        // 3. Explicit creator_id if registered and distinct from holder
+        // 3. Explicit creator_id if registered (or well-formed Explicit/CEO role) and distinct from holder
         if let Some(creator) = snap.creator_id.as_deref() {
-            if is_valid_receiver(creator) {
-                return creator.to_string();
+            let c = creator.trim();
+            let is_explicit_or_ceo = matches!(
+                ConsoleAgentRole::from_agent_key(c),
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            );
+            if is_valid_receiver(c) || (!c.is_empty() && c != "user" && c != holder && is_explicit_or_ceo) {
+                return c.to_string();
             }
         }
         // 4. Root origin initiator (if registered and distinct from holder)
