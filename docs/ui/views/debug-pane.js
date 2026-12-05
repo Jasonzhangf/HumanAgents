@@ -110,10 +110,10 @@ function buildStaticHierarchyTreeHtml(selectedAgentKey, selectedTaskId) {
     return '<div class="muted" style="font-size:11.5px;">暂无已注册项目</div>';
   }
   return `
-    <section class="debug-static-tree" aria-label="静态分层上下文树">
+    <section class="debug-static-tree reg-tree" aria-label="静态分层上下文树">
       <div class="debug-static-tree-head">
-        <span>上下文层级目录</span>
-        <span class="muted">静态展开 · 点击查看</span>
+        <span>上下文注册表目录</span>
+        <span class="muted">不自动跟随 · 点击展开</span>
       </div>
       ${projects.map(({ groupLabel, proj, isGlobal }) => {
         const agents = normalizeProjectAgents(proj);
@@ -123,14 +123,13 @@ function buildStaticHierarchyTreeHtml(selectedAgentKey, selectedTaskId) {
           return acc + ts.filter((t) => !isTerminalTaskStatus(t)).length;
         }, 0);
         const projTitle = isGlobal ? (proj.name || '全局 MVP 总控') : `${groupLabel} / ${proj.name || proj.id}`;
-        const defaultProjOpen = isGlobal || projHasSel || projLiveCount > 0;
+        const defaultProjOpen = isGlobal || projHasSel;
         const agentsHtml = agents.map((a) => {
           const aTasks = tasksForAgent(a, proj.id, isGlobal);
           const liveTasks = aTasks.filter((t) => !isTerminalTaskStatus(t));
-          const doneTasks = aTasks.filter((t) => isTerminalTaskStatus(t)).slice(0, 12);
+          const doneTasks = aTasks.filter((t) => isTerminalTaskStatus(t)).slice(0, 30);
           const isAgentOnlySel = selectedAgentKey === a.key && !selectedTaskId;
           const agentHasSel = selectedAgentKey === a.key;
-          const defaultAgentOpen = agentHasSel || liveTasks.length > 0;
           const renderTaskBtn = (t) => {
             const isSel = selectedTaskId === t.taskId;
             const titleText = String(t.title || t.taskId || '未命名任务');
@@ -144,37 +143,37 @@ function buildStaticHierarchyTreeHtml(selectedAgentKey, selectedTaskId) {
             `;
           };
           const tasksListHtml = aTasks.length === 0
-            ? '<div class="debug-tree-empty">暂无任务</div>'
+            ? '<div class="debug-tree-empty">(无任务)</div>'
             : `
               ${liveTasks.map(renderTaskBtn).join('')}
               ${doneTasks.length > 0 ? `
-                <details class="debug-tree-done-fold" data-fold-key="dbg-done:${esc(a.key)}"${doneTasks.some((t) => t.taskId === selectedTaskId) ? ' open' : ''}>
-                  <summary>历史已完结（${doneTasks.length}${aTasks.length - liveTasks.length > doneTasks.length ? '+' : ''}）</summary>
-                  <div class="debug-tree-task-list">${doneTasks.map(renderTaskBtn).join('')}</div>
+                <details class="reg-node debug-tree-done-fold" data-fold-key="dbg-done:${esc(a.key)}"${doneTasks.some((t) => t.taskId === selectedTaskId) ? ' open' : ''}>
+                  <summary>已完结 (${doneTasks.length}${aTasks.length - liveTasks.length > doneTasks.length ? '+' : ''})</summary>
+                  <div class="reg-children">${doneTasks.map(renderTaskBtn).join('')}</div>
                 </details>
               ` : ''}
             `;
           return `
-            <details class="debug-tree-agent" data-fold-key="dbg-ag:${esc(a.key)}"${defaultAgentOpen ? ' open' : ''}>
+            <details class="reg-node" data-fold-key="dbg-ag:${esc(a.key)}"${agentHasSel ? ' open' : ''}>
               <summary class="debug-tree-agent-sum">
                 <span class="debug-tree-agent-name">${esc(roleLabelForAgent(a))}</span>
                 <span class="debug-tree-agent-meta">
-                  ${liveTasks.length > 0 ? `<span class="debug-pill-live">活跃 ${liveTasks.length}</span>` : ''}
-                  <span class="muted">${aTasks.length} 任务</span>
-                  <button type="button" class="debug-tree-inspect-btn${isAgentOnlySel ? ' active' : ''}" data-debug-pick-agent="${esc(a.key)}" title="查看该 Agent 整体/直接问答上下文">看会话</button>
+                  ${liveTasks.length > 0 ? `<span class="debug-pill-live">${liveTasks.length} 运行</span>` : ''}
+                  <span class="muted">(${aTasks.length})</span>
+                  <button type="button" class="debug-tree-inspect-btn${isAgentOnlySel ? ' active' : ''}" data-debug-pick-agent="${esc(a.key)}" title="查看该 Agent 全部请求上下文">看会话</button>
                 </span>
               </summary>
-              <div class="debug-tree-task-list">${tasksListHtml}</div>
+              <div class="reg-children">${tasksListHtml}</div>
             </details>
           `;
         }).join('');
         return `
-          <details class="debug-tree-proj" data-fold-key="dbg-proj:${esc(proj.id)}"${defaultProjOpen ? ' open' : ''}>
+          <details class="reg-node" data-fold-key="dbg-proj:${esc(proj.id)}"${defaultProjOpen ? ' open' : ''}>
             <summary class="debug-tree-proj-sum">
               <span class="debug-tree-proj-title">${esc(projTitle)}</span>
-              ${projLiveCount > 0 ? `<span class="debug-pill-live">运行 ${projLiveCount}</span>` : '<span class="muted">空闲</span>'}
+              ${projLiveCount > 0 ? `<span class="debug-pill-live">${projLiveCount} 运行</span>` : '<span class="muted">空闲</span>'}
             </summary>
-            <div class="debug-tree-proj-body">${agentsHtml}</div>
+            <div class="reg-children">${agentsHtml}</div>
           </details>
         `;
       }).join('')}
@@ -286,9 +285,12 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
         : rawReqList;
 
       debugPaneEl.dataset.reqTotal = String(reqList.length);
-      const defaultIdx = reqList.length > 0 ? reqList.length - 1 : -1;
+      if (reqList.length > 0 && state.debugReqIndex === null) {
+        // Pin to the selected request index on first open so incoming requests NEVER jump the view.
+        state.debugReqIndex = reqList.length - 1;
+      }
       const reqIdx = reqList.length > 0
-        ? (state.debugReqIndex === null ? defaultIdx : Math.max(0, Math.min(state.debugReqIndex, reqList.length - 1)))
+        ? Math.max(0, Math.min(state.debugReqIndex ?? (reqList.length - 1), reqList.length - 1))
         : -1;
       debugPaneEl.dataset.reqIdx = String(reqIdx);
       const activeReqItem = reqIdx >= 0 ? reqList[reqIdx] : null;

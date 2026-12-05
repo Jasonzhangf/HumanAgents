@@ -401,11 +401,19 @@ pub async fn get_agent_debug_context(
         .map(|t| t.snapshot.checkpoints.clone())
         .unwrap_or_default();
     let ckpt_count = ckpts.len();
-    let recent_reqs_raw = st.runtime.store.replay_tail(
+    let all_recent_reqs_raw = st.runtime.store.replay_tail(
         &st.runtime.agent_debug_trace_path(&key),
-        8,
-        2 * 1024 * 1024,
+        200,
+        8 * 1024 * 1024,
     );
+    let recent_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        all_recent_reqs_raw
+            .into_iter()
+            .filter(|r| r.data.get("taskId").and_then(|v| v.as_str()) == Some(tid))
+            .collect()
+    } else {
+        all_recent_reqs_raw
+    };
     let sys_tokens = 256usize;
     let role_tokens = (role_prompt.len() / 4).max(32);
     let tools_tokens = tools.len() * 48;
