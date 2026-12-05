@@ -523,6 +523,22 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "checkpointId": { "type": "string" }, "indexId": { "type": "string" } } }),
         },
         ToolDefinition {
+            name: "workspace.create".into(),
+            description: "CEO-only built-in tool: create and register a new local (or remote machine) workspace and its initial project + Explicit Agent (<projectId>:explicit). Idempotent when the same cwd is already registered.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Optional workspace display name (defaults to directory name)." },
+                    "cwd": { "type": "string", "description": "Absolute path of the workspace directory." },
+                    "projectName": { "type": "string", "description": "Optional initial project display name." },
+                    "createIfMissing": { "type": "boolean", "description": "Create the local directory if it does not exist yet (default false)." },
+                    "machineId": { "type": "string", "description": "Optional remote ZTerm machine ID." },
+                    "machineName": { "type": "string", "description": "Optional remote machine display name." }
+                },
+                "required": ["cwd"]
+            }),
+        },
+        ToolDefinition {
             name: "task.create".into(),
             description: if matches!(
                 role,
@@ -536,7 +552,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                 role,
                 ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
             ) {
-                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" } }, "required": ["title", "directive"] })
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"] } }, "required": ["title", "directive"] })
             } else {
                 json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"], "description": "Task classification: simple (direct answer), search (read-only lookup, no mandatory planner/reviewer), coding (enforces planner + reviewer receipt), debug (enforces planner + reviewer receipt even for root-cause analysis)." }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } }, "providerId": { "type": "string", "description": "Optional alternative providerId when recovering from a failed subagent provider." } }, "required": ["title", "directive"] })
             },

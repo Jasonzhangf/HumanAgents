@@ -2766,8 +2766,66 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   padding: 4px 0;
 }
 .tool-diff-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   padding: 0 9px;
   white-space: pre;
+}
+.tool-diff-ln {
+  min-width: 28px;
+  text-align: right;
+  color: rgba(148, 163, 184, 0.55);
+  user-select: none;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+.tool-diff-code {
+  flex: 1;
+  min-width: 0;
+}
+.tool-diff-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.diff-popover-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 3px;
+  cursor: pointer;
+}
+.diff-popover-close:hover {
+  color: #ffffff;
+}
+.diff-hover-popover {
+  position: fixed;
+  z-index: 12000;
+  width: min(560px, calc(100vw - 20px));
+  max-height: min(380px, calc(100vh - 24px));
+  border-radius: 10px;
+  background: #16181d;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.62);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.diff-hover-popover.hidden {
+  display: none;
+}
+.diff-hover-popover .tool-diff-box.is-popover {
+  margin-top: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.diff-hover-popover .tool-diff-lines {
+  max-height: min(330px, calc(100vh - 76px));
 }
 .tool-diff-line.diff-add {
   background: rgba(34, 197, 94, 0.12);

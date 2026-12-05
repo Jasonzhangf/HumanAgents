@@ -2,6 +2,7 @@ import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from './api/client
 import { state, findCurrentSelection, resolveProjectAgentKey } from './state/store.js';
 import { esc } from './operators/task-tree.js';
 import { renderMarkdown } from './operators/checkpoint-view.js';
+import { renderToolDiffHtml } from './operators/shell-tool.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from './components/changes-modal.js';
 import { openWorkspaceModal, closeWorkspaceModal } from './components/workspace-modal.js';
 import { openSettingsModal } from './components/settings-modal.js';
@@ -10,6 +11,132 @@ import { renderDebugPane } from './views/debug-pane.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
 import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { pushNavSnapshot, restoreNavSnapshot, refreshComposerQuotaPill } from './views/session-view.js';
+
+function parseEditedCardFiles(card) {
+  if (!card) return [];
+  const encPayload = card.getAttribute('data-changes-payload');
+  if (encPayload) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(encPayload));
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  const raw = card.getAttribute('data-files-json');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return [];
+}
+
+function resolveHoverDiffPayload(el) {
+  if (!el) return null;
+  const row = el.closest?.('.edited-files-row[data-open-change-path]');
+  if (row) {
+    const path = row.getAttribute('data-open-change-path');
+    const files = parseEditedCardFiles(row.closest('.edited-files-card'));
+    const fc = files.find((f) => f && f.path === path) || null;
+    if (fc && fc.diff) return { anchor: row, fileChange: fc };
+  }
+  const toolHost = el.closest?.('[data-hover-diff-payload]');
+  if (toolHost) {
+    const raw = toolHost.getAttribute('data-hover-diff-payload');
+    if (raw) {
+      try {
+        const fc = JSON.parse(decodeURIComponent(raw));
+        if (fc && fc.diff) return { anchor: toolHost, fileChange: fc };
+      } catch {}
+    }
+  }
+  return null;
+}
+
+let diffPopoverEl = null;
+let diffPopoverAnchor = null;
+let diffPopoverPinned = false;
+let diffPopoverHideTimer = null;
+
+function ensureDiffPopoverEl() {
+  if (diffPopoverEl && document.body.contains(diffPopoverEl)) return diffPopoverEl;
+  diffPopoverEl = document.createElement('div');
+  diffPopoverEl.id = 'diff-hover-popover';
+  diffPopoverEl.className = 'diff-hover-popover hidden';
+  diffPopoverEl.setAttribute('role', 'dialog');
+  diffPopoverEl.setAttribute('aria-label', '文件变更预览');
+  diffPopoverEl.addEventListener('pointerenter', () => {
+    if (diffPopoverHideTimer) {
+      clearTimeout(diffPopoverHideTimer);
+      diffPopoverHideTimer = null;
+    }
+  });
+  diffPopoverEl.addEventListener('pointerleave', (ev) => {
+    if (ev.pointerType === 'mouse' && !diffPopoverPinned) {
+      scheduleHideDiffPopover();
+    }
+  });
+  document.body.appendChild(diffPopoverEl);
+  return diffPopoverEl;
+}
+
+function positionDiffPopover(pop, anchor) {
+  if (!pop || !anchor) return;
+  const rect = anchor.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 10;
+  const popRect = pop.getBoundingClientRect();
+  const popW = popRect.width || Math.min(560, vw - margin * 2);
+  const popH = popRect.height || 260;
+
+  let left = rect.left;
+  if (left + popW > vw - margin) left = vw - margin - popW;
+  if (left < margin) left = margin;
+
+  let top = rect.top - popH - 8;
+  if (top < margin) {
+    const belowTop = rect.bottom + 8;
+    if (belowTop + popH <= vh - margin || vh - belowTop > rect.top) {
+      top = Math.min(belowTop, Math.max(margin, vh - popH - margin));
+    } else {
+      top = margin;
+    }
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function showDiffPopover(anchor, fileChange, { pinned = false } = {}) {
+  if (!anchor || !fileChange?.diff) return;
+  if (diffPopoverHideTimer) {
+    clearTimeout(diffPopoverHideTimer);
+    diffPopoverHideTimer = null;
+  }
+  const pop = ensureDiffPopoverEl();
+  diffPopoverAnchor = anchor;
+  diffPopoverPinned = pinned;
+  pop.innerHTML = renderToolDiffHtml(fileChange, { maxLines: 120, compact: true, closable: true });
+  pop.classList.remove('hidden');
+  positionDiffPopover(pop, anchor);
+}
+
+function hideDiffPopover() {
+  if (diffPopoverHideTimer) {
+    clearTimeout(diffPopoverHideTimer);
+    diffPopoverHideTimer = null;
+  }
+  diffPopoverAnchor = null;
+  diffPopoverPinned = false;
+  if (diffPopoverEl) diffPopoverEl.classList.add('hidden');
+}
+
+function scheduleHideDiffPopover() {
+  if (diffPopoverHideTimer) clearTimeout(diffPopoverHideTimer);
+  diffPopoverHideTimer = setTimeout(() => {
+    hideDiffPopover();
+  }, 180);
+}
 
 function isAgentImplicit(agentKey) {
   if (!agentKey) return false;
@@ -1340,26 +1467,42 @@ export function registerDomEvents(ctx) {
       selectChangesModalFile(selectChangeFileBtn.getAttribute('data-select-change-path'));
       return;
     }
-    const toggleChangesBtn = e.target.closest('button[data-toggle-changes]');
+    const closeDiffPopBtn = e.target.closest('button[data-close-diff-popover]');
+    if (closeDiffPopBtn) {
+      e.stopPropagation();
+      hideDiffPopover();
+      return;
+    }
+    const toggleChangesBtn = e.target.closest('button[data-toggle-changes], button[data-open-changes]');
     if (toggleChangesBtn) {
+      hideDiffPopover();
       const card = toggleChangesBtn.closest('.edited-files-card');
-      const raw = card?.getAttribute('data-files-json');
-      if (raw) {
-        try {
-          const files = JSON.parse(raw);
-          openChangesModal(files, files[0]?.path || null);
-        } catch {}
+      const files = parseEditedCardFiles(card);
+      if (files.length > 0) {
+        openChangesModal(files, files[0]?.path || null);
       }
       return;
     }
     const openChangeRow = e.target.closest('.edited-files-row[data-open-change-path]');
     if (openChangeRow) {
       const card = openChangeRow.closest('.edited-files-card');
-      const raw = card?.getAttribute('data-files-json');
-      if (raw) {
-        try {
-          openChangesModal(JSON.parse(raw), openChangeRow.getAttribute('data-open-change-path'));
-        } catch {}
+      const files = parseEditedCardFiles(card);
+      const targetPath = openChangeRow.getAttribute('data-open-change-path');
+      const isTouchLike = window.matchMedia?.('(hover: none)')?.matches || e.pointerType === 'touch';
+      if (isTouchLike) {
+        const fc = files.find((f) => f && f.path === targetPath);
+        if (fc && fc.diff) {
+          if (diffPopoverAnchor === openChangeRow && diffPopoverEl && !diffPopoverEl.classList.contains('hidden')) {
+            hideDiffPopover();
+          } else {
+            showDiffPopover(openChangeRow, fc, { pinned: true });
+          }
+          return;
+        }
+      }
+      hideDiffPopover();
+      if (files.length > 0) {
+        openChangesModal(files, targetPath);
       }
       return;
     }
@@ -1530,8 +1673,40 @@ export function registerDomEvents(ctx) {
     }
   });
 
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    if (diffPopoverEl && diffPopoverEl.contains(e.target)) return;
+    const hit = resolveHoverDiffPayload(e.target);
+    if (hit) {
+      if (diffPopoverAnchor !== hit.anchor || !diffPopoverEl || diffPopoverEl.classList.contains('hidden')) {
+        showDiffPopover(hit.anchor, hit.fileChange, { pinned: false });
+      } else if (diffPopoverHideTimer) {
+        clearTimeout(diffPopoverHideTimer);
+        diffPopoverHideTimer = null;
+      }
+    }
+  });
+
+  document.addEventListener('pointerout', (e) => {
+    if (e.pointerType !== 'mouse' || diffPopoverPinned) return;
+    if (!diffPopoverAnchor) return;
+    const related = e.relatedTarget;
+    if (related && (diffPopoverAnchor.contains(related) || diffPopoverEl?.contains(related))) return;
+    if (diffPopoverAnchor.contains(e.target)) {
+      scheduleHideDiffPopover();
+    }
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (!diffPopoverEl || diffPopoverEl.classList.contains('hidden')) return;
+    if (diffPopoverEl.contains(e.target)) return;
+    if (diffPopoverAnchor && diffPopoverAnchor.contains(e.target)) return;
+    hideDiffPopover();
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      hideDiffPopover();
       if (state.openPillTaskId) {
         state.openPillTaskId = null;
         renderTaskPills();
