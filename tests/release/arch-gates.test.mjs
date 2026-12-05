@@ -177,6 +177,44 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   assert.equal(apiMod.buildDaemonUrl('/api/meta', 'http://100.64.0.1:10086/'), 'http://100.64.0.1:10086/api/meta');
   assert.equal(apiMod.buildDaemonUrl('/acp', ''), '/acp');
 
+  const poolMod = await import(new URL('../../docs/ui/api/node-pool.js', import.meta.url).href);
+  const callLog = [];
+  const pool = poolMod.createNodePool({
+    anchorBaseUrl: 'http://100.64.0.1:10086',
+    clientFactory: (baseUrl) => ({
+      requestJson: async (p) => {
+        callLog.push(`${baseUrl}${p}`);
+        if (baseUrl === 'http://100.64.0.1:10086' && p === '/api/nodes') {
+          return {
+            ok: true,
+            selfNodeId: 'ceo-node',
+            activeCeoNodeId: 'ceo-node',
+            nodes: [
+              { nodeId: 'ceo-node', isSelf: true, online: true, endpointUrl: 'http://100.64.0.1:10086' },
+              { nodeId: 'worker-a', isSelf: false, online: true, endpointUrl: 'http://100.64.0.2:10086', proxyBase: '/api/nodes/worker-a/proxy' },
+            ],
+          };
+        }
+        if (baseUrl === 'http://100.64.0.2:10086') {
+          throw new Error('ECONNREFUSED');
+        }
+        return { ok: true, from: baseUrl, path: p };
+      },
+      getDaemonMeta: async () => ({ ok: true }),
+    }),
+  });
+  const nodes = await pool.discoverNodes();
+  assert.equal(nodes.length, 2);
+  assert.equal(pool.getNodeMode('ceo-node'), 'self');
+  assert.equal(pool.getNodeMode('worker-a'), 'direct');
+  // Unreachable direct IP automatically falls back to anchor proxy and caches proxy mode
+  const res = await pool.requestNode('worker-a', '/api/meta');
+  assert.equal(res.from, 'http://100.64.0.1:10086/api/nodes/worker-a/proxy');
+  assert.equal(pool.getNodeMode('worker-a'), 'proxy');
+  assert.ok(callLog.includes('http://100.64.0.2:10086/api/meta'));
+  assert.ok(callLog.includes('http://100.64.0.1:10086/api/nodes/worker-a/proxy/api/meta'));
+  pool.dispose();
+
   const ckptView = await import(new URL('../../docs/ui/operators/checkpoint-view.js', import.meta.url).href);
   assert.ok(ckptView.renderMarkdown('**hi**').includes('<strong>hi</strong>'));
   assert.ok(ckptView.renderExpandableMd('a'.repeat(250), 100).includes('<details'));

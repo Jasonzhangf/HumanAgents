@@ -2,10 +2,11 @@ pub mod acp;
 pub mod auth;
 pub mod daemon;
 pub mod macos_tcc;
+pub mod node_proxy;
 mod routes;
 
 use axum::middleware;
-use axum::routing::{get, patch, post};
+use axum::routing::{any, get, patch, post};
 use axum::Router;
 use ha_runtime::KernelRuntime;
 use std::path::PathBuf;
@@ -38,6 +39,8 @@ pub fn build_router_with_options(
     };
     Router::new()
         .route("/api/meta", get(acp::get_meta))
+        .route("/api/nodes", get(node_proxy::get_nodes))
+        .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
         .route("/acp", post(acp::post_acp_rpc))
         .route("/acp/events", get(acp::get_acp_events))
         .route("/api/health", get(routes::api::health))
@@ -330,20 +333,77 @@ mod tests {
             .unwrap();
         assert_eq!(sess_res["result"]["sessionId"], ha_types::DEFAULT_CEO_AGENT_KEY);
 
-        // 3. Second headless worker daemon configured with --ceo-url connects directly to CEO
+        // 3. Second headless worker daemon configured with --ceo-url & --advertise-url connects directly to CEO
+        let listener_worker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker_base = format!("http://{}", listener_worker.local_addr().unwrap());
         let cfg_worker = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir_worker.clone()),
             provider: Some("fake".into()),
             headless: Some(true),
             ceo_url: Some(ceo_base.clone()),
+            advertise_url: Some(worker_base.clone()),
             ..Default::default()
         }));
         let rt_worker = KernelRuntime::new(cfg_worker, false);
+        let app_worker = build_headless_router(rt_worker.clone());
+        let h_worker = tokio::spawn(async move {
+            let _ = axum::serve(listener_worker, app_worker).await;
+        });
+
         let sync_res = rt_worker.sync_with_ceo_url(&ceo_base).await.unwrap();
         assert_eq!(sync_res["ok"], true);
         let ceo_cluster = rt_ceo.cluster_status();
         assert!(ceo_cluster.peers.contains_key("node-worker-1"));
+        assert_eq!(
+            ceo_cluster.peers["node-worker-1"].endpoint_url.as_deref(),
+            Some(worker_base.as_str())
+        );
 
+        // 4. Unified node directory (/api/nodes) lists both CEO and worker with advertised endpointUrl
+        let nodes_res: Value = client
+            .get(format!("{ceo_base}/api/nodes"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(nodes_res["selfNodeId"], "node-ceo");
+        let node_list = nodes_res["nodes"].as_array().unwrap();
+        assert_eq!(node_list.len(), 2);
+        let worker_entry = node_list
+            .iter()
+            .find(|n| n["nodeId"] == "node-worker-1")
+            .unwrap();
+        assert_eq!(worker_entry["endpointUrl"], worker_base);
+        assert_eq!(worker_entry["proxyBase"], "/api/nodes/node-worker-1/proxy");
+
+        // 5. Transparent proxy (/api/nodes/node-worker-1/proxy/api/meta & /acp) reaches worker via CEO
+        let proxied_meta_resp = client
+            .get(format!("{ceo_base}/api/nodes/node-worker-1/proxy/api/meta"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            proxied_meta_resp.headers().get("x-ha-proxied-node").unwrap(),
+            "node-worker-1"
+        );
+        let proxied_meta: Value = proxied_meta_resp.json().await.unwrap();
+        assert_eq!(proxied_meta["nodeId"], "node-worker-1");
+        assert_eq!(proxied_meta["mode"], "headless");
+
+        let proxied_acp: Value = client
+            .post(format!("{ceo_base}/api/nodes/node-worker-1/proxy/acp"))
+            .json(&json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": 1 } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(proxied_acp["result"]["_meta"]["humanagent"]["nodeId"], "node-worker-1");
+
+        h_worker.abort();
         h_ceo.abort();
         let _ = fs::remove_dir_all(&dir_ceo);
         let _ = fs::remove_dir_all(&dir_worker);

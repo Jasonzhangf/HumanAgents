@@ -212,6 +212,8 @@ impl KernelRuntime {
             role: Some(role),
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
+            endpoint_url: self.config.advertise_url.clone(),
+            daemon_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             live_tasks,
             waiting_tasks,
             open_tickets,

@@ -3037,6 +3037,8 @@ async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
         role: Some(ha_operators::cluster_op::ClusterNodeRole::ActiveCeo),
         os: Some("macos".into()),
         arch: Some("aarch64".into()),
+        endpoint_url: None,
+        daemon_version: None,
         live_tasks: 0,
         waiting_tasks: 0,
         open_tickets: 0,

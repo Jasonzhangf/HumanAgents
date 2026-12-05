@@ -34,6 +34,10 @@ pub struct ClusterPeerState {
     pub account_id: Option<String>,
     pub os: String,
     pub arch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_version: Option<String>,
     pub role: ClusterNodeRole,
     pub lease_epoch: u64,
     pub sync_version: u64,
@@ -179,6 +183,10 @@ pub struct ClusterEnvelope {
     pub os: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_version: Option<String>,
     #[serde(default)]
     pub live_tasks: usize,
     #[serde(default)]
@@ -318,6 +326,8 @@ pub fn apply_cluster_envelope(
             account_id: env.account_id.clone(),
             os: env.os.clone().unwrap_or_else(|| "unknown".into()),
             arch: env.arch.clone().unwrap_or_else(|| "unknown".into()),
+            endpoint_url: env.endpoint_url.clone(),
+            daemon_version: env.daemon_version.clone(),
             role: env.role.unwrap_or(ClusterNodeRole::LocalPresident),
             lease_epoch: env.lease_epoch,
             sync_version: 0,
@@ -345,6 +355,18 @@ pub fn apply_cluster_envelope(
     }
     if let Some(ref arch) = env.arch {
         entry.arch = arch.clone();
+    }
+    if let Some(ref ep) = env.endpoint_url {
+        let trimmed = ep.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            entry.endpoint_url = Some(trimmed.to_string());
+        }
+    }
+    if let Some(ref ver) = env.daemon_version {
+        let trimmed = ver.trim();
+        if !trimmed.is_empty() {
+            entry.daemon_version = Some(trimmed.to_string());
+        }
     }
     if env.sync_version >= entry.sync_version {
         entry.sync_version = env.sync_version;
@@ -541,6 +563,8 @@ mod tests {
             role: Some(ClusterNodeRole::ActiveCeo),
             os: Some("macos".into()),
             arch: Some("aarch64".into()),
+            endpoint_url: Some("http://100.64.0.2:10086".into()),
+            daemon_version: Some("0.1.0".into()),
             live_tasks: 2,
             waiting_tasks: 0,
             open_tickets: 1,

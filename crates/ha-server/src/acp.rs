@@ -25,6 +25,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "acp.events.sse",
     "auth.policy_seam",
     "cluster.direct_http",
+    "cluster.proxy",
     "cluster.envelope",
     "timeline.v2",
     "stats.usage",
