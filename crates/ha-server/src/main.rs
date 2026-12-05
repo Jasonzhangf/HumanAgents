@@ -61,7 +61,15 @@ async fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
     if matches!(cmd, "--help" | "-h" | "help") {
-        println!("Usage: humanagent-rs <serve|acp|doctor|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--port N] [--host HOST] [--headless] [--ceo-url URL] [--advertise-url URL] [--binary PATH] [--version TAG] [--data-root PATH] [--ui-root PATH] [--node-id NAME] [--role active_ceo|local_president]");
+        println!("Usage: humanagent-rs <serve|acp|doctor|projects|status|send|history|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--url URL] [--port N] [--project ID|NAME] [--message TEXT] [--stdin] [--wait] [--timeout SECS] [--limit N] [--json]");
+        return;
+    }
+
+    if matches!(cmd, "projects" | "status" | "send" | "history") {
+        if let Err(err) = ha_server::cli_client::run_cli_subcommand(cmd, &args).await {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
         return;
     }
 
