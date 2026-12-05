@@ -466,7 +466,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "web.search", "task.create", "task.update", "task.handoff",
             "comm.send", "comm.inbox", "board.read", "ticket.create", "ticket.list", "ticket.update", "ticket.resolve", "ticket.reject",
             "scope.status", "checkpoint.read", "patrol.status", "patrol.subscribe", "patrol.unsubscribe",
-            "permission.request", "plan.update", "turn.end",
+            "permission.request", "ask.agent", "plan.update", "turn.end",
         ],
         ConsoleAgentRole::Memory => &[
             "read_file", "file.read", "code.search", "code.symbols", "code.calls", "code.query",

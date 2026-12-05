@@ -78,11 +78,22 @@ pub fn attribute_task_scope(
 }
 
 /// Single authoritative status projection operator shared by all runtime status endpoints.
+///
+/// Busy/Idle Distinction:
+/// When an Explicit / CEO parent task has already delegated execution to a live child task
+/// (e.g., an Implicit Agent running a Ticket), the Explicit / CEO agent is NOT reasoning —
+/// it must display `Idle` while the delegated Implicit Agent displays `Busy`.
 pub fn project_registry_status(
     tasks: &[TaskSnapshot],
     known_project_ids: &HashSet<String>,
     known_agent_keys: &HashSet<String>,
 ) -> RegistryStatusSummary {
+    let parents_with_live_child: HashSet<&str> = tasks
+        .iter()
+        .filter(|t| !t.archived && is_live_task_status(t.status))
+        .filter_map(|t| t.parent_task_id.as_deref())
+        .collect();
+
     let mut out = RegistryStatusSummary::default();
     for t in tasks {
         if t.archived {
@@ -95,6 +106,14 @@ pub fn project_registry_status(
         }
         let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);
         if is_live {
+            let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
+            let delegated_explicit_parent = matches!(
+                role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            ) && parents_with_live_child.contains(t.task_id.as_str());
+            if delegated_explicit_parent {
+                continue;
+            }
             out.global_live_count += 1;
             *out.project_live_counts.entry(proj_id).or_insert(0) += 1;
             *out.agent_live_counts.entry(agent_key).or_insert(0) += 1;

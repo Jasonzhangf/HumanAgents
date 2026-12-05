@@ -92,6 +92,14 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
   let globalLiveCount = 0;
   let globalWaitingCount = 0;
 
+  const parentsWithLiveChild = new Set();
+  for (const t of allTasks || []) {
+    if (!t || t.archived) continue;
+    if (isLiveTaskStatus(t.status) && t.parentTaskId) {
+      parentsWithLiveChild.add(t.parentTaskId);
+    }
+  }
+
   for (const t of allTasks || []) {
     if (!t || t.archived) continue;
     const { projectId, agentKey } = attributeTaskScope(t, knownProjects, knownAgents);
@@ -100,7 +108,9 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
 
     const live = isLiveTaskStatus(t.status);
     const wait = isAttentionTaskStatus(t.status);
-    if (live) {
+    const isExplicitOrCeo = agentKey.endsWith(':explicit') || agentKey.endsWith(':ceo');
+    const delegatedExplicitParent = live && isExplicitOrCeo && parentsWithLiveChild.has(t.taskId);
+    if (live && !delegatedExplicitParent) {
       globalLiveCount += 1;
       projectLive.set(projectId, (projectLive.get(projectId) || 0) + 1);
       agentLive.set(agentKey, (agentLive.get(agentKey) || 0) + 1);
@@ -128,8 +138,10 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
       globalWaitingCount += 1;
       projectWaiting.set(finalAttnProj, (projectWaiting.get(finalAttnProj) || 0) + 1);
       agentWaiting.set(attnAgent, (agentWaiting.get(attnAgent) || 0) + 1);
+      if (!agentActiveTasks.has(attnAgent)) agentActiveTasks.set(attnAgent, []);
+      agentActiveTasks.get(attnAgent).push(t);
     }
-    if (live || wait) {
+    if (live && !delegatedExplicitParent) {
       if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);
       agentActiveTasks.get(agentKey).push(t);
     }

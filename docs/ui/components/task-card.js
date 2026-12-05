@@ -255,6 +255,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </button>`;
       }).join('')}</div>`
     : '';
+  const allowUserAction = opts.allowUserAction !== false;
   const approval = t.pendingApproval || null;
   const showApprovalCard = t.status === 'blocked' || (approval && approval.kind === 'permission');
   const approvalChainText = approval && Array.isArray(approval.escalationChain) && approval.escalationChain.length > 0
@@ -263,31 +264,44 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const initiatorLabel = approval?.originInitiator
     ? formatOwnerLabel(approval.originInitiator)
     : (t.creatorDisplayName || formatOwnerLabel(t.creatorId || '系统'));
+  const relayOwnerLabel = approval?.originInitiator
+    ? formatOwnerLabel(approval.originInitiator)
+    : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent');
   const approvalCardHtml = showApprovalCard
-    ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
-        <div class="approval-head">
-          <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
-        </div>
-        <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要你的确认后继续执行')}</div>
-        <div class="approval-actions">
-          <input type="text" class="approval-note-input" placeholder="补充说明（可选）..." />
-          <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
-          <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
-        </div>
-      </div>`
+    ? (allowUserAction
+      ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
+          <div class="approval-head">
+            <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
+          </div>
+          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要你的确认后继续执行')}</div>
+          <div class="approval-actions">
+            <input type="text" class="approval-note-input" placeholder="补充说明（可选）..." />
+            <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
+            <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
+          </div>
+        </div>`
+      : `<div class="task-approval-card readonly-relay" data-approval-task="${esc(t.taskId)}">
+          <div class="approval-head"><strong>已回传至 ${esc(relayOwnerLabel)} 等待审批</strong></div>
+          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '已通过 ask.agent 回传上游派发者')}</div>
+        </div>`)
     : '';
   const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
   const waitingHtml = t.status === 'waiting'
-    ? `<div class="task-waiting">
-        <div class="ask-question-label">请确认</div>
-        <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
-        ${askOptsHtml}
-        <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
-          <input type="text" placeholder="请输入补充说明..." required />
-          <button type="submit" class="send-btn">提交</button>
-          <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
-        </form>
-      </div>`
+    ? (allowUserAction
+      ? `<div class="task-waiting">
+          <div class="ask-question-label">请确认</div>
+          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+          ${askOptsHtml}
+          <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
+            <input type="text" placeholder="请输入补充说明..." required />
+            <button type="submit" class="send-btn">提交</button>
+            <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
+          </form>
+        </div>`
+      : `<div class="task-waiting readonly-relay">
+          <div class="ask-question-label">已通过 ask.agent 回传至 ${esc(relayOwnerLabel)} 等待确认</div>
+          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+        </div>`)
     : '';
   const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);
   const canResume = ['stopped', 'blocked', 'failed'].includes(t.status);

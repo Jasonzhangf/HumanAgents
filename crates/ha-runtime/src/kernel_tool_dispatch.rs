@@ -1078,6 +1078,16 @@ impl KernelRuntime {
                 }
             }
             "ask.user" => {
+                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                if !matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                ) {
+                    return Some(err(
+                        "角色边界红线：非显式 Agent（隐式/记忆 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"
+                            .to_string(),
+                    ));
+                }
                 let q = call
                     .arguments
                     .get("question")
@@ -1106,6 +1116,67 @@ impl KernelRuntime {
                     holder,
                 ) {
                     Ok(_) => Some(ok(json!({ "waiting": true, "question": q, "options": options }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "ask.agent" => {
+                let q = call
+                    .arguments
+                    .get("question")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("需要上游派发者确认或审批");
+                let options: Vec<String> = call
+                    .arguments
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                item.as_str()
+                                    .or_else(|| item.get("label").and_then(|v| v.as_str()))
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let issuer = self.resolve_ticket_issuer(snap);
+                match self.escalate_task_blocked_with_options(
+                    task_id,
+                    ha_types::ApprovalKind::Feedback,
+                    q,
+                    &options,
+                    holder,
+                ) {
+                    Ok(projected) => {
+                        let _ = self.send_agent_comm(
+                            holder,
+                            &issuer,
+                            &format!("待上游决策 / 审批（{}）", snap.title),
+                            q,
+                        );
+                        let relay_target = projected
+                            .snapshot
+                            .pending_approval
+                            .as_ref()
+                            .map(|a| a.origin_initiator.clone())
+                            .unwrap_or_else(|| issuer.clone());
+                        self.append_chat(
+                            "system",
+                            &format!("[来自 {holder} 的待确认请求] {q}"),
+                            Some(&relay_target),
+                            Some(task_id),
+                            &[],
+                        );
+                        Some(ok(json!({
+                            "waiting": true,
+                            "targetAgent": issuer,
+                            "relayExplicitAgent": relay_target,
+                            "question": q,
+                            "options": options
+                        })
+                        .to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }

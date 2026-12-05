@@ -2870,3 +2870,151 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
         "implicit.md must enforce No-Wait / No-Silent-Stop law"
     );
 }
+
+#[tokio::test]
+async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-explicit-idle-ask-agent-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("proj");
+    let _ = std::fs::create_dir_all(&ws_dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("DemoProj", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Ticket [tkt-demo-1] parent".into(),
+                directive: "Dispatch to implicit".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit worker execution".into(),
+                directive: "Execute ticket".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+    // 1. Explicit parent delegated to a live Implicit child must show Idle (0 live), while Implicit shows Busy (1 live)
+    let mut p_snap = parent.snapshot.clone();
+    p_snap.status = ha_types::TaskStatus::Running;
+    let mut c_snap = child.snapshot.clone();
+    c_snap.status = ha_types::TaskStatus::Running;
+    let known_projects: std::collections::HashSet<String> = [proj_id.clone()].into_iter().collect();
+    let known_agents: std::collections::HashSet<String> =
+        [explicit_key.clone(), implicit_key.clone()].into_iter().collect();
+    let summary = ha_operators::status_projection_op::project_registry_status(
+        &[p_snap, c_snap],
+        &known_projects,
+        &known_agents,
+    );
+    assert_eq!(summary.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 0);
+    assert_eq!(summary.agent_live_counts.get(&implicit_key).copied().unwrap_or(0), 1);
+    assert_eq!(summary.global_live_count, 1);
+
+    // 2. Implicit tools include `ask.agent` and exclude `ask.user`
+    let imp_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    assert!(imp_tools.contains(&"ask.agent"));
+    assert!(!imp_tools.contains(&"ask.user"));
+
+    // 3. Implicit calling `ask.user` is hard-rejected
+    let mut ask_user_args = std::collections::BTreeMap::new();
+    ask_user_args.insert("question".into(), serde_json::Value::String("直接问用户".into()));
+    let bad = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-bad-ask".into(),
+                name: "ask.user".into(),
+                arguments: ask_user_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!bad.ok, "Implicit agent must be rejected if calling ask.user");
+
+    // 4. Implicit calling `ask.agent` routes strictly to its ticket issuer (explicit_key) and relays to explicit chat
+    let mut ask_agent_args = std::collections::BTreeMap::new();
+    ask_agent_args.insert(
+        "question".into(),
+        serde_json::Value::String("是否允许清理旧分支并继续？".into()),
+    );
+    ask_agent_args.insert(
+        "options".into(),
+        serde_json::json!(["允许并继续", "仅保留不删除"]),
+    );
+    let good = rt
+        .handle_kernel_tool(
+            &child.snapshot.task_id,
+            &child.snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-ask-agent".into(),
+                name: "ask.agent".into(),
+                arguments: ask_agent_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(good.ok);
+    let parsed: serde_json::Value = serde_json::from_str(&good.output).unwrap();
+    assert_eq!(parsed["targetAgent"], explicit_key);
+    assert_eq!(parsed["relayExplicitAgent"], explicit_key);
+
+    let updated_child = rt.get_task(&child.snapshot.task_id).unwrap();
+    assert_eq!(updated_child.snapshot.status, ha_types::TaskStatus::Waiting);
+    assert_eq!(
+        updated_child
+            .snapshot
+            .pending_approval
+            .as_ref()
+            .map(|a| a.origin_initiator.as_str()),
+        Some(explicit_key.as_str())
+    );
+    let explicit_chat = rt.read_chat_history(Some(&explicit_key));
+    assert!(
+        explicit_chat.iter().any(|m| {
+            m.data
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.contains("是否允许清理旧分支并继续？"))
+                .unwrap_or(false)
+        }),
+        "ask.agent must relay notification to the explicit issuer chat"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -10,6 +10,43 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 impl KernelRuntime {
+    /// Resolve the SOLE legal target for an Implicit Agent's `ask.agent` call:
+    /// the immediate upstream agent that dispatched/issued this ticket or task (never `user`).
+    pub fn resolve_ticket_issuer(&self, snap: &TaskSnapshot) -> String {
+        if let Some(tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let tickets = self.list_structured_tickets(None);
+            if let Some(rec) = tickets.iter().find(|t| t.ticket_id == tkt_id) {
+                let from = rec.from_agent_key.trim();
+                if !from.is_empty() && from != "user" {
+                    return from.to_string();
+                }
+            }
+        }
+        if let Some(parent_id) = snap.parent_task_id.as_deref() {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(parent) = st.tasks.get(parent_id) {
+                if let Some(ak) = parent
+                    .agent_key
+                    .as_deref()
+                    .or(parent.current_owner.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "user")
+                {
+                    return ak.to_string();
+                }
+            }
+        }
+        if let Some(creator) = snap
+            .creator_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "user")
+        {
+            return creator.to_string();
+        }
+        self.resolve_origin_initiator(snap)
+    }
+
     /// Walk up the Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
     /// and `parent_task_id` chain to find the true root user-facing Explicit/CEO Agent:
     /// - If the ticket originated from CEO (`gp-mvp:ceo`), ALL user interaction & approval routes to CEO.

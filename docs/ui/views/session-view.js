@@ -352,9 +352,28 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
        <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
     : '';
-  const hasLiveWork = liveTasks.length > 0 || Boolean(pendingHtml);
-  const liveBodyHtml = liveTasks
-    .map((t) => `${buildCallerBubbleHtml(t)}${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true })}`)
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
+  const relayedApprovals = isUserFacingAgent
+    ? (state.allTasks || []).filter((t) => {
+        if (!t || t.archived || liveTaskIds.has(t.taskId)) return false;
+        if (t.status !== 'waiting' && t.status !== 'blocked') return false;
+        const ap = t.pendingApproval || null;
+        if (ap && (ap.originInitiator === agent.key || ap.currentApprover === agent.key)) return true;
+        if (t.proxyAgent === agent.key) return true;
+        if (agent.role === 'explicit' && t.projectId && proj && t.projectId === proj.id) {
+          const origin = ap?.originInitiator || '';
+          return !origin || origin === agent.key;
+        }
+        return false;
+      })
+    : [];
+  const hasLiveWork = liveTasks.length > 0 || relayedApprovals.length > 0 || Boolean(pendingHtml);
+  const relayedBodyHtml = relayedApprovals
+    .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+    .join('');
+  const liveBodyHtml = relayedBodyHtml + liveTasks
+    .map((t) => `${buildCallerBubbleHtml(t)}${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}`)
     .join('') + pendingHtml;
   const liveZoneHtml = hasLiveWork
     ? `<section class="live-zone" aria-label="Live 动态执行区">

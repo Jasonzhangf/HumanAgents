@@ -493,6 +493,22 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "ask.agent".into(),
+            description: "Ask the upstream agent that issued your ticket/task for approval, clarification, or a decision (Implicit Agent only; the runtime strictly routes ONLY to your ticket/task issuer and relays user choices through the Explicit/CEO agent — never directly to the human user).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "Clear question or approval request for the ticket issuer." },
+                    "options": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional 2-4 concrete candidate options for the issuer / user to choose from."
+                    }
+                },
+                "required": ["question"]
+            }),
+        },
+        ToolDefinition {
             name: "permission.request".into(),
             description: "Escalate a permission block to the parent layer / initiator / human for approval.".into(),
             parameters: json!({ "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] }),
