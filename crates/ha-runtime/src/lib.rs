@@ -1,6 +1,6 @@
 mod checkpoint_mgmt;
 mod cluster;
-mod codex_runner;
+mod codex_oauth;
 mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
@@ -2893,27 +2893,31 @@ impl KernelRuntime {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             (st.active.len(), st.queue.len())
         };
-        let mut providers: Vec<Value> = Vec::new();
         let def = &self.config.default_endpoint;
         let (default_id, providers) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let def_id = st
                 .default_provider_id
                 .clone()
+                .map(|id| ha_config::canonical_provider_id(&id).to_string())
                 .filter(|id| st.provider_pool.get(id).map(|e| e.enabled).unwrap_or(false))
                 .unwrap_or_else(|| {
-                    self.config
-                        .providers
-                        .iter()
-                        .find(|(_, ep)| ep.base_url == def.base_url && ep.model == def.model)
-                        .map(|(k, _)| k.clone())
-                        .unwrap_or_else(|| "anthropic".to_string())
+                    if def.protocol == ha_types::ProviderProtocol::Anthropic {
+                        "rcc-anthropic".to_string()
+                    } else {
+                        "rcc-responses".to_string()
+                    }
                 });
             let mut list: Vec<Value> = st
                 .provider_pool
                 .values()
                 .filter(|e| e.enabled)
                 .map(|e| {
+                    let oauth_authorized = if e.kind == "codex-oauth" {
+                        Some(self.codex_oauth_status(&e.id).authorized)
+                    } else {
+                        None
+                    };
                     json!({
                         "id": e.id,
                         "kind": e.kind,
@@ -2921,8 +2925,8 @@ impl KernelRuntime {
                         "model": e.model.clone().unwrap_or_else(|| {
                             if e.kind == "http" { def.model.clone() } else { String::new() }
                         }),
-                        "profile": e.profile,
                         "protocol": e.protocol,
+                        "oauthAuthorized": oauth_authorized,
                         "isDefault": e.id == def_id,
                     })
                 })
@@ -2962,6 +2966,11 @@ impl KernelRuntime {
             .provider_pool
             .values()
             .map(|e| {
+                let oauth_status = if e.kind == "codex-oauth" {
+                    Some(self.codex_oauth_status(&e.id))
+                } else {
+                    None
+                };
                 json!({
                     "id": e.id,
                     "kind": e.kind,
@@ -2970,17 +2979,29 @@ impl KernelRuntime {
                     "protocol": e.protocol,
                     "baseUrl": e.base_url,
                     "hasApiKey": e.api_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false),
-                    "profile": e.profile,
                     "model": e.model,
                     "effort": e.effort,
                     "timeoutMs": e.timeout_ms,
+                    "oauthStatus": oauth_status,
                 })
             })
             .collect();
+        let default_provider = st
+            .default_provider_id
+            .as_deref()
+            .map(ha_config::canonical_provider_id)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if self.config.default_endpoint.protocol == ha_types::ProviderProtocol::Anthropic {
+                    "rcc-anthropic".to_string()
+                } else {
+                    "rcc-responses".to_string()
+                }
+            });
         json!({
             "ok": true,
             "configPath": self.config.data_root.join("config.toml").display().to_string(),
-            "defaultProvider": st.default_provider_id,
+            "defaultProvider": default_provider,
             "pool": pool,
             "subagentDefaults": st.subagent_defaults,
         })
@@ -3046,49 +3067,6 @@ impl KernelRuntime {
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
-    }
-
-    /// Resolves whether `snap` should execute via the Codex subscription CLI backend,
-    /// consulting the live `provider_pool` (`config.toml`) and `subagent_defaults` first.
-    pub fn resolve_codex_spec_for_task(
-        &self,
-        snap: &TaskSnapshot,
-    ) -> Option<ha_operators::subagent_codex_op::CodexProviderSpec> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let role_key = snap.subagent_role.map(|r| match r {
-            ha_types::SubagentRole::Planner => "planner",
-            ha_types::SubagentRole::Reviewer => "reviewer",
-            ha_types::SubagentRole::Worker => "worker",
-        });
-        let effective_pid = snap
-            .provider_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                role_key.and_then(|rk| {
-                    st.subagent_defaults
-                        .get(rk)
-                        .and_then(|d| d.provider.as_deref())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-            })
-            .or_else(|| st.default_provider_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
-
-        if let Some(pid) = effective_pid {
-            if let Some(entry) = st.provider_pool.get(pid) {
-                if entry.enabled && entry.kind == "codex" {
-                    return Some(ha_operators::subagent_codex_op::CodexProviderSpec {
-                        profile: entry.profile.clone(),
-                        model: entry.model.clone(),
-                    });
-                }
-                return None;
-            }
-            return ha_operators::subagent_codex_op::parse_codex_provider_spec(Some(pid));
-        }
-        None
     }
 
     fn record_and_count_recent_startups(&self) -> usize {

@@ -21,7 +21,7 @@ fn default_true() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderPoolEntry {
     pub id: String,
-    /// "http" | "codex" | "agy"
+    /// "http" | "codex-oauth" | "agy"
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -41,6 +41,15 @@ pub struct ProviderPoolEntry {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+}
+
+/// Normalizes legacy built-in provider aliases (`anthropic` -> `rcc-anthropic`, `rcc` -> `rcc-responses`).
+pub fn canonical_provider_id(raw: &str) -> &str {
+    match raw.trim() {
+        "anthropic" => "rcc-anthropic",
+        "rcc" => "rcc-responses",
+        other => other,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,10 +337,11 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             let Value::Object(sec) = sec_val else { continue };
             if let Some(pid) = sec_name.strip_prefix("providers.").map(str::trim).filter(|s| !s.is_empty()) {
                 let raw_kind = get_str(sec, "kind").or_else(|| get_str(sec, "backend")).unwrap_or("");
-                let kind = if raw_kind.eq_ignore_ascii_case("codex")
+                let kind = if raw_kind.eq_ignore_ascii_case("codex-oauth")
+                    || raw_kind.eq_ignore_ascii_case("codex")
                     || (raw_kind.is_empty() && pid.to_ascii_lowercase().starts_with("codex"))
                 {
-                    "codex".to_string()
+                    "codex-oauth".to_string()
                 } else if raw_kind.eq_ignore_ascii_case("agy")
                     || (raw_kind.is_empty() && pid.to_ascii_lowercase().starts_with("agy"))
                 {
@@ -340,13 +350,27 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     "http".to_string()
                 };
                 let enabled = get_bool(sec, "enabled").unwrap_or(true);
+                let resolved_protocol = get_str(sec, "protocol").map(ToString::to_string).or_else(|| {
+                    if kind == "codex-oauth" {
+                        Some("codex-responses".to_string())
+                    } else {
+                        None
+                    }
+                });
+                let resolved_base_url = get_str(sec, "baseUrl").map(ToString::to_string).or_else(|| {
+                    if kind == "codex-oauth" {
+                        Some("https://chatgpt.com/backend-api".to_string())
+                    } else {
+                        None
+                    }
+                });
                 let pool_entry = ProviderPoolEntry {
                     id: pid.to_string(),
                     kind: kind.clone(),
                     label: get_str(sec, "label").map(ToString::to_string),
                     enabled,
-                    protocol: get_str(sec, "protocol").map(ToString::to_string),
-                    base_url: get_str(sec, "baseUrl").map(ToString::to_string),
+                    protocol: resolved_protocol,
+                    base_url: resolved_base_url,
                     api_key: get_str(sec, "apiKey").map(ToString::to_string),
                     profile: get_str(sec, "profile").map(ToString::to_string),
                     model: get_str(sec, "model").map(ToString::to_string),
@@ -359,6 +383,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     let p_proto = match get_str(sec, "protocol") {
                         Some("anthropic") => ProviderProtocol::Anthropic,
                         Some("responses") => ProviderProtocol::Responses,
+                        Some("codex-responses") => ProviderProtocol::CodexResponses,
                         _ => protocol,
                     };
                     named_providers.insert(
@@ -369,6 +394,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                             api_key: get_str(sec, "apiKey").map(ToString::to_string),
                             model: get_str(sec, "model").unwrap_or(&model).to_string(),
                             timeout_ms: Some(sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0).unwrap_or(timeout_ms)),
+                            extra_headers: BTreeMap::new(),
                         },
                     );
                 }
@@ -437,26 +463,32 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         api_key: None,
         model,
         timeout_ms: Some(timeout_ms),
+        extra_headers: BTreeMap::new(),
+    };
+    let rcc_anthropic_ep = ModelEndpointConfig {
+        protocol: ProviderProtocol::Anthropic,
+        ..default_endpoint.clone()
+    };
+    let rcc_responses_ep = ModelEndpointConfig {
+        protocol: ProviderProtocol::Responses,
+        ..default_endpoint.clone()
     };
     let mut providers = BTreeMap::new();
     providers.insert("default".to_string(), default_endpoint.clone());
-    providers.insert("rcc".to_string(), default_endpoint.clone());
-    providers.insert(
-        "anthropic".to_string(),
-        ModelEndpointConfig {
-            protocol: ProviderProtocol::Anthropic,
-            ..default_endpoint.clone()
-        },
-    );
+    providers.insert("rcc-anthropic".to_string(), rcc_anthropic_ep.clone());
+    providers.insert("rcc-responses".to_string(), rcc_responses_ep.clone());
+    // Legacy aliases for backwards-compatible task snapshots / config lookups
+    providers.insert("anthropic".to_string(), rcc_anthropic_ep);
+    providers.insert("rcc".to_string(), rcc_responses_ep);
     for (k, v) in named_providers {
         providers.insert(k, v);
     }
 
-    // Ensure built-in default HTTP entries appear in provider_pool if not explicitly overridden
-    provider_pool.entry("anthropic".to_string()).or_insert_with(|| ProviderPoolEntry {
-        id: "anthropic".into(),
+    // Ensure built-in RCC entries appear in provider_pool with distinct unique IDs
+    provider_pool.entry("rcc-anthropic".to_string()).or_insert_with(|| ProviderPoolEntry {
+        id: "rcc-anthropic".into(),
         kind: "http".into(),
-        label: Some("Anthropic (RCC 默认)".into()),
+        label: Some("RCC Anthropic".into()),
         enabled: true,
         protocol: Some("anthropic".into()),
         base_url: Some(default_endpoint.base_url.clone()),
@@ -466,10 +498,10 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         effort: None,
         timeout_ms: default_endpoint.timeout_ms,
     });
-    provider_pool.entry("rcc".to_string()).or_insert_with(|| ProviderPoolEntry {
-        id: "rcc".into(),
+    provider_pool.entry("rcc-responses".to_string()).or_insert_with(|| ProviderPoolEntry {
+        id: "rcc-responses".into(),
         kind: "http".into(),
-        label: Some("Responses (RCC 默认)".into()),
+        label: Some("RCC Responses".into()),
         enabled: true,
         protocol: Some("responses".into()),
         base_url: Some(default_endpoint.base_url.clone()),
@@ -589,10 +621,10 @@ pub fn upsert_provider_in_config_toml(
 ) -> Result<ProviderPoolEntry, String> {
     let clean_id = sanitize_provider_id(&entry.id)?;
     let kind = match entry.kind.trim().to_ascii_lowercase().as_str() {
-        "codex" => "codex".to_string(),
+        "codex-oauth" | "codex" => "codex-oauth".to_string(),
         "agy" => "agy".to_string(),
         "http" | "rcc" => "http".to_string(),
-        other => return Err(format!("unsupported provider kind: {other} (expected http|codex|agy)")),
+        other => return Err(format!("unsupported provider kind: {other} (expected http|codex-oauth|agy)")),
     };
     let mut root = fs::read_to_string(data_root.join("config.toml"))
         .map(|raw| parse_simple_toml(&raw))
@@ -621,11 +653,28 @@ pub fn upsert_provider_in_config_toml(
     if let Some(ref lbl) = entry.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sec.insert("label".into(), Value::String((*lbl).to_string()));
     }
-    if let Some(ref proto) = entry.protocol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        sec.insert("protocol".into(), Value::String((*proto).to_string()));
-    }
-    if let Some(ref url) = entry.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        sec.insert("baseUrl".into(), Value::String((*url).to_string()));
+    if kind == "codex-oauth" {
+        let proto = entry
+            .protocol
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("codex-responses");
+        sec.insert("protocol".into(), Value::String(proto.to_string()));
+        let url = entry
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://chatgpt.com/backend-api");
+        sec.insert("baseUrl".into(), Value::String(url.to_string()));
+    } else {
+        if let Some(ref proto) = entry.protocol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            sec.insert("protocol".into(), Value::String((*proto).to_string()));
+        }
+        if let Some(ref url) = entry.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            sec.insert("baseUrl".into(), Value::String((*url).to_string()));
+        }
     }
     if let Some(ref key) = final_api_key {
         sec.insert("apiKey".into(), Value::String(key.clone()));
@@ -830,14 +879,14 @@ model = "claude-sonnet-4-6"
         upsert_provider_in_config_toml(
             &dir,
             &ProviderPoolEntry {
-                id: "codex-gcm".into(),
-                kind: "codex".into(),
-                label: Some("Codex 订阅 (GCM)".into()),
+                id: "codex-oauth-main".into(),
+                kind: "codex-oauth".into(),
+                label: Some("Codex OAuth 订阅".into()),
                 enabled: true,
                 protocol: None,
                 base_url: None,
                 api_key: None,
-                profile: Some("gcm".into()),
+                profile: None,
                 model: Some("gpt-5.4".into()),
                 effort: None,
                 timeout_ms: None,
@@ -866,26 +915,29 @@ model = "claude-sonnet-4-6"
         subs.insert(
             "worker".into(),
             SubagentDefaultConfig {
-                provider: Some("codex-gcm".into()),
+                provider: Some("codex-oauth-main".into()),
                 model: Some("gpt-5.4".into()),
             },
         );
-        update_provider_defaults_in_config_toml(&dir, Some("codex-gcm"), &subs).unwrap();
+        update_provider_defaults_in_config_toml(&dir, Some("codex-oauth-main"), &subs).unwrap();
 
         let reloaded = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             ..Default::default()
         }));
-        assert_eq!(reloaded.default_provider_id.as_deref(), Some("codex-gcm"));
-        let codex = reloaded.provider_pool.get("codex-gcm").unwrap();
-        assert_eq!(codex.kind, "codex");
-        assert_eq!(codex.profile.as_deref(), Some("gcm"));
+        assert!(reloaded.provider_pool.contains_key("rcc-anthropic"));
+        assert!(reloaded.provider_pool.contains_key("rcc-responses"));
+        assert_eq!(reloaded.default_provider_id.as_deref(), Some("codex-oauth-main"));
+        let codex = reloaded.provider_pool.get("codex-oauth-main").unwrap();
+        assert_eq!(codex.kind, "codex-oauth");
+        assert_eq!(codex.protocol.as_deref(), Some("codex-responses"));
+        assert_eq!(codex.base_url.as_deref(), Some("https://chatgpt.com/backend-api"));
         let agy = reloaded.provider_pool.get("agy-flash").unwrap();
         assert_eq!(agy.kind, "agy");
         assert_eq!(agy.effort.as_deref(), Some("medium"));
         assert_eq!(
             reloaded.subagent_defaults.get("worker").and_then(|s| s.provider.as_deref()),
-            Some("codex-gcm")
+            Some("codex-oauth-main")
         );
 
         assert!(delete_provider_from_config_toml(&dir, "agy-flash").unwrap());

@@ -20,9 +20,9 @@ export function closeSettingsModal() {
 }
 
 function kindLabel(kind) {
-  if (kind === 'codex') return 'Codex 订阅';
+  if (kind === 'codex-oauth' || kind === 'codex') return 'Codex OAuth';
   if (kind === 'agy') return 'AGY 订阅';
-  return 'HTTP / RCC';
+  return 'HTTP 接口';
 }
 
 function permsSignature(data) {
@@ -37,7 +37,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
 
   let activeTab = tab || 'providers'; // 'providers' | 'account' | 'permissions' | 'runtime'
   let editingProvider = null;
-  let formKind = 'codex';
+  let formKind = 'codex-oauth';
   let feedbackText = '';
   let lastPermSig = '';
   let restarting = false;
@@ -69,23 +69,43 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const poolRowsHtml = pool.length > 0
       ? pool.map((p) => {
           const isDef = defaultProvider === p.id;
-          const details = p.kind === 'codex'
-            ? [p.profile ? `profile=${p.profile}` : '默认订阅', p.model ? `模型 ${p.model}` : '默认模型'].join(' · ')
+          const isCodexOAuth = p.kind === 'codex-oauth' || p.kind === 'codex';
+          const oauth = p.oauthStatus || null;
+          const oauthBadge = isCodexOAuth
+            ? (oauth?.authorized
+              ? (oauth.expired
+                ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#fbbf24;">令牌待刷新</span>'
+                : '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#4ade80;">OAuth 已授权</span>')
+              : '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#f87171;">未授权</span>')
+            : '';
+          const details = isCodexOAuth
+            ? [
+                p.protocol || 'codex-responses',
+                p.model || 'gpt-5.4',
+                p.baseUrl || 'https://chatgpt.com/backend-api',
+                oauth?.email || (oauth?.accountId ? `acct:${oauth.accountId.slice(0, 8)}…` : ''),
+              ].filter(Boolean).join(' · ')
             : (p.kind === 'agy'
-              ? [p.model || '实时目录选型', p.effort ? `档位 ${p.effort}` : '默认档位'].join(' · ')
+              ? [p.model || '二期接入', p.effort ? `档位 ${p.effort}` : '默认档位'].join(' · ')
               : [p.protocol || 'responses', p.model || '默认模型', p.baseUrl || ''].filter(Boolean).join(' · '));
           return `<div class="acct-machine-row" style="align-items:center;gap:8px;padding:8px 10px;">
             <div style="flex:1;min-width:0;">
               <div class="acct-machine-main" style="gap:6px;flex-wrap:wrap;">
                 <span class="acct-dot ${p.enabled !== false ? 'ok' : 'off'}"></span>
+                <code style="font-size:11.5px;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,0.08);">${esc(p.id)}</code>
                 <strong>${esc(p.label || p.id)}</strong>
                 <span class="subtle-btn" style="font-size:10px;padding:0 5px;">${esc(kindLabel(p.kind))}</span>
-                <span class="muted" style="font-size:11px;">${esc(p.id)}</span>
+                ${oauthBadge}
                 ${isDef ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#4ade80;">默认</span>' : ''}
               </div>
               <div class="muted" style="font-size:11px;margin-top:3px;word-break:break-all;">${esc(details)}</div>
             </div>
-            <span style="display:inline-flex;gap:4px;flex-shrink:0;">
+            <span style="display:inline-flex;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+              ${isCodexOAuth ? `
+                <button type="button" class="subtle-btn" data-prov-oauth-start="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">OAuth 登录</button>
+                <button type="button" class="subtle-btn" data-prov-oauth-import="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">导入 ~/.codex</button>
+                ${oauth?.authorized ? `<button type="button" class="subtle-btn" data-prov-oauth-clear="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">撤销授权</button>` : ''}
+              ` : ''}
               <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">${p.enabled !== false ? '停用' : '启用'}</button>
               <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">编辑</button>
               <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">移除</button>
@@ -99,24 +119,24 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       kind: formKind,
       label: '',
       enabled: true,
-      protocol: 'anthropic',
-      baseUrl: 'http://127.0.0.1:4444',
-      profile: formKind === 'codex' ? 'gcm' : '',
-      model: '',
+      protocol: formKind === 'codex-oauth' ? 'codex-responses' : 'anthropic',
+      baseUrl: formKind === 'codex-oauth' ? 'https://chatgpt.com/backend-api' : 'http://127.0.0.1:4444',
+      model: formKind === 'codex-oauth' ? 'gpt-5.4' : '',
       effort: formKind === 'agy' ? 'medium' : '',
     };
     const activeKind = editingProvider ? editingProvider.kind : formKind;
+    const isCodexForm = activeKind === 'codex-oauth' || activeKind === 'codex';
 
     const providerSelectOptions = (selectedVal) => [
       `<option value="">（跟随默认）</option>`,
-      ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${selectedVal === p.id ? 'selected' : ''}>${esc(p.label || p.id)} (${esc(kindLabel(p.kind))})</option>`),
+      ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${selectedVal === p.id ? 'selected' : ''}>[${esc(p.id)}] ${esc(p.label || p.id)} (${esc(kindLabel(p.kind))})</option>`),
     ].join('');
 
     const bodyHtml = `
-      <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · 保存后立即热更新生效，无需重启。</div>
+      <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · 每个 Provider 拥有唯一 ID，供全局与子 Agent 角色按 ID 引用。</div>
       ${feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(feedbackText)}</div>` : ''}
       <div class="acct-section-head"><span>一、Provider 配置池（${pool.length}）</span></div>
-      <div class="acct-machines-list" style="max-height:190px;overflow-y:auto;">${poolRowsHtml}</div>
+      <div class="acct-machines-list" style="max-height:210px;overflow-y:auto;">${poolRowsHtml}</div>
       <form id="prov-upsert-form" class="ws-modal-form" style="padding:10px;border:1px solid rgba(255,255,255,0.1);border-radius:8px;gap:8px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <strong style="font-size:12.5px;">${editingProvider ? `编辑 Provider：${esc(editingProvider.id)}` : '添加新 Provider 到配置池'}</strong>
@@ -126,35 +146,36 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           <label class="ws-modal-field">
             <span>接入类型</span>
             <select id="prov-kind" class="ws-modal-input" ${editingProvider ? 'disabled' : ''}>
-              <option value="codex" ${activeKind === 'codex' ? 'selected' : ''}>Codex 订阅</option>
-              <option value="agy" ${activeKind === 'agy' ? 'selected' : ''}>AGY 订阅</option>
-              <option value="http" ${activeKind === 'http' ? 'selected' : ''}>HTTP / RCC 接口</option>
+              <option value="codex-oauth" ${isCodexForm ? 'selected' : ''}>Codex OAuth 订阅（直连模型）</option>
+              <option value="http" ${activeKind === 'http' ? 'selected' : ''}>HTTP 接口（RCC / OpenAI / Anthropic）</option>
+              <option value="agy" ${activeKind === 'agy' ? 'selected' : ''}>AGY 订阅（二期预留）</option>
             </select>
           </label>
           <label class="ws-modal-field">
-            <span>配置 ID（唯一）</span>
-            <input type="text" id="prov-id" class="ws-modal-input" placeholder="${activeKind === 'codex' ? '例如：codex-gcm' : (activeKind === 'agy' ? '例如：agy-flash' : '例如：rcc-claude')}" value="${esc(cur.id || '')}" ${editingProvider ? 'readonly' : ''} required />
+            <span>唯一 Provider ID</span>
+            <input type="text" id="prov-id" class="ws-modal-input" placeholder="${isCodexForm ? '例如：codex-oauth-main' : (activeKind === 'agy' ? '例如：agy-flash' : '例如：rcc-anthropic / rcc-responses')}" value="${esc(cur.id || '')}" ${editingProvider ? 'readonly' : ''} required />
           </label>
           <label class="ws-modal-field">
             <span>显示名称</span>
-            <input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：Codex 订阅 (GCM)" value="${esc(cur.label || '')}" />
+            <input type="text" id="prov-label" class="ws-modal-input" placeholder="${isCodexForm ? '例如：Codex OAuth 主订阅' : '例如：RCC Anthropic'}" value="${esc(cur.label || '')}" />
           </label>
         </div>
-        ${activeKind === 'codex' ? `
+        ${isCodexForm ? `
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <label class="ws-modal-field">
-            <span>Codex Profile（留空用默认订阅）</span>
-            <input type="text" id="prov-profile" class="ws-modal-input" placeholder="例如：gcm 或留空" value="${esc(cur.profile || '')}" />
+            <span>模型名称</span>
+            <input type="text" id="prov-model" class="ws-modal-input" placeholder="默认：gpt-5.4" value="${esc(cur.model || 'gpt-5.4')}" />
           </label>
           <label class="ws-modal-field">
-            <span>指定模型（可选）</span>
-            <input type="text" id="prov-model" class="ws-modal-input" placeholder="留空使用 Codex 默认模型" value="${esc(cur.model || '')}" />
+            <span>Codex Responses Base URL</span>
+            <input type="text" id="prov-baseurl" class="ws-modal-input" placeholder="https://chatgpt.com/backend-api" value="${esc(cur.baseUrl || 'https://chatgpt.com/backend-api')}" />
           </label>
-        </div>` : ''}
+        </div>
+        <div class="muted" style="font-size:11px;">保存后可在上方列表点击「OAuth 登录」通过浏览器完成 OpenAI PKCE 授权，或点击「导入 ~/.codex」直接复用本机登录态。</div>` : ''}
         ${activeKind === 'agy' ? `
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <label class="ws-modal-field">
-            <span>AGY 模型（须在 agy models 目录内）</span>
+            <span>AGY 模型</span>
             <input type="text" id="prov-model" class="ws-modal-input" placeholder="例如：gemini-3.8-flash" value="${esc(cur.model || '')}" />
           </label>
           <label class="ws-modal-field">
@@ -171,8 +192,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           <label class="ws-modal-field">
             <span>协议</span>
             <select id="prov-protocol" class="ws-modal-input">
-              <option value="anthropic" ${cur.protocol === 'anthropic' ? 'selected' : ''}>anthropic</option>
-              <option value="responses" ${cur.protocol !== 'anthropic' ? 'selected' : ''}>responses</option>
+              <option value="anthropic" ${cur.protocol === 'anthropic' ? 'selected' : ''}>anthropic (/v1/messages)</option>
+              <option value="responses" ${cur.protocol !== 'anthropic' ? 'selected' : ''}>responses (/v1/responses)</option>
             </select>
           </label>
           <label class="ws-modal-field">
@@ -428,6 +449,55 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         editingProvider = null;
         void renderModal(result.data);
       });
+      modal.querySelectorAll('[data-prov-oauth-start]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-prov-oauth-start');
+          if (!id) return;
+          btn.disabled = true;
+          try {
+            const res = await apiClient.startProviderOAuth(id);
+            if (res?.authorizeUrl) {
+              window.open(res.authorizeUrl, '_blank', 'noopener,noreferrer');
+            }
+            feedbackText = `已启动「${id}」浏览器 OAuth 授权（回调端口 1455），请在新打开的 OpenAI 页面完成登录后点击刷新或等待自动更新。`;
+            await renderModal(null);
+          } catch (err) {
+            feedbackText = `启动 OAuth 登录失败：${err?.message || err}`;
+            await renderModal(null);
+          }
+        });
+      });
+      modal.querySelectorAll('[data-prov-oauth-import]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-prov-oauth-import');
+          if (!id) return;
+          btn.disabled = true;
+          try {
+            const next = await apiClient.importLocalCodexOAuth(id);
+            feedbackText = `已从本机 ~/.codex/auth.json 导入「${id}」的 Codex OAuth 令牌。`;
+            await renderModal(next);
+            if (onChanged) await onChanged();
+          } catch (err) {
+            feedbackText = `导入本机 Codex 登录态失败：${err?.message || err}`;
+            await renderModal(null);
+          }
+        });
+      });
+      modal.querySelectorAll('[data-prov-oauth-clear]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-prov-oauth-clear');
+          if (!id || !window.confirm(`确认撤销「${id}」的 Codex OAuth 本地授权令牌？`)) return;
+          try {
+            const next = await apiClient.disconnectProviderOAuth(id);
+            feedbackText = `已撤销「${id}」的 Codex OAuth 授权。`;
+            await renderModal(next);
+            if (onChanged) await onChanged();
+          } catch (err) {
+            feedbackText = `撤销授权失败：${err?.message || err}`;
+            await renderModal(null);
+          }
+        });
+      });
       modal.querySelectorAll('[data-prov-edit]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const id = btn.getAttribute('data-prov-edit');
@@ -469,7 +539,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       });
       document.getElementById('prov-upsert-form')?.addEventListener('submit', async (ev) => {
         ev.preventDefault();
-        const kind = editingProvider ? editingProvider.kind : (document.getElementById('prov-kind')?.value || 'codex');
+        const kind = editingProvider ? editingProvider.kind : (document.getElementById('prov-kind')?.value || 'codex-oauth');
         const id = (document.getElementById('prov-id')?.value || '').trim();
         if (!id) return;
         const payload = {
@@ -477,7 +547,6 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           kind,
           label: (document.getElementById('prov-label')?.value || '').trim() || undefined,
           enabled: editingProvider ? editingProvider.enabled !== false : true,
-          profile: (document.getElementById('prov-profile')?.value || '').trim() || undefined,
           model: (document.getElementById('prov-model')?.value || '').trim() || undefined,
           effort: (document.getElementById('prov-effort')?.value || '').trim() || undefined,
           protocol: (document.getElementById('prov-protocol')?.value || '').trim() || undefined,

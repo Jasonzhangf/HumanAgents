@@ -44,6 +44,15 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
+  startProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth/start`, {
+    method: 'POST',
+  }),
+  importLocalCodexOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth/import-local`, {
+    method: 'POST',
+  }),
+  disconnectProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth`, {
+    method: 'DELETE',
+  }),
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',

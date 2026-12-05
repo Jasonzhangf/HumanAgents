@@ -62,12 +62,6 @@ impl KernelRuntime {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
-        if let Some(codex_spec) = self.resolve_codex_spec_for_task(&snap) {
-            self.run_codex_subagent_task(task_id, &snap, &holder, &ws_root, &codex_spec, &mut abort_rx)
-                .await;
-            return;
-        }
-
         if self.config.provider_mode == "fake" {
             if snap.directive.contains("[block]") {
                 let _ = self.escalate_task_blocked(
@@ -295,12 +289,30 @@ impl KernelRuntime {
                 });
             }
 
-            let endpoint = snap
-                .provider_id
-                .as_deref()
-                .and_then(|pid| self.config.providers.get(pid))
-                .cloned()
-                .unwrap_or_else(|| self.config.default_endpoint.clone());
+            let endpoint_opt = match self.resolve_live_endpoint_for_task(&snap).await {
+                Ok(ep) => Some(ep),
+                Err(err_msg) => {
+                    let mut fm = BTreeMap::new();
+                    fm.insert("code".into(), Value::String("provider.resolve_failed".into()));
+                    fm.insert("error".into(), Value::String(err_msg.clone()));
+                    fm.insert("message".into(), Value::String(err_msg));
+                    let _ = self.store.append(&self.store.journal_path(task_id), "task.failed", fm);
+                    None
+                }
+            };
+            let Some(endpoint) = endpoint_opt else {
+                // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    self.state.write().unwrap().tasks.insert(task_id.to_string(), rebuilt);
+                }
+                {
+                    let mut st = self.state.write().unwrap();
+                    st.active.remove(task_id);
+                    st.abort_txs.remove(task_id);
+                }
+                self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+                return;
+            };
 
             let cache_key = Some(format!("ha-task-{task_id}"));
             let debug_path = self.agent_debug_trace_path(&holder);
