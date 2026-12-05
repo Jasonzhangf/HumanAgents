@@ -21,3 +21,9 @@ coverage/
 
 # Rust workspace build artifacts
 /target
+
+# Native client build artifacts
+clients/macos/.build/
+clients/android/.gradle/
+clients/android/app/build/
+clients/android/local.properties

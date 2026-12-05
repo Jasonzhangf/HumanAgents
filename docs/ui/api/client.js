@@ -30,6 +30,8 @@ export function getDaemonBaseUrl() {
       }
       const saved = normalizeBaseUrl(window.localStorage?.getItem(DAEMON_URL_STORAGE_KEY));
       if (saved) return saved;
+      const bootEp = normalizeBaseUrl(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint);
+      if (bootEp && window.location.origin !== bootEp) return bootEp;
     } catch {
       // Ignore storage/URL access errors in non-browser runtimes
     }
