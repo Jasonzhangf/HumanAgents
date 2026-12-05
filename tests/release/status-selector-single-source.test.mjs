@@ -181,4 +181,22 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     },
   ], globalProjects, workspaces);
   assert.equal(selectAgentStatus(inferSnap, rcImpAgent).runtimeStatus, 'busy', 'implicit actively doing inference must be busy');
+
+  // 7. Unregistered-project implicit subagent MUST fall back to gp-mvp:implicit, NEVER gp-mvp:ceo.
+  const orphanSubSnap = computeStatusSnapshot([
+    {
+      taskId: 't-orphan-worker',
+      title: 'D2 worker from removed project',
+      status: 'running',
+      runtimeStatus: 'busy',
+      subagentRole: 'worker',
+      projectId: 'proj-removed-old',
+      agentKey: 'proj-removed-old:implicit',
+      currentOwner: 'proj-removed-old:implicit',
+    },
+  ], globalProjects, workspaces);
+  const ceoAgent = globalProjects[0].agents.find((a) => a.role === 'ceo');
+  const globalImpAgent = globalProjects[0].agents.find((a) => a.role === 'implicit');
+  assert.equal(selectAgentStatus(orphanSubSnap, ceoAgent).runtimeStatus, 'idle', 'CEO must NEVER inherit orphan implicit subagents');
+  assert.equal(selectAgentStatus(orphanSubSnap, globalImpAgent).runtimeStatus, 'busy', 'orphan implicit subagent must attribute to gp-mvp:implicit');
 });

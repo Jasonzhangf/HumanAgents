@@ -81,7 +81,9 @@ export function renderProjectCard(scopeType, p, statusSnap) {
           const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
           const rtStatus = agentStatus.runtimeStatus;
           const statusLabel = agentStatus.shortLabel;
-          const nestedRts = liveAgentTasks.length > 0
+          // Only Implicit Orchestrator renders concurrent runtime / subagent branches.
+          // CEO and Explicit agents are strictly single-session user-facing hubs.
+          const nestedRts = (isImplicit && liveAgentTasks.length > 0)
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = rt.status === 'running';

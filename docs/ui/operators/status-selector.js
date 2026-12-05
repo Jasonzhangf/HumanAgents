@@ -9,6 +9,7 @@
 
 const DEFAULT_GLOBAL_PROJECT_ID = ['gp', 'mvp'].join('-');
 const DEFAULT_CEO_AGENT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'ceo'].join(':');
+const DEFAULT_GLOBAL_IMPLICIT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'implicit'].join(':');
 
 export function isLiveTaskStatus(status) {
   return status === 'running' || status === 'queued';
@@ -50,7 +51,11 @@ function collectKnownScopes(globalProjects = [], workspaces = []) {
  */
 export function attributeTaskScope(task, knownProjects, knownAgents) {
   const candidates = [task?.currentOwner, task?.agentKey, task?.creatorId];
-  let effectiveAgent = DEFAULT_CEO_AGENT_KEY;
+  const isImplicitOrSubagent = Boolean(task?.subagentRole)
+    || candidates.some((c) => roleFromAgentKey(c) === 'implicit');
+  let effectiveAgent = (isImplicitOrSubagent && knownAgents.has(DEFAULT_GLOBAL_IMPLICIT_KEY))
+    ? DEFAULT_GLOBAL_IMPLICIT_KEY
+    : DEFAULT_CEO_AGENT_KEY;
   for (const c of candidates) {
     const s = String(c || '').trim();
     if (s && s !== 'user' && knownAgents.has(s)) {
@@ -70,9 +75,11 @@ export function attributeTaskScope(task, knownProjects, knownAgents) {
   }
   let finalAgent = effectiveAgent;
   if (projectIdFromAgentKey(effectiveAgent) !== effectiveProject) {
+    const sameImp = [effectiveProject, 'implicit'].join(':');
     const sameExp = [effectiveProject, 'explicit'].join(':');
     const sameCeo = [effectiveProject, 'ceo'].join(':');
-    if (knownAgents.has(sameExp)) finalAgent = sameExp;
+    if (isImplicitOrSubagent && knownAgents.has(sameImp)) finalAgent = sameImp;
+    else if (knownAgents.has(sameExp)) finalAgent = sameExp;
     else if (knownAgents.has(sameCeo)) finalAgent = sameCeo;
   }
   return { projectId: effectiveProject, agentKey: finalAgent };
@@ -202,19 +209,20 @@ export function selectAgentStatus(snap, agent) {
   const waitingCount = snap.agentWaiting.get(key) || 0;
   const isOffline = Boolean(agent && (agent.runtimeStatus === 'offline' || agent.live === false));
   const runtimeStatus = isOffline ? 'offline' : (liveCount > 0 ? 'busy' : 'idle');
+  const isSingleSession = agent?.role === 'ceo' || agent?.role === 'explicit';
   const shortLabel = runtimeStatus === 'offline'
     ? '离线'
     : (liveCount > 0 && waitingCount > 0
-      ? `忙碌 ${liveCount} · 待审 ${waitingCount}`
+      ? (isSingleSession ? `忙碌 · 待审 ${waitingCount}` : `忙碌 ${liveCount} · 待审 ${waitingCount}`)
       : (liveCount > 0
-        ? `忙碌 (${liveCount})`
+        ? (isSingleSession ? '忙碌' : `忙碌 (${liveCount})`)
         : (waitingCount > 0 ? `待审 (${waitingCount})` : '空闲')));
   const headerLabel = runtimeStatus === 'offline'
     ? '离线 (OFFLINE)'
     : (liveCount > 0 && waitingCount > 0
-      ? `忙碌 (BUSY · ${liveCount} / 待审 ${waitingCount})`
+      ? (isSingleSession ? `忙碌 (BUSY · 待审 ${waitingCount})` : `忙碌 (BUSY · ${liveCount} / 待审 ${waitingCount})`)
       : (liveCount > 0
-        ? `忙碌 (BUSY · ${liveCount})`
+        ? (isSingleSession ? '忙碌 (BUSY)' : `忙碌 (BUSY · ${liveCount})`)
         : (waitingCount > 0 ? `待审 (WAITING · ${waitingCount})` : '空闲 (IDLE)')));
   const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
     const xb = isLiveTaskStatus(x.status) ? 0 : 1;
