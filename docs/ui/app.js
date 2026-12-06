@@ -295,10 +295,14 @@ async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) 
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
   }
   try {
-    const wsRes = await nodePool.requestNode(id, '/api/workspaces');
+    const [wsRes, tasksRes] = await Promise.all([
+      nodePool.requestNode(id, '/api/workspaces'),
+      nodePool.requestNode(id, '/api/tasks').catch(() => ({ tasks: [] })),
+    ]);
     state.remoteNodeSnapshots[id] = {
       globalProjects: wsRes?.globalProjects || [],
       workspaces: wsRes?.workspaces || [],
+      tasks: Array.isArray(tasksRes?.tasks) ? tasksRes.tasks : [],
       updatedAt: Date.now(),
     };
   } catch (err) {

@@ -459,6 +459,38 @@ export function registerDomEvents(ctx) {
       return;
     }
 
+    const toggleRemoteAgentBtn = ev.target.closest('button[data-toggle-remote-agent]');
+    if (toggleRemoteAgentBtn) {
+      const toggleKey = toggleRemoteAgentBtn.getAttribute('data-toggle-remote-agent');
+      if (!toggleKey) return;
+      if (!state.collapsedRemoteAgents) state.collapsedRemoteAgents = new Set();
+      if (state.collapsedRemoteAgents.has(toggleKey)) state.collapsedRemoteAgents.delete(toggleKey);
+      else state.collapsedRemoteAgents.add(toggleKey);
+      renderSidebar();
+      return;
+    }
+
+    const jumpRemoteTaskBtn = ev.target.closest('button[data-jump-remote-task]');
+    if (jumpRemoteTaskBtn && nodePool) {
+      const taskId = jumpRemoteTaskBtn.getAttribute('data-jump-remote-task');
+      const nodeId = jumpRemoteTaskBtn.getAttribute('data-remote-node-id');
+      const agentKey = jumpRemoteTaskBtn.getAttribute('data-agent-key') || null;
+      const projId = jumpRemoteTaskBtn.getAttribute('data-remote-proj-id') || null;
+      const scopeType = jumpRemoteTaskBtn.getAttribute('data-scope-type') || 'workspace';
+      if (!nodeId || !taskId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      state.viewMode = 'agent';
+      state.scopeType = scopeType;
+      state.projId = projId;
+      state.agentKey = agentKey;
+      state.selectedTaskId = taskId;
+      await refreshAll();
+      return;
+    }
+
     const remoteAgentBtn = ev.target.closest('button[data-select-remote-agent]');
     if (remoteAgentBtn && nodePool) {
       const nodeId = remoteAgentBtn.getAttribute('data-remote-node-id');

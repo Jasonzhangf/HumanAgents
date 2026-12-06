@@ -295,11 +295,26 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       } else {
         const rGlobals = Array.isArray(snap?.globalProjects) ? snap.globalProjects : [];
         const rWs = Array.isArray(snap?.workspaces) ? snap.workspaces : [];
-        const formatRemoteAgentBadge = (a) => {
+        const rTasks = (Array.isArray(snap?.tasks) ? snap.tasks : []).map((t) => t?.snapshot || t).filter(Boolean);
+        if (!state.collapsedRemoteAgents) state.collapsedRemoteAgents = new Set();
+        const liveTasksForRemoteAgent = (agentKey) => rTasks.filter((t) => {
+          if (t.archived || t.stage === 'closed') return false;
+          if (!['created', 'queued', 'running', 'waiting', 'blocked'].includes(t.status)) return false;
+          return t.agentKey === agentKey;
+        });
+        const formatRemoteAgentBadge = (a, agentTasks) => {
+          const runCnt = agentTasks.filter((t) => t.status === 'running').length;
+          const qCnt = agentTasks.filter((t) => t.status === 'queued' || t.status === 'created').length;
+          const waitCnt = agentTasks.filter((t) => t.status === 'waiting' || t.status === 'blocked').length;
+          if (agentTasks.length > 0) {
+            if (runCnt > 0) return { cls: 'busy', label: (runCnt + qCnt) > 1 ? `忙碌 (${runCnt}/${runCnt + qCnt})` : '忙碌' };
+            if (qCnt > 0) return { cls: 'busy', label: `排队 (${qCnt})` };
+            if (waitCnt > 0) return { cls: 'waiting', label: `待审 (${waitCnt})` };
+          }
           const liveCnt = Number(a?.liveTaskCount || 0);
           const rawStatus = String(a?.runtimeStatus || (a?.live ? 'idle' : 'offline')).toLowerCase();
           if (liveCnt > 0 || rawStatus === 'running' || rawStatus === 'busy') {
-            return { cls: 'busy', label: liveCnt > 0 ? `忙碌 (${liveCnt})` : '忙碌' };
+            return { cls: 'busy', label: liveCnt > 1 ? `忙碌 (${liveCnt})` : '忙碌' };
           }
           if (rawStatus === 'waiting' || rawStatus === 'blocked') {
             return { cls: 'waiting', label: '待审' };
@@ -309,18 +324,49 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           }
           return { cls: 'idle', label: '空闲' };
         };
+        const renderRemoteAgentWithTasks = (a, projId, scopeType) => {
+          const agentTasks = liveTasksForRemoteAgent(a.key);
+          const badge = formatRemoteAgentBadge(a, agentTasks);
+          const toggleKey = `${n.nodeId}::${a.key}`;
+          const hasChildren = agentTasks.length > 0;
+          const isAgentExp = hasChildren && !state.collapsedRemoteAgents.has(toggleKey);
+          const caretBtn = hasChildren
+            ? `<button type="button" class="subtle-btn" data-toggle-remote-agent="${esc(toggleKey)}" title="展开/折叠任务列表" style="padding:0 4px;font-size:10px;min-width:16px;">${isAgentExp ? '▾' : '▸'}</button>`
+            : '';
+          const nestedHtml = isAgentExp
+            ? `<div class="implicit-rt-list">${agentTasks.map((rt) => {
+                const rtAct = isActiveNode && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
+                const isRunning = rt.status === 'running';
+                const isQueued = rt.status === 'queued' || rt.status === 'created';
+                const isWaiting = rt.status === 'waiting' || rt.status === 'blocked';
+                const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
+                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (rt.status === 'waiting' ? '待审批' : '受阻待审'));
+                const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
+                const titleText = String(rt.title || rt.taskId);
+                return `<div class="implicit-rt-row-wrap">
+                  <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-remote-task="${esc(rt.taskId)}" data-remote-node-id="${esc(n.nodeId)}" data-agent-key="${esc(a.key)}" data-remote-proj-id="${esc(projId)}" data-scope-type="${esc(scopeType)}" title="${esc(titleText)}">
+                    <div class="implicit-rt-main">
+                      <span class="${dotCls}"></span>
+                      <span class="implicit-rt-title">${esc(roleTag)}${esc(titleText.slice(0, 14))}${titleText.length > 14 ? '…' : ''}</span>
+                      <span class="muted">${esc(rtStatusText)}</span>
+                    </div>
+                  </button>
+                </div>`;
+              }).join('')}</div>`
+            : '';
+          return `<div class="agent-row-wrap" style="align-items:center;">
+            ${caretBtn}
+            <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key && !state.selectedTaskId ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(projId)}" data-scope-type="${esc(scopeType)}" style="flex:1;">
+              <span>${esc(a.name || 'CEO')}</span>
+              <span class="rt-badge-${esc(badge.cls)}">${esc(badge.label)}</span>
+            </button>
+          </div>${nestedHtml}`;
+        };
         const staleWarnHtml = snap?.staleError
           ? `<div class="muted" style="font-size:10px;padding:2px 6px;color:#fbbf24;">刷新失败（显示缓存）：${esc(snap.staleError)}</div>`
           : '';
-        const ceoBtn = rGlobals.map((gp) => (gp.agents || []).map((a) => {
-          const badge = formatRemoteAgentBadge(a);
-          return `
-          <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(gp.id)}" data-scope-type="global">
-            <span>${esc(a.name || 'CEO')}</span>
-            <span class="rt-badge-${esc(badge.cls)}">${esc(badge.label)}</span>
-          </button>
-        `;
-        }).join('')).join('') || `<button type="button" class="agent-row live" data-select-remote-agent="" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="" data-scope-type="global"><span>CEO / 总控</span><span class="muted" style="font-size:10px;">进入</span></button>`;
+        const ceoBtn = rGlobals.map((gp) => (gp.agents || []).map((a) => renderRemoteAgentWithTasks(a, gp.id, 'global')).join('')).join('')
+          || `<button type="button" class="agent-row live" data-select-remote-agent="" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="" data-scope-type="global"><span>CEO / 总控</span><span class="muted" style="font-size:10px;">进入</span></button>`;
         const rWsHtml = rWs.length > 0
           ? rWs.map((w) => `
             <div style="margin-top:6px;padding-left:8px;border-left:1px solid var(--border);">
@@ -332,15 +378,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               ${(w.projects || []).map((p) => `
                 <div class="proj-node" style="margin-top:4px;padding:4px 6px;">
                   <div style="font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</div>
-                  ${(p.agents || []).map((a) => {
-                    const badge = formatRemoteAgentBadge(a);
-                    return `
-                    <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(p.id)}" data-scope-type="workspace">
-                      <span>${esc(a.name)}</span>
-                      <span class="rt-badge-${esc(badge.cls)}">${esc(badge.label)}</span>
-                    </button>
-                  `;
-                  }).join('')}
+                  ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>
               `).join('')}
             </div>

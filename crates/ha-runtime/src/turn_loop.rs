@@ -1395,7 +1395,7 @@ impl KernelRuntime {
                                     }
                                     kernel_tr
                                 } else {
-                                    let res = tokio::select! {
+                                    let mut res = tokio::select! {
                                         _ = abort_rx.changed() => {
                                             if *abort_rx.borrow() {
                                                 turn_ended = true;
@@ -1410,7 +1410,17 @@ impl KernelRuntime {
                                     {
                                         turn_file_changes.push(fc);
                                     }
-                                    if !res.ok && is_permission_block_error(&res) {
+                                    let is_role_readonly_refusal = matches!(
+                                        snap.subagent_role,
+                                        Some(ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
+                                    ) && res.output.starts_with("sandbox: read-only mode forbids");
+                                    if !res.ok && is_role_readonly_refusal {
+                                        // Planner/Reviewer ReadOnly sandbox refusals are self-correctable tool errors,
+                                        // NEVER escalate them to human Approval Inbox.
+                                        res.output.push_str(
+                                            "\n（Planner/Reviewer 处于只读沙箱，请直接改用 read_file / code.search / code.symbols 或纯只读白名单命令继续，不要等待人工审批）",
+                                        );
+                                    } else if !res.ok && is_permission_block_error(&res) {
                                         let blocked_label = parsed_shell_call
                                             .as_ref()
                                             .map(|sh| sh.display_name.as_str())
