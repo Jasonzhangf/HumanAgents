@@ -391,21 +391,54 @@ impl KernelRuntime {
                     .get("description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let bug_ctx = body
+                    .get("bugContext")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let full_desc = if bug_ctx.trim().is_empty() {
+                    desc.to_string()
+                } else {
+                    format!("{desc}{bug_ctx}")
+                };
                 let from_agent = body
                     .get("fromAgentKey")
                     .and_then(|v| v.as_str())
                     .unwrap_or("remote");
-                let remote_from = format!("remote:{sender_dev}:{from_agent}");
+                let origin_ticket_id = body
+                    .get("originTicketId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let remote_from = if origin_ticket_id.is_empty() {
+                    format!("remote:{sender_dev}:{from_agent}")
+                } else {
+                    format!("remote:{sender_dev}:{from_agent}:{origin_ticket_id}")
+                };
                 if !project_id.is_empty() && self.project_exists(project_id) {
-                    let _ = self.create_structured_ticket(
+                    let _ = self.create_structured_ticket_with_bugs(
                         project_id,
                         kind,
                         title,
-                        desc,
+                        &full_desc,
                         None,
                         &remote_from,
                         None,
+                        &[],
                     );
+                }
+            }
+            kind_arm @ ("ticket.resolved" | "ticket.rejected") => {
+                let rejected = kind_arm == "ticket.rejected";
+                let origin_tkt = body
+                    .get("originTicketId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let summary = body
+                    .get("summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("远端节点已结案");
+                let actor = format!("remote:{sender_dev}");
+                if !origin_tkt.is_empty() {
+                    let _ = self.resolve_or_reject_ticket(origin_tkt, &actor, rejected, summary);
                 }
             }
             "comm.send" => {

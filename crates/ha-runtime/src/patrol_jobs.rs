@@ -1,0 +1,384 @@
+use crate::KernelRuntime;
+use chrono::{DateTime, Utc};
+use ha_operators::patrol_op::{
+    build_patrol_execution_directive, compute_next_run_at, default_deliver_to_agent,
+    format_schedule_human, validate_schedule,
+};
+use crate::workspace::write_file_atomic;
+use ha_operators::task_ops::TaskCreateInput;
+use ha_types::{KernelError, PatrolJob, PatrolSchedule, PatrolScheduleKind};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct CreatePatrolJobParams {
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub check_prompt: String,
+    pub schedule: PatrolSchedule,
+    pub deliver_to_agent_key: Option<String>,
+    pub created_by_agent: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdatePatrolJobParams {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub check_prompt: Option<String>,
+    pub schedule: Option<PatrolSchedule>,
+    pub deliver_to_agent_key: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+impl KernelRuntime {
+    fn patrol_jobs_file(&self) -> std::path::PathBuf {
+        self.config.data_root.join("patrol-jobs.json")
+    }
+
+    fn save_patrol_jobs(&self) {
+        let mut jobs: Vec<PatrolJob> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_jobs
+            .values()
+            .cloned()
+            .collect();
+        jobs.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        if let Ok(raw) = serde_json::to_string_pretty(&jobs) {
+            let _ = write_file_atomic(&self.patrol_jobs_file(), &raw);
+        }
+    }
+
+    pub fn list_patrol_jobs(&self, project_id: Option<&str>) -> Vec<PatrolJob> {
+        let pid_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut jobs: Vec<PatrolJob> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_jobs
+            .values()
+            .filter(|j| match pid_filter {
+                None => true,
+                Some(pid) if ha_types::is_global_project(pid) => true,
+                Some(pid) => j.project_id == pid,
+            })
+            .cloned()
+            .collect();
+        jobs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        jobs
+    }
+
+    pub fn get_patrol_job(&self, id: &str) -> Option<PatrolJob> {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_jobs
+            .get(id)
+            .cloned()
+    }
+
+    pub fn create_patrol_job(&self, params: CreatePatrolJobParams) -> Result<PatrolJob, KernelError> {
+        let title = params.title.trim().to_string();
+        if title.is_empty() {
+            return Err(KernelError::Invalid("巡检任务名称不能为空".into()));
+        }
+        let check_prompt = params.check_prompt.trim().to_string();
+        if check_prompt.is_empty() {
+            return Err(KernelError::Invalid("巡检检查内容（checkPrompt）不能为空".into()));
+        }
+        let now = Utc::now();
+        validate_schedule(&params.schedule, now).map_err(KernelError::Invalid)?;
+        let project_id = if params.project_id.trim().is_empty() {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()
+        } else {
+            params.project_id.trim().to_string()
+        };
+        let deliver_to = params
+            .deliver_to_agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| default_deliver_to_agent(&project_id));
+        let description = if params.description.trim().is_empty() {
+            format!("{}（{}，发现问题投递给 {}）", title, format_schedule_human(&params.schedule), deliver_to)
+        } else {
+            params.description.trim().to_string()
+        };
+        let next_run_at = if params.enabled {
+            Some(compute_next_run_at(&params.schedule, now).map_err(KernelError::Invalid)?.to_rfc3339())
+        } else {
+            None
+        };
+        let now_str = now.to_rfc3339();
+        let job = PatrolJob {
+            id: format!("pjob-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            project_id,
+            title,
+            description,
+            check_prompt,
+            schedule: params.schedule,
+            deliver_to_agent_key: deliver_to,
+            created_by_agent: params.created_by_agent,
+            enabled: params.enabled,
+            created_at: now_str.clone(),
+            updated_at: now_str,
+            next_run_at,
+            last_run_at: None,
+            last_status: None,
+            last_summary: None,
+            last_task_id: None,
+            run_count: 0,
+        };
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_jobs
+            .insert(job.id.clone(), job.clone());
+        self.save_patrol_jobs();
+        self.broadcast_update("patrol.jobs_updated", json!({ "jobId": job.id }));
+        Ok(job)
+    }
+
+    pub fn update_patrol_job(
+        &self,
+        id: &str,
+        params: UpdatePatrolJobParams,
+    ) -> Result<PatrolJob, KernelError> {
+        let now = Utc::now();
+        let updated = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let job = st
+                .patrol_jobs
+                .get_mut(id)
+                .ok_or_else(|| KernelError::Invalid(format!("patrol job not found: {id}")))?;
+            if let Some(t) = params.title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                job.title = t;
+            }
+            if let Some(d) = params.description.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                job.description = d;
+            }
+            if let Some(c) = params.check_prompt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                job.check_prompt = c;
+            }
+            if let Some(target) = params
+                .deliver_to_agent_key
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                job.deliver_to_agent_key = target;
+            }
+            let mut recompute_next = false;
+            if let Some(sched) = params.schedule {
+                validate_schedule(&sched, now).map_err(KernelError::Invalid)?;
+                job.schedule = sched;
+                recompute_next = true;
+            }
+            if let Some(en) = params.enabled {
+                if job.enabled != en {
+                    job.enabled = en;
+                    recompute_next = true;
+                }
+            }
+            if recompute_next {
+                job.next_run_at = if job.enabled {
+                    Some(compute_next_run_at(&job.schedule, now).map_err(KernelError::Invalid)?.to_rfc3339())
+                } else {
+                    None
+                };
+            }
+            job.updated_at = now.to_rfc3339();
+            job.clone()
+        };
+        self.save_patrol_jobs();
+        self.broadcast_update("patrol.jobs_updated", json!({ "jobId": updated.id }));
+        Ok(updated)
+    }
+
+    pub fn delete_patrol_job(&self, id: &str) -> Result<bool, KernelError> {
+        let removed = self
+            .state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .patrol_jobs
+            .remove(id)
+            .is_some();
+        if !removed {
+            return Err(KernelError::Invalid(format!("patrol job not found: {id}")));
+        }
+        self.save_patrol_jobs();
+        self.broadcast_update("patrol.jobs_updated", json!({ "deletedJobId": id }));
+        Ok(true)
+    }
+
+    pub fn trigger_patrol_job(self: &Arc<Self>, id: &str, manual: bool) -> Result<Value, KernelError> {
+        let now = Utc::now();
+        let job = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let j = st
+                .patrol_jobs
+                .get_mut(id)
+                .ok_or_else(|| KernelError::Invalid(format!("patrol job not found: {id}")))?;
+            j.last_run_at = Some(now.to_rfc3339());
+            j.run_count = j.run_count.saturating_add(1);
+            j.last_status = Some("running".into());
+            j.last_summary = Some(if manual {
+                "手动触发巡检中…".into()
+            } else {
+                "定时巡检触发中…".into()
+            });
+            if j.enabled {
+                if let Ok(next) = compute_next_run_at(&j.schedule, now) {
+                    j.next_run_at = Some(next.to_rfc3339());
+                }
+            }
+            j.updated_at = now.to_rfc3339();
+            j.clone()
+        };
+
+        let executor_agent = ha_types::default_implicit_agent_for_project(&job.project_id);
+        let directive = build_patrol_execution_directive(&job);
+        let created = self.create_task(
+            TaskCreateInput {
+                title: format!("[巡检] {}", job.title),
+                directive,
+                workspace_cwd: None,
+                project_id: Some(job.project_id.clone()),
+                agent_key: Some(executor_agent.clone()),
+                initial_owner: Some(executor_agent),
+                creator_id: Some(job.deliver_to_agent_key.clone()),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..TaskCreateInput::default()
+            },
+            true,
+        )?;
+
+        let created_tid = created.snapshot.task_id.clone();
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = st.patrol_jobs.get_mut(id) {
+                j.last_task_id = Some(created_tid.clone());
+                j.updated_at = Utc::now().to_rfc3339();
+            }
+        }
+        self.save_patrol_jobs();
+        self.broadcast_update(
+            "patrol.jobs_updated",
+            json!({ "jobId": id, "taskId": created_tid }),
+        );
+        Ok(json!({
+            "ok": true,
+            "job": self.get_patrol_job(id),
+            "taskId": created_tid,
+        }))
+    }
+
+    pub(crate) fn restore_and_spawn_patrol_jobs(self: &Arc<Self>) {
+        let path = self.patrol_jobs_file();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(jobs) = serde_json::from_str::<Vec<PatrolJob>>(&raw) {
+                let now = Utc::now();
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                for mut j in jobs {
+                    if j.enabled && j.next_run_at.is_none() {
+                        if let Ok(next) = compute_next_run_at(&j.schedule, now) {
+                            j.next_run_at = Some(next.to_rfc3339());
+                        }
+                    }
+                    st.patrol_jobs.insert(j.id.clone(), j);
+                }
+            }
+        }
+
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if rt.get_startup_inference_gate().paused {
+                    continue;
+                }
+                let now = Utc::now();
+                let due_ids: Vec<String> = {
+                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.patrol_jobs
+                        .values()
+                        .filter(|j| j.enabled)
+                        .filter_map(|j| {
+                            let next_str = j.next_run_at.as_deref()?;
+                            let next_dt = DateTime::parse_from_rfc3339(next_str).ok()?.with_timezone(&Utc);
+                            if next_dt <= now {
+                                Some(j.id.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                };
+                for jid in due_ids {
+                    let _ = rt.trigger_patrol_job(&jid, false);
+                }
+            }
+        });
+    }
+}
+
+pub fn parse_schedule_from_json(args: &Value) -> Result<PatrolSchedule, String> {
+    let kind_raw = args
+        .get("scheduleKind")
+        .or_else(|| args.get("schedule").and_then(|s| s.get("kind")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("interval")
+        .trim()
+        .to_ascii_lowercase();
+    let kind = match kind_raw.as_str() {
+        "daily" | "cron" | "fixed_time" => PatrolScheduleKind::Daily,
+        _ => PatrolScheduleKind::Interval,
+    };
+    let interval_minutes = args
+        .get("intervalMinutes")
+        .or_else(|| args.get("schedule").and_then(|s| s.get("intervalMinutes")))
+        .and_then(|v| v.as_u64());
+    let time_of_day = args
+        .get("timeOfDay")
+        .or_else(|| args.get("schedule").and_then(|s| s.get("timeOfDay")))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let weekdays: Vec<u8> = args
+        .get("weekdays")
+        .or_else(|| args.get("schedule").and_then(|s| s.get("weekdays")))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_u64().and_then(|n| u8::try_from(n).ok()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let timezone = args
+        .get("timezone")
+        .or_else(|| args.get("schedule").and_then(|s| s.get("timezone")))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Asia/Shanghai".to_string());
+
+    Ok(PatrolSchedule {
+        kind,
+        interval_minutes: if kind == PatrolScheduleKind::Interval {
+            Some(interval_minutes.unwrap_or(30))
+        } else {
+            None
+        },
+        time_of_day,
+        weekdays,
+        timezone,
+    })
+}

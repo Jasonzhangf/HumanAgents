@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub struct JsonlStore {
     root_dir: PathBuf,
     path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    seq_cache: Mutex<HashMap<PathBuf, u64>>,
 }
 
 impl JsonlStore {
@@ -24,6 +25,7 @@ impl JsonlStore {
         Self {
             root_dir,
             path_locks: Mutex::new(HashMap::new()),
+            seq_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -80,19 +82,35 @@ impl JsonlStore {
         out
     }
 
-    /// Crash-tolerant replay: skips any truncated trailing line from an unclean shutdown.
+    /// Crash-tolerant replay: skips any truncated trailing line from an unclean shutdown,
+    /// while logging mid-file corruption rather than silently swallowing it.
     pub fn replay(&self, file_path: &Path) -> Vec<JournalEntry> {
-        let Ok(raw) = fs::read_to_string(file_path) else {
-            return Vec::new();
+        let raw = match fs::read_to_string(file_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => {
+                eprintln!("[ha-store] replay I/O error reading {}: {e}", file_path.display());
+                return Vec::new();
+            }
         };
         let mut entries = Vec::new();
-        for line in raw.lines() {
+        let lines: Vec<&str> = raw.lines().collect();
+        let last_idx = lines.len().saturating_sub(1);
+        for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            if let Ok(entry) = serde_json::from_str::<JournalEntry>(trimmed) {
-                entries.push(entry);
+            match serde_json::from_str::<JournalEntry>(trimmed) {
+                Ok(entry) => entries.push(entry),
+                Err(e) if idx < last_idx => {
+                    eprintln!(
+                        "[ha-store] corrupt mid-file JSONL line {}:{} skipped: {e}",
+                        file_path.display(),
+                        idx + 1
+                    );
+                }
+                Err(_) => {}
             }
         }
         entries
@@ -140,6 +158,39 @@ impl JsonlStore {
         ring.into_iter().collect()
     }
 
+    fn resolve_last_seq_cold(&self, file_path: &Path) -> u64 {
+        for window in [64 * 1024u64, 512 * 1024, 4 * 1024 * 1024] {
+            let tail = self.replay_tail(file_path, 1, window);
+            if let Some(last) = tail.last() {
+                return last.seq;
+            }
+            let file_len = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
+            if file_len <= window {
+                return 0;
+            }
+        }
+        self.replay(file_path).last().map(|e| e.seq).unwrap_or(0)
+    }
+
+    fn ensure_trailing_newline_if_needed(file_path: &Path) -> Result<(), KernelError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = OpenOptions::new().read(true).write(true).open(file_path) else {
+            return Ok(());
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len == 0 {
+            return Ok(());
+        }
+        if f.seek(SeekFrom::End(-1)).is_ok() {
+            let mut last_byte = [0u8; 1];
+            if f.read_exact(&mut last_byte).is_ok() && last_byte[0] != b'\n' {
+                f.seek(SeekFrom::End(0))?;
+                f.write_all(b"\n")?;
+            }
+        }
+        Ok(())
+    }
+
     fn append_unlocked(
         &self,
         file_path: &Path,
@@ -150,8 +201,22 @@ impl JsonlStore {
             fs::create_dir_all(parent)?;
         }
         let kind_str = kind.into();
-        let tail = self.replay_tail(file_path, 1, 64 * 1024);
-        let next_seq = tail.last().map(|e| e.seq + 1).unwrap_or(1);
+        let cached_seq = self
+            .seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(file_path)
+            .copied();
+        let last_seq = match cached_seq {
+            Some(s) => s,
+            None => {
+                // On cold open, repair any crash-truncated trailing line so the new entry
+                // never concatenates onto a corrupt line and gets lost on replay.
+                Self::ensure_trailing_newline_if_needed(file_path)?;
+                self.resolve_last_seq_cold(file_path)
+            }
+        };
+        let next_seq = last_seq + 1;
         let entry = JournalEntry {
             seq: next_seq,
             ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -165,9 +230,46 @@ impl JsonlStore {
             kind_str.as_str(),
             "checkpoint" | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
         ) {
-            let _ = file.sync_data();
+            file.sync_data()?;
         }
+        self.seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file_path.to_path_buf(), next_seq);
         Ok(entry)
+    }
+
+    /// Atomically rewrite a JSONL file while holding its per-path lock so concurrent appends
+    /// cannot be silently lost during read-filter-rename operations.
+    pub fn rewrite_atomic(
+        &self,
+        file_path: &Path,
+        entries: &[JournalEntry],
+    ) -> Result<(), KernelError> {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut buf = String::new();
+        for e in entries {
+            buf.push_str(&serde_json::to_string(e)?);
+            buf.push('\n');
+        }
+        let tmp = file_path.with_extension(format!("tmp-{}", Uuid::new_v4().simple()));
+        let mut f = fs::File::create(&tmp)?;
+        if let Err(e) = f.write_all(buf.as_bytes()).and_then(|_| f.sync_data()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        drop(f);
+        fs::rename(&tmp, file_path)?;
+        let max_seq = entries.iter().map(|e| e.seq).max().unwrap_or(0);
+        self.seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file_path.to_path_buf(), max_seq);
+        Ok(())
     }
 
     pub fn append(
@@ -481,8 +583,6 @@ impl JsonlStore {
                     active_lease = None;
                 }
                 "task.waiting" => {
-                    status = TaskStatus::Waiting;
-                    stage = Some(TaskStage::WaitingUser);
                     let q_text = str_field(d, "question").unwrap_or_default();
                     waiting_question = if q_text.is_empty() { None } else { Some(q_text.clone()) };
                     let opts: Vec<ha_types::AskOption> = d
@@ -507,18 +607,47 @@ impl JsonlStore {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    pending_ask = Some(ha_types::PendingAsk {
-                        question: q_text,
-                        options: opts,
-                        asked_by: str_field(d, "askedBy").or_else(|| str_field(d, "proxyAgent")),
-                    });
                     if let Some(ap_val) = d.get("approval") {
                         if let Ok(ap) = serde_json::from_value::<ha_types::PendingApproval>(ap_val.clone()) {
                             pending_approval = Some(ap);
                         }
                     }
-                    current_owner = Some("user".to_string());
+                    let asked_by = str_field(d, "askedBy").or_else(|| str_field(d, "proxyAgent"));
                     proxy_agent = str_field(d, "proxyAgent").or_else(|| creator_id.clone());
+                    // Hard Invariant: ONLY Explicit Agent or CEO may wait on the human user (`WaitingUser` / `owner="user"`).
+                    // Non-explicit agents (`implicit` / `memory`) may ONLY wait on subagents or their upstream Explicit/CEO agent.
+                    let caller_can_wait_user = asked_by
+                        .as_deref()
+                        .map(|k| {
+                            matches!(
+                                ha_types::ConsoleAgentRole::from_agent_key(k),
+                                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                            )
+                        })
+                        .unwrap_or(false)
+                        && pending_approval
+                            .as_ref()
+                            .map(|ap| ap.requires_human)
+                            .unwrap_or(true);
+                    if caller_can_wait_user {
+                        status = TaskStatus::Waiting;
+                        stage = Some(TaskStage::WaitingUser);
+                        pending_ask = Some(ha_types::PendingAsk {
+                            question: q_text,
+                            options: opts,
+                            asked_by,
+                        });
+                        current_owner = Some("user".to_string());
+                    } else {
+                        status = TaskStatus::Blocked;
+                        stage = Some(TaskStage::BlockedEscalated);
+                        pending_ask = None;
+                        if let Some(ref pa) = proxy_agent {
+                            if !pa.trim().is_empty() && pa != "user" {
+                                current_owner = Some(pa.clone());
+                            }
+                        }
+                    }
                     active_lease = None;
                 }
                 "task.approval_resolved" => {
@@ -957,6 +1086,57 @@ mod tests {
         assert_eq!(layers[0].trigger, IndexCompressionTrigger::Checkpoint100);
         assert_eq!(layers[0].from_checkpoint_id, "ckpt-1");
         assert_eq!(layers[0].to_checkpoint_id, "ckpt-100");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_explicit_waiting_never_assigns_user_as_owner_or_waiting_user_stage() {
+        let dir = std::env::temp_dir().join(format!("ha-store-wait-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+
+        // 1) Implicit agent waiting MUST wait on upstream Explicit Agent, NEVER on user
+        store
+            .cas_task_transition("task-imp", 0, "task.created", |_, _| {
+                let mut m = BTreeMap::new();
+                m.insert("title".into(), Value::String("implicit task".into()));
+                m.insert("directive".into(), Value::String("work".into()));
+                m.insert("agentKey".into(), Value::String("proj-a:implicit".into()));
+                m.insert("creatorId".into(), Value::String("proj-a:explicit".into()));
+                m
+            })
+            .unwrap();
+        let mut w_imp = BTreeMap::new();
+        w_imp.insert("question".into(), Value::String("need manager decision".into()));
+        w_imp.insert("askedBy".into(), Value::String("proj-a:implicit".into()));
+        w_imp.insert("proxyAgent".into(), Value::String("proj-a:explicit".into()));
+        store.append(&store.journal_path("task-imp"), "task.waiting", w_imp).unwrap();
+        let snap_imp = store.rebuild_task_snapshot("task-imp").unwrap();
+        assert_eq!(snap_imp.status, TaskStatus::Blocked);
+        assert_eq!(snap_imp.stage, Some(TaskStage::BlockedEscalated));
+        assert_eq!(snap_imp.current_owner.as_deref(), Some("proj-a:explicit"));
+        assert!(snap_imp.pending_ask.is_none());
+
+        // 2) Explicit agent waiting MAY wait on user (`WaitingUser` / `owner="user"`)
+        store
+            .cas_task_transition("task-exp", 0, "task.created", |_, _| {
+                let mut m = BTreeMap::new();
+                m.insert("title".into(), Value::String("explicit task".into()));
+                m.insert("directive".into(), Value::String("ask human".into()));
+                m.insert("agentKey".into(), Value::String("proj-a:explicit".into()));
+                m
+            })
+            .unwrap();
+        let mut w_exp = BTreeMap::new();
+        w_exp.insert("question".into(), Value::String("please confirm".into()));
+        w_exp.insert("askedBy".into(), Value::String("proj-a:explicit".into()));
+        w_exp.insert("proxyAgent".into(), Value::String("proj-a:explicit".into()));
+        store.append(&store.journal_path("task-exp"), "task.waiting", w_exp).unwrap();
+        let snap_exp = store.rebuild_task_snapshot("task-exp").unwrap();
+        assert_eq!(snap_exp.status, TaskStatus::Waiting);
+        assert_eq!(snap_exp.stage, Some(TaskStage::WaitingUser));
+        assert_eq!(snap_exp.current_owner.as_deref(), Some("user"));
+        assert!(snap_exp.pending_ask.is_some());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

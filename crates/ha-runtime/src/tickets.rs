@@ -158,6 +158,37 @@ impl KernelRuntime {
         assignee_agent_key: &str,
         linked_task_id: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
+        self.mint_dispatch_ticket_with_bugs(
+            project_id,
+            parent_ticket_id,
+            title,
+            description,
+            from_agent_key,
+            from_task_id,
+            assignee_agent_key,
+            linked_task_id,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_dispatch_ticket_with_bugs(
+        &self,
+        project_id: &str,
+        parent_ticket_id: Option<&str>,
+        title: &str,
+        description: &str,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        assignee_agent_key: &str,
+        linked_task_id: Option<&str>,
+        bug_ids: &[String],
+    ) -> Result<TicketRecord, KernelError> {
+        let normalized_bug_ids: Vec<String> = bug_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         let ticket_id = match parent_ticket_id.filter(|s| !s.trim().is_empty()) {
             Some(pt) => self.next_sub_ticket_id(pt),
             None => self.next_root_ticket_id(from_agent_key),
@@ -185,6 +216,7 @@ impl KernelRuntime {
             },
             from_task_id: from_task_id.map(ToString::to_string),
             linked_task_id: linked_task_id.map(ToString::to_string),
+            bug_ids: normalized_bug_ids.clone(),
             summary: None,
             resolution: None,
             created_at: now.clone(),
@@ -198,6 +230,25 @@ impl KernelRuntime {
             .unwrap_or_default();
         self.store
             .append(&self.tickets_journal_path(), "ticket.created", data)?;
+        for bid in &normalized_bug_ids {
+            if let Some(existing_bug) = self.get_bug(bid) {
+                let next_status = match existing_bug.status {
+                    ha_types::BugStatus::Open | ha_types::BugStatus::Reopened => {
+                        Some(ha_types::BugStatus::InProgress)
+                    }
+                    _ => None,
+                };
+                let _ = self.update_bug(
+                    &existing_bug.bug_id,
+                    next_status,
+                    None,
+                    None,
+                    None,
+                    Some(&ticket_id),
+                    from_agent_key,
+                );
+            }
+        }
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }
@@ -212,6 +263,43 @@ impl KernelRuntime {
         from_agent_key: &str,
         from_task_id: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
+        self.create_structured_ticket_with_bugs(
+            target_proj,
+            kind,
+            title,
+            description,
+            requested_assignee,
+            from_agent_key,
+            from_task_id,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_structured_ticket_with_bugs(
+        self: &Arc<Self>,
+        target_proj: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+        requested_assignee: Option<&str>,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        bug_ids: &[String],
+    ) -> Result<TicketRecord, KernelError> {
+        let normalized_bug_ids: Vec<String> = bug_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for bid in &normalized_bug_ids {
+            if self.get_bug(bid).is_none() {
+                return Err(KernelError::Invalid(format!(
+                    "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
+                )));
+            }
+        }
+        let bug_context_block = self.format_bugs_context_for_ticket(&normalized_bug_ids);
         let inherited_parent_ticket = from_task_id
             .and_then(|tid| self.get_task(tid))
             .and_then(|t| t.snapshot.ticket_id);
@@ -236,11 +324,27 @@ impl KernelRuntime {
         }
         let caller_proj = project_id_from_agent_key(from_agent_key);
         let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
+        let default_target = if !is_cross_project
+            && matches!(
+                ConsoleAgentRole::from_agent_key(from_agent_key),
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            )
+        {
+            ha_types::default_implicit_agent_for_project(target_proj)
+        } else {
+            default_explicit_agent_for_project(target_proj)
+        };
         let assignee = requested_assignee
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .unwrap_or_else(|| default_explicit_agent_for_project(target_proj));
+            .unwrap_or(default_target);
+        let derived_task_kind = match kind.trim().to_ascii_lowercase().as_str() {
+            "bug" => Some(ha_types::TaskKind::Debug),
+            "feature" | "task" => Some(ha_types::TaskKind::Coding),
+            "discussion" => Some(ha_types::TaskKind::Search),
+            _ => None,
+        };
         if is_cross_project
             && ConsoleAgentRole::from_agent_key(&assignee) == ConsoleAgentRole::Implicit
         {
@@ -272,6 +376,7 @@ impl KernelRuntime {
             },
             from_task_id: from_task_id.map(ToString::to_string),
             linked_task_id: None,
+            bug_ids: normalized_bug_ids.clone(),
             summary: None,
             resolution: None,
             created_at: now.clone(),
@@ -288,7 +393,7 @@ impl KernelRuntime {
         if is_cross_project {
             let target_explicit = default_explicit_agent_for_project(target_proj);
             let triage_directive = format!(
-                "[跨项目 Ticket 挂单 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}\n\n请作为项目「{target_proj}」的显式 Agent 评估此 Ticket：\n1. 调用 ticket.update(ticketId=\"{ticket_id}\", status=\"in_progress\") 接单，并按需拆解派发给本项目内部隐式 Agent 执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_id}\", reason=\"...\") 回传结案结果给发起方。"
+                "[跨项目 Ticket 挂单 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{target_proj}」的显式 Agent 评估此 Ticket：\n1. 调用 ticket.update(ticketId=\"{ticket_id}\", status=\"in_progress\") 接单，并按需拆解派发给本项目内部隐式 Agent 执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_id}\", reason=\"...\") 回传结案结果给发起方。"
             );
             if let Ok(triage_task) = self.create_task(
                 TaskCreateInput {
@@ -303,6 +408,7 @@ impl KernelRuntime {
                     initial_owner: Some(target_explicit.clone()),
                     agent_key: Some(target_explicit),
                     workspace_cwd: target_cwd,
+                    task_kind: derived_task_kind,
                     ..Default::default()
                 },
                 true,
@@ -316,14 +422,14 @@ impl KernelRuntime {
                 (
                     assignee.clone(),
                     format!(
-                        "[项目内 Ticket 派发 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}\n\n请按工单要求执行并交付。完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 turn.end 回传结果与实测证据。"
+                        "[项目内 Ticket 派发 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请按工单要求执行并交付。完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 turn.end 回传结果与实测证据。"
                     ),
                 )
             } else {
                 (
                     target_explicit.clone(),
                     format!(
-                        "[孤儿 Ticket 兜底回流 {ticket_id} · 原指派目标 {assignee} 未注册]\n来源：{from_agent_key}\n类型：{kind}\n标题：{title}\n详情：{description}\n\n原指派目标（{assignee}）不是已注册 Agent，框架已自动兜底回流给本项目显式 Agent（{target_explicit}）。请核查后重新派发给本项目隐式 Agent 执行，或调用 ticket.reject 关闭。"
+                        "[孤儿 Ticket 兜底回流 {ticket_id} · 原指派目标 {assignee} 未注册]\n来源：{from_agent_key}\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n原指派目标（{assignee}）不是已注册 Agent，框架已自动兜底回流给本项目显式 Agent（{target_explicit}）。请核查后重新派发给本项目隐式 Agent 执行，或调用 ticket.reject 关闭。"
                     ),
                 )
             };
@@ -338,6 +444,7 @@ impl KernelRuntime {
                     initial_owner: Some(exec_owner.clone()),
                     agent_key: Some(exec_owner),
                     workspace_cwd: target_cwd,
+                    task_kind: derived_task_kind,
                     ..Default::default()
                 },
                 true,
@@ -354,6 +461,27 @@ impl KernelRuntime {
             .unwrap_or_default();
         self.store
             .append(&self.tickets_journal_path(), "ticket.created", data)?;
+
+        // Auto-link referenced Bug/Feature records to this Ticket and advance Open/Reopened -> InProgress.
+        for bid in &normalized_bug_ids {
+            if let Some(existing_bug) = self.get_bug(bid) {
+                let next_status = match existing_bug.status {
+                    ha_types::BugStatus::Open | ha_types::BugStatus::Reopened => {
+                        Some(ha_types::BugStatus::InProgress)
+                    }
+                    _ => None,
+                };
+                let _ = self.update_bug(
+                    &existing_bug.bug_id,
+                    next_status,
+                    None,
+                    None,
+                    None,
+                    Some(&ticket_id),
+                    from_agent_key,
+                );
+            }
+        }
 
         let summary_line = format!("[{ticket_id}][{kind}] {title} — {description} (from {from_agent_key})");
         let _ = self.add_project_board_item(&assignee, &summary_line, true);
@@ -442,6 +570,77 @@ impl KernelRuntime {
             .into_iter()
             .find(|t| t.ticket_id == ticket_id)
             .unwrap_or(existing);
+
+        // When a Ticket carrying Bug/Feature IDs resolves/rejects, update linked Bugs ONLY when
+        // no other Open/InProgress tickets still reference the same Bug (multi-ticket safety).
+        if !updated.bug_ids.is_empty() {
+            let remaining_open_tickets = self.list_structured_tickets(None);
+            for bid in &updated.bug_ids {
+                let has_other_active = remaining_open_tickets.iter().any(|t| {
+                    t.ticket_id != ticket_id
+                        && matches!(t.status, TicketStatus::Open | TicketStatus::InProgress)
+                        && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bid))
+                });
+                if !rejected {
+                    let next_status = if has_other_active {
+                        None
+                    } else {
+                        Some(ha_types::BugStatus::Resolved)
+                    };
+                    let _ = self.update_bug(
+                        bid,
+                        next_status,
+                        Some(&format!("Ticket {ticket_id} 已解决")),
+                        None,
+                        Some(trimmed_res),
+                        Some(ticket_id),
+                        actor,
+                    );
+                } else if !has_other_active {
+                    if let Some(existing_bug) = self.get_bug(bid) {
+                        let revert_status = if existing_bug.reopen_count > 0 {
+                            ha_types::BugStatus::Reopened
+                        } else {
+                            ha_types::BugStatus::Open
+                        };
+                        let _ = self.update_bug(
+                            bid,
+                            Some(revert_status),
+                            Some(&format!("Ticket {ticket_id} 已退回：{trimmed_res}")),
+                            None,
+                            None,
+                            Some(ticket_id),
+                            actor,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Cross-machine return callback: when this Ticket originated from a remote ZTerm node
+        // (`remote:<sender_dev>:<from_agent>:<origin_ticket_id>`), send the resolution back!
+        if let Some(rest) = updated.from_agent_key.strip_prefix("remote:") {
+            let parts: Vec<&str> = rest.splitn(3, ':').collect();
+            if let Some(remote_dev) = parts.first().copied().filter(|s| !s.is_empty()) {
+                let origin_ticket_id = parts.get(2).copied().unwrap_or("");
+                if !origin_ticket_id.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
+                    let rt_clone = Arc::clone(self);
+                    let dev_owned = remote_dev.to_string();
+                    let env_type = if rejected { "ticket.rejected" } else { "ticket.resolved" };
+                    let payload = json!({
+                        "originTicketId": origin_ticket_id,
+                        "remoteTicketId": ticket_id,
+                        "summary": trimmed_res,
+                        "rejected": rejected,
+                    });
+                    tokio::spawn(async move {
+                        let _ = rt_clone
+                            .send_remote_envelope(&dev_owned, env_type, payload, "durable_queue")
+                            .await;
+                    });
+                }
+            }
+        }
 
         // Notify and wake the originating project/task with structured callback.
         // Strict Issuer-Only Display Law: do NOT write downstream ticket returns directly as

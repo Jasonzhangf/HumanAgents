@@ -22,7 +22,6 @@ import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 import { renderRegistryTree } from './debug-pane.js';
-import { extractProjectBugs } from './project-overview.js';
 
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
@@ -488,42 +487,141 @@ export async function openPanel(kind, taskId, els) {
   }
   if (kind === 'bugs') {
     const { proj } = findCurrentSelection();
-    targetTitleEl.textContent = `Bug 工具 · ${proj?.name || '当前项目'}`;
-    const ov = proj ? await apiClient.getProjectOverview(proj.id).catch(() => ({})) : {};
-    const projTasks = Array.isArray(ov.tasks) ? ov.tasks : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => !proj || t.projectId === proj.id) : []);
-    const allBugs = extractProjectBugs(proj || {}, projTasks);
-    const p0Count = allBugs.filter((b) => b.severity === 'P0').length;
-    const p1Count = allBugs.filter((b) => b.severity === 'P1').length;
-    const defaultExplicitKey = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key || state.agentKey || '';
-    const summaryHtml = `
-      <div class="sub-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <span>共 <strong>${allBugs.length}</strong> 条 Bug / 异常 · <span class="dash-sev-pill sev-p0">P0: ${p0Count}</span> · <span class="dash-sev-pill sev-p1">P1: ${p1Count}</span></span>
-        <span class="muted" style="font-size:12px;">点击条目直接进入对应任务处理</span>
+    const isGlobalScope = state.scopeType === 'global';
+    const scopeProjId = isGlobalScope ? '' : (proj?.id || state.projId || '');
+    targetTitleEl.textContent = `Bug / Feature 账本 · ${isGlobalScope ? '全局' : (proj?.name || '当前项目')}`;
+
+    const qVal = targetContentEl.dataset.bugQuery || '';
+    const kindFilter = targetContentEl.dataset.bugKindFilter || '';
+    const res = await apiClient.listBugs({
+      projectId: scopeProjId,
+      q: qVal,
+      kind: kindFilter,
+      includeClosed: true,
+    });
+    const ledgerBugs = Array.isArray(res.bugs) ? res.bugs : [];
+    const openCount = ledgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).length;
+    const bugCount = ledgerBugs.filter((b) => b.kind === 'bug').length;
+    const featCount = ledgerBugs.filter((b) => b.kind === 'feature').length;
+
+    const toolbarHtml = `
+      <div class="sub-card bug-toolbar">
+        <div class="bug-summary-line">
+          <span>共 <strong>${ledgerBugs.length}</strong> 条 · 活跃 <strong>${openCount}</strong> · Bug ${bugCount} · Feature ${featCount}</span>
+          <div class="bug-filter-pills">
+            <button type="button" class="subtle-btn ${kindFilter === '' ? 'is-active' : ''}" data-bug-filter-kind="">全部</button>
+            <button type="button" class="subtle-btn ${kindFilter === 'bug' ? 'is-active' : ''}" data-bug-filter-kind="bug">Bug</button>
+            <button type="button" class="subtle-btn ${kindFilter === 'feature' ? 'is-active' : ''}" data-bug-filter-kind="feature">Feature</button>
+          </div>
+        </div>
+        <form class="waiting-form" id="panel-bug-search-form" style="margin-top:6px;">
+          <input type="text" id="panel-bug-search-input" value="${esc(qVal)}" placeholder="按关键词、ID 或文件路径查重（含已关闭历史）..." />
+          <button type="submit" class="subtle-btn">查询</button>
+        </form>
+        <form class="bug-create-form" id="panel-bug-create-form">
+          <select id="panel-bug-kind" class="bug-select">
+            <option value="bug">Bug（缺陷/异常）</option>
+            <option value="feature">Feature（新需求）</option>
+          </select>
+          <input type="text" id="panel-bug-title" placeholder="标题..." required />
+          <input type="text" id="panel-bug-desc" placeholder="描述或复现路径（可选）" />
+          <button type="submit" class="send-btn">登记</button>
+        </form>
       </div>
     `;
-    const listHtml = allBugs.length === 0
-      ? '<div class="msg system">当前项目暂无已记录的 P0/P1 Bug 或失败任务。</div>'
-      : `<div class="dash-task-list">${allBugs.map((b) => {
-          const clickAttrs = b.taskId
-            ? `data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(b.agentKey || defaultExplicitKey)}" data-proj-id="${esc(proj?.id || state.projId || '')}"`
+
+    const statusLabelMap = {
+      open: '待处理',
+      in_progress: '处理中',
+      reopened: '已重开',
+      resolved: '已解决',
+      closed: '已关闭',
+    };
+    const listHtml = ledgerBugs.length === 0
+      ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
+      : `<div class="bug-ledger-list">${ledgerBugs.map((b) => {
+          const isClosed = ['resolved', 'closed'].includes(b.status);
+          const kindBadge = b.kind === 'feature'
+            ? '<span class="bug-kind-pill is-feat">FEAT</span>'
+            : '<span class="bug-kind-pill is-bug">BUG</span>';
+          const stBadge = `<span class="bug-status-pill is-${esc(b.status)}">${esc(statusLabelMap[b.status] || b.status)}</span>`;
+          const reopenPill = b.reopenCount > 0 ? `<span class="bug-reopen-pill">重开 ${b.reopenCount} 次</span>` : '';
+          const ticketPills = Array.isArray(b.linkedTicketIds) && b.linkedTicketIds.length > 0
+            ? `<div class="bug-ticket-links">关联 Ticket：${b.linkedTicketIds.map((tid) => `<span class="bug-tkt-chip">${esc(tid)}</span>`).join('')}</div>`
+            : '';
+          const lastEvidence = Array.isArray(b.evidence) && b.evidence.length > 0
+            ? `<div class="bug-evidence-line">最近记录：${esc(b.evidence[b.evidence.length - 1])}</div>`
             : '';
           return `
-            <div class="dash-task-row${b.severity === 'P0' ? ' is-attention' : ''}" ${clickAttrs}>
-              <div class="dash-task-main">
-                <div class="dash-task-title-line">
-                  <span class="dash-sev-pill sev-${esc(b.severity.toLowerCase())}">${esc(b.severity)}</span>
-                  <span class="dash-task-title">${esc(b.title)}</span>
+            <article class="bug-ledger-card ${isClosed ? 'is-closed' : ''}">
+              <div class="bug-card-head">
+                <div class="bug-card-left">
+                  ${kindBadge}
+                  <code class="bug-id-code">${esc(b.bugId)}</code>
+                  ${stBadge}
+                  ${reopenPill}
+                  <strong class="bug-card-title">${esc(b.title)}</strong>
                 </div>
-                ${b.detail ? `<div class="dash-task-meta"><span class="dash-task-blocker">${esc(b.detail)}</span></div>` : ''}
+                <div class="bug-card-actions">
+                  ${isClosed
+                    ? `<button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>`
+                    : `<button type="button" class="subtle-btn" data-bug-close="${esc(b.bugId)}">关闭</button>`}
+                </div>
               </div>
-              <div class="dash-task-right">
-                ${b.status ? `<span class="muted" style="font-size:12px;">${esc(b.status)}</span>` : ''}
-                ${b.taskId ? '<span class="dash-row-go">进入处理 →</span>' : ''}
-              </div>
-            </div>
+              ${b.description && b.description !== b.title ? `<div class="bug-card-desc">${esc(b.description)}</div>` : ''}
+              ${b.resolution ? `<div class="bug-card-res">结案说明：${esc(b.resolution)}</div>` : ''}
+              ${lastEvidence}
+              ${ticketPills}
+            </article>
           `;
         }).join('')}</div>`;
-    targetContentEl.innerHTML = summaryHtml + listHtml;
+
+    targetContentEl.innerHTML = toolbarHtml + listHtml;
+
+    targetContentEl.querySelectorAll('button[data-bug-filter-kind]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        targetContentEl.dataset.bugKindFilter = btn.getAttribute('data-bug-filter-kind') || '';
+        await openPanel('bugs', taskId, els);
+      });
+    });
+    document.getElementById('panel-bug-search-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      targetContentEl.dataset.bugQuery = document.getElementById('panel-bug-search-input')?.value.trim() || '';
+      await openPanel('bugs', taskId, els);
+    });
+    document.getElementById('panel-bug-create-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const kindVal = document.getElementById('panel-bug-kind')?.value || 'bug';
+      const titleVal = document.getElementById('panel-bug-title')?.value.trim() || '';
+      const descVal = document.getElementById('panel-bug-desc')?.value.trim() || '';
+      if (!titleVal) return;
+      await apiClient.createBug({
+        projectId: scopeProjId || undefined,
+        kind: kindVal,
+        title: titleVal,
+        description: descVal || titleVal,
+        source: 'user',
+      });
+      await openPanel('bugs', taskId, els);
+    });
+    targetContentEl.querySelectorAll('button[data-bug-reopen]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = btn.getAttribute('data-bug-reopen');
+        if (!bid) return;
+        btn.disabled = true;
+        await apiClient.reopenBug(bid, '人工从 Bug 账本重新打开');
+        await openPanel('bugs', taskId, els);
+      });
+    });
+    targetContentEl.querySelectorAll('button[data-bug-close]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = btn.getAttribute('data-bug-close');
+        if (!bid) return;
+        btn.disabled = true;
+        await apiClient.updateBug(bid, { status: 'closed', resolution: '人工确认关闭' });
+        await openPanel('bugs', taskId, els);
+      });
+    });
     return;
   }
 
@@ -595,9 +693,199 @@ export async function openPanel(kind, taskId, els) {
       }
     });
   } else if (kind === 'patrol') {
-    targetTitleEl.textContent = `巡检配置 · ${agent.name}`;
-    const p = agentState.agent?.patrol || {};
-    targetContentEl.innerHTML = `${sessionHeader}<div class="sub-card"><strong>定时器：每 ${p.intervalMinutes ?? 20} 分钟</strong><span>${esc(p.prompt || '')}</span></div>`;
+    const globalProj = (state.globalProjects || [])[0] || null;
+    const globalProjId = globalProj?.id || '';
+    const ceoAgentKey = globalProj?.agents?.find((a) => a.role === 'ceo')?.key || globalProj?.agents?.[0]?.key || '';
+    const projectId = proj?.id || globalProjId;
+    const isGlobalProj = !projectId || (globalProjId && projectId === globalProjId);
+    const projExplicitKey = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key || agent?.key || ceoAgentKey;
+    const defaultDeliverTarget = isGlobalProj ? ceoAgentKey : projExplicitKey;
+    targetTitleEl.textContent = `巡检任务 · ${proj?.name || agent.name}`;
+    const patrolRes = await apiClient.listPatrolJobs(projectId).catch(() => ({ jobs: [] }));
+    const jobs = Array.isArray(patrolRes?.jobs) ? patrolRes.jobs : [];
+    const browserTz = (() => {
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; }
+    })();
+    const tzChoices = Array.from(new Set([
+      browserTz,
+      'Asia/Shanghai',
+      'America/Los_Angeles',
+      'America/New_York',
+      'Europe/London',
+      'Asia/Tokyo',
+      'UTC',
+    ]));
+    const deliverOptions = [];
+    if (defaultDeliverTarget) {
+      deliverOptions.push({
+        key: defaultDeliverTarget,
+        label: isGlobalProj
+          ? `默认：全局 CEO (${defaultDeliverTarget})`
+          : `默认：当前项目显式 Agent (${defaultDeliverTarget})`,
+      });
+    }
+    if (ceoAgentKey && defaultDeliverTarget !== ceoAgentKey) {
+      deliverOptions.push({ key: ceoAgentKey, label: `全局 CEO (${ceoAgentKey})` });
+    }
+    for (const ws of (state.workspaces || [])) {
+      for (const wp of (ws.projects || [])) {
+        const expKey = wp.agents?.find((a) => a.role === 'explicit')?.key || '';
+        if (expKey && !deliverOptions.some((o) => o.key === expKey)) {
+          deliverOptions.push({ key: expKey, label: `${ws.name} / ${wp.name} 显式 Agent (${expKey})` });
+        }
+      }
+    }
+
+    const fmtSchedule = (sched) => {
+      if (!sched) return '未配置';
+      if (sched.kind === 'daily') {
+        const days = Array.isArray(sched.weekdays) && sched.weekdays.length > 0
+          ? `每周${sched.weekdays.map((d) => ['','一','二','三','四','五','六','日'][d] || d).join('、')}`
+          : '每天';
+        return `${days} ${sched.timeOfDay || '09:00'} (${sched.timezone || 'Asia/Shanghai'})`;
+      }
+      const mins = Number(sched.intervalMinutes || 30);
+      return mins >= 60 && mins % 60 === 0 ? `每 ${mins / 60} 小时` : `每 ${mins} 分钟`;
+    };
+    const fmtTime = (iso) => {
+      if (!iso) return '—';
+      try { return new Date(iso).toLocaleString(); } catch { return iso; }
+    };
+
+    const jobsHtml = jobs.length === 0
+      ? '<div class="sub-card"><span class="muted">当前项目暂无定时巡检任务。点击上方「通过显式 Agent 对话创建」可由显式 Agent 协助梳理需求、周期、时区与问题投递目标，确认后自动生效；或直接配置。</span></div>'
+      : jobs.map((j) => `
+          <div class="sub-card" style="display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong>${esc(j.title)}</strong>
+              <span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:${j.enabled ? '#4ade80' : 'var(--muted)'};">${j.enabled ? '● 运行中' : '○ 已暂停'}</span>
+            </div>
+            <div class="muted" style="font-size:12px;">${esc(j.description || j.checkPrompt || '')}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--muted);">
+              <span>周期：${esc(fmtSchedule(j.schedule))}</span>
+              <span>问题投递：<code>${esc(j.deliverToAgentKey)}</code></span>
+              <span>下次触发：${esc(fmtTime(j.nextRunAt))}</span>
+              <span>已运行：${Number(j.runCount || 0)} 次</span>
+            </div>
+            ${j.lastSummary ? `<div style="font-size:11.5px;color:var(--text);">最近状态：${esc(j.lastSummary)}（${esc(fmtTime(j.lastRunAt))}）</div>` : ''}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
+              <button type="button" class="subtle-btn" data-patrol-trigger="${esc(j.id)}">立即巡检</button>
+              <button type="button" class="subtle-btn" data-patrol-toggle="${esc(j.id)}" data-enabled="${j.enabled ? '1' : '0'}">${j.enabled ? '暂停' : '启用'}</button>
+              <button type="button" class="subtle-btn" data-patrol-delete="${esc(j.id)}" style="color:#f87171;">删除</button>
+            </div>
+          </div>
+        `).join('');
+
+    targetContentEl.innerHTML = [
+      sessionHeader,
+      `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <button type="button" class="send-btn" id="patrol-chat-create-btn">通过显式 Agent 对话创建</button>
+        <button type="button" class="subtle-btn" id="patrol-form-toggle-btn">+ 直接配置巡检</button>
+      </div>`,
+      `<form id="patrol-create-form" class="sub-card hidden" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+        <strong>新建定时巡检任务</strong>
+        <input type="text" id="patrol-title" class="ws-modal-input" placeholder="巡检名称（如：每日接口健康与报错巡检）" required />
+        <textarea id="patrol-check" class="ws-modal-input" rows="3" placeholder="具体巡检内容与异常判定标准（发现异常时将自动把问题投递给下方指定负责人）" required></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="patrol-kind" class="ws-modal-input" style="max-width:160px;">
+            <option value="interval">按间隔触发</option>
+            <option value="daily">每日固定时间</option>
+          </select>
+          <input type="number" id="patrol-interval-mins" class="ws-modal-input" value="60" min="1" max="43200" style="max-width:120px;" placeholder="间隔(分钟)" />
+          <input type="time" id="patrol-time-of-day" class="ws-modal-input hidden" value="09:00" style="max-width:130px;" />
+          <select id="patrol-tz" class="ws-modal-input" style="max-width:200px;">
+            ${tzChoices.map((tz) => `<option value="${esc(tz)}">${esc(tz)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="muted" style="font-size:12px;">发现问题投递给：</span>
+          <select id="patrol-deliver-to" class="ws-modal-input">
+            ${deliverOptions.map((o) => `<option value="${esc(o.key)}">${esc(o.label)}</option>`).join('')}
+          </select>
+        </div>
+        <div id="patrol-form-feedback" class="muted" style="font-size:11.5px;color:#f87171;"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="subtle-btn" id="patrol-form-cancel-btn">取消</button>
+          <button type="submit" class="send-btn">创建并启用</button>
+        </div>
+      </form>`,
+      jobsHtml,
+    ].join('');
+
+    const formEl = document.getElementById('patrol-create-form');
+    const kindEl = document.getElementById('patrol-kind');
+    const intervalEl = document.getElementById('patrol-interval-mins');
+    const todEl = document.getElementById('patrol-time-of-day');
+    const syncScheduleInputs = () => {
+      const isDaily = kindEl?.value === 'daily';
+      intervalEl?.classList.toggle('hidden', isDaily);
+      todEl?.classList.toggle('hidden', !isDaily);
+    };
+    kindEl?.addEventListener('change', syncScheduleInputs);
+    document.getElementById('patrol-form-toggle-btn')?.addEventListener('click', () => {
+      formEl?.classList.toggle('hidden');
+      syncScheduleInputs();
+    });
+    document.getElementById('patrol-form-cancel-btn')?.addEventListener('click', () => {
+      formEl?.classList.add('hidden');
+    });
+    document.getElementById('patrol-chat-create-btn')?.addEventListener('click', () => {
+      closePanel(els);
+      if (els.chatInput) {
+        els.chatInput.value = '请帮我创建一个定时巡检任务（先帮我梳理语义目标、确认周期与时区，默认发现问题投递给当前项目显式 Agent）：';
+        els.chatInput.focus();
+      }
+    });
+    formEl?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fb = document.getElementById('patrol-form-feedback');
+      const title = document.getElementById('patrol-title')?.value?.trim() || '';
+      const checkPrompt = document.getElementById('patrol-check')?.value?.trim() || '';
+      const scheduleKind = kindEl?.value || 'interval';
+      const intervalMinutes = Number(intervalEl?.value || 60);
+      const timeOfDay = todEl?.value || '09:00';
+      const timezone = document.getElementById('patrol-tz')?.value || browserTz;
+      const deliverToAgentKey = document.getElementById('patrol-deliver-to')?.value || defaultDeliverTarget;
+      try {
+        await apiClient.createPatrolJob({
+          projectId,
+          title,
+          description: checkPrompt,
+          checkPrompt,
+          scheduleKind,
+          intervalMinutes: scheduleKind === 'interval' ? intervalMinutes : undefined,
+          timeOfDay: scheduleKind === 'daily' ? timeOfDay : undefined,
+          timezone,
+          deliverToAgentKey,
+          enabled: true,
+        });
+        await openPanel('patrol', taskId, els);
+      } catch (err) {
+        if (fb) fb.textContent = err?.message || '创建失败';
+      }
+    });
+    for (const btn of targetContentEl.querySelectorAll('[data-patrol-trigger]')) {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        await apiClient.triggerPatrolJob(btn.getAttribute('data-patrol-trigger')).catch(() => null);
+        await openPanel('patrol', taskId, els);
+      });
+    }
+    for (const btn of targetContentEl.querySelectorAll('[data-patrol-toggle]')) {
+      btn.addEventListener('click', async () => {
+        const jid = btn.getAttribute('data-patrol-toggle');
+        const nextEnabled = btn.getAttribute('data-enabled') !== '1';
+        await apiClient.updatePatrolJob(jid, { enabled: nextEnabled }).catch(() => null);
+        await openPanel('patrol', taskId, els);
+      });
+    }
+    for (const btn of targetContentEl.querySelectorAll('[data-patrol-delete]')) {
+      btn.addEventListener('click', async () => {
+        const jid = btn.getAttribute('data-patrol-delete');
+        await apiClient.deletePatrolJob(jid).catch(() => null);
+        await openPanel('patrol', taskId, els);
+      });
+    }
   } else if (kind === 'comm') {
     panelTitleEl.textContent = '通讯与权限边界';
     const paths = agentState.allowedPaths || [];

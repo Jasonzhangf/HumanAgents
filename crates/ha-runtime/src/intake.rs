@@ -143,52 +143,21 @@ impl KernelRuntime {
             .replay_tail(&self.chat_path(agent_key), 80, 512 * 1024)
     }
 
-    pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
+    fn rewrite_chat_journal_where<F>(&self, agent_key: &str, keep: F) -> bool
+    where
+        F: Fn(&ha_types::JournalEntry) -> bool,
+    {
         let path = self.chat_path(Some(agent_key));
-        let kept: Vec<_> = self
-            .store
-            .replay(&path)
-            .into_iter()
-            .filter(|e| e.seq != seq)
-            .collect();
-        let content = kept
-            .iter()
-            .filter_map(|e| serde_json::to_string(e).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        crate::workspace::write_file_atomic(
-            &path,
-            &if content.is_empty() {
-                String::new()
-            } else {
-                format!("{content}\n")
-            },
-        )
-        .is_ok()
+        let kept: Vec<_> = self.store.replay(&path).into_iter().filter(keep).collect();
+        self.store.rewrite_atomic(&path, &kept).is_ok()
+    }
+
+    pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
+        self.rewrite_chat_journal_where(agent_key, |e| e.seq != seq)
     }
 
     pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
-        let path = self.chat_path(Some(agent_key));
-        let kept: Vec<_> = self
-            .store
-            .replay(&path)
-            .into_iter()
-            .filter(|e| e.seq <= seq)
-            .collect();
-        let content = kept
-            .iter()
-            .filter_map(|e| serde_json::to_string(e).ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        crate::workspace::write_file_atomic(
-            &path,
-            &if content.is_empty() {
-                String::new()
-            } else {
-                format!("{content}\n")
-            },
-        )
-        .is_ok()
+        self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
     }
 
     pub fn route_to_project_explicit(

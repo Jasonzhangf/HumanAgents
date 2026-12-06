@@ -17,51 +17,24 @@ import { registerDomEvents } from './dom-events.js';
 import { openSettingsModal } from './components/settings-modal.js';
 import { openVaultModal } from './components/vault-modal.js';
 
+const $ = (id) => document.getElementById(id);
 const els = {
-  sidebarEl: document.getElementById('sidebar'),
-  globalProjListEl: document.getElementById('global-proj-list'),
-  workspaceTreeEl: document.getElementById('workspace-tree'),
-  headerTitleEl: document.getElementById('header-title'),
-  headerCwdEl: document.getElementById('header-cwd'),
-  livenessBadgeEl: document.getElementById('liveness-badge'),
-  toggleRuntimeBtn: document.getElementById('toggle-runtime-btn'),
-  debugBarEl: document.getElementById('debug-bar'),
-  debugSummaryEl: document.getElementById('debug-summary'),
-  debugPaneEl: document.getElementById('debug-pane'),
-  taskPillBarEl: document.getElementById('task-pill-bar'),
-  debugToggleBtn: document.getElementById('debug-toggle-btn'),
-  projectOverviewEl: document.getElementById('project-overview'),
-  agentTabPanelEl: document.getElementById('agent-tab-panel'),
-  tabPanelTitleEl: document.getElementById('tab-panel-title'),
-  tabPanelContentEl: document.getElementById('tab-panel-content'),
-  agentSessionEl: document.getElementById('agent-session'),
-  chatFeedEl: document.getElementById('chat-feed'),
-  activeTasksEl: document.getElementById('active-tasks'),
-  chatForm: document.getElementById('chat-form'),
-  chatInput: document.getElementById('chat-input'),
-  turboModeBtn: document.getElementById('turbo-mode-btn'),
-  sidePanelEl: document.getElementById('side-panel'),
-  panelTitleEl: document.getElementById('panel-title'),
-  panelContentEl: document.getElementById('panel-content'),
+  sidebarEl: $('sidebar'), globalProjListEl: $('global-proj-list'), workspaceTreeEl: $('workspace-tree'),
+  headerTitleEl: $('header-title'), headerCwdEl: $('header-cwd'), livenessBadgeEl: $('liveness-badge'),
+  toggleRuntimeBtn: $('toggle-runtime-btn'), debugBarEl: $('debug-bar'), debugSummaryEl: $('debug-summary'),
+  debugPaneEl: $('debug-pane'), taskPillBarEl: $('task-pill-bar'), debugToggleBtn: $('debug-toggle-btn'),
+  projectOverviewEl: $('project-overview'), agentTabPanelEl: $('agent-tab-panel'), tabPanelTitleEl: $('tab-panel-title'),
+  tabPanelContentEl: $('tab-panel-content'), agentSessionEl: $('agent-session'), chatFeedEl: $('chat-feed'),
+  activeTasksEl: $('active-tasks'), chatForm: $('chat-form'), chatInput: $('chat-input'),
+  turboModeBtn: $('turbo-mode-btn'), sidePanelEl: $('side-panel'), panelTitleEl: $('panel-title'), panelContentEl: $('panel-content'),
 };
 
-state.expandedProjIds = new Set();
-state.waitingDrafts = new Map();
-state.debug = true;
-state.debugCollapsed = false;
-state.debugAgentKey = null;
-state.debugSelectedAgentKey = null;
-state.debugSelectedTaskId = null;
-state.debugScopeOverride = null;
-state.debugSessionFilter = 'all';
-state.debugLocked = true;
-state.debugShowDiff = true;
-state.debugStickToBottom = false;
-state.sessionStickToBottom = true;
-state.selectedUserSeq = null;
-state.selectedRequestId = null;
-state.debugReqIndex = null;
-state.rerunFromSeq = null;
+Object.assign(state, {
+  expandedProjIds: new Set(), waitingDrafts: new Map(), debug: true, debugCollapsed: false,
+  debugAgentKey: null, debugSelectedAgentKey: null, debugSelectedTaskId: null, debugScopeOverride: null,
+  debugSessionFilter: 'all', debugLocked: true, debugShowDiff: true, debugStickToBottom: false,
+  sessionStickToBottom: true, selectedUserSeq: null, selectedRequestId: null, debugReqIndex: null, rerunFromSeq: null,
+});
 const nodePool = createNodePool();
 
 function showOverviewShell(hideAgentControls = true) {
@@ -293,6 +266,7 @@ async function refreshAll() {
 }
 
 setInterval(() => {
+  if (document.hidden) return;
   for (const el of document.querySelectorAll('.live-timer[data-started-at]')) {
     const ts = el.getAttribute('data-started-at');
     if (ts) el.textContent = formatElapsed(ts);
@@ -351,6 +325,7 @@ window.addEventListener('beforeunload', () => {
   sse.close();
 });
 setInterval(() => {
+  if (document.hidden) return;
   const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
   if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
 }, 3000);
