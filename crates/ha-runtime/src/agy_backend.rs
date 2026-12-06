@@ -271,6 +271,47 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
     })
 }
 
+/// Builds the stdin user payload for AGY CLI for both `"native"` and `"humanagent"` prompt modes.
+/// In `"native"` mode, subagents (`planner`/`reviewer`/`worker`) do NOT receive `kernel-tool` curl
+/// instructions (preventing permission-denied `curl` attempts on read-only roles and unauthorized
+/// task creation by workers) and instead receive concise role delivery contracts.
+#[allow(clippy::too_many_arguments)]
+pub fn build_agy_prompt_payload(
+    prompt_mode: &str,
+    subagent_role: Option<SubagentRole>,
+    is_readonly_role: bool,
+    task_id: &str,
+    holder: &str,
+    cwd_display: &str,
+    port: u16,
+    system_prompt: &str,
+    user_context_prompt: &str,
+) -> String {
+    if prompt_mode != "native" {
+        return format!(
+            "[HumanAgent 角色系统提示词与执行合同]\n{system_prompt}\n\n[HumanAgent 压缩上下文与任务指令]\n{user_context_prompt}\n\n[交付要求]\n请严格遵守上述角色边界与写域约束，完成后输出清晰的 Markdown 总结（包含：目标、过程、结果、下一步建议）。"
+        );
+    }
+
+    match subagent_role {
+        Some(SubagentRole::Planner) => format!(
+            "[HumanAgent Planner 角色交付合同]\n你正在作为 HumanAgent 的只读规划子代理（Planner）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读源码、配置与文档，严禁修改文件或执行命令。\n- 单轮直出：不要反问用户，直接输出可执行的结构化 Markdown 方案（包含：目标与范围、改动文件与写域划分、执行步骤、验收标准与风险）。\n\n任务目标与上下文：\n{user_context_prompt}"
+        ),
+        Some(SubagentRole::Reviewer) => format!(
+            "[HumanAgent Reviewer 角色交付合同]\n你正在作为 HumanAgent 的独立只读审查子代理（Reviewer）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读代码与变更证据，严禁修改文件或执行命令。\n- 单轮直出：不要反问用户，直接给出明确的 Markdown 审查结论（包含：结论[通过/驳回]、逐项问题与源码位置、缺失验收与修复建议）。\n\n审查目标与上下文：\n{user_context_prompt}"
+        ),
+        Some(SubagentRole::Worker) => format!(
+            "[HumanAgent Worker 角色交付合同]\n你正在作为 HumanAgent 的执行子代理（Worker）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 专注交付：在分配的工作目录与写域内完成实现和验证；不要越权创建跨项目工单或外部任务。\n- 单轮直出：不要反问用户（确遇外部阻塞时直接说明卡点与已试路径），完成后输出清晰的 Markdown 交付总结（包含：目标、改动文件、验证命令与结果、剩余风险）。\n\n任务目标与上下文：\n{user_context_prompt}"
+        ),
+        None if is_readonly_role => format!(
+            "[HumanAgent 只读角色交付合同]\n你正在作为 HumanAgent 的托管执行单元处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：严禁修改文件或执行命令。\n- 单轮直出：完成后直接输出清晰的 Markdown 总结（包含目标、依据、结论与下一步建议）。\n\n任务目标与上下文：\n{user_context_prompt}"
+        ),
+        None => format!(
+            "[HumanAgent 内置编排与上下文工具桥接]\n你正在作为 HumanAgent 的托管执行单元处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。你可以使用你自身的默认系统提示词与原生工具完成工作；如需调用 HumanAgent 的内置编排或上下文管理工具（`scope.status`、`task.create`、`ticket.create`、`checkpoint.read`、`board.read`、`ask.agent`、`memory.propose_approval`），请直接通过本地 HTTP POST 调用：\n`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"<工具名>\",\"arguments\":{{...}}}}'`\n\n任务目标与上下文：\n{user_context_prompt}\n\n完成后请给出清晰的 Markdown 总结（包含目标、过程、结果与下一步建议）。"
+        ),
+    }
+}
+
 /// Classifies an AGY execution failure into retryable transient vs non-retryable fatal error.
 pub fn classify_agy_error(err: &KernelError, aborted: bool) -> RetryError {
     if aborted {
@@ -493,17 +534,18 @@ impl KernelRuntime {
             .stderr(Stdio::piped());
 
         let port = self.config.port;
-        let prompt_payload = if prompt_mode == "native" {
-            format!(
-                "[HumanAgent 内置编排与上下文工具桥接]\n你正在作为 HumanAgent 的托管执行单元处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{}`）。你可以使用你自身的默认系统提示词与原生工具完成工作；如需调用 HumanAgent 的内置编排或上下文管理工具（`scope.status`、`task.create`、`ticket.create`、`checkpoint.read`、`board.read`、`ask.agent`、`memory.propose_approval`），请直接通过本地 HTTP POST 调用：\n`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"<工具名>\",\"arguments\":{{...}}}}'`\n\n任务目标与上下文：\n{}\n\n完成后请给出清晰的 Markdown 总结（包含目标、过程、结果与下一步建议）。",
-                cwd.display(),
-                user_context_prompt
-            )
-        } else {
-            format!(
-                "[HumanAgent 角色系统提示词与执行合同]\n{system_prompt}\n\n[HumanAgent 压缩上下文与任务指令]\n{user_context_prompt}\n\n[交付要求]\n请严格遵守上述角色边界与写域约束，完成后输出清晰的 Markdown 总结（包含：目标、过程、结果、下一步建议）。"
-            )
-        };
+        let cwd_display = cwd.display().to_string();
+        let prompt_payload = build_agy_prompt_payload(
+            prompt_mode,
+            snap.subagent_role,
+            is_readonly_role,
+            task_id,
+            holder,
+            &cwd_display,
+            port,
+            system_prompt,
+            user_context_prompt,
+        );
 
         let mut child = cmd
             .spawn()
@@ -1017,5 +1059,64 @@ mod tests {
         .await;
         assert!(fatal_res.is_err());
         assert_eq!(fatal_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn build_agy_prompt_payload_omits_kernel_tool_curl_for_subagents_and_readonly() {
+        let planner = build_agy_prompt_payload(
+            "native",
+            Some(SubagentRole::Planner),
+            true,
+            "t1",
+            "proj:implicit",
+            "/tmp/repo",
+            10086,
+            "SYS",
+            "Plan feature X",
+        );
+        assert!(planner.contains("Planner 角色交付合同"));
+        assert!(!planner.contains("/kernel-tool"));
+        assert!(!planner.contains("SYS"));
+
+        let reviewer = build_agy_prompt_payload(
+            "native",
+            Some(SubagentRole::Reviewer),
+            true,
+            "t2",
+            "proj:implicit",
+            "/tmp/repo",
+            10086,
+            "SYS",
+            "Review diff",
+        );
+        assert!(reviewer.contains("Reviewer 角色交付合同"));
+        assert!(!reviewer.contains("/kernel-tool"));
+
+        let worker = build_agy_prompt_payload(
+            "native",
+            Some(SubagentRole::Worker),
+            false,
+            "t3",
+            "proj:implicit",
+            "/tmp/repo",
+            10086,
+            "SYS",
+            "Implement fix",
+        );
+        assert!(worker.contains("Worker 角色交付合同"));
+        assert!(!worker.contains("/kernel-tool"));
+
+        let implicit = build_agy_prompt_payload(
+            "native",
+            None,
+            false,
+            "t4",
+            "proj:implicit",
+            "/tmp/repo",
+            10086,
+            "SYS",
+            "Orchestrate",
+        );
+        assert!(implicit.contains("/api/tasks/t4/kernel-tool"));
     }
 }
