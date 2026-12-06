@@ -2346,14 +2346,15 @@ impl KernelRuntime {
                 }
             }
             if !woke_parent {
-                if let Some(snap_for_hub) = self
-                    .state
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .get(&tid)
-                    .cloned()
-                {
+                let snap_for_hub = {
+                    self.state
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .get(&tid)
+                        .cloned()
+                };
+                if let Some(snap_for_hub) = snap_for_hub {
                     let hub = self.resolve_registered_explicit_hub(&snap_for_hub);
                     if hub != holder {
                         let _ = self.send_agent_comm(
@@ -5992,6 +5993,59 @@ mod tests {
         rt.clear_live_turn_context(tid);
         assert!(!rt.live_turn_context_path(tid).exists());
         assert!(rt.take_live_turn_context(tid).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn detect_stalled_active_tasks_does_not_deadlock_on_hub_wakeup() {
+        let dir = std::env::temp_dir().join(format!("ha-stall-deadlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = ha_config::resolve_kernel_config(None);
+        cfg.data_root = dir.clone();
+        cfg.provider_mode = "fake".into();
+        let rt = KernelRuntime::new(cfg, true);
+
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "stalled worker task".into(),
+                    directive: "test".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id;
+        let future_now = chrono::Utc::now() + chrono::Duration::seconds(900);
+        {
+            let mut st = rt.write_state();
+            if let Some(snap) = st.tasks.get_mut(&tid) {
+                snap.status = TaskStatus::Running;
+                snap.stage = Some(TaskStage::Executing);
+            }
+            st.active.insert(tid.clone());
+            // Set prior stall count to 2 so attempt 3 escalates to explicit hub wakeup.
+            st.patrol_woken_parents
+                .insert(format!("stall-count:{tid}"), "2".into());
+        }
+
+        let handle = tokio::runtime::Handle::current();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rt_clone = Arc::clone(&rt);
+        std::thread::spawn(move || {
+            let _guard = handle.enter();
+            let alerted = rt_clone.detect_stalled_active_tasks_at(300, future_now);
+            let _ = tx.send(alerted);
+        });
+        let alerted = rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("detect_stalled_active_tasks_at must not deadlock on self.state RwLock");
+        assert!(alerted.contains(&tid));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
