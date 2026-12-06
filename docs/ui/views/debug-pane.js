@@ -1,6 +1,11 @@
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../state/store.js';
-import { esc } from '../operators/task-tree.js';
+import {
+  esc,
+  formatOwnerLabel,
+  formatTimelineTime,
+  resolveAgentAddress,
+} from '../operators/task-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import {
   resolveToolDisplay,
@@ -9,6 +14,7 @@ import {
   formatModelTimingSummary,
 } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
+import { formatTaskTrackingBadge } from '../components/status-badge.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
@@ -145,13 +151,164 @@ function buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId) {
   `;
 }
 
+function formatProvenanceLabel(agentKeyOrUser) {
+  const key = String(agentKeyOrUser || '').trim();
+  if (!key) return '系统';
+  if (key === 'user') return '用户输入';
+  const addr = resolveAgentAddress(key, state);
+  const parts = String(addr || '').split('.');
+  if (parts.length >= 3) {
+    return `${parts[1]} · ${parts.slice(2).join('.')}`;
+  }
+  return formatOwnerLabel(key);
+}
+
+function buildCallChainPaneHtml(centerTaskId, activeAgentKey) {
+  const pool = new Map();
+  for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) {
+    if (item?.taskId) pool.set(item.taskId, item);
+  }
+  for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) {
+    if (item?.taskId) pool.set(item.taskId, item);
+  }
+  const allList = Array.from(pool.values());
+  let cur = centerTaskId ? pool.get(centerTaskId) : null;
+  if (!cur && activeAgentKey) {
+    const agentTasks = allList
+      .filter((t) => t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey)
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
+    cur = agentTasks.find((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status)) || agentTasks[0] || null;
+  }
+  if (!cur) {
+    return '<div class="debug-chain-empty muted">当前会话暂无活跃或历史调用链，可在左侧选择任务或从上方目录点选。</div>';
+  }
+
+  const ancestors = [];
+  const seenUp = new Set([cur.taskId]);
+  let walk = cur;
+  while (walk?.parentTaskId && pool.has(walk.parentTaskId) && !seenUp.has(walk.parentTaskId)) {
+    const p = pool.get(walk.parentTaskId);
+    ancestors.unshift(p);
+    seenUp.add(p.taskId);
+    walk = p;
+  }
+  const upDeps = (Array.isArray(cur.dependsOn) ? cur.dependsOn : [])
+    .map((id) => pool.get(id))
+    .filter(Boolean);
+
+  const sortChrono = (list) => [...list].sort(
+    (a, b) => (Date.parse(a.createdAt || '') || 0) - (Date.parse(b.createdAt || '') || 0),
+  );
+  const directChildren = (pid) => sortChrono(allList.filter((t) => t.parentTaskId === pid));
+  const downDeps = sortChrono(allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(cur.taskId)));
+
+  // Cross-project comm/ticket spawns initiated by this agent after this task started
+  const curCreatedMs = Date.parse(cur.createdAt || '') || 0;
+  const crossProjectSpawns = cur.agentKey
+    ? sortChrono(allList.filter((t) => {
+        if (t.taskId === cur.taskId || t.parentTaskId === cur.taskId) return false;
+        if (seenUp.has(t.taskId)) return false;
+        if (t.creatorId !== cur.agentKey) return false;
+        if (t.projectId && cur.projectId && t.projectId === cur.projectId) return false;
+        const tMs = Date.parse(t.createdAt || '') || 0;
+        return tMs >= curCreatedMs - 5000;
+      }))
+    : [];
+
+  const renderChainNode = (tk, opts = {}) => {
+    const isCurrent = Boolean(opts.isCurrent);
+    const dirLabel = opts.dirLabel || '';
+    const tag = opts.tag || '';
+    const roleText = tk.subagentRole || formatProvenanceLabel(tk.currentOwner || tk.agentKey || '');
+    const fromText = tk.parentTaskId
+      ? `来自上级 ${tk.parentTaskId}`
+      : (tk.creatorId ? `来自 ${formatProvenanceLabel(tk.creatorId)}` : '');
+    const tsText = formatTimelineTime(tk.createdAt || tk.updatedAt);
+    const childCount = directChildren(tk.taskId).length;
+    const statusCls = ['running', 'queued'].includes(tk.status)
+      ? 'live'
+      : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+    return `
+      <div class="debug-chain-node ${statusCls}${isCurrent ? ' is-current' : ''}">
+        <div class="debug-chain-node-head">
+          <span class="debug-chain-tags">
+            ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
+            <span class="board-role-pill">${esc(roleText)}</span>
+          </span>
+          ${formatTaskTrackingBadge(tk)}
+        </div>
+        <div class="debug-chain-node-title" title="${esc(tk.title || tk.taskId)}">${esc(tk.title || tk.taskId)}</div>
+        <div class="debug-chain-node-meta">
+          ${fromText ? `<span>${esc(fromText)}</span>` : ''}
+          ${tsText ? `<span>${esc(tsText)}</span>` : ''}
+          ${childCount > 0 ? `<span>下级 ${childCount}</span>` : ''}
+        </div>
+        <div class="debug-chain-node-actions">
+          <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位会话' : (dirLabel === 'up' ? '↑ 跳到上游会话' : '↓ 进入会话')}</button>
+          ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">展开此层</button>` : ''}
+        </div>
+      </div>
+    `;
+  };
+
+  const renderDownTree = (pid, depth = 0, seen = new Set([cur.taskId])) => {
+    if (depth >= 4) return '';
+    const kids = directChildren(pid).filter((k) => !seen.has(k.taskId));
+    if (kids.length === 0) return '';
+    return `<div class="debug-chain-children" style="margin-left:${depth > 0 ? 10 : 0}px;">
+      ${kids.map((k) => {
+        const nextSeen = new Set(seen);
+        nextSeen.add(k.taskId);
+        const subHtml = renderDownTree(k.taskId, depth + 1, nextSeen);
+        return `<div class="debug-chain-branch">${renderChainNode(k, { tag: depth === 0 ? '子任务' : `L${depth + 1}`, dirLabel: 'down' })}${subHtml}</div>`;
+      }).join('')}
+    </div>`;
+  };
+
+  const rootTask = ancestors[0] || cur;
+  const originHtml = rootTask.creatorId
+    ? `<div class="debug-chain-origin">
+        <span class="board-role-pill">来源入口</span>
+        <span class="debug-chain-origin-label">${esc(formatProvenanceLabel(rootTask.creatorId))}</span>
+        ${rootTask.creatorId !== 'user' ? `<button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootTask.creatorId)}">↑ 发起会话</button>` : ''}
+      </div>`
+    : '';
+  const upHtml = [
+    ...ancestors.map((a) => `<div class="debug-chain-arrow">↓ 派发</div>${renderChainNode(a, { tag: '上游任务', dirLabel: 'up' })}`),
+    ...(upDeps.length > 0
+      ? [`<div class="debug-chain-section-label">前置依赖（${upDeps.length}）</div>`, ...upDeps.map((d) => renderChainNode(d, { tag: '前置', dirLabel: 'up' }))]
+      : []),
+  ].join('');
+  const downTreeHtml = renderDownTree(cur.taskId);
+  const crossHtml = crossProjectSpawns.length > 0
+    ? `<div class="debug-chain-section-label">跨项目派发 / 广播（${crossProjectSpawns.length}）</div>
+       <div class="debug-chain-children">${crossProjectSpawns.map((k) => renderChainNode(k, { tag: '跨项目', dirLabel: 'down' })).join('')}</div>`
+    : '';
+  const downDepsHtml = downDeps.length > 0
+    ? `<div class="debug-chain-section-label">DAG 下游依赖（${downDeps.length}）</div>
+       <div class="debug-chain-children">${downDeps.map((d) => renderChainNode(d, { tag: '下游', dirLabel: 'down' })).join('')}</div>`
+    : '';
+
+  return `
+    <div class="debug-chain-pane">
+      ${originHtml}
+      ${upHtml}
+      <div class="debug-chain-arrow">↓ 当前焦点</div>
+      ${renderChainNode(cur, { isCurrent: true, tag: '当前层' })}
+      ${downTreeHtml ? `<div class="debug-chain-section-label">下级执行链（按时间顺序）</div>${downTreeHtml}` : ''}
+      ${crossHtml}
+      ${downDepsHtml}
+    </div>
+  `;
+}
+
 export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   if (!debugPaneEl || !state.debug) return;
   debugPaneEl.classList.toggle('collapsed', Boolean(state.debugCollapsed));
   if (state.debugCollapsed) {
     debugPaneEl.innerHTML = `
       <div class="debug-collapsed-rail">
-        <button type="button" class="subtle-btn debug-expand-btn" data-debug-collapse="1" title="展开 Debug">« Debug</button>
+        <button type="button" class="subtle-btn debug-expand-btn" data-debug-collapse="1" title="展开调用链 / Debug">« 调用链</button>
         <button type="button" class="subtle-btn" data-debug-close="1" title="关闭">×</button>
       </div>
     `;
@@ -161,114 +318,140 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   const prevTopScroll = debugPaneEl.querySelector('.debug-pane-top')?.scrollTop || 0;
   const prevListScroll = debugPaneEl.querySelector('.debug-req-list')?.scrollTop || 0;
   const prevDetailScroll = debugPaneEl.querySelector('.debug-detail-body')?.scrollTop || 0;
+  const prevChainScroll = debugPaneEl.querySelector('.debug-chain-pane')?.scrollTop || 0;
   const prevDebugFolds = captureFoldState(debugPaneEl);
 
-  const selectedAgentKey = state.debugSelectedAgentKey || null;
-  const selectedTaskId = state.debugSelectedTaskId || null;
+  const paneMode = state.debugPaneMode === 'context' ? 'context' : 'callchain';
+  const selectedAgentKey = state.debugSelectedAgentKey || state.agentKey || null;
+  const selectedTaskId = state.debugSelectedTaskId || state.selectedTaskId || null;
   const followLatest = state.debugFollowLatest !== false;
   const topTreeHtml = buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId);
 
   let bottomHtml = '';
-  if (selectedAgentKey) {
-    const queryIdx = followLatest ? null : state.debugReqIndex;
-    const data = await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, queryIdx).catch(() => null);
-    if (data?.view) {
-      const { staticSections, checkpoints, liveTurn, contextBudget } = data.view;
-      const budget = contextBudget || null;
-      const reqIndexList = Array.isArray(data.requestIndex) ? data.requestIndex : [];
-      const totalReqs = Number.isInteger(data.totalRequests) ? data.totalRequests : reqIndexList.length;
-      const activeIdx = Number.isInteger(data.activeIndex) ? data.activeIndex : (totalReqs > 0 ? totalReqs - 1 : -1);
+  const data = selectedAgentKey
+    ? await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, followLatest ? null : state.debugReqIndex).catch(() => null)
+    : null;
+  const reqIndexList = Array.isArray(data?.requestIndex) ? data.requestIndex : [];
+  const totalReqs = Number.isInteger(data?.totalRequests) ? data.totalRequests : reqIndexList.length;
+  const activeIdx = Number.isInteger(data?.activeIndex) ? data.activeIndex : (totalReqs > 0 ? totalReqs - 1 : -1);
+  debugPaneEl.dataset.reqTotal = String(totalReqs);
+  debugPaneEl.dataset.reqIdx = String(activeIdx);
 
-      debugPaneEl.dataset.reqTotal = String(totalReqs);
-      debugPaneEl.dataset.reqIdx = String(activeIdx);
+  const reversedListHtml = totalReqs > 0
+    ? `<div class="debug-req-list" aria-label="请求列表（点击查看该请求上下文）">
+        ${[...reqIndexList].reverse().map((r) => {
+          const i = Number(r.index);
+          const isSelected = paneMode === 'context' && i === activeIdx;
+          const isNewest = i === totalReqs - 1;
+          const tsShort = r.ts ? String(r.ts).slice(11, 19) : '';
+          return `
+            <button type="button" class="debug-req-row${isSelected ? ' active' : ''}" data-debug-pick-req="${i}" data-debug-is-newest="${isNewest ? '1' : '0'}" title="点击查看此请求/响应上下文">
+              <span class="debug-req-num">#${i + 1}</span>
+              <span class="debug-req-id">${esc(r.requestId || `#${i + 1}`)}</span>
+              ${isNewest && followLatest ? '<span class="debug-req-latest-tag">最新</span>' : ''}
+              ${tsShort ? `<span class="debug-req-ts">${esc(tsShort)}</span>` : ''}
+            </button>
+          `;
+        }).join('')}
+      </div>`
+    : '<div class="muted" style="font-size:11px;padding:6px 2px;">暂无模型请求记录</div>';
 
-      // Reverse chronological list (newest at top, scroll down for older requests).
-      // Clicking the newest item enables follow-latest; clicking any older item sticks to it.
-      const reversedListHtml = totalReqs > 0
-        ? `<div class="debug-req-list" aria-label="请求列表（倒序）">
-            ${[...reqIndexList].reverse().map((r) => {
-              const i = Number(r.index);
-              const isSelected = i === activeIdx;
-              const isNewest = i === totalReqs - 1;
-              const tsShort = r.ts ? String(r.ts).slice(11, 19) : '';
-              return `
-                <button type="button" class="debug-req-row${isSelected ? ' active' : ''}" data-debug-pick-req="${i}" data-debug-is-newest="${isNewest ? '1' : '0'}">
-                  <span class="debug-req-num">#${i + 1}</span>
-                  <span class="debug-req-id">${esc(r.requestId || `#${i + 1}`)}</span>
-                  ${isNewest && followLatest ? '<span class="debug-req-latest-tag">最新</span>' : ''}
-                  ${tsShort ? `<span class="debug-req-ts">${esc(tsShort)}</span>` : ''}
-                </button>
-              `;
-            }).join('')}
-          </div>`
-        : '<div class="muted" style="font-size:11px;padding:6px 2px;">暂无请求</div>';
+  if (paneMode === 'callchain') {
+    const chainHtml = buildCallChainPaneHtml(selectedTaskId, selectedAgentKey);
+    const reqDrawerHtml = `
+      <details class="debug-req-drawer" data-fold-key="dbg-req-drawer">
+        <summary>请求与响应（${totalReqs}）· 点击某条查看上下文</summary>
+        ${reversedListHtml}
+      </details>
+    `;
+    bottomHtml = `<div class="debug-pane-bottom">${chainHtml}${reqDrawerHtml}</div>`;
+  } else if (data?.view) {
+    const { staticSections, checkpoints, liveTurn, contextBudget } = data.view;
+    const budget = contextBudget || null;
+    const activeReqData = data.activeRequest?.data || null;
+    const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${activeIdx + 1}` : '');
+    const reqStruct = activeReqData?.request || null;
+    const respStruct = activeReqData?.response || null;
+    const respUsage = (respStruct && typeof respStruct === 'object' && respStruct.usage) ? respStruct.usage : null;
+    const cacheHitRate = (respStruct && typeof respStruct === 'object' && typeof respStruct.cacheHitRate === 'number') ? respStruct.cacheHitRate : null;
+    const respToolCalls = (respStruct && typeof respStruct === 'object' && Array.isArray(respStruct.toolCalls)) ? respStruct.toolCalls : [];
+    const respTextOnly = typeof respStruct === 'string' ? respStruct : (respStruct?.text || respStruct?.summary || '');
+    const reqMessages = (reqStruct && Array.isArray(reqStruct.messages)) ? reqStruct.messages : [];
+    const reqMessagesPreview = reqMessages.length > 0
+      ? reqMessages.map((m, idx) => `[#${idx + 1} ${m.role || 'msg'}] ${String(m.content || (m.toolCalls ? JSON.stringify(m.toolCalls) : '')).slice(0, 600)}`).join('\n\n')
+      : '（无消息）';
 
-      const activeReqData = data.activeRequest?.data || null;
-      const reqIdLabel = activeReqData?.requestId ? `${activeReqData.requestId}` : (activeReqData ? `#${activeIdx + 1}` : '');
-      const reqStruct = activeReqData?.request || null;
-      const respStruct = activeReqData?.response || null;
-      const respUsage = (respStruct && typeof respStruct === 'object' && respStruct.usage) ? respStruct.usage : null;
-      const cacheHitRate = (respStruct && typeof respStruct === 'object' && typeof respStruct.cacheHitRate === 'number') ? respStruct.cacheHitRate : null;
-      const respToolCalls = (respStruct && typeof respStruct === 'object' && Array.isArray(respStruct.toolCalls)) ? respStruct.toolCalls : [];
-      const respTextOnly = typeof respStruct === 'string' ? respStruct : (respStruct?.text || respStruct?.summary || '');
-      const reqMessages = (reqStruct && Array.isArray(reqStruct.messages)) ? reqStruct.messages : [];
-      const reqMessagesPreview = reqMessages.length > 0
-        ? reqMessages.map((m, idx) => `[#${idx + 1} ${m.role || 'msg'}] ${String(m.content || (m.toolCalls ? JSON.stringify(m.toolCalls) : '')).slice(0, 600)}`).join('\n\n')
-        : '（无消息）';
+    const timingText = formatModelTimingSummary(respStruct?.timing);
+    const usageLine = [
+      activeReqData?.model || '',
+      timingText,
+      budget ? `${fmtTokens(budget.usedTokens)} / ${fmtTokens(budget.windowTokens)} (${budget.usedPercent}%)` : '',
+      cacheHitRate !== null ? `缓存 ${cacheHitRate}%` : '',
+      respUsage ? `入 ${fmtTokens(respUsage.inputTokens)} / 出 ${fmtTokens(respUsage.outputTokens)}` : '',
+    ].filter(Boolean).join(' · ');
 
-      const timingText = formatModelTimingSummary(respStruct?.timing);
-      const usageLine = [
-        activeReqData?.model || '',
-        timingText,
-        budget ? `${fmtTokens(budget.usedTokens)} / ${fmtTokens(budget.windowTokens)} (${budget.usedPercent}%)` : '',
-        cacheHitRate !== null ? `缓存 ${cacheHitRate}%` : '',
-        respUsage ? `入 ${fmtTokens(respUsage.inputTokens)} / 出 ${fmtTokens(respUsage.outputTokens)}` : '',
-      ].filter(Boolean).join(' · ');
+    const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
+    const ckptHtml = checkpoints.length > 0
+      ? checkpoints.map((c) => renderCheckpoint3LayerItem(selectedTaskId || '', c, { openLevel2: false })).join('')
+      : '<div class="muted">无</div>';
 
-      const toolsText = (staticSections.tools || []).map((t) => `- ${t.name}: ${t.description}`).join('\n');
-      const ckptHtml = checkpoints.length > 0
-        ? checkpoints.map((c) => renderCheckpoint3LayerItem(selectedTaskId || '', c, { openLevel2: false })).join('')
-        : '<div class="muted">无</div>';
-
-      bottomHtml = `
-        <div class="debug-pane-bottom">
-          ${reversedListHtml}
-          <div class="debug-detail-body">
-            ${usageLine ? `<div class="debug-req-meta"><span>${esc(usageLine)}</span></div>` : ''}
-            <div class="reg-tree">
-              <details class="reg-node" data-fold-key="dbg-live-msgs"><summary>Request 消息 (${reqMessages.length || liveTurn.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre></div></details>
-              ${activeReqData ? renderRegistryTree(`Request (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false) : ''}
-              ${respTextOnly ? `<details class="reg-node" data-fold-key="dbg-resp-text"><summary>Response 文本 (${respTextOnly.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(respTextOnly)}</pre></div></details>` : ''}
-              ${respToolCalls.length > 0 ? `<details class="reg-node" data-fold-key="dbg-resp-tools"><summary>工具调用 (${respToolCalls.length})</summary><div class="reg-children">${respToolCalls.map((tc, i) => {
-                const resolved = resolveToolDisplay(tc.name, tc.arguments);
-                const label = resolved.targetLabel
-                  ? `${resolved.displayName} · ${resolved.targetLabel.slice(0, 64)}`
-                  : resolved.displayName;
-                const diffHtml = resolved.fileChange?.diff ? renderToolDiffHtml(resolved.fileChange) : '';
-                const payload = resolved.isShell
-                  ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
-                  : (typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2));
-                return `<details class="reg-node" data-fold-key="dbg-tc-${i}"><summary>${esc(label)}</summary><div class="reg-children">${diffHtml || `<pre>${esc(payload)}</pre>`}</div></details>`;
-              }).join('')}</div></details>` : ''}
-              ${respStruct ? renderRegistryTree(`Response (${reqIdLabel})`, respStruct, false) : ''}
-              <details class="reg-node" data-fold-key="dbg-prompts"><summary>Prompt / 工具 (${(staticSections.tools || []).length})</summary><div class="reg-children"><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre><pre>${esc(toolsText)}</pre></div></details>
-              <details class="reg-node" data-fold-key="dbg-ckpts"><summary>Checkpoints (${checkpoints.length})</summary><div class="reg-children">${ckptHtml}</div></details>
-            </div>
+    bottomHtml = `
+      <div class="debug-pane-bottom">
+        <div class="debug-context-backbar">
+          <button type="button" class="subtle-btn" data-debug-mode="callchain">← 返回调用链</button>
+          <span class="muted" style="font-size:11px;">请求上下文 ${esc(reqIdLabel || '')}</span>
+        </div>
+        ${reversedListHtml}
+        <div class="debug-detail-body">
+          ${usageLine ? `<div class="debug-req-meta"><span>${esc(usageLine)}</span></div>` : ''}
+          <div class="reg-tree">
+            <details class="reg-node" data-fold-key="dbg-live-msgs"><summary>Request 消息 (${reqMessages.length || liveTurn.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(reqMessagesPreview)}</pre></div></details>
+            ${activeReqData ? renderRegistryTree(`Request (${reqIdLabel})`, reqStruct || { layers: activeReqData.layers || [] }, false) : ''}
+            ${respTextOnly ? `<details class="reg-node" data-fold-key="dbg-resp-text"><summary>Response 文本 (${respTextOnly.length})</summary><div class="reg-children"><pre class="debug-payload-pre">${esc(respTextOnly)}</pre></div></details>` : ''}
+            ${respToolCalls.length > 0 ? `<details class="reg-node" data-fold-key="dbg-resp-tools"><summary>工具调用 (${respToolCalls.length})</summary><div class="reg-children">${respToolCalls.map((tc, i) => {
+              const resolved = resolveToolDisplay(tc.name, tc.arguments);
+              const label = resolved.targetLabel
+                ? `${resolved.displayName} · ${resolved.targetLabel.slice(0, 64)}`
+                : resolved.displayName;
+              const diffHtml = resolved.fileChange?.diff ? renderToolDiffHtml(resolved.fileChange) : '';
+              const payload = resolved.isShell
+                ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+                : (typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments ?? {}, null, 2));
+              return `<details class="reg-node" data-fold-key="dbg-tc-${i}"><summary>${esc(label)}</summary><div class="reg-children">${diffHtml || `<pre>${esc(payload)}</pre>`}</div></details>`;
+            }).join('')}</div></details>` : ''}
+            ${respStruct ? renderRegistryTree(`Response (${reqIdLabel})`, respStruct, false) : ''}
+            <details class="reg-node" data-fold-key="dbg-prompts"><summary>Prompt / 工具 (${(staticSections.tools || []).length})</summary><div class="reg-children"><pre>${esc(reqStruct?.rolePrompt || staticSections.rolePrompt || '')}</pre><pre>${esc(toolsText)}</pre></div></details>
+            <details class="reg-node" data-fold-key="dbg-ckpts"><summary>Checkpoints (${checkpoints.length})</summary><div class="reg-children">${ckptHtml}</div></details>
           </div>
         </div>
-      `;
-    }
+      </div>
+    `;
+  } else {
+    bottomHtml = `
+      <div class="debug-pane-bottom">
+        <div class="debug-context-backbar">
+          <button type="button" class="subtle-btn" data-debug-mode="callchain">← 返回调用链</button>
+          <span class="muted" style="font-size:11px;">暂无请求上下文</span>
+        </div>
+      </div>
+    `;
   }
 
   const nextDebugHtml = `
     <div class="debug-pane-head">
-      <strong>Debug</strong>
+      <span class="debug-mode-tabs">
+        <button type="button" class="debug-mode-tab${paneMode === 'callchain' ? ' active' : ''}" data-debug-mode="callchain">调用链</button>
+        <button type="button" class="debug-mode-tab${paneMode === 'context' ? ' active' : ''}" data-debug-mode="context">上下文</button>
+      </span>
       <span style="display:flex;gap:4px;align-items:center;">
         <button type="button" class="subtle-btn" data-debug-collapse="1" title="收起">»</button>
         <button type="button" class="subtle-btn" data-debug-close="1" title="关闭">×</button>
       </span>
     </div>
-    ${topTreeHtml}
+    <details class="debug-folder-drawer" data-fold-key="dbg-folder-tree">
+      <summary>全部项目与任务目录</summary>
+      ${topTreeHtml}
+    </details>
     ${bottomHtml}
   `;
   if (debugPaneEl.dataset.lastHtml === nextDebugHtml) return;
@@ -281,4 +464,6 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   if (listEl) listEl.scrollTop = prevListScroll;
   const detailEl = debugPaneEl.querySelector('.debug-detail-body');
   if (detailEl) detailEl.scrollTop = prevDetailScroll;
+  const chainEl = debugPaneEl.querySelector('.debug-chain-pane');
+  if (chainEl) chainEl.scrollTop = prevChainScroll;
 }

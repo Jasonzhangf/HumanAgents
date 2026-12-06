@@ -116,14 +116,16 @@ export function renderProjectCard(scopeType, p, statusSnap) {
                 </div>`;
               }).join('')}</div>`
             : '';
-          const agentStopBtn = (liveRtCount > 0 || liveAgentTasks.length > 0)
+          const isOffline = rtStatus === 'offline';
+          const toggleLiveBtn = `<button type="button" class="rt-badge-toggle rt-badge-${esc(rtStatus)}" data-toggle-agent-live="${esc(a.key)}" data-target-live="${isOffline ? '1' : '0'}" title="${isOffline ? `点击让 ${esc(a.name)} 恢复在线` : `点击停止 ${esc(a.name)} 并设为离线`}">${esc(statusLabel)}</button>`;
+          const agentStopBtn = (!isOffline && (liveRtCount > 0 || liveAgentTasks.length > 0))
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
             : '';
           return `<div class="agent-row-wrap">
-            <button type="button" class="agent-row ${rtStatus !== 'offline' ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
+            <button type="button" class="agent-row ${!isOffline ? 'live' : ''} ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
               <span>${esc(a.name)}</span>
-              <span class="rt-badge-${esc(rtStatus)}">${esc(statusLabel)}</span>
             </button>
+            ${toggleLiveBtn}
             ${agentStopBtn}
           </div>${nestedRts}`;
         }).join('')}

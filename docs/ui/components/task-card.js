@@ -250,7 +250,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       : '');
   const hasCkpts = checkpoints.length > 0;
   const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
-  const editedFilesHtml = (!isRunning && t.status !== 'waiting' && !hasCkpts) ? renderEditedFilesCard(checkpoints) : '';
+  const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
   const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t, expandLatestSummary) : '';
   const ownerMetaHtml = t.progressNote
     ? `<div class="task-meta">${esc(t.progressNote.slice(0, 80))}</div>`
@@ -354,10 +354,27 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const canEnterDirect = state.selectedTaskId !== t.taskId;
 
+  const renderCompactBranchChips = () => {
+    if (subtasks.length === 0) return '';
+    const chips = subtasks.slice(0, 6).map((sub) => {
+      const role = sub.subagentRole || formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
+      const stDot = sub.status === 'running'
+        ? '<span class="pulse-dot"></span>'
+        : (sub.status === 'succeeded'
+          ? '<span class="step-dot ok"></span>'
+          : ((sub.status === 'failed' || sub.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>'));
+      const shortT = (sub.title || sub.taskId || '').slice(0, 20);
+      return `<button type="button" class="codex-branch-chip" data-open-callchain-task="${esc(sub.taskId)}" title="点击展开 ${esc(sub.title || sub.taskId)} 的调用链">${stDot}<span class="codex-branch-role">${esc(role)}</span><span class="codex-branch-title">${esc(shortT)}${(sub.title || '').length > 20 ? '…' : ''}</span><span class="codex-branch-arrow">›</span></button>`;
+    }).join('');
+    const moreChip = subtasks.length > 6
+      ? `<button type="button" class="codex-branch-chip more" data-open-callchain-task="${esc(t.taskId)}">+${subtasks.length - 6} 更多分支 ›</button>`
+      : '';
+    return `<div class="codex-branch-bar" aria-label="可点击分支链路"><span class="codex-branch-label">链路 (${subtasks.length})</span>${chips}${moreChip}</div>`;
+  };
+
   // Codex-Style Clean Finished Card: when a task is no longer live (succeeded / ready_for_review /
-  // stopped / failed), render clean untruncated summary (Goal / Process / Result / Next Steps)
-  // and tuck Checkpoint + Subtasks + Steps into a single compact collapsible footer bar — no heavy
-  // duplicated checkpoint boxes or loud primary CTA buttons.
+  // stopped / failed), render clean untruncated summary (Goal / Process / Result / Next Steps),
+  // directly visible Edited Files card, compact clickable branch chips, and a collapsed details footer.
   if (!isLiveTask && !showApprovalCard) {
     const ckptCount = checkpoints.length;
     const subCount = subtasks.length;
@@ -366,7 +383,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ckptCount > 0 ? `${ckptCount} 个检查点` : null,
       subCount > 0 ? `${subCount} 个子任务` : null,
     ].filter(Boolean).join(' · ');
-    const detailsBody = `${planChecklistHtml}${subtasksHtml}${ckptTreeHtml}${stepsHtml}${editedFilesHtml}`;
+    const detailsBody = `${planChecklistHtml}${subtasksHtml}${ckptTreeHtml}${stepsHtml}`;
     const collapsibleFooter = detailsBody
       ? `<details class="stable-steps-fold" data-fold-key="recap:${esc(t.taskId)}" style="margin-top:8px;">
           <summary style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -382,17 +399,71 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '已完成')}</span></span>
         </div>
         ${!hasSpokenConclusion ? conclusionHtml : ''}
+        ${editedFilesHtml}
+        ${renderCompactBranchChips()}
         ${errHtml}
         ${collapsibleFooter}
         <div class="task-actions" style="margin-top:8px;">
-          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
           <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>
           ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
           ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button>` : ''}
           <button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>
         </div>
       </article>
+    `;
+  }
+
+  // Codex-Style Compact Live Turn: when actively running or queued (and not waiting for human approval),
+  // collapse by default into 1 clean icon + short goal title + running shimmer animation + clickable branch pill.
+  // Clicking expands the full plan/subtasks/steps details.
+  if (isRunning && !showApprovalCard && t.status !== 'waiting') {
+    const liveStageText = t.status === 'queued'
+      ? '排队待执行'
+      : (t.semanticStage || '执行中');
+    const liveIcon = isActivelyRunning
+      ? '<span class="codex-live-spinner" aria-hidden="true"></span>'
+      : '<span class="codex-queued-dot" aria-hidden="true">◷</span>';
+    const liveSubBadge = subtasks.length > 0
+      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击在右侧展开多层级调用链">${subtasks.length} 子任务 ›</button>`
+      : `<button type="button" class="codex-live-chain-pill subtle" data-open-callchain-task="${esc(t.taskId)}" title="点击查看调用链">调用链 ›</button>`;
+    const latestStepHint = steps.length > 0
+      ? String(steps[steps.length - 1]?.title || '').trim()
+      : (t.progressNote ? String(t.progressNote).trim() : '');
+    const shortGoalTitle = String(t.title || t.taskId || '').trim();
+    const isOpenByDefault = Boolean(state.selectedTaskId === t.taskId);
+    return `
+      <details class="task-card ${borderClass}${isFocus} codex-live-card${isActivelyRunning ? ' is-shimmering' : ''}" data-task-id="${esc(t.taskId)}" data-fold-key="livecard:${esc(t.taskId)}"${isOpenByDefault ? ' open' : ''}>
+        <summary class="codex-live-summary">
+          <span class="codex-live-left">
+            ${liveIcon}
+            <span class="codex-live-title" title="${esc(shortGoalTitle)}">${esc(shortGoalTitle)}</span>
+            ${latestStepHint && latestStepHint !== shortGoalTitle ? `<span class="codex-live-subhint">${esc(latestStepHint.slice(0, 44))}${latestStepHint.length > 44 ? '…' : ''}</span>` : ''}
+          </span>
+          <span class="codex-live-right">
+            ${liveSubBadge}
+            <span class="codex-live-stage">${esc(liveStageText)}</span>
+            ${stageTimer}
+          </span>
+        </summary>
+        <div class="codex-live-body">
+          ${ownerMetaHtml}
+          ${retryHtml}
+          ${renderCompactBranchChips()}
+          ${planChecklistHtml}
+          ${subtasksHtml}
+          ${stepsHtml}
+          <div class="task-actions">
+            ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${t.subagentRole ? '进入子任务会话 →' : '查看执行详情 →'}</button>` : ''}
+            <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+            <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+            <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+            ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
+            <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
+          </div>
+        </div>
+      </details>
     `;
   }
 
@@ -404,6 +475,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       </div>
       ${ownerMetaHtml}
       ${retryHtml}
+      ${renderCompactBranchChips()}
       ${planChecklistHtml}
       ${subtasksHtml}
       ${conclusionHtml}

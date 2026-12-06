@@ -968,11 +968,22 @@ export function registerDomEvents(ctx) {
       if (sel.agent) void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
       return;
     }
+    const debugModeBtn = e.target.closest('button[data-debug-mode]');
+    if (debugModeBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const mode = debugModeBtn.getAttribute('data-debug-mode');
+      state.debugPaneMode = mode === 'context' ? 'context' : 'callchain';
+      const sel = findCurrentSelection();
+      void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
+      return;
+    }
     const debugPickReqBtn = e.target.closest('button[data-debug-pick-req]');
     if (debugPickReqBtn) {
       const idx = Number(debugPickReqBtn.getAttribute('data-debug-pick-req'));
       const isNewest = debugPickReqBtn.getAttribute('data-debug-is-newest') === '1';
       if (!Number.isNaN(idx) && idx >= 0) {
+        state.debugPaneMode = 'context';
         state.debugFollowLatest = isNewest;
         state.debugReqIndex = isNewest ? null : idx;
         const sel = findCurrentSelection();
@@ -1549,6 +1560,23 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
+    const toggleAgentLiveBtn = e.target.closest('button[data-toggle-agent-live]');
+    if (toggleAgentLiveBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetAgentKey = toggleAgentLiveBtn.getAttribute('data-toggle-agent-live');
+      const targetLive = toggleAgentLiveBtn.getAttribute('data-target-live') === '1';
+      if (targetAgentKey) {
+        toggleAgentLiveBtn.disabled = true;
+        toggleAgentLiveBtn.textContent = targetLive ? '上线中…' : '停止中…';
+        try {
+          await apiClient.setAgentRuntime(targetAgentKey, targetLive);
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
     const stopAgentBtn = e.target.closest('button[data-stop-agent]');
     if (stopAgentBtn) {
       e.preventDefault();
@@ -1815,6 +1843,9 @@ export function registerDomEvents(ctx) {
       state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
       if (state.projId) state.expandedProjIds.add(state.projId);
       state.selectedTaskId = null;
+      state.debugSelectedAgentKey = nextAgentKey;
+      state.debugSelectedTaskId = null;
+      state.debugPaneMode = 'callchain';
       state.debugLocked = false;
       state.selectedUserSeq = null;
       state.selectedRequestId = null;
@@ -1863,7 +1894,23 @@ export function registerDomEvents(ctx) {
     }
     const openCallchainBtn = e.target.closest('button[data-open-callchain-task]');
     if (openCallchainBtn) {
-      await openPanel('callchain', openCallchainBtn.getAttribute('data-open-callchain-task'));
+      e.preventDefault();
+      e.stopPropagation();
+      const targetTid = openCallchainBtn.getAttribute('data-open-callchain-task');
+      if (targetTid && debugPaneEl) {
+        const tk = (state.allTasks || []).find((x) => x.taskId === targetTid)
+          || (state.tasks || []).find((x) => x.taskId === targetTid);
+        state.debug = true;
+        state.debugCollapsed = false;
+        state.debugPaneMode = 'callchain';
+        state.debugSelectedTaskId = targetTid;
+        if (tk?.agentKey) state.debugSelectedAgentKey = tk.agentKey;
+        debugPaneEl.classList.remove('hidden');
+        const sel = findCurrentSelection();
+        void renderDebugPane(debugPaneEl, sel.agent, targetTid);
+      } else {
+        await openPanel('callchain', targetTid);
+      }
       return;
     }
     const jumpCallchainTaskBtn = e.target.closest('button[data-jump-callchain-task]');

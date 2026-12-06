@@ -634,6 +634,10 @@ impl KernelRuntime {
         drop(st);
         if let Some(snap) = ws_snap {
             save_workspaces(&self.config.data_root, &snap);
+            self.broadcast_update(
+                "workspace.updated",
+                serde_json::json!({ "agentKey": agent_key, "live": live }),
+            );
         }
         changed
     }

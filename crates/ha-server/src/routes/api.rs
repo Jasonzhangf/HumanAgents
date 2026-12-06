@@ -964,6 +964,7 @@ pub async fn get_agent_debug_context(
 
 #[derive(Deserialize)]
 pub struct AgentRuntimeBody {
+    live: Option<bool>,
     action: Option<String>,
 }
 
@@ -972,7 +973,15 @@ pub async fn post_agent_runtime(
     AxumPath(key): AxumPath<String>,
     Json(body): Json<AgentRuntimeBody>,
 ) -> Json<Value> {
-    let live = body.action.as_deref() != Some("sleep");
+    let live = body
+        .live
+        .unwrap_or_else(|| body.action.as_deref() != Some("sleep"));
+    if !live {
+        let _ = st
+            .runtime
+            .stop_agent_cascade(&key, "agent-offline-stop")
+            .await;
+    }
     let ok = st.runtime.set_agent_live(&key, live);
     Json(json!({ "ok": ok, "agentKey": key, "live": live }))
 }

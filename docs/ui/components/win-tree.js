@@ -87,18 +87,28 @@ export function renderEditedFilesCard(checkpoints) {
   const totalAdd = files.reduce((s, f) => s + f.added, 0);
   const totalDel = files.reduce((s, f) => s + f.removed, 0);
   const payload = encodeURIComponent(JSON.stringify(files));
+  const renderFileRow = (f) => `
+    <div class="edited-files-row clickable" data-open-change-path="${esc(f.path)}">
+      <span class="edited-file-path">${esc(f.path)}</span>
+      <span class="edited-file-stats"><span class="diff-add">+${f.added}</span> <span class="diff-del">-${f.removed}</span></span>
+    </div>
+  `;
+  const visibleFiles = files.slice(0, 3);
+  const extraFiles = files.slice(3);
+  const extraHtml = extraFiles.length > 0
+    ? `<details class="edited-files-more">
+        <summary>Show ${extraFiles.length} more files</summary>
+        ${extraFiles.map(renderFileRow).join('')}
+      </details>`
+    : '';
   return `
     <div class="edited-files-card" data-changes-payload="${esc(payload)}">
       <div class="edited-files-head">
         <span>修改了 ${files.length} 个文件 <span class="diff-add">+${totalAdd}</span> <span class="diff-del">-${totalDel}</span></span>
         <button type="button" class="view-changes-btn" data-open-changes="1">View changes</button>
       </div>
-      ${files.map((f) => `
-        <div class="edited-files-row clickable" data-open-change-path="${esc(f.path)}">
-          <span class="edited-file-path">${esc(f.path)}</span>
-          <span class="edited-file-stats"><span class="diff-add">+${f.added}</span> <span class="diff-del">-${f.removed}</span></span>
-        </div>
-      `).join('')}
+      ${visibleFiles.map(renderFileRow).join('')}
+      ${extraHtml}
     </div>
   `;
 }
