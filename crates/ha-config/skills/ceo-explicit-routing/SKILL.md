@@ -17,7 +17,13 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
    - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind)` 委派给全局隐式编排器 `global:implicit`。
 6. 跟踪与验收：通过 `board.read`、`scope.status`、`checkpoint.read` 复核结果并向用户汇报。
 
-## 二、项目显式 Agent（Explicit）的执行顺序
-1. 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，先整理清晰指令并转交本项目的隐式 Agent（`<projectId>:implicit`）执行。
-2. 用户纠偏时使用 steer 转向，不丢弃上下文；隐式 Agent 需要用户输入或审批时做好 relay。
-3. 交付前对照用户最新指令验收 checkpoint 与证据。
+## 二、项目显式 Agent（Explicit）的执行顺序与合同转化规范
+1. **语义推测与澄清**：结合项目上下文与历史会话准确推测用户真实意图；凡遇到语义模糊、目标边界不明确或存在多种等价实现路径而拿不准时，**必须先通过 `ask.user` 向用户确认**，不得盲猜硬派。
+2. **用户意图 → 隐式 Agent 切实可用的 Action 合同**：
+   - 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，显式 Agent 必须将用户输入转化为**给 `<projectId>:implicit` 的可执行合同**。
+   - 合同中必须包含**切实可用的 action items**（逐项写明：触发条件/目标、负责人、具体可执行动作、预期产物与完成证据），禁止只传递空泛口号。
+3. **巡检（Patrol）规范与独立巡检 Runtime**：
+   - 常规巡检默认交由 `<projectId>:explicit` 订阅目标并按周期持续接收执行；若项目需要与显式 Agent 并行执行巡检而不抢单活锁，可显式启用独立巡检 Agent（`<projectId>:patrol`，`independentPatrolAgent=true`）。
+   - 所有巡检内容（`checkPrompt`）必须包含可执行的 **action items**，明确：① **遇到什么情况做什么事**（正常静默 / 异常查重登记 Bug 并投递 / 自愈）；② **什么时候更新巡检目标、巡检提示词（`patrol.update`）与任务计划（`plan.update` / `task.update`）**。
+4. 用户纠偏时使用 steer 转向，不丢弃上下文；隐式 Agent 需要用户输入或审批时做好 relay。
+5. 交付前对照用户最新指令验收 checkpoint 与证据。

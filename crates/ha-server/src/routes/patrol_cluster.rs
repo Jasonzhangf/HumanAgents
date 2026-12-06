@@ -404,6 +404,11 @@ pub async fn post_patrol_job(
         .get("deliverToAgentKey")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
+    let runner_agent_key = ha_runtime::patrol_jobs::resolve_patrol_runner_from_args(
+        &project_id,
+        body.get("runnerAgentKey").and_then(|v| v.as_str()),
+        body.get("independentPatrolAgent").and_then(|v| v.as_bool()),
+    );
     let created_by = body
         .get("createdByAgent")
         .and_then(|v| v.as_str())
@@ -421,6 +426,7 @@ pub async fn post_patrol_job(
         check_prompt: check_prompt.to_string(),
         schedule,
         deliver_to_agent_key: deliver_to,
+        runner_agent_key,
         created_by_agent: created_by,
         enabled,
     }) {
@@ -448,6 +454,16 @@ pub async fn patch_patrol_job(
     } else {
         None
     };
+    let existing_pid = st
+        .runtime
+        .get_patrol_job(&id)
+        .map(|j| j.project_id)
+        .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+    let runner_agent_key = ha_runtime::patrol_jobs::resolve_patrol_runner_from_args(
+        &existing_pid,
+        body.get("runnerAgentKey").and_then(|v| v.as_str()),
+        body.get("independentPatrolAgent").and_then(|v| v.as_bool()),
+    );
     match st.runtime.update_patrol_job(
         &id,
         ha_runtime::patrol_jobs::UpdatePatrolJobParams {
@@ -456,6 +472,7 @@ pub async fn patch_patrol_job(
             check_prompt: body.get("checkPrompt").and_then(|v| v.as_str()).map(ToString::to_string),
             schedule: schedule_opt,
             deliver_to_agent_key: body.get("deliverToAgentKey").and_then(|v| v.as_str()).map(ToString::to_string),
+            runner_agent_key,
             enabled: body.get("enabled").and_then(|v| v.as_bool()),
         },
     ) {

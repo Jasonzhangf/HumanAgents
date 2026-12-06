@@ -405,6 +405,7 @@ pub fn build_prompt_cache_key(
             ConsoleAgentRole::Explicit => "explicit",
             ConsoleAgentRole::Implicit => "implicit",
             ConsoleAgentRole::Memory => "memory",
+            ConsoleAgentRole::Patrol => "patrol",
         },
     };
     let surf = surface.trim();

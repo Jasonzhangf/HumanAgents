@@ -84,7 +84,12 @@ pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String
         ConsoleAgentRole::Explicit => default_explicit_agent_for_project(pid),
         ConsoleAgentRole::Implicit => format!("{pid}:implicit"),
         ConsoleAgentRole::Memory => format!("{pid}:memory"),
+        ConsoleAgentRole::Patrol => default_patrol_agent_for_project(pid),
     }
+}
+
+pub fn default_patrol_agent_for_project(project_id: &str) -> String {
+    format!("{}:patrol", canonical_project_id(project_id))
 }
 
 pub fn sibling_agent_key(agent_key: &str, target_role: ConsoleAgentRole) -> String {
@@ -137,6 +142,7 @@ pub enum ConsoleAgentRole {
     Explicit,
     Implicit,
     Memory,
+    Patrol,
 }
 
 impl ConsoleAgentRole {
@@ -147,6 +153,8 @@ impl ConsoleAgentRole {
             Self::Implicit
         } else if agent_key.ends_with(":memory") {
             Self::Memory
+        } else if agent_key.ends_with(":patrol") {
+            Self::Patrol
         } else {
             Self::Explicit
         }

@@ -60,6 +60,7 @@ const PROMPT_CEO: &str = include_str!("../prompts/ceo.md");
 const PROMPT_EXPLICIT: &str = include_str!("../prompts/explicit.md");
 const PROMPT_IMPLICIT: &str = include_str!("../prompts/implicit.md");
 const PROMPT_MEMORY: &str = include_str!("../prompts/memory.md");
+const PROMPT_PATROL: &str = include_str!("../prompts/patrol.md");
 const BUILTIN_SKILL_CEO_EXPLICIT_ROUTING: &str =
     include_str!("../skills/ceo-explicit-routing/SKILL.md");
 const BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING: &str =
@@ -81,6 +82,7 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
         ConsoleAgentRole::Explicit => PROMPT_EXPLICIT.trim(),
         ConsoleAgentRole::Implicit => PROMPT_IMPLICIT.trim(),
         ConsoleAgentRole::Memory => PROMPT_MEMORY.trim(),
+        ConsoleAgentRole::Patrol => PROMPT_PATROL.trim(),
     };
     format!("{base}\n\n{role_part}")
 }

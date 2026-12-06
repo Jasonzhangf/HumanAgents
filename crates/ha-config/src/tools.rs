@@ -66,7 +66,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "qqbot.send",
             "turn.end",
         ],
-        ConsoleAgentRole::Explicit => &[
+        ConsoleAgentRole::Explicit | ConsoleAgentRole::Patrol => &[
             "read_file",
             "write_file",
             "edit_file",

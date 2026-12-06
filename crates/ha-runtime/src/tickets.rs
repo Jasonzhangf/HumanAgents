@@ -359,7 +359,7 @@ impl KernelRuntime {
         let default_target = if !is_cross_project
             && matches!(
                 ConsoleAgentRole::from_agent_key(from_agent_key),
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::Patrol
             )
         {
             ha_types::default_implicit_agent_for_project(target_proj)

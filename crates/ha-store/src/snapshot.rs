@@ -313,7 +313,9 @@ impl JsonlStore {
                         .map(|k| {
                             matches!(
                                 ha_types::ConsoleAgentRole::from_agent_key(k),
-                                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                                ha_types::ConsoleAgentRole::Explicit
+                                    | ha_types::ConsoleAgentRole::Ceo
+                                    | ha_types::ConsoleAgentRole::Patrol
                             )
                         })
                         .unwrap_or(false)

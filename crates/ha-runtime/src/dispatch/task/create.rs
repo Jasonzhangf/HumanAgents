@@ -161,7 +161,9 @@ impl KernelRuntime {
                 // locally to `:implicit` instead of hard-failing the tool call.
                 let is_explicit_local_dispatch = matches!(
                     caller_role,
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                    ha_types::ConsoleAgentRole::Explicit
+                        | ha_types::ConsoleAgentRole::Ceo
+                        | ha_types::ConsoleAgentRole::Patrol
                 ) && !is_cross_project;
                 if is_explicit_local_dispatch {
                     depends_on.clear();

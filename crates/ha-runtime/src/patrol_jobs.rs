@@ -18,6 +18,7 @@ pub struct CreatePatrolJobParams {
     pub check_prompt: String,
     pub schedule: PatrolSchedule,
     pub deliver_to_agent_key: Option<String>,
+    pub runner_agent_key: Option<String>,
     pub created_by_agent: String,
     pub enabled: bool,
 }
@@ -29,7 +30,24 @@ pub struct UpdatePatrolJobParams {
     pub check_prompt: Option<String>,
     pub schedule: Option<PatrolSchedule>,
     pub deliver_to_agent_key: Option<String>,
+    pub runner_agent_key: Option<String>,
     pub enabled: Option<bool>,
+}
+
+/// Resolves optional dedicated patrol runner (`<projectId>:patrol` when `independent == Some(true)`).
+/// Only a Patrol-role (or explicit/CEO) key is accepted as a patrol runtime; defaults to Explicit/CEO when `None`.
+pub fn resolve_patrol_runner_from_args(
+    project_id: &str,
+    runner_arg: Option<&str>,
+    independent: Option<bool>,
+) -> Option<String> {
+    if let Some(raw) = runner_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(raw.to_string());
+    }
+    if independent == Some(true) {
+        return Some(ha_types::default_patrol_agent_for_project(project_id));
+    }
+    None
 }
 
 impl KernelRuntime {
@@ -114,6 +132,25 @@ impl KernelRuntime {
             None
         };
         let now_str = now.to_rfc3339();
+        let runner_agent_key = params
+            .runner_agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        if let Some(ref rk) = runner_agent_key {
+            let role = ha_types::ConsoleAgentRole::from_agent_key(rk);
+            if !matches!(
+                role,
+                ha_types::ConsoleAgentRole::Patrol
+                    | ha_types::ConsoleAgentRole::Explicit
+                    | ha_types::ConsoleAgentRole::Ceo
+            ) {
+                return Err(KernelError::Invalid(format!(
+                    "巡检执行体 runnerAgentKey 必须为 Patrol (:patrol) 或 Explicit/CEO 角色，禁止使用：{rk}"
+                )));
+            }
+        }
         let job = PatrolJob {
             id: format!("pjob-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
             project_id,
@@ -122,6 +159,7 @@ impl KernelRuntime {
             check_prompt,
             schedule: params.schedule,
             deliver_to_agent_key: deliver_to,
+            runner_agent_key,
             created_by_agent: params.created_by_agent,
             enabled: params.enabled,
             created_at: now_str.clone(),
@@ -164,12 +202,23 @@ impl KernelRuntime {
             if let Some(c) = params.check_prompt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 job.check_prompt = c;
             }
-            if let Some(target) = params
-                .deliver_to_agent_key
+            if let Some(runner) = params
+                .runner_agent_key
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
             {
-                job.deliver_to_agent_key = target;
+                let role = ha_types::ConsoleAgentRole::from_agent_key(&runner);
+                if !matches!(
+                    role,
+                    ha_types::ConsoleAgentRole::Patrol
+                        | ha_types::ConsoleAgentRole::Explicit
+                        | ha_types::ConsoleAgentRole::Ceo
+                ) {
+                    return Err(KernelError::Invalid(format!(
+                        "巡检执行体 runnerAgentKey 必须为 Patrol (:patrol) 或 Explicit/CEO 角色，禁止使用：{runner}"
+                    )));
+                }
+                job.runner_agent_key = Some(runner);
             }
             let mut recompute_next = false;
             if let Some(sched) = params.schedule {
@@ -290,7 +339,15 @@ impl KernelRuntime {
             j.clone()
         };
 
-        let executor_agent = ha_types::default_implicit_agent_for_project(&job.project_id);
+        // Default to the project's Explicit Agent (or `global:ceo`); only run in parallel on
+        // `<projectId>:patrol` when explicitly defined as a Patrol Agent (`runner_agent_key`).
+        let executor_agent = job
+            .runner_agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| default_deliver_to_agent(&job.project_id));
         let directive = build_patrol_execution_directive(&job);
         let created = self.create_task(
             TaskCreateInput {
@@ -435,4 +492,105 @@ pub fn parse_schedule_from_json(args: &Value) -> Result<PatrolSchedule, String> 
         weekdays,
         timezone,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn patrol_defaults_to_explicit_and_allows_parallel_patrol_runtime_when_defined() {
+        let tmp = std::env::temp_dir().join(format!("ha-patrol-role-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1. Default patrol job executes on Explicit Agent (`proj-a:explicit`)
+        let job_default = rt
+            .create_patrol_job(CreatePatrolJobParams {
+                project_id: "proj-a".into(),
+                title: "默认显式巡检".into(),
+                description: "核查构建与错误日志".into(),
+                check_prompt: "Action items: 1) 错误>0则建Bug; 2) 阈值变化则调patrol.update".into(),
+                schedule: PatrolSchedule {
+                    kind: PatrolScheduleKind::Interval,
+                    interval_minutes: Some(30),
+                    time_of_day: None,
+                    weekdays: Vec::new(),
+                    timezone: "Asia/Shanghai".into(),
+                },
+                deliver_to_agent_key: None,
+                runner_agent_key: None,
+                created_by_agent: "proj-a:explicit".into(),
+                enabled: true,
+            })
+            .unwrap();
+        let trig_default = rt.trigger_patrol_job(&job_default.id, true).unwrap();
+        let tid_default = trig_default["taskId"].as_str().unwrap().to_string();
+        let snap_default = rt.get_task(&tid_default).unwrap().snapshot;
+        assert_eq!(snap_default.agent_key.as_deref(), Some("proj-a:explicit"));
+        assert!(snap_default.directive.contains("Action Items"));
+        assert!(snap_default.directive.contains("patrol.update"));
+
+        // 2. Independent patrol runtime executes on `proj-a:patrol` (parallel to `proj-a:explicit`)
+        let runner = resolve_patrol_runner_from_args("proj-a", None, Some(true));
+        assert_eq!(runner.as_deref(), Some("proj-a:patrol"));
+        let job_parallel = rt
+            .create_patrol_job(CreatePatrolJobParams {
+                project_id: "proj-a".into(),
+                title: "独立并行巡检".into(),
+                description: "并行巡检生产端口".into(),
+                check_prompt: "Action items: 异常则ticket.create并必要时plan.update".into(),
+                schedule: PatrolSchedule {
+                    kind: PatrolScheduleKind::Interval,
+                    interval_minutes: Some(15),
+                    time_of_day: None,
+                    weekdays: Vec::new(),
+                    timezone: "Asia/Shanghai".into(),
+                },
+                deliver_to_agent_key: Some("proj-a:explicit".into()),
+                runner_agent_key: runner,
+                created_by_agent: "proj-a:explicit".into(),
+                enabled: true,
+            })
+            .unwrap();
+        let trig_parallel = rt.trigger_patrol_job(&job_parallel.id, true).unwrap();
+        let tid_parallel = trig_parallel["taskId"].as_str().unwrap().to_string();
+        let snap_parallel = rt.get_task(&tid_parallel).unwrap().snapshot;
+        assert_eq!(snap_parallel.agent_key.as_deref(), Some("proj-a:patrol"));
+        assert_eq!(
+            ha_types::ConsoleAgentRole::from_agent_key("proj-a:patrol"),
+            ha_types::ConsoleAgentRole::Patrol
+        );
+        assert_eq!(
+            ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Patrol),
+            ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit)
+        );
+
+        // 3. Reject non-patrol/non-explicit runner roles (e.g. `:implicit`)
+        let bad = rt.create_patrol_job(CreatePatrolJobParams {
+            project_id: "proj-a".into(),
+            title: "非法执行体".into(),
+            description: "x".into(),
+            check_prompt: "y".into(),
+            schedule: PatrolSchedule {
+                kind: PatrolScheduleKind::Interval,
+                interval_minutes: Some(30),
+                time_of_day: None,
+                weekdays: Vec::new(),
+                timezone: "Asia/Shanghai".into(),
+            },
+            deliver_to_agent_key: None,
+            runner_agent_key: Some("proj-a:implicit".into()),
+            created_by_agent: "proj-a:explicit".into(),
+            enabled: true,
+        });
+        assert!(bad.is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

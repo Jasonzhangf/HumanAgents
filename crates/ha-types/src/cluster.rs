@@ -162,6 +162,10 @@ pub struct PatrolJob {
     pub schedule: PatrolSchedule,
     /// Agent key to deliver discovered issues to (defaults to `<projectId>:explicit`, or `global:ceo` for global).
     pub deliver_to_agent_key: String,
+    /// Optional dedicated execution agent key (`<projectId>:patrol` for parallel patrol runtime;
+    /// when `None`, defaults to the project's Explicit Agent / `global:ceo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_agent_key: Option<String>,
     #[serde(default)]
     pub created_by_agent: String,
     #[serde(default = "default_true_bool")]

@@ -106,15 +106,19 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             name: "task.create".into(),
             description: if matches!(
                 role,
-                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                ha_types::ConsoleAgentRole::Explicit
+                    | ha_types::ConsoleAgentRole::Ceo
+                    | ha_types::ConsoleAgentRole::Patrol
             ) {
-                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Explicit/CEO has NO subagent-spawning capability; only the Implicit Agent can fan out parallel subagents, reviewers, planners, or DAG waves.".into()
+                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Explicit/CEO/Patrol has NO subagent-spawning capability; only the Implicit Agent can fan out parallel subagents, reviewers, planners, or DAG waves.".into()
             } else {
                 "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into()
             },
             parameters: if matches!(
                 role,
-                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                ha_types::ConsoleAgentRole::Explicit
+                    | ha_types::ConsoleAgentRole::Ceo
+                    | ha_types::ConsoleAgentRole::Patrol
             ) {
                 json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"] }, "deliveryMode": { "type": "string", "enum": ["parallel", "queue", "steer"], "description": "Dispatch mode: parallel (default, concurrent runtime), queue (wait behind current running task; editable before start with zero interruption), steer (immediately preempt target running task and update plan)." }, "targetTaskId": { "type": "string", "description": "Target running taskId when deliveryMode=\"steer\"." }, "afterTaskId": { "type": "string", "description": "Optional predecessor taskId when deliveryMode=\"queue\"." }, "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Canonical BUG-... / FEAT-... IDs carried by this task; runtime auto-injects their truth and links the minted Ticket." } }, "required": ["title", "directive"] })
             } else {
@@ -421,19 +425,21 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "patrol.create".into(),
-            description: "Create and activate a persistent periodic Patrol Job after confirming the semantic objective, schedule (interval or daily fixed time + timezone), and issue-delivery target with the user.".into(),
+            description: "Create and activate a persistent periodic Patrol Job after confirming the semantic objective, schedule, and delivery target with the user. checkPrompt MUST include concrete action items specifying (1) what action to take for each condition encountered and (2) when to call patrol.update / plan.update to update the patrol objective, prompt, or task plan. Runs on Explicit Agent by default; set independentPatrolAgent=true to run on a dedicated parallel <projectId>:patrol runtime.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "Short human-readable patrol job title." },
                     "description": { "type": "string", "description": "Semantic summary confirmed with the user (what is checked, anomaly criteria, expected outcome)." },
-                    "checkPrompt": { "type": "string", "description": "Concrete inspection instruction executed on each patrol run." },
+                    "checkPrompt": { "type": "string", "description": "Concrete inspection instruction with explicit action items: condition -> action, plus triggers for updating patrol objective, prompt (patrol.update), and task plan (plan.update)." },
                     "scheduleKind": { "type": "string", "enum": ["interval", "daily"], "description": "'interval' for every N minutes/hours, or 'daily' for fixed HH:MM in timezone." },
                     "intervalMinutes": { "type": "integer", "description": "Required when scheduleKind='interval' (1..43200, e.g. 30 for every 30 min, 120 for every 2 hours)." },
                     "timeOfDay": { "type": "string", "description": "Required when scheduleKind='daily' (24h HH:MM, e.g. '09:00' or '22:30')." },
                     "weekdays": { "type": "array", "items": { "type": "integer" }, "description": "Optional ISO weekdays (1=Mon..7=Sun) for daily schedule; empty means every day." },
                     "timezone": { "type": "string", "description": "IANA timezone (e.g. 'Asia/Shanghai', 'America/Los_Angeles', 'UTC') or fixed offset ('+08:00'). Defaults to 'Asia/Shanghai'." },
                     "deliverToAgentKey": { "type": "string", "description": "Target agent key to deliver discovered issues to. Defaults to current project's explicit agent ('<projectId>:explicit', or 'global:ceo' for global)." },
+                    "runnerAgentKey": { "type": "string", "description": "Optional patrol executor agent key. Defaults to Explicit Agent; set to '<projectId>:patrol' (or set independentPatrolAgent=true) only when defining a dedicated parallel patrol runtime." },
+                    "independentPatrolAgent": { "type": "boolean", "description": "When true, binds runnerAgentKey to '<projectId>:patrol' so the patrol runs in parallel with '<projectId>:explicit'." },
                     "projectId": { "type": "string", "description": "Optional project ID (defaults to current project)." },
                     "enabled": { "type": "boolean", "description": "Whether the patrol job starts enabled (default true)." }
                 },
@@ -452,7 +458,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "patrol.update".into(),
-            description: "Update an existing periodic patrol job's description, checkPrompt, schedule/timezone, deliverToAgentKey, or enabled state.".into(),
+            description: "Update an existing periodic patrol job's objective (title/description), checkPrompt (action items), schedule/timezone, deliverToAgentKey, runnerAgentKey/independentPatrolAgent, or enabled state.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -466,6 +472,8 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                     "weekdays": { "type": "array", "items": { "type": "integer" } },
                     "timezone": { "type": "string" },
                     "deliverToAgentKey": { "type": "string" },
+                    "runnerAgentKey": { "type": "string" },
+                    "independentPatrolAgent": { "type": "boolean" },
                     "enabled": { "type": "boolean" }
                 },
                 "required": ["jobId"]

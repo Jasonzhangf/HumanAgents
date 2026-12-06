@@ -233,6 +233,7 @@ impl KernelRuntime {
             ConsoleAgentRole::Explicit => "explicit",
             ConsoleAgentRole::Implicit => "implicit",
             ConsoleAgentRole::Memory => "memory",
+            ConsoleAgentRole::Patrol => "patrol",
         };
         let session_seg = ticket_or_session
             .map(str::trim)

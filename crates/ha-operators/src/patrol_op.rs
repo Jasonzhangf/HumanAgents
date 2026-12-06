@@ -201,25 +201,36 @@ pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
     }
 }
 
-/// Builds the self-contained patrol execution directive with explicit issue-delivery contract.
+/// Builds the self-contained patrol execution directive with explicit action items,
+/// self-update triggers, and issue-delivery contract.
 pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
     let schedule_desc = format_schedule_human(&job.schedule);
+    let runner = job
+        .runner_agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(job.deliver_to_agent_key.as_str());
     format!(
         "[定时巡检触发] 巡检任务「{}」(id={})\n\
         周期规则：{}\n\
+        巡检执行体：{}\n\
         问题投递目标：{}\n\n\
         【语义目标】\n{}\n\n\
-        【本次巡检执行要求】\n{}\n\n\
-        【巡检结论与问题投递规则】\n\
-        1. 请先只读核查上述目标状态并收集客观证据（不得擅自修改生产代码或配置）。\n\
-        2. 若一切正常无异常：直接调用 turn.end(outcome=\"succeeded\", summary=\"[巡检正常] ...\") 结束本轮，无需打扰他人。\n\
-        3. 若发现问题或异常：先调用 bug.search(query=\"...\", includeClosed=true) 查重——旧问题调用 bug.reopen，活跃问题调用 bug.update 追加证据，新问题调用 bug.create(kind=\"bug\", source=\"patrol\", ...) 直接建单（无需人工确认）；随后调用 ticket.create(kind=\"bug\", bugIds=[\"BUG-...\"], assigneeAgentKey=\"{}\", title=\"[巡检发现问题] {}\", description=\"...\") 将问题正式投递给「{}」跟进解决，最后调用 turn.end(outcome=\"succeeded\", summary=\"[巡检发现问题并已登记 Bug 投递给 {}] ...\")。",
+        【本次巡检执行要求与 Action Items】\n{}\n\n\
+        【巡检执行、动态更新与问题投递规则】\n\
+        1. 按上方 Action Items 逐条执行：先核查真实状态并收集客观证据，遇到什么情况执行对应动作。\n\
+        2. 巡检自更新门禁：当发现巡检范围、阈值、周期或依赖变更，导致现有巡检目标/提示词或任务计划不再准确时，必须在本轮主动调用 `patrol.update(jobId=\"{}\", ...)` 更新巡检目标/提示词，并调用 `plan.update` / `task.update` 同步更新关联任务计划。\n\
+        3. 若一切正常无异常：直接调用 turn.end(outcome=\"succeeded\", summary=\"[巡检正常] ...\") 结束本轮，无需打扰他人。\n\
+        4. 若发现问题或异常：先调用 bug.search(query=\"...\", includeClosed=true) 查重——旧问题调用 bug.reopen，活跃问题调用 bug.update 追加证据，新问题调用 bug.create(kind=\"bug\", source=\"patrol\", ...) 直接建单（无需人工确认）；随后调用 ticket.create(kind=\"bug\", bugIds=[\"BUG-...\"], assigneeAgentKey=\"{}\", title=\"[巡检发现问题] {}\", description=\"...\") 将问题正式投递给「{}」跟进解决，最后调用 turn.end(outcome=\"succeeded\", summary=\"[巡检发现问题并已登记 Bug 投递给 {}] ...\")。",
         job.title,
         job.id,
         schedule_desc,
+        runner,
         job.deliver_to_agent_key,
         job.description,
         job.check_prompt,
+        job.id,
         job.deliver_to_agent_key,
         job.title,
         job.deliver_to_agent_key,

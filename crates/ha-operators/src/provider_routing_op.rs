@@ -23,6 +23,7 @@ pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
         ConsoleAgentRole::Explicit => "explicit",
         ConsoleAgentRole::Implicit => "implicit",
         ConsoleAgentRole::Memory => "memory",
+        ConsoleAgentRole::Patrol => "patrol",
     }
 }
 

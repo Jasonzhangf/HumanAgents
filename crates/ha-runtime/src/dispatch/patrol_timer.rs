@@ -99,6 +99,11 @@ impl KernelRuntime {
                     .get("deliverToAgentKey")
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string);
+                let runner_agent_key = crate::patrol_jobs::resolve_patrol_runner_from_args(
+                    &project_id,
+                    call.arguments.get("runnerAgentKey").and_then(|v| v.as_str()),
+                    call.arguments.get("independentPatrolAgent").and_then(|v| v.as_bool()),
+                );
                 let enabled = call.arguments.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                 let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
                 match crate::patrol_jobs::parse_schedule_from_json(&args_val) {
@@ -109,6 +114,7 @@ impl KernelRuntime {
                         check_prompt: check_prompt.to_string(),
                         schedule,
                         deliver_to_agent_key: deliver_to,
+                        runner_agent_key,
                         created_by_agent: holder.to_string(),
                         enabled,
                     }) {
@@ -144,6 +150,16 @@ impl KernelRuntime {
                 } else {
                     None
                 };
+                let existing_pid = self
+                    .get_patrol_job(jid)
+                    .map(|j| j.project_id)
+                    .or_else(|| snap.project_id.clone())
+                    .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+                let runner_agent_key = crate::patrol_jobs::resolve_patrol_runner_from_args(
+                    &existing_pid,
+                    call.arguments.get("runnerAgentKey").and_then(|v| v.as_str()),
+                    call.arguments.get("independentPatrolAgent").and_then(|v| v.as_bool()),
+                );
                 match self.update_patrol_job(
                     jid,
                     crate::patrol_jobs::UpdatePatrolJobParams {
@@ -152,6 +168,7 @@ impl KernelRuntime {
                         check_prompt: call.arguments.get("checkPrompt").and_then(|v| v.as_str()).map(ToString::to_string),
                         schedule: schedule_opt,
                         deliver_to_agent_key: call.arguments.get("deliverToAgentKey").and_then(|v| v.as_str()).map(ToString::to_string),
+                        runner_agent_key,
                         enabled: call.arguments.get("enabled").and_then(|v| v.as_bool()),
                     },
                 ) {
