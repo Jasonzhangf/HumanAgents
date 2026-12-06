@@ -289,8 +289,15 @@ impl KernelRuntime {
             }
         }
 
-        let (chain, origin_initiator, current_approver, requires_human) =
+        let (chain, origin_initiator, current_approver, raw_requires_human) =
             self.build_escalation_chain(&snap, requested_by, &kind);
+        // Hard Invariant: ONLY Explicit Agent or CEO may wait on the human user.
+        // Non-explicit agents (`implicit` / `memory`) ALWAYS wait on their upstream Explicit/CEO agent.
+        let requester_is_user_facing = matches!(
+            my_role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        );
+        let requires_human = requester_is_user_facing && raw_requires_human;
 
         let approval = PendingApproval {
             approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -324,9 +331,13 @@ impl KernelRuntime {
             m.insert("approval".into(), v);
         }
 
-        let event_kind = match kind {
-            ApprovalKind::Permission => "task.blocked",
-            ApprovalKind::Feedback => "task.waiting",
+        let event_kind = if !requester_is_user_facing {
+            "task.blocked"
+        } else {
+            match kind {
+                ApprovalKind::Permission => "task.blocked",
+                ApprovalKind::Feedback => "task.waiting",
+            }
         };
         self.store
             .append(&self.store.journal_path(task_id), event_kind, m)?;
@@ -362,11 +373,12 @@ impl KernelRuntime {
                 format!("任务「{}」({task_id}) 等待确认/验收：{reason}{opts_suffix}", snap.title)
             }
         };
-        if requires_human {
-            self.append_chat("assistant", &notice, Some(&origin_initiator), Some(task_id), &[]);
-        } else {
+        if !requires_human {
             // Explicit-First Triage: route strictly to Explicit/CEO inbox & wakeup task —
             // never dump internal routing chatter into the human chat stream.
+            // Note: when requires_human == true, the live task card (pendingAsk/pendingApproval)
+            // and Approval Inbox are the single source of truth; do NOT duplicate stale
+            // "等待确认/验收" plain-text bubbles into chat that persist after the task closes.
             let _ = self.send_agent_comm(
                 requested_by,
                 &current_approver,
@@ -951,7 +963,7 @@ impl KernelRuntime {
             })
             .collect();
 
-        // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局 MVP 总控`)
+        // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局总控处理中心`)
         // over truncated auto-generated project titles or raw `proj--...` IDs.
         let (proj_names, registered_projs): (
             std::collections::HashMap<String, String>,
@@ -990,15 +1002,15 @@ impl KernelRuntime {
                 return "用户".to_string();
             }
             if ha_types::is_ceo_agent(trimmed) {
-                return "CEO（全局总控）".to_string();
+                return format!("CEO（{}）", ha_types::DEFAULT_GLOBAL_PROJECT_NAME);
             }
             let pid = ha_types::project_id_from_agent_key(trimmed);
             let pname = proj_names
                 .get(pid)
                 .cloned()
-                .unwrap_or_else(|| if ha_types::is_global_project(pid) { "全局总控".to_string() } else { "项目".to_string() });
+                .unwrap_or_else(|| if ha_types::is_global_project(pid) { ha_types::DEFAULT_GLOBAL_PROJECT_NAME.to_string() } else { "项目".to_string() });
             match ha_types::ConsoleAgentRole::from_agent_key(trimmed) {
-                ha_types::ConsoleAgentRole::Ceo => "CEO（全局总控）".to_string(),
+                ha_types::ConsoleAgentRole::Ceo => format!("CEO（{}）", ha_types::DEFAULT_GLOBAL_PROJECT_NAME),
                 ha_types::ConsoleAgentRole::Explicit => format!("{pname} · 显式 Agent"),
                 ha_types::ConsoleAgentRole::Implicit => format!("{pname} · 隐式 Agent"),
                 ha_types::ConsoleAgentRole::Memory => format!("{pname} · 记忆 Agent"),
@@ -1038,7 +1050,7 @@ impl KernelRuntime {
             let proj_name = proj_names
                 .get(&raw_proj)
                 .cloned()
-                .unwrap_or_else(|| "全局 MVP 总控".to_string());
+                .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_NAME.to_string());
 
             let ap = s.pending_approval.as_ref();
             let requested_by = ap

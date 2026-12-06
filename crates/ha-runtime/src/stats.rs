@@ -280,7 +280,7 @@ impl KernelRuntime {
         }
 
         let mut project_names = BTreeMap::<String, String>::new();
-        project_names.insert(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into(), "全局 MVP 总控".into());
+        project_names.insert(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into(), ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into());
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             for ws in &st.workspaces.workspaces {

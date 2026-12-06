@@ -56,7 +56,8 @@ pub fn ensure_explicit_only_target(raw_target: &str) -> Result<(), String> {
             ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
         ) {
             return Err(format!(
-                "外部 CLI 边界拒绝：外部通道只能与项目的显式 Agent（:explicit 或 gp-mvp:ceo）沟通，禁止直接访问非显式 Agent（{trimmed}）。"
+                "外部 CLI 边界拒绝：外部通道只能与项目的显式 Agent（:explicit 或 {}）沟通，禁止直接访问非显式 Agent（{trimmed}）。",
+                ha_types::DEFAULT_CEO_AGENT_KEY
             ));
         }
     }

@@ -262,7 +262,7 @@ function resolveSourceMeta(rawSender) {
     if (a) {
       const explicitAgent = (gp.agents || []).find((x) => x.role === 'ceo' || x.role === 'explicit') || a;
       return {
-        wsName: gp.name || '全局总控',
+        wsName: gp.name || '全局总控处理中心',
         projId: gp.id,
         scopeType: 'global',
         agentKey: a.key,

@@ -655,6 +655,33 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
             Ok(mut reg) if !reg.global_projects.is_empty() => {
                 let mut migrated = false;
                 for p in &mut reg.global_projects {
+                    if p.id == ha_types::LEGACY_GLOBAL_PROJECT_ID {
+                        p.id = DEFAULT_GLOBAL_PROJECT_ID.into();
+                        for a in &mut p.agents {
+                            let prefix = format!("{}:", ha_types::LEGACY_GLOBAL_PROJECT_ID);
+                            if let Some(rest) = a.key.strip_prefix(&prefix) {
+                                a.key = format!("{DEFAULT_GLOBAL_PROJECT_ID}:{rest}");
+                            }
+                        }
+                        // Smoothly migrate legacy global chat & agent files on disk if target does not exist.
+                        for role_suffix in ["ceo", "implicit", "memory"] {
+                            let old_chat = cfg.data_root.join("chat").join(format!("{}_{role_suffix}.jsonl", ha_types::LEGACY_GLOBAL_PROJECT_ID));
+                            let new_chat = cfg.data_root.join("chat").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}.jsonl"));
+                            if old_chat.exists() && !new_chat.exists() {
+                                let _ = std::fs::rename(&old_chat, &new_chat);
+                            }
+                            let old_agent_dir = cfg.data_root.join("agents").join(format!("{}_{role_suffix}", ha_types::LEGACY_GLOBAL_PROJECT_ID));
+                            let new_agent_dir = cfg.data_root.join("agents").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}"));
+                            if old_agent_dir.exists() && !new_agent_dir.exists() {
+                                let _ = std::fs::rename(&old_agent_dir, &new_agent_dir);
+                            }
+                        }
+                        migrated = true;
+                    }
+                    if p.name == "全局 MVP 总控" || p.name == "全局总控" {
+                        p.name = ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into();
+                        migrated = true;
+                    }
                     let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
                     if !p.agents.iter().any(|a| a.key == imp_key || a.role == "implicit") {
                         p.agents.push(AgentNode {
@@ -695,7 +722,7 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
     let reg = WorkspaceRegistry {
         global_projects: vec![make_project(
             DEFAULT_GLOBAL_PROJECT_ID,
-            "全局 MVP 总控",
+            ha_types::DEFAULT_GLOBAL_PROJECT_NAME,
             &cfg.data_root.display().to_string(),
             true,
         )],

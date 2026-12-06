@@ -698,10 +698,10 @@ impl KernelRuntime {
             }
             "workspace.create" => {
                 if ha_types::ConsoleAgentRole::from_agent_key(holder) != ha_types::ConsoleAgentRole::Ceo {
-                    return Some(err(
-                        "角色边界拒绝：仅本地 CEO（gp-mvp:ceo）有权调用 workspace.create 创建工作区。"
-                            .to_string(),
-                    ));
+                    return Some(err(format!(
+                        "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
+                        ha_types::DEFAULT_CEO_AGENT_KEY
+                    )));
                 }
                 let raw_cwd = call
                     .arguments
@@ -2208,10 +2208,10 @@ impl KernelRuntime {
                         || snap.creator_id.as_deref() == Some("framework-monitor");
                     let has_dispatched_execution = self.has_inflight_delegations(task_id);
                     if originated_from_ceo || is_system_diag || has_dispatched_execution {
-                        return Some(err(
-                            "执行期裁决与统一出口红线：当前任务已处于执行/启动诊断阶段（或源自 CEO），项目显式 Agent 禁止直接调用 ask.user 打扰人类。请先按最正规、合架构、安全的方式自主裁决推进；仅当确实无法在正常正规安全条件下执行时，调用 approval.escalate 或 comm.send(to=\"gp-mvp:ceo\", ...) 上报 CEO，由 CEO 统一评估并决定是否向人类寻求裁决。"
-                                .to_string(),
-                        ));
+                        return Some(err(format!(
+                            "执行期裁决与统一出口红线：当前任务已处于执行/启动诊断阶段（或源自 CEO），项目显式 Agent 禁止直接调用 ask.user 打扰人类。请先按最正规、合架构、安全的方式自主裁决推进；仅当确实无法在正常正规安全条件下执行时，调用 approval.escalate 或 comm.send(to=\"{}\", ...) 上报 CEO，由 CEO 统一评估并决定是否向人类寻求裁决。",
+                            ha_types::DEFAULT_CEO_AGENT_KEY
+                        )));
                     }
                 }
                 let q = call

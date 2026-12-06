@@ -333,7 +333,7 @@ mod tests {
             "name: memory-curation\n",
         )
         .unwrap();
-        rt.append_chat("user", "请重点关注 ontology 边界", Some("gp-mvp:ceo"), None, &[]);
+        rt.append_chat("user", "请重点关注 ontology 边界", Some("global:ceo"), None, &[]);
         fs::write(dir.join("AGENTS.md"), "# Global\n").unwrap();
 
         // 1. Run daily backup
@@ -342,7 +342,7 @@ mod tests {
         assert!(dir.join("backups/daily/2026-12-04/memory/user-preferences.md").exists());
         assert!(dir.join("backups/daily/2026-12-04/ontology/core.md").exists());
         assert!(dir.join("backups/daily/2026-12-04/skills/memory-curation/SKILL.md").exists());
-        assert!(dir.join("backups/daily/2026-12-04/sessions/chat/gp-mvp_ceo.jsonl").exists());
+        assert!(dir.join("backups/daily/2026-12-04/sessions/chat/global_ceo.jsonl").exists());
         assert!(dir.join("backups/daily/2026-12-04/management/AGENTS.md").exists());
 
         // 2. List backups

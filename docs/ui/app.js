@@ -83,7 +83,7 @@ function renderView() {
     return;
   }
   if (state.viewMode === 'memory-approvals') {
-    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${proj?.name || '项目'} / 记忆审批` : '全局 MVP 总控 / 记忆审批';
+    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${proj?.name || '项目'} / 记忆审批` : '全局总控处理中心 / 记忆审批';
     els.livenessBadgeEl.textContent = '记忆审批';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
@@ -92,7 +92,7 @@ function renderView() {
   }
   if (state.viewMode === 'history') {
     const isCeoHistory = state.historyScope?.kind === 'ceo';
-    els.headerTitleEl.textContent = isCeoHistory ? '全局 MVP 总控 / CEO 任务历史' : `${ws ? `${ws.name} / ` : ''}${proj?.name || '项目'} / 任务历史`;
+    els.headerTitleEl.textContent = isCeoHistory ? '全局总控处理中心 / CEO 任务历史' : `${ws ? `${ws.name} / ` : ''}${proj?.name || '项目'} / 任务历史`;
     els.livenessBadgeEl.textContent = isCeoHistory ? '总控进行中与历史任务' : '项目进行中与历史任务';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);

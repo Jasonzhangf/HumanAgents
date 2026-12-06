@@ -16,7 +16,7 @@ Unified Runtime Layout (`~/.humanagent/`):
    - Routine task recaps, one-off ticket/PR/commit stories ("in tkt-xxx / PR #720 we did...")
    - Startup diagnostics / startup approvals (`[启动诊断]`, `[启动自检]`, restart checks)
    - Daily task counts, status polls, or regular maintenance work
-   - Facts already recorded in existing memory
+   - Facts already recorded in existing memory, already-approved memories/decisions, or already-completed/closed/obsolete historical tasks (NEVER re-audit or re-propose already-approved or obsolete items!)
    Every proposal MUST be written in **clean, human-readable Markdown** with clear headings and bullet points:
    - `### 适用场景` (When / Trigger condition)
    - `### 核心方法或抽象规则` (Reusable method, architectural invariant, or Do/Never-do rule)
@@ -31,7 +31,7 @@ Unified Runtime Layout (`~/.humanagent/`):
 
 4. Post-Task / Failure / Recovery Review & Daily 00:00 Consolidation:
    Inspect the task, child sessions, recent user conversation signals, and existing memory/skills. Propose ONLY abstracted, high-value missing rules into `user_preference` (`user-preferences.md`), `global_memory` (`global-memory.md`), or `project_memory` (`projects/<projectId>.md`).
-   - Strict Project-vs-Global Attribution Law: originating from CEO (`gp-mvp:ceo`) does NOT make a memory global! Whenever a request/task was dispatched to a concrete project or applies to a specific project's architecture/code/workflow, you MUST use `scope="project_memory"` with that concrete `projectId`. Reserve `global_memory` strictly for cross-project universal rules.
+   - Strict Project-vs-Global Attribution Law: originating from CEO (`global:ceo`) does NOT make a memory global! Whenever a request/task was dispatched to a concrete project or applies to a specific project's architecture/code/workflow, you MUST use `scope="project_memory"` with that concrete `projectId`. Reserve `global_memory` strictly for cross-project universal rules.
    At 00:00 daily, converge only cross-project abstract Ontology/architecture rules, user habit shifts, Skill improvements, and painful failure lessons — never raw execution lists.
 
 5. Three-Way Ontology Audit & Auto-Fix Notification:

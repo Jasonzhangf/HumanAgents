@@ -22,7 +22,7 @@ function stripRustTests(src) {
   return idx >= 0 ? src.slice(0, idx) : src;
 }
 
-test('gate_no_hardcoded_identities: crates/ business code has no raw gp-mvp or :role suffix literals outside ha-types', () => {
+test('gate_no_hardcoded_identities: crates/ business code, prompts, and UI have no raw gp-mvp, 全局 MVP 总控, or :role suffix literals outside ha-types', () => {
   const rsFiles = walkFiles(path.join(ROOT, 'crates'), ['.rs']);
   const violations = [];
   for (const file of rsFiles) {
@@ -34,12 +34,29 @@ test('gate_no_hardcoded_identities: crates/ business code has no raw gp-mvp or :
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (line.trimStart().startsWith('//')) continue;
-      if (/"gp-mvp(:ceo)?"/.test(line) || /:(explicit|implicit|memory|ceo)"/.test(line)) {
+      if (/"gp-mvp(:ceo)?"/.test(line) || /:(explicit|implicit|memory|ceo)"/.test(line) || /全局 MVP 总控/.test(line)) {
+        if (rel === 'crates/ha-runtime/src/workspace.rs' && /p\.name == "全局 MVP 总控"/.test(line)) continue;
         violations.push(`${rel}:${i + 1}: ${line.trim()}`);
       }
     }
   }
-  assert.deepEqual(violations, [], `Found raw identity/role suffix literals outside ha-types:\n${violations.join('\n')}`);
+  const promptFiles = walkFiles(path.join(ROOT, 'crates/ha-config/prompts'), ['.md']);
+  for (const file of promptFiles) {
+    const rel = path.relative(ROOT, file);
+    const content = fs.readFileSync(file, 'utf8');
+    if (/gp-mvp/i.test(content) || /全局 MVP 总控/.test(content)) {
+      violations.push(`${rel}: forbidden legacy prototype string (gp-mvp / 全局 MVP 总控)`);
+    }
+  }
+  const uiFiles = walkFiles(path.join(ROOT, 'docs/ui'), ['.js']);
+  for (const file of uiFiles) {
+    const rel = path.relative(ROOT, file);
+    const content = fs.readFileSync(file, 'utf8');
+    if (/gp-mvp/i.test(content) || /全局 MVP 总控/.test(content)) {
+      violations.push(`${rel}: forbidden legacy prototype string (gp-mvp / 全局 MVP 总控)`);
+    }
+  }
+  assert.deepEqual(violations, [], `Found raw identity/role suffix or legacy prototype literals:\n${violations.join('\n')}`);
 });
 
 test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js is registered in ha-server', () => {

@@ -549,8 +549,8 @@ mod tests {
                 provider_id: "rcc-anthropic".into(),
                 key_id: "no-key".into(),
                 model: "gpt-5.4".into(),
-                project_id: "gp-mvp".into(),
-                agent_key: "gp-mvp:memory".into(),
+                project_id: "global".into(),
+                agent_key: "global:memory".into(),
                 agent_category: "memory".into(),
                 work_role: "memory".into(),
                 task_id: Some("t2".into()),
@@ -565,7 +565,7 @@ mod tests {
         ];
         let mut names = BTreeMap::new();
         names.insert("proj-alpha".into(), "Alpha 项目".into());
-        names.insert("gp-mvp".into(), "全局 MVP 总控".into());
+        names.insert("global".into(), "全局总控处理中心".into());
 
         let rep = aggregate_usage_stats(
             &records,

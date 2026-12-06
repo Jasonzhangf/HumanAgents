@@ -60,40 +60,27 @@ fn expand_home_prefix(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn is_always_write_locked_dir(expanded: &str) -> bool {
-    let clean = expanded.trim_end_matches('/');
-    if matches!(
-        clean,
-        "/System" | "/usr" | "/bin" | "/sbin" | "/etc" | "/var" | "/Library"
-    ) {
-        return true;
-    }
-    clean.ends_with("/.ssh") || clean.ends_with("/.gnupg") || clean.ends_with("/.aws")
-}
-
-/// Checks if a direct `write_file` / `edit_file` target hits a write-protected system or credential directory.
+/// Checks if a direct `write_file` / `edit_file` target hits a configured `write_locked_dirs` entry.
 pub fn detect_dangerous_file_write(path: &Path, cfg: &ha_types::SafetyGuardConfig) -> Option<String> {
     if !cfg.enabled {
         return None;
     }
     let path_str = path.to_string_lossy();
     let clean_target = path_str.trim_end_matches('/');
-    for raw_dir in &cfg.protected_dirs {
+    for raw_dir in &cfg.write_locked_dirs {
         let expanded = expand_home_prefix(raw_dir);
         let clean_dir = expanded.trim_end_matches('/');
         if clean_dir.is_empty() {
             continue;
         }
-        if is_always_write_locked_dir(clean_dir)
-            && (clean_target == clean_dir || clean_target.starts_with(&format!("{clean_dir}/")))
-        {
-            return Some(format!("禁止直接修改受保护的系统或凭据目录：{raw_dir}"));
+        if clean_target == clean_dir || clean_target.starts_with(&format!("{clean_dir}/")) {
+            return Some(format!("禁止直接修改受保护的禁写目录：{raw_dir}"));
         }
     }
     None
 }
 
-fn segment_targets_protected_or_wildcard(seg: &str, protected_dirs: &[String]) -> Option<String> {
+fn segment_targets_protected_or_wildcard(seg: &str, cfg: &ha_types::SafetyGuardConfig) -> Option<String> {
     let tokens: Vec<&str> = seg.split_whitespace().collect();
     if tokens.len() < 2 {
         return None;
@@ -121,7 +108,7 @@ fn segment_targets_protected_or_wildcard(seg: &str, protected_dirs: &[String]) -
         }
         let expanded_tok = expand_home_prefix(cleaned);
         let tok_no_wild = expanded_tok.trim_end_matches('*').trim_end_matches('/');
-        for raw_dir in protected_dirs {
+        for raw_dir in &cfg.protected_dirs {
             let dir_trimmed = raw_dir.trim();
             if dir_trimmed.is_empty() {
                 continue;
@@ -129,19 +116,26 @@ fn segment_targets_protected_or_wildcard(seg: &str, protected_dirs: &[String]) -
             let expanded_dir = expand_home_prefix(dir_trimmed);
             let dir_clean = expanded_dir.trim_end_matches('/');
             if dir_clean.is_empty() {
-                // root "/"
                 if expanded_tok == "/" || expanded_tok == "/*" {
                     return Some(dir_trimmed.to_string());
                 }
                 continue;
             }
-            // Exact match against protected dir or top-level wildcard (e.g. ~/Documents or ~/Documents/*)
-            if tok_no_wild == dir_clean || cleaned.trim_end_matches('*').trim_end_matches('/') == dir_trimmed.trim_end_matches('/') {
+            if tok_no_wild == dir_clean
+                || cleaned.trim_end_matches('*').trim_end_matches('/') == dir_trimmed.trim_end_matches('/')
+            {
                 return Some(dir_trimmed.to_string());
             }
-            // Any descendant inside system/credential locked dirs is also blocked
-            if is_always_write_locked_dir(dir_clean)
-                && expanded_tok.starts_with(&format!("{dir_clean}/"))
+        }
+        for raw_dir in &cfg.write_locked_dirs {
+            let dir_trimmed = raw_dir.trim();
+            if dir_trimmed.is_empty() {
+                continue;
+            }
+            let expanded_dir = expand_home_prefix(dir_trimmed);
+            let dir_clean = expanded_dir.trim_end_matches('/');
+            if !dir_clean.is_empty()
+                && (tok_no_wild == dir_clean || expanded_tok.starts_with(&format!("{dir_clean}/")))
             {
                 return Some(dir_trimmed.to_string());
             }
@@ -243,7 +237,7 @@ pub fn detect_dangerous_shell_command_with_config(
                 continue;
             }
             if rule.scope == "protected_or_wildcard" {
-                if let Some(hit) = segment_targets_protected_or_wildcard(seg, &cfg.protected_dirs) {
+                if let Some(hit) = segment_targets_protected_or_wildcard(seg, cfg) {
                     return Some(format!("{} [命中目标: {}]", rule.label, hit));
                 }
             } else {
@@ -259,7 +253,7 @@ pub fn detect_dangerous_shell_command_with_config(
     });
     for seg in &segments {
         if verb_re.is_match(seg) {
-            if let Some(hit) = segment_targets_protected_or_wildcard(seg, &cfg.protected_dirs) {
+            if let Some(hit) = segment_targets_protected_or_wildcard(seg, cfg) {
                 return Some(format!("禁止对受保护目录执行删除/移动操作：{hit}"));
             }
         }
@@ -1104,7 +1098,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                     "timeOfDay": { "type": "string", "description": "Required when scheduleKind='daily' (24h HH:MM, e.g. '09:00' or '22:30')." },
                     "weekdays": { "type": "array", "items": { "type": "integer" }, "description": "Optional ISO weekdays (1=Mon..7=Sun) for daily schedule; empty means every day." },
                     "timezone": { "type": "string", "description": "IANA timezone (e.g. 'Asia/Shanghai', 'America/Los_Angeles', 'UTC') or fixed offset ('+08:00'). Defaults to 'Asia/Shanghai'." },
-                    "deliverToAgentKey": { "type": "string", "description": "Target agent key to deliver discovered issues to. Defaults to current project's explicit agent ('<projectId>:explicit', or 'gp-mvp:ceo' for global)." },
+                    "deliverToAgentKey": { "type": "string", "description": "Target agent key to deliver discovered issues to. Defaults to current project's explicit agent ('<projectId>:explicit', or 'global:ceo' for global)." },
                     "projectId": { "type": "string", "description": "Optional project ID (defaults to current project)." },
                     "enabled": { "type": "boolean", "description": "Whether the patrol job starts enabled (default true)." }
                 },
@@ -2002,10 +1996,14 @@ mod tests {
         assert!(detect_dangerous_file_write(Path::new(&format!("{home}/.ssh/authorized_keys")), &default_cfg).is_some());
         assert!(detect_dangerous_file_write(Path::new(&format!("{home}/Documents/github/routecodex/src/lib.rs")), &default_cfg).is_none());
 
-        // Custom user config: custom protected dir + allowlist override
+        // Custom user config: custom protected dir + custom write-locked dir + allowlist override
         let mut custom_cfg = ha_types::SafetyGuardConfig::default();
         custom_cfg.protected_dirs.push("/data/prod".into());
         assert!(detect_dangerous_shell_command_with_config("rm -rf /data/prod", &custom_cfg).is_some());
+        custom_cfg.write_locked_dirs.push("/custom/secrets".into());
+        assert!(detect_dangerous_file_write(Path::new("/custom/secrets/key.pem"), &custom_cfg).is_some());
+        custom_cfg.write_locked_dirs.retain(|d| d != "/etc");
+        assert!(detect_dangerous_file_write(Path::new("/etc/hosts"), &custom_cfg).is_none());
         custom_cfg.allowed_command_patterns.push(r"^git reset --hard HEAD~1$".into());
         assert!(detect_dangerous_shell_command_with_config("git reset --hard HEAD~1", &custom_cfg).is_none());
     }

@@ -701,8 +701,17 @@ impl KernelRuntime {
                     )
                 })
                 .collect();
+            let identity_line = if ha_types::is_global_project(&pid) {
+                format!(
+                    "你是「{pname}」节点（{manager_key}，全局协调与指挥中枢，非具体代码项目），拥有本全局作用域及跨项目协调任务状态的管理与修复权限。"
+                )
+            } else {
+                format!(
+                    "你是项目「{pname}」（{pid}）的显式 Manager（{manager_key}），拥有本项目作用域全部任务状态的管理与修复权限。"
+                )
+            };
             let directive = format!(
-                "[启动诊断 · Manager 四步自检与异常修复]\n你是项目「{pname}」（{pid}）的显式 Manager（{manager_key}），拥有本作用域全部任务状态的管理与修复权限。\n\n系统启动扫描发现：状态异常 {} 项、待执行/可恢复任务 {} 项、当前可用并发槽位 {}。\n\n【异常清单】\n{}\n\n【待执行任务优先级排序】\n{}\n\n【建议首波并发批次】\n{}\n\n请严格按以下四步顺序执行：\n1. 定位当前状态：调用 scope.status 核对本作用域实时活跃任务与依赖（跳过已完成、已审批、已过时的历史项，严禁反复审计或重复验收）；\n2. 自主修复与拍板：对孤儿/已吸收待验收任务调用 task.close 收口，对已解决 Ticket 分诊任务收口，对中断/卡死任务按需 task.resume 或 task.close；所有常规工程、审查、合并与收口决策一律按最正规、合架构、安全的方式由你自主拍板推进，严禁调用 ask.user 询问常规工程策略（仅当确实无法在正常正规安全条件下执行时，项目显式 Agent 上报 CEO，由 CEO 统一决定是否寻求人类裁决）；\n3. 确认待执行任务排序：按瓶颈度与依赖关系排序；\n4. 并发推进：在可用槽位与 writeScope 无冲突约束下并发恢复或派发任务，全部处理完毕后调用 task.close 输出本轮诊断修复摘要。",
+                "[启动诊断 · Manager 四步自检与异常修复]\n{identity_line}\n\n系统启动扫描发现：状态异常 {} 项、待执行/可恢复任务 {} 项、当前可用并发槽位 {}。\n\n【异常清单】\n{}\n\n【待执行任务优先级排序】\n{}\n\n【建议首波并发批次】\n{}\n\n请严格按以下四步顺序执行：\n1. 定位当前状态：调用 scope.status 核对本作用域实时活跃任务与依赖（跳过已完成、已审批、已过时的历史项，严禁反复审计或重复验收）；\n2. 自主修复与拍板：对孤儿/已吸收待验收任务调用 task.close 收口，对已解决 Ticket 分诊任务收口，对中断/卡死任务按需 task.resume 或 task.close；所有常规工程、审查、合并与收口决策一律按最正规、合架构、安全的方式由你自主拍板推进，严禁调用 ask.user 询问常规工程策略（仅当确实无法在正常正规安全条件下执行时，项目显式 Agent 上报 CEO，由 CEO 统一决定是否寻求人类裁决）；\n3. 确认待执行任务排序：按瓶颈度与依赖关系排序；\n4. 并发推进：在可用槽位与 writeScope 无冲突约束下并发恢复或派发任务，全部处理完毕后调用 task.close 输出本轮诊断修复摘要。",
                 diag.anomalies.len(),
                 diag.prioritized_runnable.len(),
                 diag.available_slots,
@@ -932,7 +941,7 @@ impl KernelRuntime {
     }
 
     /// Agent-scoped task list (excludes archived tasks by default):
-    /// - CEO (`<proj>:ceo`, e.g. `gp-mvp:ceo`): strictly scoped to CEO's own global project (`gp-mvp`),
+    /// - CEO (`<proj>:ceo`, e.g. `global:ceo`): strictly scoped to CEO's own global control center (`global`),
     ///   parallel to workspace projects (cross-project aggregation lives in Global Dashboard `/api/dashboard`).
     /// - Project Explicit parent agent (`<proj>:explicit`): all tasks strictly belonging to `<proj>`.
     /// - Project Implicit / Memory agent (`<proj>:implicit` / `<proj>:memory`): only tasks in `<proj>` owned by that agent.
@@ -3438,7 +3447,7 @@ impl KernelRuntime {
 
     /// Resolve the registered upward receiver for a completed non-explicit task so summaries
     /// NEVER fall into a black hole when `creator_id == holder` or `creator_id` is an unregistered
-    /// orphan agent key. Falls back to the project's registered Explicit agent or `gp-mvp:ceo`.
+    /// orphan agent key. Falls back to the project's registered Explicit agent or `global:ceo`.
     fn resolve_registered_return_target(&self, snap: &TaskSnapshot, holder: &str) -> String {
         let registered_agents: HashSet<String> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -3497,7 +3506,7 @@ impl KernelRuntime {
                 return exp;
             }
         }
-        // 6. Guaranteed top-level fallback: Global CEO (`gp-mvp:ceo`)
+        // 6. Guaranteed top-level fallback: Global CEO (`global:ceo`)
         ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
     }
 
@@ -4759,7 +4768,7 @@ mod tests {
         assert_eq!(p2_implicit[0].snapshot.task_id, t_other.snapshot.task_id);
         // CEO (`gp-mvp:ceo`) own list is strictly isolated from other projects (p1/p2);
         // Global Dashboard (`list_tasks(None)`) aggregates across all projects.
-        let ceo_own = rt.list_tasks_for_agent(Some("gp-mvp:ceo"));
+        let ceo_own = rt.list_tasks_for_agent(Some("global:ceo"));
         assert!(!ceo_own.iter().any(|t| t.snapshot.project_id.as_deref() == Some("p1")));
         assert!(!ceo_own.iter().any(|t| t.snapshot.project_id.as_deref() == Some("p2")));
         let global_all = rt.list_tasks(None);
@@ -4772,7 +4781,7 @@ mod tests {
                     title: "ceo-root".into(),
                     directive: "orchestrate".into(),
                     project_id: Some("p2".into()),
-                    creator_id: Some("gp-mvp:ceo".into()),
+                    creator_id: Some("global:ceo".into()),
                     agent_key: Some("p2:implicit".into()),
                     ..Default::default()
                 },
@@ -4789,13 +4798,13 @@ mod tests {
             .unwrap();
         assert_eq!(blocked.snapshot.status, TaskStatus::Blocked);
         let ap = blocked.snapshot.pending_approval.as_ref().unwrap();
-        assert_eq!(ap.origin_initiator, "gp-mvp:ceo");
-        assert_eq!(ap.current_approver, "gp-mvp:ceo");
+        assert_eq!(ap.origin_initiator, "global:ceo");
+        assert_eq!(ap.current_approver, "global:ceo");
         // Explicit-First Law: Implicit escalation routes to CEO/Explicit first (`requires_human == false`),
         // never bypassing Explicit/CEO straight into the human Approval Inbox.
         assert!(!ap.requires_human);
         assert!(rt
-            .list_pending_approvals_for_agent(Some("gp-mvp:ceo"))
+            .list_pending_approvals_for_agent(Some("global:ceo"))
             .iter()
             .any(|t| t.snapshot.task_id == ceo_root.snapshot.task_id));
         let inbox_before = rt.list_approval_inbox();
@@ -4806,7 +4815,7 @@ mod tests {
             .resolve_task_approval(
                 &ceo_root.snapshot.task_id,
                 "escalate",
-                "gp-mvp:ceo",
+                "global:ceo",
                 Some("涉及危险系统目录，需人类最终确认"),
             )
             .await
@@ -5085,7 +5094,7 @@ mod tests {
         let proj_b_implicit = format!("{proj_b}:implicit");
 
         // 1. scope.status for CEO must expose explicitAgentKey of external project but NOT implicitAgentKey
-        let scope = rt.scope_status("gp-mvp:ceo", None);
+        let scope = rt.scope_status("global:ceo", None);
         let ws_list = scope["workspaces"].as_array().unwrap();
         let b_proj_json = &ws_list[0]["projects"][0];
         assert_eq!(b_proj_json["explicitAgentKey"].as_str(), Some(proj_b_explicit.as_str()));
@@ -5097,10 +5106,10 @@ mod tests {
                 TaskCreateInput {
                     title: "CEO parent".into(),
                     directive: "orchestrate".into(),
-                    project_id: Some("gp-mvp".into()),
-                    creator_id: Some("gp-mvp:ceo".into()),
-                    initial_owner: Some("gp-mvp:implicit".into()),
-                    agent_key: Some("gp-mvp:implicit".into()),
+                    project_id: Some("global".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some("global:implicit".into()),
+                    agent_key: Some("global:implicit".into()),
                     ..Default::default()
                 },
                 false,
@@ -5111,7 +5120,7 @@ mod tests {
             .handle_kernel_tool(
                 &parent.snapshot.task_id,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c1".into(),
                     name: "task.create".into(),
@@ -5132,7 +5141,7 @@ mod tests {
             .handle_kernel_tool(
                 &parent.snapshot.task_id,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c2".into(),
                     name: "ticket.create".into(),
@@ -5153,7 +5162,7 @@ mod tests {
             .handle_kernel_tool(
                 &parent.snapshot.task_id,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c3".into(),
                     name: "comm.send".into(),
@@ -5175,7 +5184,7 @@ mod tests {
             .handle_kernel_tool(
                 &parent.snapshot.task_id,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c4".into(),
                     name: "task.create".into(),
@@ -5192,7 +5201,7 @@ mod tests {
         assert!(good_create.ok, "expected ok, got: {}", good_create.output);
         let created_json: Value = serde_json::from_str(&good_create.output).unwrap();
         assert_eq!(created_json["agentKey"].as_str(), Some(proj_b_explicit.as_str()));
-        assert_eq!(created_json["creatorId"].as_str(), Some("gp-mvp:implicit"));
+        assert_eq!(created_json["creatorId"].as_str(), Some("global:implicit"));
 
         // 4. Child handing back ownership (ReadyForReview) triggers parent wave wakeup in inspect_task_anomalies
         let p2 = rt
@@ -5200,10 +5209,10 @@ mod tests {
                 TaskCreateInput {
                     title: "Parent wave".into(),
                     directive: "dispatch child".into(),
-                    project_id: Some("gp-mvp".into()),
-                    creator_id: Some("gp-mvp:ceo".into()),
-                    initial_owner: Some("gp-mvp:implicit".into()),
-                    agent_key: Some("gp-mvp:implicit".into()),
+                    project_id: Some("global".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some("global:implicit".into()),
+                    agent_key: Some("global:implicit".into()),
                     ..Default::default()
                 },
                 false,
@@ -5214,11 +5223,11 @@ mod tests {
                 TaskCreateInput {
                     title: "Child worker".into(),
                     directive: "do work".into(),
-                    project_id: Some("gp-mvp".into()),
+                    project_id: Some("global".into()),
                     parent_task_id: Some(p2.snapshot.task_id.clone()),
-                    creator_id: Some("gp-mvp:implicit".into()),
-                    initial_owner: Some("gp-mvp:worker-1".into()),
-                    agent_key: Some("gp-mvp:worker-1".into()),
+                    creator_id: Some("global:implicit".into()),
+                    initial_owner: Some("global:worker-1".into()),
+                    agent_key: Some("global:worker-1".into()),
                     ..Default::default()
                 },
                 false,
@@ -5227,12 +5236,12 @@ mod tests {
         let handed = rt.return_ownership_to_creator(
             &child.snapshot.task_id,
             &child.snapshot,
-            "gp-mvp:worker-1",
+            "global:worker-1",
             "succeeded",
             None,
             "done",
         );
-        assert_eq!(handed.as_deref(), Some("gp-mvp:implicit"));
+        assert_eq!(handed.as_deref(), Some("global:implicit"));
         assert_eq!(
             rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status,
             TaskStatus::ReadyForReview
@@ -5267,10 +5276,10 @@ mod tests {
                 TaskCreateInput {
                     title: "交付闭环验证".into(),
                     directive: "验证关闭必增 checkpoint 且推进显式会话".into(),
-                    project_id: Some("gp-mvp".into()),
+                    project_id: Some("global".into()),
                     creator_id: Some("user".into()),
-                    initial_owner: Some("gp-mvp:ceo".into()),
-                    agent_key: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("global:ceo".into()),
+                    agent_key: Some("global:ceo".into()),
                     ..Default::default()
                 },
                 false,
@@ -5283,7 +5292,7 @@ mod tests {
             .handle_kernel_tool(
                 &tid1,
                 &t1.snapshot,
-                "gp-mvp:ceo",
+                "global:ceo",
                 &ha_types::ToolCall {
                     call_id: "c-empty-close".into(),
                     name: "task.close".into(),
@@ -5298,14 +5307,14 @@ mod tests {
 
         // 2) `close_task_by_actor` MUST increment checkpoint and append idempotent summary to CEO chat
         let closed = rt
-            .close_task_by_actor(&tid1, "gp-mvp:ceo", Some("已完成验证并交付最终摘要"))
+            .close_task_by_actor(&tid1, "global:ceo", Some("已完成验证并交付最终摘要"))
             .unwrap();
         assert!(closed.snapshot.checkpoint.is_some());
         assert_eq!(
             closed.snapshot.checkpoint.as_ref().unwrap().summary,
             "已完成验证并交付最终摘要"
         );
-        let chat = rt.read_chat_history(Some("gp-mvp:ceo"));
+        let chat = rt.read_chat_history(Some("global:ceo"));
         let conclusions: Vec<_> = chat
             .iter()
             .filter(|e| {
@@ -5321,10 +5330,10 @@ mod tests {
                 TaskCreateInput {
                     title: "中断收口验证".into(),
                     directive: "验证停止必出 summary".into(),
-                    project_id: Some("gp-mvp".into()),
+                    project_id: Some("global".into()),
                     creator_id: Some("user".into()),
-                    initial_owner: Some("gp-mvp:ceo".into()),
-                    agent_key: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("global:ceo".into()),
+                    agent_key: Some("global:ceo".into()),
                     ..Default::default()
                 },
                 false,
@@ -5333,7 +5342,7 @@ mod tests {
         let tid2 = t2.snapshot.task_id.clone();
         let stopped = rt.stop_task(&tid2, "用户主动停止").await.unwrap();
         assert!(stopped.snapshot.checkpoint.is_some());
-        let chat2 = rt.read_chat_history(Some("gp-mvp:ceo"));
+        let chat2 = rt.read_chat_history(Some("global:ceo"));
         assert!(chat2.iter().any(|e| {
             e.data.get("taskId").and_then(|v| v.as_str()) == Some(tid2.as_str())
                 && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
@@ -5365,10 +5374,10 @@ mod tests {
                 TaskCreateInput {
                     title: "主编排任务".into(),
                     directive: "完成功能修改".into(),
-                    project_id: Some("gp-mvp".into()),
-                    creator_id: Some("gp-mvp:ceo".into()),
-                    initial_owner: Some("gp-mvp:implicit".into()),
-                    agent_key: Some("gp-mvp:implicit".into()),
+                    project_id: Some("global".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some("global:implicit".into()),
+                    agent_key: Some("global:implicit".into()),
                     ..Default::default()
                 },
                 false,
@@ -5382,7 +5391,7 @@ mod tests {
             .handle_kernel_tool(
                 &pid,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-plan-first".into(),
                     name: "task.create".into(),
@@ -5402,13 +5411,13 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let _ = rt.close_task_by_actor(&plan_tid, "gp-mvp:implicit", Some("计划合同已完成"));
+        let _ = rt.close_task_by_actor(&plan_tid, "global:implicit", Some("计划合同已完成"));
 
         let rev_res = rt
             .handle_kernel_tool(
                 &pid,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-rev-classify".into(),
                     name: "task.create".into(),
@@ -5437,7 +5446,7 @@ mod tests {
             .handle_kernel_tool(
                 &pid,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-write-worker".into(),
                     name: "task.create".into(),
@@ -5462,7 +5471,7 @@ mod tests {
             .handle_kernel_tool(
                 &pid,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-standby-end".into(),
                     name: "turn.end".into(),
@@ -5487,7 +5496,7 @@ mod tests {
         );
 
         // Complete the worker child so only reviewer outcome governs final completion
-        let _ = rt.close_task_by_actor(&w_tid, "gp-mvp:implicit", Some("已修改 src/lib.rs"));
+        let _ = rt.close_task_by_actor(&w_tid, "global:implicit", Some("已修改 src/lib.rs"));
 
         // 3) Reviewer rejection (`outcome="failed"`) MUST bounce directly back to parent
         //    WITHOUT creating a human PendingApproval (never enters Approval Inbox), and MUST NOT pass gate!
@@ -5496,7 +5505,7 @@ mod tests {
             .handle_kernel_tool(
                 &rev_tid,
                 &rev_snap,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-rev-reject".into(),
                     name: "turn.end".into(),
@@ -5528,7 +5537,7 @@ mod tests {
             .handle_kernel_tool(
                 &pid,
                 &parent_after_rej,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-early-end".into(),
                     name: "turn.end".into(),
@@ -5551,7 +5560,7 @@ mod tests {
             .handle_kernel_tool(
                 &rev_tid,
                 &rev_snap2,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-rev-end".into(),
                     name: "turn.end".into(),
@@ -5565,12 +5574,12 @@ mod tests {
             .await
             .unwrap();
         assert!(rev_end.ok, "reviewer subagent turn.end must succeed on first try: {}", rev_end.output);
-        let _ = rt.close_task_by_actor(&rev_tid, "gp-mvp:implicit", Some("独立复核通过"));
+        let _ = rt.close_task_by_actor(&rev_tid, "global:implicit", Some("独立复核通过"));
         let allowed_end = rt
             .handle_kernel_tool(
                 &pid,
                 &parent.snapshot,
-                "gp-mvp:implicit",
+                "global:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-valid-end".into(),
                     name: "turn.end".into(),
@@ -5607,7 +5616,7 @@ mod tests {
                 "task",
                 "补第 5 测试并独立 review",
                 "按用户指令执行补测、独立审查与 push/PR",
-                Some("gp-mvp:implicit"),
+                Some("global:implicit"),
                 ha_types::DEFAULT_CEO_AGENT_KEY,
                 None,
             )
@@ -5617,7 +5626,7 @@ mod tests {
             .clone()
             .expect("same-project ticket assigned to implicit MUST create and bind a task");
         let task = rt.get_task(&linked_tid).expect("linked task must exist");
-        assert_eq!(task.snapshot.current_owner.as_deref(), Some("gp-mvp:implicit"));
+        assert_eq!(task.snapshot.current_owner.as_deref(), Some("global:implicit"));
         assert_eq!(task.snapshot.ticket_id.as_deref(), Some(rec.ticket_id.as_str()));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -5642,8 +5651,8 @@ mod tests {
                     title: "已关闭父任务".into(),
                     directive: "parent".into(),
                     project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
-                    initial_owner: Some("gp-mvp:implicit".into()),
-                    agent_key: Some("gp-mvp:implicit".into()),
+                    initial_owner: Some("global:implicit".into()),
+                    agent_key: Some("global:implicit".into()),
                     ..Default::default()
                 },
                 false,
@@ -5656,9 +5665,9 @@ mod tests {
                     directive: "child".into(),
                     project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
                     parent_task_id: Some(parent.snapshot.task_id.clone()),
-                    creator_id: Some("gp-mvp:implicit".into()),
-                    initial_owner: Some("gp-mvp:implicit".into()),
-                    agent_key: Some("gp-mvp:implicit".into()),
+                    creator_id: Some("global:implicit".into()),
+                    initial_owner: Some("global:implicit".into()),
+                    agent_key: Some("global:implicit".into()),
                     ..Default::default()
                 },
                 false,
@@ -5669,8 +5678,8 @@ mod tests {
         let handed = ha_operators::task_ops::task_handoff_op(
             &rt.store,
             &child.snapshot.task_id,
-            "gp-mvp:implicit",
-            "gp-mvp:implicit",
+            "global:implicit",
+            "global:implicit",
             child.snapshot.owner_epoch,
             TaskStage::ReadyForReview,
             Some("orphan_child_return"),
@@ -5721,7 +5730,7 @@ mod tests {
         data.insert("title".into(), Value::String("丢失的孤儿工单".into()));
         data.insert("description".into(), Value::String("应自动兜底唤醒显式 Agent".into()));
         data.insert("status".into(), Value::String("open".into()));
-        data.insert("assigneeAgentKey".into(), Value::String("gp-mvp:implicit".into()));
+        data.insert("assigneeAgentKey".into(), Value::String("global:implicit".into()));
         data.insert("fromAgentKey".into(), Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.into()));
         data.insert("createdAt".into(), Value::String(now.clone()));
         data.insert("updatedAt".into(), Value::String(now));

@@ -11,11 +11,22 @@ pub enum AgentRuntimeStatus {
     Offline,
 }
 
-pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "gp-mvp";
-pub const DEFAULT_CEO_AGENT_KEY: &str = "gp-mvp:ceo";
+pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "global";
+pub const DEFAULT_GLOBAL_PROJECT_NAME: &str = "全局总控处理中心";
+pub const DEFAULT_CEO_AGENT_KEY: &str = "global:ceo";
+pub const DEFAULT_GLOBAL_IMPLICIT_AGENT_KEY: &str = "global:implicit";
+pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
 
 pub fn is_global_project(project_id: &str) -> bool {
-    project_id == DEFAULT_GLOBAL_PROJECT_ID
+    project_id == DEFAULT_GLOBAL_PROJECT_ID || project_id == LEGACY_GLOBAL_PROJECT_ID
+}
+
+pub fn canonical_project_id(project_id: &str) -> &str {
+    if is_global_project(project_id) {
+        DEFAULT_GLOBAL_PROJECT_ID
+    } else {
+        project_id
+    }
 }
 
 pub fn is_ceo_agent(agent_key: &str) -> bool {
@@ -23,15 +34,16 @@ pub fn is_ceo_agent(agent_key: &str) -> bool {
 }
 
 pub fn project_id_from_agent_key(agent_key: &str) -> &str {
-    agent_key.split(':').next().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+    canonical_project_id(agent_key.split(':').next().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID))
 }
 
 pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String {
+    let pid = canonical_project_id(project_id);
     match role {
         ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
-        ConsoleAgentRole::Explicit => default_explicit_agent_for_project(project_id),
-        ConsoleAgentRole::Implicit => format!("{project_id}:implicit"),
-        ConsoleAgentRole::Memory => format!("{project_id}:memory"),
+        ConsoleAgentRole::Explicit => default_explicit_agent_for_project(pid),
+        ConsoleAgentRole::Implicit => format!("{pid}:implicit"),
+        ConsoleAgentRole::Memory => format!("{pid}:memory"),
     }
 }
 
@@ -52,7 +64,8 @@ pub fn default_explicit_agent_for_project(project_id: &str) -> String {
 }
 
 pub fn default_implicit_agent_for_project(project_id: &str) -> String {
-    format!("{project_id}:implicit")
+    let pid = canonical_project_id(project_id);
+    format!("{pid}:implicit")
 }
 
 pub fn display_name_for_agent_key(agent_key: &str) -> String {
@@ -1184,7 +1197,7 @@ pub struct PatrolJob {
     pub description: String,
     pub check_prompt: String,
     pub schedule: PatrolSchedule,
-    /// Agent key to deliver discovered issues to (defaults to `<projectId>:explicit`, or `gp-mvp:ceo` for global).
+    /// Agent key to deliver discovered issues to (defaults to `<projectId>:explicit`, or `global:ceo` for global).
     pub deliver_to_agent_key: String,
     #[serde(default)]
     pub created_by_agent: String,

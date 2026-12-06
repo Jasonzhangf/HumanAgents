@@ -98,7 +98,7 @@ function buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId) {
       ${projects.map(({ groupLabel, proj, isGlobal }) => {
         const agents = normalizeProjectAgents(proj);
         const projHasSel = agents.some((a) => a.key === selectedAgentKey);
-        const projTitle = isGlobal ? (proj.name || '全局总控') : (groupLabel ? `${groupLabel} / ${proj.name || proj.id}` : (proj.name || proj.id));
+        const projTitle = isGlobal ? (proj.name || '全局总控处理中心') : (groupLabel ? `${groupLabel} / ${proj.name || proj.id}` : (proj.name || proj.id));
         const agentsHtml = agents.map((a) => {
           const aTasks = tasksForAgent(a, proj.id, isGlobal);
           const isAgentOnlySel = selectedAgentKey === a.key && !selectedTaskId;

@@ -2,7 +2,7 @@ use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, NaiveTime, TimeZo
 use ha_types::{PatrolJob, PatrolSchedule, PatrolScheduleKind};
 
 /// Resolves default issue-delivery target for a project:
-/// - Global project (`gp-mvp`) -> `gp-mvp:ceo`
+/// - Global control center (`global`) -> `global:ceo`
 /// - Any workspace project -> `<project_id>:explicit`
 pub fn default_deliver_to_agent(project_id: &str) -> String {
     let pid = project_id.trim();
@@ -234,8 +234,8 @@ mod tests {
 
     #[test]
     fn default_delivery_target_prefers_project_explicit_and_global_ceo() {
-        assert_eq!(default_deliver_to_agent("gp-mvp"), "gp-mvp:ceo");
-        assert_eq!(default_deliver_to_agent(""), "gp-mvp:ceo");
+        assert_eq!(default_deliver_to_agent("global"), "global:ceo");
+        assert_eq!(default_deliver_to_agent(""), "global:ceo");
         assert_eq!(default_deliver_to_agent("proj-alpha"), "proj-alpha:explicit");
     }
 
