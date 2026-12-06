@@ -92,6 +92,21 @@ function renderLocalSystemPanel(sysData, cardStyle, kpiStyle) {
           <span class="muted" style="font-size:10.5px;">${topGpu ? esc(topGpu.name) : '未检测到独立 GPU 指标'}</span>
         </div>
       </div>
+      ${sysData?.resourceSummary ? (() => {
+        const rs = sysData.resourceSummary;
+        const fmtDelta = (v, unit) => (v == null || !Number.isFinite(Number(v)))
+          ? '样本收集中'
+          : `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(1)}${unit}`;
+        return `<div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.45);border:1px solid rgba(255,255,255,0.08);display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;font-size:11.5px;">
+          <span style="color:#93c5fd;font-weight:600;">任务期 Agent 占用变化估算（活跃 vs 空闲基线）</span>
+          <div style="display:flex;flex-wrap:wrap;gap:14px;color:#cbd5e1;">
+            <span>CPU 变化：<strong>${esc(fmtDelta(rs.estimatedAgentCpuDeltaPct, '%'))}</strong> <span class="muted">(峰值 ${Number(rs.peakCpuPct || 0).toFixed(1)}%)</span></span>
+            <span>内存 RSS 变化：<strong>${esc(fmtDelta(rs.estimatedAgentRssDeltaMb, 'MB'))}</strong> <span class="muted">(峰值 ${Number(rs.peakRssMb || 0).toFixed(1)}MB)</span></span>
+            <span>GPU 变化：<strong>${rs.peakGpuPct != null ? esc(fmtDelta(rs.estimatedAgentGpuDeltaPct, '%')) : '无 GPU'}</strong>${rs.peakGpuPct != null ? ` <span class="muted">(峰值 ${Number(rs.peakGpuPct).toFixed(1)}%)</span>` : ''}</span>
+            <span class="muted">样本：闲 ${rs.idleSamples || 0} / 忙 ${rs.activeSamples || 0} · 峰值并发 ${rs.maxActiveTasks || 0}</span>
+          </div>
+        </div>`;
+      })() : ''}
     `}
   </div>`;
 }

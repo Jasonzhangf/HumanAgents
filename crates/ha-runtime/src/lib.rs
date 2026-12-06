@@ -203,6 +203,7 @@ pub(crate) struct RuntimeState {
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
     pub(crate) latest_system_metrics: Option<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
+    pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
 }
@@ -355,6 +356,7 @@ impl KernelRuntime {
                 cluster: initial_cluster,
                 power_mode: initial_power_mode,
                 latest_system_metrics: None,
+                system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
             }),

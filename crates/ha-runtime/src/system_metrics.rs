@@ -3,9 +3,12 @@ use crate::workspace::write_file_atomic;
 use crate::KernelRuntime;
 #[cfg(target_os = "linux")]
 use ha_operators::system_metrics_op::{compute_cpu_pct_from_totals, parse_proc_stat_totals};
+#[cfg(target_os = "macos")]
+use ha_operators::system_metrics_op::parse_macos_ioreg_gpu;
 use ha_operators::system_metrics_op::{
-    evaluate_power_throttle, parse_df_posix_kb, parse_macos_ioreg_gpu, parse_nvidia_smi_csv,
-    DiskMetric, GpuMetric, PowerModeConfig, SystemMetricsSnapshot, ThrottleDecision,
+    evaluate_power_throttle, format_resource_impact_summary_zh, parse_df_posix_kb,
+    parse_nvidia_smi_csv, summarize_agent_resource_impact, DiskMetric, GpuMetric, PowerModeConfig,
+    ResourceImpactSummary, SystemMetricsSnapshot, ThrottleDecision,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -390,6 +393,10 @@ impl KernelRuntime {
             )
             .pause_new_tasks;
             st.latest_system_metrics = Some(snap.clone());
+            st.system_metrics_history.push_back(snap.clone());
+            while st.system_metrics_history.len() > 720 {
+                st.system_metrics_history.pop_front();
+            }
             let now_throttled = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
@@ -404,6 +411,112 @@ impl KernelRuntime {
         snap
     }
 
+    pub fn compute_resource_impact_summary(&self) -> Option<ResourceImpactSummary> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let samples: Vec<SystemMetricsSnapshot> = st.system_metrics_history.iter().cloned().collect();
+        if samples.is_empty() {
+            return st
+                .latest_system_metrics
+                .as_ref()
+                .and_then(|m| summarize_agent_resource_impact(std::slice::from_ref(m)));
+        }
+        summarize_agent_resource_impact(&samples)
+    }
+
+    /// Persists a periodic host status & estimated agent CPU/GPU/Memory delta summary
+    /// under `<data_root>/memory/host-resource-summary.{jsonl,md}` and returns the formatted
+    /// summary block for Memory Agent patrol context.
+    pub fn record_periodic_host_resource_summary(&self, trigger: &str) -> Option<String> {
+        let summary = self.compute_resource_impact_summary()?;
+        let (node_id, power, throttle) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let th = evaluate_power_throttle(
+                &st.power_mode,
+                self.config.max_concurrent_tasks,
+                st.latest_system_metrics.as_ref(),
+            );
+            (st.cluster.local_node_id.clone(), st.power_mode.clone(), th)
+        };
+        let text = format_resource_impact_summary_zh(&node_id, &summary, &power, &throttle);
+        let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mem_dir = self.config.data_root.join("memory");
+        let _ = std::fs::create_dir_all(&mem_dir);
+        let jsonl_path = mem_dir.join("host-resource-summary.jsonl");
+        let md_path = mem_dir.join("host-resource-summary.md");
+
+        let mut records: Vec<Value> = std::fs::read_to_string(&jsonl_path)
+            .ok()
+            .map(|raw| {
+                raw.lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        records.push(json!({
+            "ts": ts,
+            "trigger": trigger,
+            "nodeId": node_id,
+            "lowPowerEnabled": power.enabled,
+            "throttled": throttle.throttled,
+            "summary": summary,
+        }));
+        if records.len() > 200 {
+            let drain_n = records.len() - 200;
+            records.drain(0..drain_n);
+        }
+        let jsonl_body = records
+            .iter()
+            .filter_map(|v| serde_json::to_string(v).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = write_file_atomic(&jsonl_path, &(jsonl_body + "\n"));
+
+        let mut md = format!(
+            "# 本机周期资源监控与 Agent 占用变化汇总\n\n最近更新：{ts}（触发源：`{trigger}`）\n\n{text}\n\n## 近期周期记录（最近 12 条）\n\n| 时间 (UTC) | 触发源 | 样本(闲/忙) | CPU 变化 / 峰值 | 内存 RSS 变化 / 峰值 | GPU 变化 / 峰值 | 磁盘 | 低功耗 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        );
+        for rec in records.iter().rev().take(12) {
+            let s = &rec["summary"];
+            let fmt_d = |v: &Value, u: &str| match v.as_f64() {
+                Some(x) if x >= 0.0 => format!("+{x:.1}{u}"),
+                Some(x) => format!("{x:.1}{u}"),
+                None => "—".into(),
+            };
+            let cpu_col = format!(
+                "{} / {:.1}%",
+                fmt_d(&s["estimatedAgentCpuDeltaPct"], "%"),
+                s["peakCpuPct"].as_f64().unwrap_or(0.0)
+            );
+            let rss_col = format!(
+                "{} / {:.1}MB",
+                fmt_d(&s["estimatedAgentRssDeltaMb"], "MB"),
+                s["peakRssMb"].as_f64().unwrap_or(0.0)
+            );
+            let gpu_col = if s["peakGpuPct"].is_number() {
+                format!(
+                    "{} / {:.1}%",
+                    fmt_d(&s["estimatedAgentGpuDeltaPct"], "%"),
+                    s["peakGpuPct"].as_f64().unwrap_or(0.0)
+                )
+            } else {
+                "—".into()
+            };
+            md.push_str(&format!(
+                "| {} | {} | {}/{} | {} | {} | {} | {:.1}% | {} |\n",
+                rec["ts"].as_str().unwrap_or(""),
+                rec["trigger"].as_str().unwrap_or(""),
+                s["idleSamples"].as_u64().unwrap_or(0),
+                s["activeSamples"].as_u64().unwrap_or(0),
+                cpu_col,
+                rss_col,
+                gpu_col,
+                s["latestDiskUsedPct"].as_f64().unwrap_or(0.0),
+                if rec["lowPowerEnabled"].as_bool().unwrap_or(false) { "开" } else { "关" },
+            ));
+        }
+        let _ = write_file_atomic(&md_path, &md);
+        Some(text)
+    }
+
     pub async fn get_system_metrics_report(self: &Arc<Self>) -> Value {
         let cached = self.latest_system_metrics();
         let now = now_epoch_ms();
@@ -411,6 +524,7 @@ impl KernelRuntime {
             Some(m) if now.saturating_sub(m.sampled_at_ms) <= 4_000 => m,
             _ => self.sample_and_update_system_metrics().await,
         };
+        let resource_summary = self.compute_resource_impact_summary();
         let (node_id, power_mode, throttle) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let throttle = evaluate_power_throttle(
@@ -432,6 +546,7 @@ impl KernelRuntime {
             "uptimeSecs": self.started_at.elapsed().as_secs(),
             "normalMaxConcurrency": self.config.max_concurrent_tasks,
             "metrics": metrics,
+            "resourceSummary": resource_summary,
             "powerMode": power_mode,
             "throttle": throttle,
         })
@@ -472,8 +587,13 @@ impl KernelRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
+            let mut last_summary_at = std::time::Instant::now();
             loop {
                 let _ = rt.sample_and_update_system_metrics().await;
+                if last_summary_at.elapsed() >= Duration::from_secs(1800) {
+                    let _ = rt.record_periodic_host_resource_summary("periodic_30m");
+                    last_summary_at = std::time::Instant::now();
+                }
                 let low_power = rt.power_mode_config().enabled;
                 let interval = if low_power {
                     Duration::from_secs(10)

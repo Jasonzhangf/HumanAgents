@@ -366,6 +366,279 @@ pub fn compute_cpu_pct_from_totals(prev: (u64, u64), curr: (u64, u64)) -> f64 {
     (pct.clamp(0.0, 100.0) * 10.0).round() / 10.0
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceImpactSummary {
+    pub window_start_ms: u64,
+    pub window_end_ms: u64,
+    pub sample_count: usize,
+    pub idle_samples: usize,
+    pub active_samples: usize,
+    pub max_active_tasks: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_avg_cpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_avg_cpu_pct: Option<f64>,
+    pub peak_cpu_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_agent_cpu_delta_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_avg_rss_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_avg_rss_mb: Option<f64>,
+    pub peak_rss_mb: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_agent_rss_delta_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_avg_host_mem_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_avg_host_mem_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_host_mem_delta_mb: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_avg_gpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_avg_gpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_gpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_agent_gpu_delta_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_avg_gpu_mem_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_avg_gpu_mem_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_gpu_mem_delta_mb: Option<i64>,
+    pub latest_disk_used_pct: f64,
+    pub latest_disk_mount: String,
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn max_gpu_util(m: &SystemMetricsSnapshot) -> Option<f64> {
+    m.gpus
+        .iter()
+        .filter_map(|g| g.utilization_pct)
+        .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))))
+}
+
+fn sum_gpu_mem_mb(m: &SystemMetricsSnapshot) -> Option<u64> {
+    let vals: Vec<u64> = m.gpus.iter().filter_map(|g| g.memory_used_mb).collect();
+    if vals.is_empty() {
+        None
+    } else {
+        Some(vals.into_iter().sum())
+    }
+}
+
+/// Estimates the local agent's CPU, GPU, and memory usage deltas by comparing samples
+/// collected during active task execution (`active_tasks > 0`) against idle baseline
+/// samples (`active_tasks == 0`).
+pub fn summarize_agent_resource_impact(
+    samples: &[SystemMetricsSnapshot],
+) -> Option<ResourceImpactSummary> {
+    if samples.is_empty() {
+        return None;
+    }
+    let window_start_ms = samples.first().map(|s| s.sampled_at_ms).unwrap_or(0);
+    let last = samples.last()?;
+    let window_end_ms = last.sampled_at_ms;
+
+    let mut idle_cpu = Vec::new();
+    let mut active_cpu = Vec::new();
+    let mut idle_rss = Vec::new();
+    let mut active_rss = Vec::new();
+    let mut idle_host_mem = Vec::new();
+    let mut active_host_mem = Vec::new();
+    let mut idle_gpu = Vec::new();
+    let mut active_gpu = Vec::new();
+    let mut idle_gpu_mem = Vec::new();
+    let mut active_gpu_mem = Vec::new();
+
+    let mut peak_cpu_pct = 0.0f64;
+    let mut peak_rss_mb = 0.0f64;
+    let mut peak_gpu_pct: Option<f64> = None;
+    let mut max_active_tasks = 0usize;
+
+    for s in samples {
+        peak_cpu_pct = peak_cpu_pct.max(s.cpu_usage_pct);
+        peak_rss_mb = peak_rss_mb.max(s.process_rss_mb);
+        max_active_tasks = max_active_tasks.max(s.active_tasks);
+        let g_util = max_gpu_util(s);
+        if let Some(gu) = g_util {
+            peak_gpu_pct = Some(peak_gpu_pct.map_or(gu, |p| p.max(gu)));
+        }
+        let g_mem = sum_gpu_mem_mb(s);
+
+        if s.active_tasks > 0 {
+            active_cpu.push(s.cpu_usage_pct);
+            active_rss.push(s.process_rss_mb);
+            active_host_mem.push(s.memory_used_mb);
+            if let Some(gu) = g_util {
+                active_gpu.push(gu);
+            }
+            if let Some(gm) = g_mem {
+                active_gpu_mem.push(gm);
+            }
+        } else {
+            idle_cpu.push(s.cpu_usage_pct);
+            idle_rss.push(s.process_rss_mb);
+            idle_host_mem.push(s.memory_used_mb);
+            if let Some(gu) = g_util {
+                idle_gpu.push(gu);
+            }
+            if let Some(gm) = g_mem {
+                idle_gpu_mem.push(gm);
+            }
+        }
+    }
+
+    let avg_f64 = |xs: &[f64]| -> Option<f64> {
+        if xs.is_empty() {
+            None
+        } else {
+            Some(round1(xs.iter().sum::<f64>() / xs.len() as f64))
+        }
+    };
+    let avg_u64 = |xs: &[u64]| -> Option<u64> {
+        if xs.is_empty() {
+            None
+        } else {
+            Some((xs.iter().copied().map(u128::from).sum::<u128>() / xs.len() as u128) as u64)
+        }
+    };
+
+    let idle_avg_cpu_pct = avg_f64(&idle_cpu);
+    let active_avg_cpu_pct = avg_f64(&active_cpu);
+    let estimated_agent_cpu_delta_pct = match (idle_avg_cpu_pct, active_avg_cpu_pct) {
+        (Some(idle), Some(act)) => Some(round1(act - idle)),
+        _ => None,
+    };
+
+    let idle_avg_rss_mb = avg_f64(&idle_rss);
+    let active_avg_rss_mb = avg_f64(&active_rss);
+    let estimated_agent_rss_delta_mb = match (idle_avg_rss_mb, active_avg_rss_mb) {
+        (Some(idle), Some(act)) => Some(round1(act - idle)),
+        _ => None,
+    };
+
+    let idle_avg_host_mem_mb = avg_u64(&idle_host_mem);
+    let active_avg_host_mem_mb = avg_u64(&active_host_mem);
+    let estimated_host_mem_delta_mb = match (idle_avg_host_mem_mb, active_avg_host_mem_mb) {
+        (Some(idle), Some(act)) => Some(act as i64 - idle as i64),
+        _ => None,
+    };
+
+    let idle_avg_gpu_pct = avg_f64(&idle_gpu);
+    let active_avg_gpu_pct = avg_f64(&active_gpu);
+    let estimated_agent_gpu_delta_pct = match (idle_avg_gpu_pct, active_avg_gpu_pct) {
+        (Some(idle), Some(act)) => Some(round1(act - idle)),
+        _ => None,
+    };
+
+    let idle_avg_gpu_mem_mb = avg_u64(&idle_gpu_mem);
+    let active_avg_gpu_mem_mb = avg_u64(&active_gpu_mem);
+    let estimated_gpu_mem_delta_mb = match (idle_avg_gpu_mem_mb, active_avg_gpu_mem_mb) {
+        (Some(idle), Some(act)) => Some(act as i64 - idle as i64),
+        _ => None,
+    };
+
+    Some(ResourceImpactSummary {
+        window_start_ms,
+        window_end_ms,
+        sample_count: samples.len(),
+        idle_samples: idle_cpu.len(),
+        active_samples: active_cpu.len(),
+        max_active_tasks,
+        idle_avg_cpu_pct,
+        active_avg_cpu_pct,
+        peak_cpu_pct: round1(peak_cpu_pct),
+        estimated_agent_cpu_delta_pct,
+        idle_avg_rss_mb,
+        active_avg_rss_mb,
+        peak_rss_mb: round1(peak_rss_mb),
+        estimated_agent_rss_delta_mb,
+        idle_avg_host_mem_mb,
+        active_avg_host_mem_mb,
+        estimated_host_mem_delta_mb,
+        idle_avg_gpu_pct,
+        active_avg_gpu_pct,
+        peak_gpu_pct: peak_gpu_pct.map(round1),
+        estimated_agent_gpu_delta_pct,
+        idle_avg_gpu_mem_mb,
+        active_avg_gpu_mem_mb,
+        estimated_gpu_mem_delta_mb,
+        latest_disk_used_pct: round1(last.disk.used_pct),
+        latest_disk_mount: last.disk.mount.clone(),
+    })
+}
+
+pub fn format_resource_impact_summary_zh(
+    node_id: &str,
+    summary: &ResourceImpactSummary,
+    power: &PowerModeConfig,
+    throttle: &ThrottleDecision,
+) -> String {
+    let fmt_signed_f = |v: Option<f64>, unit: &str| -> String {
+        match v {
+            Some(x) if x >= 0.0 => format!("+{x:.1}{unit}"),
+            Some(x) => format!("{x:.1}{unit}"),
+            None => "样本不足（尚无空闲/活跃对比）".into(),
+        }
+    };
+    let fmt_signed_i = |v: Option<i64>, unit: &str| -> String {
+        match v {
+            Some(x) if x >= 0 => format!("+{x}{unit}"),
+            Some(x) => format!("{x}{unit}"),
+            None => "无对比样本".into(),
+        }
+    };
+    let cpu_line = format!(
+        "- CPU：空闲均值 {} / 活跃均值 {} / 峰值 {:.1}% / 估算 Agent 占用变化 {}",
+        summary.idle_avg_cpu_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".into()),
+        summary.active_avg_cpu_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".into()),
+        summary.peak_cpu_pct,
+        fmt_signed_f(summary.estimated_agent_cpu_delta_pct, "%"),
+    );
+    let mem_line = format!(
+        "- 内存：Agent RSS 空闲 {} / 活跃 {} / 峰值 {:.1}MB（RSS 变化 {}，整机内存变化 {}）",
+        summary.idle_avg_rss_mb.map(|v| format!("{v:.1}MB")).unwrap_or_else(|| "—".into()),
+        summary.active_avg_rss_mb.map(|v| format!("{v:.1}MB")).unwrap_or_else(|| "—".into()),
+        summary.peak_rss_mb,
+        fmt_signed_f(summary.estimated_agent_rss_delta_mb, "MB"),
+        fmt_signed_i(summary.estimated_host_mem_delta_mb, "MB"),
+    );
+    let gpu_line = if summary.peak_gpu_pct.is_some() || summary.idle_avg_gpu_mem_mb.is_some() {
+        format!(
+            "- GPU：空闲均值 {} / 活跃均值 {} / 峰值 {} / 估算 Agent 占用变化 {}（显存变化 {}）",
+            summary.idle_avg_gpu_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".into()),
+            summary.active_avg_gpu_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".into()),
+            summary.peak_gpu_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "—".into()),
+            fmt_signed_f(summary.estimated_agent_gpu_delta_pct, "%"),
+            fmt_signed_i(summary.estimated_gpu_mem_delta_mb, "MB"),
+        )
+    } else {
+        "- GPU：本机未检测到独立 GPU 指标".into()
+    };
+    let mode_line = format!(
+        "- 磁盘与模式：{} 已用 {:.1}% · 低功耗模式：{}（有效并发上限 {}，当前限流：{}）",
+        summary.latest_disk_mount,
+        summary.latest_disk_used_pct,
+        if power.enabled { "开启" } else { "关闭" },
+        throttle.effective_max_concurrency,
+        if throttle.throttled { "是" } else { "否" },
+    );
+    format!(
+        "节点 `{node_id}` 周期资源监控汇总（样本 {} 条：空闲 {} / 活跃 {}，峰值并发任务 {}）：\n{cpu_line}\n{mem_line}\n{gpu_line}\n{mode_line}",
+        summary.sample_count,
+        summary.idle_samples,
+        summary.active_samples,
+        summary.max_active_tasks,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +727,62 @@ mod tests {
         assert_eq!(d_high.effective_max_concurrency, 0);
         assert!(d_high.keep_alive_preserved);
         assert_eq!(d_high.reasons.len(), 3);
+    }
+
+    #[test]
+    fn summarizes_idle_vs_active_agent_cpu_gpu_and_memory_deltas() {
+        let samples = vec![
+            SystemMetricsSnapshot {
+                sampled_at_ms: 1000,
+                cpu_usage_pct: 10.0,
+                process_rss_mb: 30.0,
+                memory_used_mb: 4000,
+                disk: DiskMetric { mount: "/".into(), used_pct: 40.0, ..Default::default() },
+                gpus: vec![GpuMetric {
+                    name: "Apple M3 Ultra".into(),
+                    utilization_pct: Some(12.0),
+                    memory_used_mb: Some(1000),
+                    memory_total_mb: None,
+                    temperature_c: None,
+                }],
+                active_tasks: 0,
+                ..Default::default()
+            },
+            SystemMetricsSnapshot {
+                sampled_at_ms: 6000,
+                cpu_usage_pct: 28.0,
+                process_rss_mb: 85.0,
+                memory_used_mb: 4300,
+                disk: DiskMetric { mount: "/".into(), used_pct: 40.2, ..Default::default() },
+                gpus: vec![GpuMetric {
+                    name: "Apple M3 Ultra".into(),
+                    utilization_pct: Some(36.0),
+                    memory_used_mb: Some(1400),
+                    memory_total_mb: None,
+                    temperature_c: None,
+                }],
+                active_tasks: 2,
+                ..Default::default()
+            },
+        ];
+        let summary = summarize_agent_resource_impact(&samples).unwrap();
+        assert_eq!(summary.idle_samples, 1);
+        assert_eq!(summary.active_samples, 1);
+        assert_eq!(summary.max_active_tasks, 2);
+        assert_eq!(summary.estimated_agent_cpu_delta_pct, Some(18.0));
+        assert_eq!(summary.estimated_agent_rss_delta_mb, Some(55.0));
+        assert_eq!(summary.estimated_host_mem_delta_mb, Some(300));
+        assert_eq!(summary.estimated_agent_gpu_delta_pct, Some(24.0));
+        assert_eq!(summary.estimated_gpu_mem_delta_mb, Some(400));
+
+        let text = format_resource_impact_summary_zh(
+            "mac-studio",
+            &summary,
+            &PowerModeConfig::default(),
+            &ThrottleDecision::default(),
+        );
+        assert!(text.contains("+18.0%"));
+        assert!(text.contains("+55.0MB"));
+        assert!(text.contains("+24.0%"));
     }
 }
