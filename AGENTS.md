@@ -9,13 +9,15 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 ## 唯一 owner
 
 - 领域类型、身份常量、状态生命周期与错误契约：`crates/ha-types`。
-- 配置解析、外部化角色 Prompt 模板与工具白名单：`crates/ha-config`（`prompts/*.md`）。
+- 配置解析与外部化配置资源（`loader/`、`schema.rs`、`skills.rs`）、角色 Prompt 模板与工具白名单：`crates/ha-config`（`prompts/*.md`）。
 - 权威 Organ Journal（JSONL）与分层 Checkpoint 索引：`crates/ha-store`。
-- 代码智能检索算子：`crates/ha-code-intel`。
-- 纯算子层（`checkpoint_op`、`context_op`、`projection_op`、`intake_op`、`retry_op`、`task_ops`、`tool_ops`、`codec_responses`、`codec_anthropic`）：`crates/ha-operators`；Responses 与 Anthropic 保持独立协议实现。
-- 运行时核心状态机与编排骨架（`turn_loop`、`kernel_tool_dispatch`、`escalation`、`intake`、`memory`、`task_archive`、`checkpoint_mgmt`、`workspace`）：`crates/ha-runtime`。
-- HTTP/SSE 入口与静态前端资源托管：`crates/ha-server`（二进制 `humanagent-rs`）。
+- 代码智能检索算子与源码分析引擎（`engine/`）：`crates/ha-code-intel`。
+- 纯算子层（`checkpoint_op`、`context_op`、`projection_op`、`intake_op`、`retry_op`、`task_ops`、`tool_ops/`、`web_search_op/`、`codec_responses`、`codec_anthropic`）：`crates/ha-operators`；Responses 与 Anthropic 保持独立协议实现。
+- 运行时核心状态机与编排骨架（`dispatch/`、`turn_loop/`、`task_lifecycle/`、`escalation/`、`patrol_timer_runtime/`、`gateway.rs::OrchestrationGateway`、`browser_bridge/`、`cluster/`、`memory/`、`agy_backend/`、`web_search/`、`workspace/`）：`crates/ha-runtime`。
+- HTTP/SSE 入口与静态前端资源托管、路由、Daemon 生命周期与远端节点代理（`routes/`、`daemon/`、`node_proxy/`；`lib.rs` 的 router builder 为唯一 HTTP 组装入口）：`crates/ha-server`（二进制 `humanagent-rs`）。
+- 多客户端共享的 platform、endpoint、bootstrap 与 native bridge 语义：`crates/ha-client-core`。
 - 前端呈现与交互（仅消费后端 API 投影，无直接推理逻辑）：`docs/ui/`（部署运行时目录 `~/.humanagent/ui/`）。
+- 原生平台外壳：`clients/macos/`、`clients/android/`；平台共用的 JS/native bridge：`clients/shared-bridge/`。
 
 ## 硬约束
 
@@ -98,8 +100,8 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 2. Journal、checkpoint、steer、错误升级、恢复和窗口装配必须有 focused tests。
 3. Provider 直连路径必须通过 fake contract、Responses/Anthropic 录制 replay 和真实 RCC 4444 同入口；DSH bridge 在此基础上另行通过真实 DSH 同入口。只有声称 Provider+DSH 组合交付时，四层证据才必须同时齐全；单一 TypeScript 编译不算任一路径接入完成。
 4. review 要检查唯一 owner、控制/业务隔离、Journal/Index 真源关系、失败可见性和删除/压缩的数据完整性。
-5. Dashboard 输入、确认、turn 展示和结果展示的浏览器验收与清理统一按 [`docs/ui/dashboard-e2e-acceptance.md`](docs/ui/dashboard-e2e-acceptance.md) 执行；本次变更适用的真实任务 receipt 或资源清理核对缺失时标记 `INCOMPLETE`。
+5. Dashboard 输入、确认、turn 展示和结果展示的浏览器验收与清理统一按 [`tests/e2e/mia-mvp-5-gates.mjs`](tests/e2e/mia-mvp-5-gates.mjs) 执行；本次变更适用的真实任务 receipt 或资源清理核对缺失时标记 `INCOMPLETE`。
 6. 测试按最小充分性选择。每项测试必须对应需求/不变量、具体失败模式和应失败断言，并以已有红测或可执行反例说明抓错能力；未验证的能力标 `UNVERIFIED`。证据足够即停止，不按数量、覆盖率或场景类别扩面。
 7. 新增测试前记录失败可能性的依据（允许为 `未知`）、失败影响、执行和维护成本；没有这些理由不新增测试。测试/review 必须直接服务于本次改动的验收。
 8. MVP 首版优先功能完整。保留内存、资源与业务正确性所需约束，以及产品身份和 task-scoped 授权；不为传输安全增加或保留 TLS、Origin/CSRF、cookie 安全标志、远端访问拒绝或 supervisor loopback-only 限制及其专属测试。
-9. 全局交付门禁：任务集成或完成前必须由测试员在真实前端按用户视角测试通过；单元测试、构建、CI、独立审查、候选分支不替代此门禁，缺真实前端验收回执记 `INCOMPLETE`/`UNVERIFIED`。门禁通过 [`docs/goals/mia-mvp-user-perspective-tests-20261107.md`](docs/goals/mia-mvp-user-perspective-tests-20261107.md) 的 5 条测试执行并产出可复现验收证据（Mia，测试员）。
+9. 全局交付门禁：任务集成或完成前必须由测试员在真实前端按用户视角测试通过；单元测试、构建、CI、独立审查、候选分支不替代此门禁，缺真实前端验收回执记 `INCOMPLETE`/`UNVERIFIED`。门禁通过 [`tests/e2e/mia-mvp-5-gates.mjs`](tests/e2e/mia-mvp-5-gates.mjs) 的 5 条测试执行并产出可复现验收证据（Mia，测试员）。

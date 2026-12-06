@@ -51,80 +51,101 @@ stop 收拢；`56840b3d62d1d9db943e4d5376ff3febe99d979c` 已通过独立 review
 [`docs/goals/ui-provider-loop-goal.md`](docs/goals/ui-provider-loop-goal.md)。
 两个候选均尚未形成 production release。
 
-## 本地启动与增量编译
+## 目录与架构概览
 
-当前可执行组装入口是 `packages/app/src/cli.ts`；构建后默认启动入口会从全局
-`~/.humanagent/config.toml` 读取 provider，默认使用 RCC。fake 只保留给内部测试，
-不属于人类运行模式。
+生产推理与运行时内核位于原生 Rust workspace `crates/ha-*`；WebUI 是 `docs/ui/` 下的原生 ES Module 呈现层，仅消费 server API projection。Cargo workspace、模块职责、单入口、允许依赖与禁止依赖的完整清单见 [模块图与依赖方向](docs/architecture/module-map.md)。
 
-```sh
-pnpm run build
-pnpm run test
-pnpm run doctor -- --workspace /absolute/project
-pnpm run run -- --workspace /absolute/project --plan default
-pnpm run resume -- --workspace /absolute/project --session <session-id>
-node dist/app/app/src/cli.js session list --workspace /absolute/project
-node dist/app/app/src/cli.js session inspect --workspace /absolute/project --session <session-id>
-node dist/app/app/src/cli.js --workspace /absolute/project
-node dist/app/app/src/cli.js serve --workspace /absolute/project --protocol openai
-pnpm run smoke
+```text
+crates/
+  ha-types/        领域值、身份、状态与错误契约
+  ha-config/       配置 schema、loader、prompt 与工具白名单
+  ha-store/        Organ Journal、checkpoint 与 snapshot 持久化
+  ha-code-intel/   source index、symbol 与 call-flow 分析
+  ha-operators/    runtime 调用的纯算子与显式副作用算子
+  ha-runtime/      KernelRuntime、dispatch、turn、任务生命周期、patrol 与边缘服务
+  ha-server/       humanagent-rs、HTTP/SSE、routes、daemon 与 node proxy
+  ha-client-core/  platform、endpoint、bootstrap 与 native bridge 共享语义
+
+docs/ui/
+  api/             daemon HTTP/SSE transport 与 node pool
+  state/           共享状态与选择规则
+  operators/       状态投影、任务树与显示算子
+  components/      可复用组件与 modal
+  views/           页面与会话视图
+  events/          用户事件与控制请求
+  dom-events.js    DOM event registration facade
+  app.js           顶层组合根与启动入口
+
+clients/           macOS、Android 原生外壳与共享 native bridge
+contracts/         跨层协议资源
+docs/              架构、目标、验收与证据
+scripts/           构建、DAG 校验、CI 与部署脚本
+tests/             Rust、release gate 与真实入口验收
 ```
 
-日常构建、CI、本地打包和安装不调用 release 检查链。本地分发使用 `pnpm package`
-和 `pnpm install:global`。仅在准备对外 release 时，才按实际发布需要使用
-`pnpm build:release` 或 `pnpm build:release:gate`。
+`~/.humanagent` 是运行时数据、配置、session 与已部署 UI 的唯一 root；开发仓库只承载源码、文档和测试。当前运行入口、启动方式和受影响的验收命令见下文。
 
-全局安装后不需要从仓库目录启动。任意目录执行：
+Web 没有单独的壳工程：浏览器直接加载 `humanagent-rs` 托管的 `docs/ui/`。macOS 和 Android 原生外壳加载同一 UI，并分别注入自己的 `window.__HA_CLIENT_BOOTSTRAP__`。
 
-```sh
-humanagent --workspace /absolute/project
-```
+## 本地构建与运行
 
-命令输出的 URL 就是 WebUI 入口；默认只监听 `127.0.0.1`，正式局域网或 Tailscale
-监听需要显式传 `--host 0.0.0.0`（IPv4）或 `--host ::`（IPv6）。
-`/` 是产品入口，从首页接受用户任务并经显式大脑生成可确认草稿；
-`/login.html` 是浏览器配对入口，未配对时产品壳指向此页；
-`/interaction.html` 是历史视觉原型，不是产品入口，产品导航也不链接它。
-页面提交首条业务输入后会创建显式 Agent
-session，写入 `~/.humanagent/main/sessions/explicit-brain.jsonl`。对项目执行的
-session 仍写入 `~/.humanagent/sessions/<project-key>/<session-id>.jsonl`；启动目录
-只作为 workspace，不改变这两个持久化位置。
-
-`pnpm build` 直接运行类型检查和编译；`pnpm run ci` 在此基础上运行服务回归。两者不保存治理 checkpoint 或候选身份材料。复用已有有效行为结果，不以摘要或冻结记录决定日常放行；本地打包和安装用法见下文。
-
-`serve` 启动本地 HumanAgent Runtime API 和打包内置 UI（源码开发时才回退到
-`docs/ui`）。默认 provider 来自 `~/.humanagent/config.toml` 的 `[provider]`，
-初始配置为 RCC `127.0.0.1:4444`。RCC 通过同一个 Runtime API 连接，失败会显式投影
-owner 和 next action，不会回退到 fake。`dsh` 在当前阶段保持关闭。
-RCC 是透明代理，本阶段 MVP验收覆盖两个入口协议：
-`responses -> /v1/responses` 和 `openai -> /v1/chat/completions`；
-`anthropic -> /v1/messages` 保留既有入口能力，但不属于本阶段 UI Provider
-Loop 验收范围。`providerId` 和 `--route` 都只是 HumanAgent 本地 binding /
-入口标签，不代表 RCC 最终上游 Provider 身份，也不会写入 RCC 请求体作为
-route selector；RCC 最终选择的 model 与请求 model 不同不构成 binding
-mismatch。
-默认端口是 `10086`；可用 `--port` 覆盖。`hm` 是 `humanagent` 的同一全局入口。
-内部测试可使用 `serve --provider fake --port 0`，但不应写入普通用户启动脚本。
-`serve --host` 只接受 `0.0.0.0`、`::`、`127.0.0.1` 或 `::1`；接口地址和域名
-不可作为监听参数。监听放开后，Web 访问仍要求本地 `humanagent pair` 建立浏览器
-session，未配对客户端不能调用任务、执行、stop、runtime identity 或 SSE 接口。
-未配对时运行时返回 `auth.session.missing`，产品壳指向真实配对页 `/login.html`；
-在该页输入 `humanagent pair` 打印的一次性配对码即完成同源配对。
-Supervisor 控制端点始终只接受 loopback socket 加派生 token，不跟随 wildcard 监听。
-局域网明文 HTTP 的风险仍存在；本实现不提供 TLS 或公网部署。
-日常入口：
+构建原生二进制，并明确把源码中的 WebUI 指给 Daemon：
 
 ```sh
-pnpm run doctor -- --workspace /absolute/project
-pnpm run run -- --workspace /absolute/project --plan default
-pnpm run resume -- --workspace /absolute/project --session <session-id>
-pnpm run ci
-pnpm run package
-pnpm run install:global
+cargo build --release --bin humanagent-rs
+HUMANAGENT_UI_ROOT="$PWD/docs/ui" ./target/release/humanagent-rs serve
 ```
 
-`ci` 直接执行 `typecheck → build:raw → test:compiled:services`。它不生成哈希检查点、冻结材料或候选身份清单。局部开发按受影响行为选测，已有有效结果直接复用，不因提交或汇报重跑全量 CI。
+`serve` 输出实际监听地址；二进制本身不内嵌 UI，未设置 `--ui-root` 或
+`HUMANAGENT_UI_ROOT` 时会查找 `~/.humanagent/ui`。默认数据 root 是 `~/.humanagent`，默认端口是
+`10086`，默认监听 `127.0.0.1`。可用 `--port`、`--host`、`--data-root`、
+`--ui-root` 与 `--provider` 覆盖。非 fake 模式通过 `--rcc-url` 或在
+`~/.humanagent/config.toml` 的 `[provider] baseUrl` 指定 RCC 地址，例如
+`http://127.0.0.1:4444`。RCC 失败会显式投影 owner 和 next action，不会回退到
+fake。
 
-`package` 调用 `package:candidate`，将已编译资产组装为本地 tgz。`install:global` 按当前版本选择该包，也接受显式包路径；两者不依赖 release manifest 或摘要。安装后用正式 `humanagent restart` 交接运行实例，并验证受影响的公开行为。
+RCC 是透明代理。当前验收覆盖 `responses -> /v1/responses` 和
+`openai -> /v1/chat/completions`；`anthropic -> /v1/messages` 保留入口能力，但
+不属于当前 UI Provider Loop 验收范围。`providerId` 是 HumanAgent 本地
+binding / 入口标签，不代表 RCC 最终上游身份，也不会作为 route selector 写入
+请求体。
 
-`build:release` 与 `build:release:gate` 是显式对外发布入口。`build:release` 先递增并提交版本，再进入构建门禁；`build:release:gate` 使用当前版本直接构建。两者按 `typecheck → build:raw → test:compiled:services → test:release → package:candidate → package:smoke` 顺序执行，只确认预期的 `humanagent-cli-<version>.tgz` 已生成，不写摘要、身份或 review 绑定清单。`pnpm run test` 是需要重编译的全量诊断入口。
+常用命令：
+
+```sh
+./target/release/humanagent-rs doctor
+./target/release/humanagent-rs serve --rcc-url http://127.0.0.1:4444
+./target/release/humanagent-rs projects
+./target/release/humanagent-rs status --project <project>
+./target/release/humanagent-rs history --project <project>
+```
+
+需要常驻运行时，使用 Daemon 正式生命周期入口：
+
+```sh
+./target/release/humanagent-rs daemon install
+./target/release/humanagent-rs daemon status
+./target/release/humanagent-rs daemon restart
+```
+
+`daemon install` 会注册当前平台的用户服务并启动 `serve`；命令返回的 JSON
+包含二进制、健康状态与 permissions setup URL。运行时日志位于
+`~/.humanagent/humanagent-rs.log` 和 `~/.humanagent/daemon.err.log`。
+
+## 验证
+
+Rust 与 WebUI 的开发、发布门禁使用：
+
+```sh
+pnpm run test:rust
+pnpm run test:gates
+pnpm run dagpipe:validate
+pnpm run test:ui:syntax
+pnpm run e2e:mia:rust
+```
+
+`pnpm run ci:full` 按顺序执行以上完整链路；`pnpm run ci` 按改动文件选择受影响的
+Rust crate、门禁、UI、平台构建和 E2E，没有受影响模块时会明确跳过。`e2e:mia:rust` 使用独立临时数据目录和
+`serve --provider fake --port 0` 启动真实 Rust 入口，再按 5 条用户路径执行
+Playwright 验收；fake 仅供内部测试，不属于普通用户运行模式。局部开发按受影响
+行为选测，已有有效结果直接复用。
