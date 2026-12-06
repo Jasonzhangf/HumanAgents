@@ -216,8 +216,13 @@ function renderEventCardHtml(m, focusClass, attrs) {
   const taskId = card.taskId || m.data?.taskId || '';
   const taskTitle = card.taskTitle || taskId;
   const projId = card.projectId || state.projId || '';
-  const projectDone = Boolean(card.projectDone);
-  const projectPill = `<span class="event-card-proj-pill ${projectDone ? 'is-done' : 'is-open'}">${projectDone ? '项目已收口' : '项目进行中'}</span>`;
+  const liveInProj = projId
+    ? (state.allTasks || []).filter((t) => t.projectId === projId && ['running', 'queued', 'created'].includes(t.status)).length
+    : 0;
+  const projectDone = Boolean(card.projectDone) && liveInProj === 0;
+  const projectPill = liveInProj > 0
+    ? `<span class="event-card-proj-pill is-running"><span class="pulse-dot"></span>推进中 · ${liveInProj} 个任务</span>`
+    : `<span class="event-card-proj-pill ${projectDone ? 'is-done' : 'is-open'}">${projectDone ? '项目已收口' : '项目进行中'}</span>`;
   const taskLinkHtml = taskId
     ? `<button type="button" class="event-card-task-link" data-enter-task="${esc(taskId)}" data-proj-id="${esc(projId)}">${esc(taskTitle)} ›</button>`
     : (taskTitle ? `<span class="event-card-task-title">${esc(taskTitle)}</span>` : '');
@@ -249,6 +254,72 @@ function renderEventCardHtml(m, focusClass, attrs) {
   </div>`;
 }
 
+function resolveSourceMeta(rawSender) {
+  const key = String(rawSender || '').trim();
+  if (!key) return null;
+  for (const gp of (state.globalProjects || [])) {
+    const a = (gp.agents || []).find((x) => x.key === key);
+    if (a) {
+      return {
+        wsName: gp.name || '全局总控',
+        projId: gp.id,
+        agentKey: a.key,
+        agentName: a.name || formatOwnerLabel(a.key),
+      };
+    }
+  }
+  for (const ws of (state.workspaces || [])) {
+    for (const p of (ws.projects || [])) {
+      const a = (p.agents || []).find((x) => x.key === key);
+      if (a) {
+        return {
+          wsName: ws.name || p.name || p.id,
+          projId: p.id,
+          agentKey: a.key,
+          agentName: a.name || formatOwnerLabel(a.key),
+        };
+      }
+      if (key.startsWith(`${p.id}:`)) {
+        return {
+          wsName: ws.name || p.name || p.id,
+          projId: p.id,
+          agentKey: key,
+          agentName: formatOwnerLabel(key),
+        };
+      }
+    }
+  }
+  return {
+    wsName: key.split(':')[0] || key,
+    projId: key.includes(':') ? key.split(':')[0] : '',
+    agentKey: '',
+    agentName: formatOwnerLabel(key),
+  };
+}
+
+function parseIncomingAgentMessage(rawContent) {
+  const src = String(rawContent || '').trimStart();
+  if (!src.startsWith('[来自 ')) return null;
+  const closeIdx = src.indexOf(']');
+  if (closeIdx <= 4) return null;
+  const headerInner = src.slice('[来自 '.length, closeIdx).trim();
+  const body = src.slice(closeIdx + 1).trimStart();
+  let rawSender = '';
+  let subject = '';
+  if (headerInner.includes(' · ')) {
+    const [left, ...rest] = headerInner.split(' · ');
+    rawSender = left.trim();
+    subject = rest.join(' · ').trim();
+  } else {
+    const parts = headerInner.split(/\s+/);
+    rawSender = (parts[0] || '').trim();
+    subject = parts.slice(1).join(' ').trim();
+  }
+  if (!rawSender) return null;
+  const meta = resolveSourceMeta(rawSender);
+  return { meta, subject, body };
+}
+
 export function renderMessageHtml(m) {
   const role = m.data?.role || 'system';
   const content = m.data?.content || '';
@@ -272,6 +343,39 @@ export function renderMessageHtml(m) {
   const focusClass = isBoundMsg ? ' selected-focus' : '';
   if (m.data?.eventCard && typeof m.data.eventCard === 'object') {
     return renderEventCardHtml(m, focusClass, `${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}`);
+  }
+  const incoming = parseIncomingAgentMessage(content);
+  if (incoming && incoming.meta) {
+    const { meta, subject, body } = incoming;
+    const liveCount = meta.projId
+      ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && ['running', 'queued', 'created'].includes(t.status)).length
+      : 0;
+    const isRunning = liveCount > 0;
+    const jumpAttr = meta.agentKey ? ` data-select-agent="${esc(meta.agentKey)}"` : '';
+    const liveBadgeHtml = isRunning
+      ? `<span class="msg-source-live is-running" title="该项目当前有 ${liveCount} 个任务正在推进"><span class="pulse-dot"></span><span>推进中 · ${liveCount}</span></span>`
+      : `<span class="msg-source-live is-idle">空闲</span>`;
+    const copyBtnHtml = typeof seq === 'number'
+      ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${seq}">复制</button>`
+      : '';
+    return `<div class="msg ${esc(role)} formal-report from-agent-msg${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>
+      <div class="msg-source-bar">
+        <div class="msg-source-left">
+          <button type="button" class="msg-source-origin"${jumpAttr} title="点击跳转到 ${esc(meta.wsName)} / ${esc(meta.agentName)}">
+            <span class="msg-source-ws">${esc(meta.wsName)}</span>
+            <span class="msg-source-sep">/</span>
+            <span class="msg-source-agent">${esc(meta.agentName)}</span>
+          </button>
+          ${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}
+        </div>
+        <div class="msg-source-right">
+          ${liveBadgeHtml}
+          ${copyBtnHtml}
+        </div>
+      </div>
+      ${isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : ''}
+      <div class="md-body">${renderMarkdown(body || content)}</div>
+    </div>`;
   }
   const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
   const actionsHtml = canAct

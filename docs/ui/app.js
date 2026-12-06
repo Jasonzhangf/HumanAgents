@@ -256,12 +256,8 @@ async function refreshAll() {
     const memByProj = new Map();
     let globalMemCount = 0;
     for (const item of memItems) {
-      const isGlobalMem = item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId;
-      if (isGlobalMem) {
-        globalMemCount += 1;
-      } else {
-        memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
-      }
+      if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
+      else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
     }
     state.clusterNodes = Array.isArray(clusterNodes) ? clusterNodes : [];
     state.pendingMemoryTotal = globalMemCount;
@@ -343,6 +339,9 @@ setInterval(() => {
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');
   const forceOpen = params.get('setup') === 'permissions';
+  const isRemoteUiOnly = Boolean(window.__HA_CLIENT_BOOTSTRAP__?.capabilities?.remoteUiOnly);
+  // Remote mobile clients (e.g. Android) should open directly on CEO without popping up host macOS TCC setup.
+  if (!forceOpen && isRemoteUiOnly) return;
   // Never stack the Settings permissions modal on top of the global startup-gate modal.
   if (!forceOpen && document.getElementById('startup-gate-modal')) return;
   const perms = await apiClient.getDaemonPermissions().catch(() => null);

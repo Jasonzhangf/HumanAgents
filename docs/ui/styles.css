@@ -1008,6 +1008,121 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 }
 .non-explicit-readonly-bar.hidden { display: none !important; }
 .composer.hidden { display: none !important; }
+
+/* Incoming task/agent message standard header bar & live running animation */
+.msg.from-agent-msg {
+  padding-top: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.msg.from-agent-msg.is-source-running {
+  border-color: rgba(34, 197, 94, 0.34);
+}
+.msg-source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  margin: 0 -13px 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: wrap;
+}
+.msg-source-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+.msg-source-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.msg-source-origin:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.msg-source-ws {
+  color: #f3f4f6;
+}
+.msg-source-sep {
+  color: var(--muted);
+  font-weight: 400;
+}
+.msg-source-agent {
+  color: #cbd5e1;
+  font-weight: 500;
+}
+.msg-source-subject {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+.msg-source-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.msg-source-live,
+.event-card-proj-pill.is-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.msg-source-live.is-running,
+.event-card-proj-pill.is-running {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.34);
+}
+.msg-source-live.is-idle {
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.msg-source-copy {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.msg-source-progress-rail {
+  position: relative;
+  height: 2px;
+  margin: -10px -13px 10px;
+  background: rgba(34, 197, 94, 0.12);
+  overflow: hidden;
+}
+.msg-source-progress-bar {
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, #22c55e, transparent);
+  animation: msgSourceSlide 1.8s ease-in-out infinite;
+}
+@keyframes msgSourceSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(360%); }
+}
 .mem-proj-group { gap: 10px; border: 1px solid var(--divider); border-radius: 8px; padding: 12px 14px; }
 .mem-cat-block { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 .mem-cand-row { background: var(--bg, #111318); border: 1px solid var(--divider); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -3057,13 +3172,14 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 }
 .sidebar-backdrop.hidden { display: none; }
 
-@media (min-width: 521px) and (max-width: 1024px) {
+/* Wide phone / Foldable / Tablet (aspect-ratio > 10/16, up to 1024px):
+   docked side-by-side collapsible sidebar open by default (not overlay drawer) */
+@media (min-aspect-ratio: 10/16) and (max-width: 1024px) {
   .mobile-only { display: inline-flex; align-items: center; }
   .debug-pane, #header-cwd { display: none !important; }
-  /* Tablet: docked side-by-side collapsible sidebar open by default (no overlay backdrop) */
   .sidebar {
     position: relative;
-    width: 224px;
+    width: clamp(196px, 30vw, 232px);
     transform: none;
     box-shadow: none;
   }
@@ -3099,7 +3215,8 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   }
 }
 
-@media (max-width: 520px) {
+/* Narrow portrait phone only (width <= 640px AND aspect-ratio <= 10/16): slide-over drawer */
+@media (max-width: 640px) and (max-aspect-ratio: 10/16) {
   .mobile-only { display: inline-flex; align-items: center; }
   /* Hide low-frequency desktop chrome on phone */
   .debug-pane,
