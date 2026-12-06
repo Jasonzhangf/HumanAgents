@@ -198,9 +198,9 @@ pub const LKG_MIN_UPTIME_SECS: u64 = 86_400;
 pub const LKG_MIN_OK_REQUESTS: u64 = 1_000;
 /// Maximum number of verified LKG rollback versions retained on disk.
 pub const LKG_MAX_BACKUPS: usize = 2;
-/// Crash-loop disaster detection window (5 minutes) and threshold (3 starts within window).
+/// Crash-loop disaster detection window (5 minutes) and threshold (30 starts within window).
 pub const DISASTER_CRASH_WINDOW_SECS: u64 = 300;
-pub const DISASTER_CRASH_THRESHOLD: usize = 3;
+pub const DISASTER_CRASH_THRESHOLD: usize = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,7 +449,9 @@ mod tests {
             Some("rel-2")
         );
 
-        assert!(!is_startup_crash_loop_disaster(&[1000, 1050], 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
-        assert!(is_startup_crash_loop_disaster(&[1000, 1050, 1090], 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
+        let starts_29: Vec<u64> = (0..29).map(|i| 1000 + i * 3).collect();
+        let starts_30: Vec<u64> = (0..30).map(|i| 1000 + i * 3).collect();
+        assert!(!is_startup_crash_loop_disaster(&starts_29, 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
+        assert!(is_startup_crash_loop_disaster(&starts_30, 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
     }
 }

@@ -384,20 +384,28 @@ async fn main() {
         }
     };
 
-    // System-level disaster auto-recovery: if >= 3 rapid crashes occurred in 5 minutes and a
-    // verified LKG backup exists, immediately roll back to LKG (reversibly!) and restart.
+    // System-level disaster detection: >= 30 rapid starts in 5 minutes.
+    // Defaults to DRY-RUN + logging (no auto-overwrite); set HUMANAGENT_AUTO_ROLLBACK_EXECUTE=1 to auto-rollback.
     if let Some(recovered) = ha_server::daemon::check_and_trigger_startup_disaster_recovery(&cfg.data_root) {
-        eprintln!("System disaster crash-loop detected; rolled back to LKG backup: {recovered}");
-        drop(_runtime_lock);
-        let _ = ha_server::daemon::run_daemon_subcommand(
-            "restart",
-            &cfg.data_root,
-            &ui_root,
-            cfg.port,
-            None,
-            None,
-        );
-        return;
+        let is_dry_run = recovered
+            .get("dryRun")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if is_dry_run {
+            eprintln!("[DRY-RUN] System disaster crash-loop detected (no overwrite): {recovered}");
+        } else {
+            eprintln!("System disaster crash-loop detected; rolled back to LKG backup: {recovered}");
+            drop(_runtime_lock);
+            let _ = ha_server::daemon::run_daemon_subcommand(
+                "restart",
+                &cfg.data_root,
+                &ui_root,
+                cfg.port,
+                None,
+                None,
+            );
+            return;
+        }
     }
 
     // Strictly ONE KernelRuntime instance per serve process.

@@ -442,11 +442,23 @@ pub fn reverse_rollback_release(data_root: &Path) -> Result<Value, String> {
     }))
 }
 
-/// Checks startup crash-loop history at daemon boot. If >= 3 starts occurred within 5 minutes
-/// (system-level disaster) and a verified LKG backup exists (and we haven't already rolled back),
-/// automatically rolls back to the verified LKG backup (reversibly!) so the supervisor boots
-/// the known-good version first.
+/// Checks startup crash-loop history at daemon boot. If >= 30 starts occurred within 5 minutes
+/// (system-level disaster) and a verified LKG backup exists (and we haven't already rolled back):
+/// - Defaults to DRY-RUN + logging (`releases/disaster-recovery.log`), never auto-overwriting
+///   `releases/current` during active development.
+/// - Only executes live LKG swap when `HUMANAGENT_AUTO_ROLLBACK_EXECUTE=1` is explicitly set.
 pub fn check_and_trigger_startup_disaster_recovery(data_root: &Path) -> Option<Value> {
+    let execute_live = std::env::var("HUMANAGENT_AUTO_ROLLBACK_EXECUTE")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    check_and_trigger_startup_disaster_recovery_with_mode(data_root, !execute_live)
+}
+
+pub fn check_and_trigger_startup_disaster_recovery_with_mode(
+    data_root: &Path,
+    dry_run: bool,
+) -> Option<Value> {
     let dir = releases_dir(data_root);
     let _ = std::fs::create_dir_all(&dir);
     let hist_path = dir.join("startup-history.json");
@@ -479,13 +491,46 @@ pub fn check_and_trigger_startup_disaster_recovery(data_root: &Path) -> Option<V
     if manifest.rollback_state.as_ref().map(|s| s.active).unwrap_or(false) {
         return None;
     }
-    if select_disaster_recovery_target(manifest.current_release_id.as_deref(), &manifest.lkg_backups).is_none() {
-        return None;
+    let target = select_disaster_recovery_target(
+        manifest.current_release_id.as_deref(),
+        &manifest.lkg_backups,
+    )?;
+
+    if dry_run {
+        let report = json!({
+            "ok": true,
+            "dryRun": true,
+            "rolledBack": false,
+            "reason": "system_disaster_crash_loop",
+            "recentStarts": starts.len(),
+            "windowSecs": DISASTER_CRASH_WINDOW_SECS,
+            "threshold": DISASTER_CRASH_THRESHOLD,
+            "currentReleaseId": manifest.current_release_id,
+            "wouldRollbackToReleaseId": target.release_id,
+            "wouldRollbackToBinaryPath": target.binary_path,
+        });
+        let _ = std::fs::write(&hist_path, "[]");
+        let log_line = format!(
+            "[{}] [DRY-RUN] DISASTER DETECTED (no overwrite; set HUMANAGENT_AUTO_ROLLBACK_EXECUTE=1 to auto-rollback): {}\n",
+            unix_now_string(),
+            report
+        );
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("disaster-recovery.log"))
+            .and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(log_line.as_bytes())
+            });
+        return Some(report);
     }
 
     match rollback_to_lkg_release(data_root, "system_disaster_crash_loop", None) {
-        Ok(res) => {
-            // Clear startup storm window so the recovered LKG binary boots cleanly
+        Ok(mut res) => {
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("dryRun".into(), Value::Bool(false));
+            }
             let _ = std::fs::write(&hist_path, "[]");
             let log_line = format!(
                 "[{}] DISASTER AUTO-RECOVERY -> LKG: {}\n",
@@ -1763,11 +1808,20 @@ mod tests {
         assert_eq!(backups[1]["releaseId"], r2["releaseId"]);
         assert!(!releases_dir(&dir).join("lkg").join(r1["releaseId"].as_str().unwrap()).exists());
 
-        // v4-bad deployed, then crashes 3 times within 5 minutes -> auto disaster recovery to v3!
+        // v4-bad deployed, then crashes 30 times within 5 minutes -> default DRY-RUN logs only (no overwrite!)
         let r4 = stage_and_activate_release(&dir, &src_v4, Some("4.0.0-bad")).unwrap();
-        assert!(check_and_trigger_startup_disaster_recovery(&dir).is_none());
-        assert!(check_and_trigger_startup_disaster_recovery(&dir).is_none());
-        let recovered = check_and_trigger_startup_disaster_recovery(&dir).unwrap();
+        for _ in 0..29 {
+            assert!(check_and_trigger_startup_disaster_recovery(&dir).is_none());
+        }
+        let dry = check_and_trigger_startup_disaster_recovery(&dir).unwrap();
+        assert_eq!(dry["dryRun"], serde_json::json!(true));
+        assert_eq!(dry["rolledBack"], serde_json::json!(false));
+        assert_eq!(dry["wouldRollbackToReleaseId"], r3["releaseId"]);
+        assert_eq!(list_daemon_releases(&dir)["currentReleaseId"], r4["releaseId"]);
+        assert!(releases_dir(&dir).join("disaster-recovery.log").exists());
+
+        // Live rollback to LKG -> switches to v3 and is reversible
+        let recovered = rollback_daemon_release(&dir).unwrap();
         assert_eq!(recovered["rolledBack"], serde_json::json!(true));
         assert_eq!(recovered["usedLkg"], serde_json::json!(true));
         assert_eq!(recovered["reversible"], serde_json::json!(true));
